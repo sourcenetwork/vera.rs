@@ -232,6 +232,43 @@ stay on `127.0.0.1:0` unless the host tunnels the connection to it. The
 listener keeps the local discovery settings, which admit loopback and private
 addresses.
 
+### Devices behind a forwarder
+
+A device that the others reach at an address other than its listener's,
+through a local forwarder that tunnels to it or through address translation,
+sets `EmbeddedConfig::p2p_dialable` to that address. Once two devices have
+connected, each dials the address the other announces, not the one it was
+configured with: the listener's address, or `p2p_dialable` when it is set.
+The address a device announces must therefore reach it from every other
+device. A host that runs one forwarder on each device for each other device
+gives the forwarders to one device the same port on every device. The
+backup's `active` address and `Switching::devices` name the same forwarded
+addresses, so the term exchange goes through the forwarders too.
+
+`crates/vera-node/tests/embedded_forwarded.rs` runs two devices in one
+process that reach each other only through forwarders on other ports. With
+the active device's forwarder dropped, the backup finalized nothing for ten
+seconds, so it did not reach the active device at its listener either, and
+once a forwarder opened again on the same port it caught up. Without
+`p2p_dialable` the same backup reconnected at once, at the active device's
+listener. A handover and takeover went through the forwarders, and the
+device that then followed reconnected the same way after its forwarder was
+dropped and opened again.
+
+A forwarded address that changes takes a restart. A device learns another
+device's address from that device once they connect and keeps it until it
+restarts, and Commonware 2026.10's discovery network has no call that
+replaces a known peer's address while it runs. A new address therefore needs
+a restart of the device that announces it, with the new `p2p_dialable`, and
+of every device that dials it, with the new address in its configuration. In
+the test, a backup restarted alone with the new address connected once and
+then, after its forwarder was dropped and opened again, did not reconnect
+within ten seconds, which agrees with Commonware's tracker: it replaces the
+configured address with the one the active device still announced. Avoiding the
+restarts would take a network that the host can give a peer's current
+address while it runs, such as Commonware's lookup network, which takes every
+peer's address from the application instead of from the peer.
+
 A listed backup is a secondary peer of every epoch. It receives what the
 active device sends to all connected peers (votes, certificates, new blocks
 and gossiped requests, the last of which it drops) and the answers to its own
@@ -344,11 +381,10 @@ on any node, against its own state.
   resident memory was 46 MiB with the active device alone and 63 MiB with the
   backup beside it. A backup's memory was not measured in a process of its
   own.
-- A backup must be able to dial the address the active device listens on.
-  After the first connection Commonware redials the address the active device
-  announces, which is its `p2p_listen`, so a backup that reaches the active
-  device at another address, through a tunnel or address translation, has not
-  been shown to reconnect.
+- A device reached through a forwarder or address translation announces
+  that address with `p2p_dialable`, and every other device must reach it
+  there. Changing it takes a restart of the device and of the devices that
+  dial it; see [Devices behind a forwarder](#devices-behind-a-forwarder).
 
 ## Calling the node
 
@@ -565,7 +601,10 @@ listener then binds loopback on a port the operating system chooses, so the
 host reserves no port and nothing outside the machine can connect. A
 connection from the same machine is accepted only from a peer the node tracks,
 after the authenticated handshake. Use another address only when other
-validators or the account's backups must reach the node.
+validators or the account's backups must reach the node. A node that they
+reach at another address, through a forwarder or address translation,
+announces that one with `p2p_dialable`; see
+[Devices behind a forwarder](#devices-behind-a-forwarder).
 
 The embedded listener states the local discovery settings, which admit
 loopback and private addresses, instead of the daemon's recommended profile
