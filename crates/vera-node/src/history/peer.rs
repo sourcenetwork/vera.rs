@@ -244,6 +244,26 @@ impl HistoryPeer {
         .context("history transfer deadline exceeded")?
     }
 
+    /// Fetch the record at `height` and its finality proof from `peer`,
+    /// within `deadline` for both. Neither is verified here.
+    pub(crate) async fn record_from(
+        &mut self,
+        peer: &PublicKey,
+        height: u64,
+        limits: HistoryLimits,
+        deadline: Duration,
+    ) -> Result<(Vec<u8>, LightBlock)> {
+        tokio::time::timeout(deadline, async {
+            let record = self.fetch(peer, height, 0, limits.record_bytes).await?;
+            let bytes = self
+                .fetch(peer, height, 1, LIGHT_BLOCK_RESPONSE_BYTES)
+                .await?;
+            Ok((record, serde_json::from_slice(&bytes)?))
+        })
+        .await
+        .context("history transfer deadline exceeded")?
+    }
+
     async fn fetch(
         &mut self,
         peer: &PublicKey,

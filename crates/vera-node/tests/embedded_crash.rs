@@ -22,13 +22,14 @@ mod devices;
 mod short_epochs;
 mod support;
 
-use std::process::Command;
+use std::{process::Command, time::Duration};
 
 use alloy_primitives::B256;
 use crash::{SPEC, Spec, arm, child, finalized_once, nonce, submit, survived};
-use short_epochs::{height, run_until};
+use short_epochs::{BLOCKS_PER_EPOCH, height, run_until};
 use support::{await_certified_receipt, block_on, finalize_a_write};
-use vera_node::{EmbeddedConfig, EmbeddedNode};
+use vera_jsonrpc::NodeStatus;
+use vera_node::{EmbeddedConfig, EmbeddedNode, SoloPacing};
 
 #[test]
 fn a_first_start_killed_before_its_genesis_is_published_starts_again() {
@@ -194,6 +195,76 @@ fn a_backup_killed_while_it_imports_history_catches_up_on_the_next_start() {
     assert_eq!(nonce(&follower, &signer), 3);
     let reached = height(&node);
     run_until(&follower, |now| now >= reached);
+    block_on(follower.stop()).unwrap();
+    block_on(node.stop()).unwrap();
+}
+
+fn status(node: &EmbeddedNode) -> NodeStatus {
+    block_on(node.rpc().call_empty("vera_nodeStatus")).unwrap()
+}
+
+#[test]
+fn a_backup_killed_while_it_backfills_history_resumes_below_the_floor_it_reached() {
+    const TEST: &str =
+        "a_backup_killed_while_it_backfills_history_resumes_below_the_floor_it_reached";
+    let backup_of = |spec: &Spec, active: &EmbeddedConfig| {
+        let mut config = backup::backup(
+            &spec.directories[1],
+            &spec.deployment(),
+            active,
+            &spec.device_key(1),
+        );
+        config.p2p_listen = spec.listens[1];
+        config
+    };
+    if let Some(spec) = child() {
+        arm();
+        let backup = block_on(EmbeddedNode::start(backup_of(&spec, &spec.adopted()))).unwrap();
+        std::thread::sleep(Duration::from_secs(120));
+        drop(backup);
+        survived();
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let spec = Spec::new(scratch.path(), 2, 9_541, 14);
+    let mut active = spec.adopted();
+    active.backups = vec![spec.device_key(1).public_key()];
+    let node = block_on(EmbeddedNode::start(active.clone())).unwrap();
+    let signer = spec.signer(97);
+    let early = finalize_a_write(&node, &signer);
+    // Several epochs, ending mid-epoch so that the idle device stays in it.
+    run_until(&node, |reached| {
+        reached >= 4 * BLOCKS_PER_EPOCH && (8..20).contains(&(reached % BLOCKS_PER_EPOCH))
+    });
+    block_on(node.stop()).unwrap();
+    active.pacing = Some(SoloPacing {
+        idle: EmbeddedConfig::HEARTBEAT,
+        batch: SoloPacing::BATCH,
+        settled: SoloPacing::SETTLED,
+    });
+    let node = block_on(EmbeddedNode::start(active.clone())).unwrap();
+    let reached = height(&node);
+    let epoch = reached - reached % BLOCKS_PER_EPOCH;
+
+    // The child's backup starts with its floor at `epoch` and is killed
+    // once it has lowered the floor by an epoch.
+    spec.crash(TEST, &spec.directories[1], "backfill-lowered");
+    let follower = block_on(EmbeddedNode::start(backup_of(&spec, &active))).unwrap();
+    let resumed = status(&follower).history_floor.unwrap();
+    assert!(
+        resumed <= epoch - BLOCKS_PER_EPOCH,
+        "restarted at {resumed}"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while status(&follower).history_floor != Some(1) || status(&follower).backfilling {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            status(&follower)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    await_certified_receipt(&follower, early);
+    assert_eq!(nonce(&follower, &signer), 1);
     block_on(follower.stop()).unwrap();
     block_on(node.stop()).unwrap();
 }

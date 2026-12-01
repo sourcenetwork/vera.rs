@@ -283,13 +283,27 @@ device it dials.
 
 A backup started on an empty directory asks the active device for its newest
 finalized block, transfers the authenticated state at that revision, imports
-the finalized history behind it, and then follows. Receipts and proofs for
-requests finalized before the backup existed are served from the imported
-history. `start` returns once this has completed. It fails with
+the finalized history of that revision's epoch, from the epoch's first block
+and the block before it, and then follows. `start` returns once this has
+completed: the backup serves current reads and proofs, and receipts and light
+blocks from the first block of that epoch on. It fails with
 `EmbedError::Stopped` if the active device does not answer within
 `EmbeddedConfig::catch_up_timeout` (5 minutes by default), or if the transfer
-and import then take longer than that again. The import takes longer the
-older the deployment is; see [the limits](#limits-of-this-version).
+and import then take longer than that again.
+
+The older history is imported after `start` has returned, in the background,
+from the newest record down to the active device's floor, or to genesis while
+the active device keeps all of it. Each record is checked against its
+finality certificate and against the record above it before it is stored, and
+the backup serves the records of an epoch once it holds the whole epoch.
+`vera_nodeStatus` reports the oldest revision the backup serves as
+`historyFloor`, and `backfilling` is true until the import has ended. Below
+`historyFloor` a backup answers as for history that retention removed: a
+receipt lookup returns `null`, and height-based reads fail with code `4444`. A
+host that needs an older receipt from this device waits until `historyFloor`
+is below it, or asks the active device. A backup that stops continues the
+import where it stopped at its next start; see
+[snapshot recovery](snapshot-recovery.md#history-below-the-selected-epoch).
 
 A backup that restarts continues from its own directory. It first asks the
 active device how far the deployment has advanced, for up to 30 seconds, so a
@@ -316,7 +330,9 @@ on keeps at least the daemon's burst on every node with a peer, whatever
 parallel requests are dropped and it advances by one fetch timeout per
 block. The four channels that transfer state and the one that transfers
 history keep a burst of at least eight on such a node, the requests a
-transfer keeps outstanding for each database, for the same reason; see
+transfer keeps outstanding for each database, for the same reason, and the
+epoch probe channel, on which a backup first learns where the deployment
+stands, a burst of at least four; see
 [snapshot recovery](snapshot-recovery.md).
 
 While the active device is away a backup keeps serving the state it has.
@@ -364,17 +380,30 @@ on any node, against its own state.
   reconnects, and a device lost before then takes the request with it.
 - The first start needs the active device. A backup cannot be created from
   another backup.
-- The first start imports the deployment's finalized history, one block
-  at a time, down to the active device's floor, and its cost grows with the
-  deployment's age until that history is pruned. On one
-  Apple-silicon laptop, with both nodes in one process on loopback and a
-  release build, a backup started on an empty directory was serving after
-  13.8 s behind a deployment of 401 blocks and after 118 s behind one of
-  1,601 blocks, one run each. An idle deployment adds 8,640 blocks a day, so
-  the default `catch_up_timeout` of 5 minutes covers only a young deployment
-  and has to be raised for an older one. Why the cost per block rises, and
-  whether a start that ran out of time resumes the import it began, are not
-  established.
+- The first start transfers the state and imports one epoch of history, at
+  most 257 records with the default epochs, so its length does not grow with
+  the deployment's age; the rest of the history follows in the background.
+  Measured on the Apple M5 Max of [Memory](#memory) with a release build,
+  both nodes in one process on loopback, the active device idle, other builds
+  running and one run each, with
+  `PROFILE_BLOCKS=<blocks> PROFILE_IDLE_SECONDS=1 PROFILE_SETTLE_SECONDS=0 cargo test --release -p vera-node --test embedded_backup_profile -- --ignored --nocapture`:
+
+  | Deployment | `start` returned | History imported to genesis |
+  | --- | --- | --- |
+  | 401 blocks | 1.8 s | 2.9 s |
+  | 1,601 blocks | 1.7 s | 8.2 s |
+  | 4,001 blocks | 2.2 s | 19.0 s |
+
+  Both columns count from the call to `start`. The import takes about 4.5 ms
+  a record, so the default retention's 16,384 records would take about 75
+  seconds; that figure is computed, not measured. Before this version, on the
+  same machine, `start` returned after 3.6 s at 401 blocks and between 10.9 s
+  and 61.1 s in five starts at 1,601 blocks. The history import was linear,
+  about 5 ms a record; the spread came from the epoch probe, which retried for
+  up to 53 s before the state transfer began (see
+  [snapshot recovery](snapshot-recovery.md)). The 13.8 s and 118 s this
+  section reported before, from one run each on a laptop, are consistent with
+  that but were not reproduced.
 - In the same setting a backup following an idle deployment processed the
   active device's 6 blocks a minute and added 1.9 MB an hour to its directory
   over 5 minutes, against 1.8 MB for the active device, and the process's
@@ -553,6 +582,7 @@ points and what the next start was shown to do:
 | while a finalized block is committed, after the ACP journal and before the others (the daemon's `module-commit-crash`) | applies the block once |
 | after finalized history is written and before the index publishes it (`history-before-index`) | serves the request once |
 | a backup during snapshot catch-up, after the first imported history record (the daemon's `snapshot-import-crash`) | completes the catch-up |
+| a backup importing older history in the background, after it lowered its floor by an epoch (`backfill-lowered`) | starts at that floor and imports the rest |
 | after a handover is announced (`handover-announced`) | refuses to validate with `TermRefusal::HandedOver`, and the change is certified and taken over |
 | after a takeover is accepted (`takeover-accepted`) and after the start under it decided to clear consensus storage (`seating-decided`) | starts as the validator in the new term |
 | a rewind after the discarded submissions are reported (`rewind-reported`) and after history is cut back (`rewind-cut`) | completes the rewind and reports each submission once |
@@ -634,7 +664,7 @@ gets `4444` for the receipt too (see
 deployment, 2,560 revisions with 256-block epochs, or `start` fails with
 `EmbedError::HistoryRetention`. A backup started on an empty directory imports
 the history behind the active device's newest block down to the active device's
-floor and keeps the same window. See
+floor, after it has started, and keeps the same window. See
 [retention and the floor](history-storage.md#retention-and-the-floor).
 
 Its length does not lengthen a start: a start rereads the newest 1,024
@@ -716,8 +746,9 @@ connects. A solo deployment tracks 100 peers, so a burst of 64 reserves about
 deployment that gains validators needs the daemon's. A node with a backup or
 an active device to follow keeps the daemon's burst on the block-fetch
 channel, about 3.5 MiB of it, and a burst of eight on the eight state and
-history transfer channels, by the same proportion about 3.5 MiB more, so a
-backup can catch up. The second figure is computed, not measured.
+history transfer channels, by the same proportion about 3.5 MiB more, and a
+burst of four on the epoch probe channel, about 0.2 MiB more, so a backup can
+catch up. The last two figures are computed, not measured.
 
 Measured with
 `PROFILE_WRITES=1000 cargo test --release -p vera-node --test embedded_solo_profile -- --ignored --nocapture`

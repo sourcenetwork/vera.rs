@@ -102,12 +102,16 @@ pub struct NodeStatus {
     pub peer_count: Option<u64>,
     /// Leadership in the entered consensus view, or null when unobserved.
     pub is_leader: Option<bool>,
-    /// Whether this node is backfilling historical blocks.
+    /// Whether this node is importing finalized history below `history_floor`.
     #[serde(default)]
     pub backfilling: bool,
     /// Revision recovered through snapshot transfer, or its persisted startup floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_revision: Option<u64>,
+    /// Oldest revision whose receipts, light block and proofs the node
+    /// serves, or null before it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_floor: Option<u64>,
 }
 
 /// Serde helper for hex-encoded u64 fields in RPC responses.
@@ -178,6 +182,7 @@ mod tests {
             is_leader: None,
             backfilling: false,
             snapshot_revision: Some(450),
+            history_floor: None,
         };
         let json = serde_json::to_string(&status).unwrap();
         let parsed: NodeStatus = serde_json::from_str(&json).unwrap();

@@ -12,6 +12,9 @@ pub(crate) struct SnapshotHistory {
     pub lookup: FinalizationLookup,
     pub limits: HistoryLimits,
     pub deadline: Duration,
+    /// Whether an empty store imports only the selected revision's epoch
+    /// before it publishes, and backfills the older history afterwards.
+    pub defer: bool,
     #[cfg(feature = "fault-injection")]
     pub crash_marker: std::path::PathBuf,
 }
@@ -24,6 +27,12 @@ impl SnapshotHistory {
         selected: &Block,
     ) -> Result<()> {
         if self.history.import_anchor()?.is_some() || self.history.head.lock().0 < selected.height {
+            let length = self.epochs.epoch_length();
+            // The anchor's epoch and the block before it carry what recovery
+            // at the anchor reads; an empty store takes them and no more.
+            let deferred_floor = (self.defer && self.history.head_height() == 0)
+                .then(|| selected.height - selected.height % length.get())
+                .filter(|floor| *floor > 1);
             let mut selection = Err(anyhow::anyhow!("no history peers available"));
             let mut preferred = 0;
             for (index, peer) in peers.iter().enumerate() {
@@ -46,6 +55,14 @@ impl SnapshotHistory {
             }
             selection?;
             while let Some((height, _)) = self.history.import_next()? {
+                if deferred_floor.is_some_and(|floor| height + 1 < floor) {
+                    let floor = self.history.defer_import_at_floor(length)?;
+                    tracing::info!(
+                        floor,
+                        "history below the floor is imported in the background"
+                    );
+                    break;
+                }
                 let mut imported = Err(anyhow::anyhow!("no history peers available"));
                 let mut pruned = None;
                 for offset in 0..peers.len() {
@@ -67,7 +84,7 @@ impl SnapshotHistory {
                 if let (Err(_), Some(pruned)) = (&imported, pruned) {
                     let floor = self
                         .history
-                        .finish_import_at_floor(self.epochs.epoch_length())
+                        .finish_import_at_floor(length)
                         .with_context(|| {
                             format!("history peers retain history only from {}", pruned.floor)
                         })

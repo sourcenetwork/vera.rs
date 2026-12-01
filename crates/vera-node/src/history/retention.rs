@@ -133,6 +133,7 @@ impl FinalizedHistory {
             "history import is pending"
         );
         let mut batch = WriteBatch::default();
+        self.end_backfill(&mut batch)?;
         for prefix in [CERTIFICATE, IMPORTED_FINALITY, PROOF_BLOCK] {
             batch.delete_range(key(prefix, 0), key(prefix, target));
         }

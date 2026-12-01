@@ -56,9 +56,12 @@ fn listen() -> std::net::SocketAddr {
         .unwrap()
 }
 
+async fn status(node: &EmbeddedNode) -> NodeStatus {
+    node.rpc().call_empty("vera_nodeStatus").await.unwrap()
+}
+
 async fn height(node: &EmbeddedNode) -> u64 {
-    let status: NodeStatus = node.rpc().call_empty("vera_nodeStatus").await.unwrap();
-    status.finalized_height.unwrap_or(0)
+    status(node).await.finalized_height.unwrap_or(0)
 }
 
 async fn await_height(node: &EmbeddedNode, target: u64) {
@@ -70,6 +73,12 @@ async fn await_height(node: &EmbeddedNode, target: u64) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement; run explicitly in release mode"]
 async fn profile_backup_catch_up_and_idle_cost() {
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let genesis = SoloGenesis {
         policies: Vec::new(),
@@ -113,8 +122,22 @@ async fn profile_backup_catch_up_and_idle_cost() {
     let backup = EmbeddedNode::start(settings).await.unwrap();
     let start_ms = starting.elapsed().as_secs_f64() * 1e3;
     let joined_at = height(&backup).await;
+    let floor_at_start = status(&backup).await.history_floor;
     await_height(&backup, target).await;
     let caught_up_ms = starting.elapsed().as_secs_f64() * 1e3;
+    // The history below the floor `start` returned with is imported
+    // afterwards, here down to genesis, which the active device retains.
+    let deadline = Instant::now() + Duration::from_secs(1_800);
+    loop {
+        let now = status(&backup).await;
+        if !now.backfilling && now.history_floor == Some(1) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "history import stalled: {now:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let history_ms = starting.elapsed().as_secs_f64() * 1e3;
+    let floor_at_end = status(&backup).await.history_floor;
     let bytes_after_catch_up = directory_bytes(second.path());
 
     // `PROFILE_SETTLE_SECONDS` lets the store flush before the idle period that
@@ -139,6 +162,9 @@ async fn profile_backup_catch_up_and_idle_cost() {
                 "backup_joined_at_height": joined_at,
                 "start_ms": start_ms,
                 "caught_up_ms": caught_up_ms,
+                "history_floor_at_start": floor_at_start,
+                "history_imported_ms": history_ms,
+                "history_floor_at_end": floor_at_end,
                 "backup_directory_bytes": bytes_after_catch_up,
             },
             "idle_seconds": idle.as_secs(),

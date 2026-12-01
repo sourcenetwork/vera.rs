@@ -214,7 +214,6 @@ impl FinalizedSink for NodeSink {
         }
         let persisted_elapsed = started.map(|started| started.elapsed());
         self.node_state.inc_finalized();
-        self.node_state.set_backfilling(false);
 
         let gas_used = receipts.iter().map(|r| r.gas_used).sum();
         // One identifier serves indexing, subscriptions, the header and the light index.
@@ -274,10 +273,11 @@ impl FinalizedSink for NodeSink {
         if let Some(retention) = self.retention.filter(|retention| retention.due(height)) {
             let history = self.history.clone();
             // A store that fails this write would fail the next append too.
-            ::tokio::task::spawn_blocking(move || history.maintain(&retention))
+            let floor = ::tokio::task::spawn_blocking(move || history.maintain(&retention))
                 .await
                 .expect("finalized history pruner stopped")
                 .expect("prune finalized history below the retained window");
+            self.node_state.set_history_floor(floor);
         }
 
         let nonces = self
