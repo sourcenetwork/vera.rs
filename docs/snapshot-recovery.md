@@ -25,7 +25,10 @@ and later consensus progress; they do not request another snapshot.
 2. After storage verifies the final selected roots, its handoff imports history
    through that exact revision. Every record must match the selected ancestry,
    receipt commitment and independently verified finality evidence. A record and
-   its resume cursor enter one synced write batch.
+   its resume cursor enter one synced write batch. A backup whose history store
+   is empty imports only the selected revision's epoch and the block before it,
+   and imports the older history after it has started (see
+   [below](#history-below-the-selected-epoch)).
 3. History recovery rebuilds query indexes at the selected revision. The handoff
    then permits native query-state hydration and returns storage to the processor.
    Commonware makes any pending execution suffix durable and records completion
@@ -66,8 +69,44 @@ handoff fails, and the node does not start. See
 
 An interrupted history import retains its selection, trust and cursor. If storage
 resumes at a later verified revision, history starts a new descending pass from
-that revision to the same previously committed prefix. This can refetch already
-staged records. Unpublished imports remain unavailable to history clients.
+that revision to the same previously committed prefix, and keeps the records
+staged under each earlier selection, up to eight of them: when the cursor
+reaches the block an earlier selection started from, it continues below the
+records staged under it instead of fetching them again. Unpublished imports
+remain unavailable to history clients.
+
+### History below the selected epoch
+
+An embedded backup started on an empty directory stops its import once it has
+staged the first block of the selected revision's epoch and the block before
+it, which recovery at the selected revision and the epoch's verifier material
+need. One write then completes the import at a floor of the store's own, that
+epoch's first block, as an import from a pruned peer does, and records a
+backfill below it. The node publishes its state and starts.
+
+The backfill then runs in the background. It fetches the next record below the
+floor's parent and its finality proof from the connected peers, checks that
+the record decodes, matches its receipt commitment, is the block the record
+above names as parent and verifies against the deployment's consensus key,
+and stages it below the floor's parent, where no read serves it, in one synced
+write with the backfill's cursor. When the staged records reach the last block
+of an epoch, one write lowers the floor to the next epoch's first block and
+maps the hashes of the revisions it adds, leaving a hash that a later revision
+maps. The validated head stays true: every record from the new floor up was
+checked against the one above. Reaching genesis removes the floor. A restart
+continues from the stored cursor.
+
+The backfill ends at genesis, when every peer refuses the next record as
+pruned, or before an epoch below the floor that the node's own
+`history_retention` would raise again. A floor raised by retention, or a new
+import, ends it too. Ending it moves the sweep cursor down to the lowest
+staged record, so the sweep removes the records of an unfinished epoch. A
+fetch that fails otherwise is retried, from another peer when there is one,
+after a wait that doubles from half a second to 30 seconds.
+`vera_nodeStatus` reports the floor as `historyFloor`, and `backfilling` is
+true while the backfill runs. Below the floor, reads answer as for pruned
+history: a receipt lookup returns `null`, and height-based reads fail with
+`HistoryPruned`.
 
 A floor that ages out of peer retention strands transfer: ancestry backfill
 cannot reach the gossiped tip, so no newer finalized targets arrive. While
@@ -105,6 +144,13 @@ a burst of at least eight, the requests a transfer keeps outstanding for each
 database, whatever `NodeSizing::channel_burst` says. With a burst of one,
 the peer rate limit drops requests and answers sent within a millisecond of
 one another, and each one dropped waits out the two-second fetch timeout.
+The epoch probe channel keeps a burst of at least four for the same reason:
+the probe asks for the epoch's boundary block as soon as the boundary
+finalization arrives, under a millisecond later, and asks again only after
+half a second. With a burst of one, an embedded backup started on one
+machine began its state transfer between under one second and 52.5 seconds
+after opening its databases, in six starts, and the probe asked for the
+boundary 24 and 206 times in the two starts that logged it.
 
 `vera_nodeStatus` includes `snapshotRevision` after snapshot recovery. On restart,
 it reports the persisted snapshot recovery floor, which can also cover execution

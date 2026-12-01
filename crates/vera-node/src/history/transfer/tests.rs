@@ -351,7 +351,7 @@ async fn imported_descendant_finality_survives_restart_without_advancing_executi
 }
 
 #[tokio::test]
-async fn resumed_snapshot_can_advance_an_unpublished_history_selection() {
+async fn resumed_snapshot_can_advance_an_unpublished_history_selection_and_keeps_its_records() {
     let (genesis, _) = revision(0, BlockId(B256::ZERO));
     let (first, first_receipts) = revision(1, genesis.id());
     let (second, second_receipts) = revision(2, first.id());
@@ -389,7 +389,9 @@ async fn resumed_snapshot_can_advance_an_unpublished_history_selection() {
             assert!(target.record_chunk(1, 0, 1).is_err());
         }
         let target = FinalizedHistory::open(directory.path(), &genesis).unwrap();
-        for height in [3, 2, 1] {
+        // The records staged under the earlier selection are not fetched again.
+        let fetched: &[u64] = if complete { &[3] } else { &[3, 1] };
+        for &height in fetched {
             assert_eq!(target.import_next().unwrap().unwrap().0, height);
             target
                 .import_record(

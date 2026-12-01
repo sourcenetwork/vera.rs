@@ -9,19 +9,19 @@ use vera_domain::{DbTarget, Tx};
 use super::*;
 use crate::history::tests::block;
 
-pub(super) const EPOCH: u64 = 8;
+pub(in crate::history) const EPOCH: u64 = 8;
 /// Seed of the single signer that certifies the chain.
-pub(super) const SIGNER: u64 = 7;
+pub(in crate::history) const SIGNER: u64 = 7;
 /// A submission two early revisions carry.
-pub(super) const PRUNED_TWICE: B256 = B256::repeat_byte(0xaa);
+pub(in crate::history) const PRUNED_TWICE: B256 = B256::repeat_byte(0xaa);
 /// A submission an early and a late revision carry.
-pub(super) const REPEATED: B256 = B256::repeat_byte(0xbb);
+pub(in crate::history) const REPEATED: B256 = B256::repeat_byte(0xbb);
 
-pub(super) fn epoch_length() -> NonZeroU64 {
+pub(in crate::history) fn epoch_length() -> NonZeroU64 {
     NonZeroU64::new(EPOCH).unwrap()
 }
 
-pub(super) fn submission(height: u64) -> B256 {
+pub(in crate::history) fn submission(height: u64) -> B256 {
     match height {
         5 | 7 => PRUNED_TWICE,
         3 | 90 => REPEATED,
@@ -29,7 +29,7 @@ pub(super) fn submission(height: u64) -> B256 {
     }
 }
 
-pub(super) struct Chain {
+pub(in crate::history) struct Chain {
     pub history: FinalizedHistory,
     pub genesis: Block,
     pub blocks: Vec<Block>,
@@ -38,7 +38,7 @@ pub(super) struct Chain {
 
 /// The block at `height` after `parent`, with one submission, carrying the
 /// epoch artifact when it ends an epoch.
-pub(super) fn revision(height: u64, parent: BlockId) -> (Block, ExecutionReceipt) {
+pub(in crate::history) fn revision(height: u64, parent: BlockId) -> (Block, ExecutionReceipt) {
     static INFO: std::sync::LazyLock<crate::GenesisEpochInfo> = std::sync::LazyLock::new(|| {
         crate::trusted_setup(
             SIGNER,
@@ -65,7 +65,7 @@ pub(super) fn revision(height: u64, parent: BlockId) -> (Block, ExecutionReceipt
 
 /// Revisions with a stored finalization in the block's epoch: a real one
 /// by [`SIGNER`] when `certified`, placeholder bytes otherwise.
-pub(super) fn chain_with(revisions: u64, certified: bool) -> Chain {
+pub(in crate::history) fn chain_with(revisions: u64, certified: bool) -> Chain {
     let directory = tempfile::tempdir().unwrap();
     let genesis = block(0, BlockId(B256::ZERO));
     let history = FinalizedHistory::open(directory.path(), &genesis).unwrap();
@@ -99,12 +99,12 @@ pub(super) fn chain_with(revisions: u64, certified: bool) -> Chain {
     }
 }
 
-pub(super) fn chain(revisions: u64) -> Chain {
+pub(in crate::history) fn chain(revisions: u64) -> Chain {
     chain_with(revisions, false)
 }
 
 impl Chain {
-    pub(super) fn reopen(self) -> Self {
+    pub(in crate::history) fn reopen(self) -> Self {
         let Self {
             history,
             genesis,
@@ -121,23 +121,23 @@ impl Chain {
         }
     }
 
-    pub(super) fn head(&self) -> &Block {
+    pub(in crate::history) fn head(&self) -> &Block {
         self.blocks.last().unwrap()
     }
 
-    pub(super) fn block(&self, height: u64) -> &Block {
+    pub(in crate::history) fn block(&self, height: u64) -> &Block {
         &self.blocks[height as usize - 1]
     }
 
-    pub(super) async fn recover(&self, anchor: &Block) -> Result<LightBlockIndex> {
+    pub(in crate::history) async fn recover(&self, anchor: &Block) -> Result<LightBlockIndex> {
         recover(&self.history, &self.genesis, anchor).await
     }
 
-    pub(super) fn holds(&self, prefix: u8, height: u64) -> bool {
+    pub(in crate::history) fn holds(&self, prefix: u8, height: u64) -> bool {
         holds(&self.history, prefix, height)
     }
 
-    pub(super) fn submission_height(&self, hash: B256) -> Option<u64> {
+    pub(in crate::history) fn submission_height(&self, hash: B256) -> Option<u64> {
         self.history
             .db
             .get(query::hash_key(SUBMISSION_HASH, &hash.0))
@@ -146,7 +146,7 @@ impl Chain {
     }
 }
 
-pub(super) async fn recover(
+pub(in crate::history) async fn recover(
     history: &FinalizedHistory,
     genesis: &Block,
     anchor: &Block,
@@ -160,10 +160,10 @@ pub(super) async fn recover(
     Ok(epochs)
 }
 
-pub(super) fn holds(history: &FinalizedHistory, prefix: u8, height: u64) -> bool {
+pub(in crate::history) fn holds(history: &FinalizedHistory, prefix: u8, height: u64) -> bool {
     history.db.get(key(prefix, height)).unwrap().is_some()
 }
 
-pub(super) fn pruned(error: &anyhow::Error) -> Option<HistoryPruned> {
+pub(in crate::history) fn pruned(error: &anyhow::Error) -> Option<HistoryPruned> {
     error.downcast_ref::<HistoryPruned>().copied()
 }

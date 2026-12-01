@@ -97,8 +97,9 @@ stops:
   an epoch it has not entered (Commonware's orchestrator drops them), at most
   256 within 1 MiB, and
   replays them once marshal has processed the epoch's last block. Nodes with
-  a peer keep the daemon's burst on the block-fetch channel and a burst of at
-  least eight on the state and history transfer channels. A start returns
+  a peer keep the daemon's burst on the block-fetch channel, a burst of at
+  least eight on the state and history transfer channels and of at least
+  four on the epoch probe channel. A start returns
   once the node has applied the finalized blocks its archive holds or after
   30 seconds, whichever comes first, and the
   snapshot floor refresh waits while the synchronization handoff runs.
@@ -336,6 +337,11 @@ record and finality-proof assembly, verifies both before persistence and cancels
 pending fetches when dropped. Imported certificates retain their verifier material
 and any descendants beyond the recovery anchor without advancing execution.
 The storage handoff waits for history recovery at the final selected revision.
+A backup with an empty history store imports only that revision's epoch there,
+completes the import at a floor at the epoch's start, and backfills the older
+history in the background, staging records below the floor and lowering it an
+epoch at a time (`historyFloor` and `backfilling` in `vera_nodeStatus`); an
+import resumed at a later revision skips the records staged under earlier ones.
 See `docs/receipt-commitments.md` for protocol and upgrade details.
 
 `vera-backend::native` rebuilds query maps from the retained operation log and
@@ -540,13 +546,14 @@ validator fork the deployment while they cannot reach each other; without
 `switching` nothing detects it.
 `EmbeddedConfig::backup` instead starts a backup from the genesis record alone:
 it follows the active device at a given address under its own `DeviceKey`,
-catches up by snapshot from an empty directory, re-executes blocks, serves
+catches up by snapshot from an empty directory (importing older history
+after it has started), re-executes blocks, serves
 reads and proofs, and holds no validator key or share. The active device lists
 its backups' keys in `EmbeddedConfig::backups`, which is configuration, not
 state. See `docs/embedded-node.md`. Fault-injection builds abort an embedded
 node at a point named in its directory's `crash-at` (`crate::crash`), and
 `embedded_crash.rs` and `embedded_crash_term.rs` kill a child process at each
-persisted first-boot, adoption, proposal, history, catch-up, handover,
+persisted first-boot, adoption, proposal, history, catch-up, backfill, handover,
 takeover and rewind step and check the restart keeps every finalized request
 once.
 

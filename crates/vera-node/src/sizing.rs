@@ -10,6 +10,11 @@ use crate::consts::{MESSAGE_RATE, PAGE_CACHE_SIZE};
 /// Requests a state transfer keeps outstanding for each database.
 pub(crate) const TRANSFER_REQUESTS: NonZeroU32 = NZU32!(8);
 
+/// Messages a device catching up and the device it asks exchange at once
+/// on the epoch probe: the latest finalization, the epoch's boundary
+/// finalization and its block.
+pub(crate) const PROBE_MESSAGES: NonZeroU32 = NZU32!(4);
+
 /// Sizes of the allocations a node makes when it starts, before any request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeSizing {
@@ -59,11 +64,22 @@ impl NodeSizing {
     pub(crate) fn transfer_rate(self) -> Quota {
         MESSAGE_RATE.allow_burst(self.channel_burst.max(TRANSFER_REQUESTS))
     }
+
+    /// The rate of the epoch probe channel, for a node with peers.
+    ///
+    /// A device catching up asks for its epoch's boundary finalization and,
+    /// once it has one, at once for the boundary block. With a burst of one
+    /// the second request arrives within the millisecond the rate allows
+    /// one message in and is dropped, and the probe asks again half a
+    /// second later, until a request happens to arrive later than that.
+    pub(crate) fn probe_rate(self) -> Quota {
+        MESSAGE_RATE.allow_burst(self.channel_burst.max(PROBE_MESSAGES))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeSizing, TRANSFER_REQUESTS};
+    use super::{NodeSizing, PROBE_MESSAGES, TRANSFER_REQUESTS};
 
     #[test]
     fn a_transfer_burst_covers_the_requests_a_transfer_keeps_outstanding() {
@@ -73,6 +89,18 @@ mod tests {
         );
         assert_eq!(
             NodeSizing::DAEMON.transfer_rate().burst_size(),
+            NodeSizing::DAEMON.channel_burst
+        );
+    }
+
+    #[test]
+    fn a_probe_burst_covers_the_messages_a_probe_exchanges_at_once() {
+        assert_eq!(
+            NodeSizing::EMBEDDED.probe_rate().burst_size(),
+            PROBE_MESSAGES
+        );
+        assert_eq!(
+            NodeSizing::DAEMON.probe_rate().burst_size(),
             NodeSizing::DAEMON.channel_burst
         );
     }

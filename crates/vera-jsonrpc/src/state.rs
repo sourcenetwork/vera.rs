@@ -28,6 +28,7 @@ struct NodeStateInner {
     proposed_count: AtomicU64,
     backfilling: AtomicBool,
     snapshot_revision: AtomicU64,
+    history_floor: AtomicU64,
     peer_count: AtomicU64,
     proof_requests: Arc<tokio::sync::Semaphore>,
     permission_reads: Arc<tokio::sync::Semaphore>,
@@ -72,6 +73,7 @@ impl NodeState {
                 proposed_count: AtomicU64::new(0),
                 backfilling: AtomicBool::new(false),
                 snapshot_revision: AtomicU64::new(0),
+                history_floor: AtomicU64::new(0),
                 peer_count: AtomicU64::new(PEERS_UNKNOWN),
                 proof_requests: Arc::new(tokio::sync::Semaphore::new(8)),
                 permission_reads: Arc::new(tokio::sync::Semaphore::new(8)),
@@ -162,6 +164,11 @@ impl NodeState {
             .store(revision, Ordering::Relaxed);
     }
 
+    /// Record the oldest revision finalized history serves.
+    pub fn set_history_floor(&self, floor: u64) {
+        self.inner.history_floor.store(floor, Ordering::Relaxed);
+    }
+
     /// Finalized callbacks processed in this run, independent of recovered height.
     pub fn finalized_count(&self) -> u64 {
         self.inner.finalized_count.load(Ordering::Relaxed)
@@ -196,6 +203,7 @@ impl NodeState {
     /// Get current node status.
     pub fn status(&self) -> NodeStatus {
         let snapshot_revision = self.inner.snapshot_revision.load(Ordering::Relaxed);
+        let history_floor = self.inner.history_floor.load(Ordering::Relaxed);
         let finalized = *self.inner.finalized.read();
         NodeStatus {
             chain_id: self.inner.chain_id,
@@ -214,6 +222,7 @@ impl NodeState {
             is_leader: None,
             backfilling: self.inner.backfilling.load(Ordering::Relaxed),
             snapshot_revision: (snapshot_revision > 0).then_some(snapshot_revision),
+            history_floor: (history_floor > 0).then_some(history_floor),
         }
     }
 }
@@ -251,11 +260,15 @@ pub struct NodeStatus {
     pub peer_count: Option<u64>,
     /// Leadership in the entered consensus view, or null when unobserved.
     pub is_leader: Option<bool>,
-    /// Whether this node is backfilling historical blocks.
+    /// Whether this node is importing finalized history below `history_floor`.
     pub backfilling: bool,
     /// Revision recovered through snapshot transfer, or its persisted recovery floor on restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_revision: Option<u64>,
+    /// Oldest revision whose receipts, light block and proofs this node
+    /// serves, or null before it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_floor: Option<u64>,
 }
 
 #[cfg(test)]

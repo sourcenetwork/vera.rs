@@ -31,12 +31,26 @@ pub struct HistoryChunk {
     pub bytes: Vec<u8>,
 }
 
+/// Most runs an import keeps from earlier selections.
+const KEPT_RUNS: usize = 8;
+
 #[derive(BorshSerialize, BorshDeserialize)]
 pub(super) struct Import {
     anchor: Vec<u8>,
     base: (u64, [u8; 32]),
     next: (u64, [u8; 32]),
     trusted: Vec<u8>,
+    /// Records staged under earlier selections, which the cursor skips once
+    /// it reaches the top of one.
+    runs: Vec<Run>,
+}
+
+/// Staged records from `top` down to the one above `next`, all verified
+/// against the ancestry of a selection that was certified.
+#[derive(BorshSerialize, BorshDeserialize)]
+struct Run {
+    top: (u64, [u8; 32]),
+    next: (u64, [u8; 32]),
 }
 
 impl FinalizedHistory {
@@ -70,12 +84,14 @@ impl FinalizedHistory {
     }
 
     /// Start, resume, or advance an import anchored by independently verified finalization.
-    /// An advancing selection restarts the cursor at the same committed-prefix boundary.
+    /// An advancing selection restarts the cursor at its own anchor and keeps
+    /// the records staged so far, which the cursor skips when it reaches them.
     /// Keep admission and query publication stopped until state reaches this anchor
     /// and recover() completes. The destination may already have a committed prefix.
     pub fn begin_import(&self, revision: &LightBlock, trusted: &ConsensusPublicKey) -> Result<()> {
         let anchor = verify_finalized_block(revision, trusted)?;
         let head = self.head.lock();
+        let mut runs = Vec::new();
         let base = if let Some(bytes) = self.db.get(IMPORT)? {
             let import: Import = borsh::from_slice(&bytes)?;
             ensure!(
@@ -93,6 +109,16 @@ impl FinalizedHistory {
                 anchor.height > previous.height,
                 "history import selection must advance"
             );
+            runs = import.runs;
+            if import.next.0 < previous.height {
+                runs.push(Run {
+                    top: (previous.height, previous.id().0.0),
+                    next: import.next,
+                });
+            }
+            if runs.len() > KEPT_RUNS {
+                runs.remove(0);
+            }
             import.base
         } else {
             ensure!(
@@ -106,8 +132,10 @@ impl FinalizedHistory {
             base,
             next: (anchor.height, anchor.id().0.0),
             trusted: trusted.encode().to_vec(),
+            runs,
         };
         let mut batch = WriteBatch::default();
+        self.end_backfill(&mut batch)?;
         batch.put(FORMAT, FORMAT_IMPORTED);
         batch.put(IMPORT, borsh::to_vec(&import)?);
         write(&self.db, batch)
@@ -164,6 +192,9 @@ impl FinalizedHistory {
             "history finality does not match record"
         );
         import.next = (block.height - 1, block.parent.0.0);
+        while let Some(index) = import.runs.iter().position(|run| run.top == import.next) {
+            import.next = import.runs.remove(index).next;
+        }
         if import.next.0 == import.base.0 {
             ensure!(import.next == import.base, DISCONNECTED);
         }
@@ -211,6 +242,17 @@ impl FinalizedHistory {
     /// import rebuilds. It stores the floor and the anchor as head, and
     /// completes the import at the floor's parent. Returns the floor.
     pub(crate) fn finish_import_at_floor(&self, epoch_length: NonZeroU64) -> Result<u64> {
+        self.import_to_floor(epoch_length, false)
+    }
+
+    /// As [`Self::finish_import_at_floor`], for a store that imported the
+    /// records through the floor's parent and stops there by choice. The
+    /// same write starts a backfill of the records below (see `backfill`).
+    pub(crate) fn defer_import_at_floor(&self, epoch_length: NonZeroU64) -> Result<u64> {
+        self.import_to_floor(epoch_length, true)
+    }
+
+    fn import_to_floor(&self, epoch_length: NonZeroU64, backfill: bool) -> Result<u64> {
         let mut head = self.head.lock();
         let mut import: Import =
             borsh::from_slice(&self.db.get(IMPORT)?.context("no history import")?)?;
@@ -257,6 +299,10 @@ impl FinalizedHistory {
         batch.put(sweep::SWEEP, (floor - 1).to_be_bytes());
         import.base = (floor - 1, parent.0);
         import.next = import.base;
+        if backfill && floor > 1 {
+            let below = self.block(floor - 1)?.parent;
+            self.start_backfill(floor, (floor - 2, below.0.0), &import.trusted, &mut batch)?;
+        }
         batch.put(IMPORT, borsh::to_vec(&import)?);
         batch.put(HEAD, borsh::to_vec(&(anchor.height, anchor.id().0.0))?);
         write(&self.db, batch)?;
@@ -302,7 +348,7 @@ fn vector<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(value)
 }
 
-fn decode_record(mut input: &[u8], limits: HistoryLimits) -> Result<Block> {
+pub(super) fn decode_record(mut input: &[u8], limits: HistoryLimits) -> Result<Block> {
     ensure!(
         input.len() <= limits.record_bytes,
         "history record byte limit"

@@ -74,7 +74,7 @@ pub(crate) async fn seat(
     let info = match (epoch * length).checked_sub(1) {
         None => Some(genesis.clone()),
         Some(boundary) => history
-            .stored_block(boundary)?
+            .boundary_block(boundary)?
             .and_then(|block| match block.payload {
                 Some(Payload::EpochInfo(info)) if info.epoch.get() == epoch => Some(info),
                 _ => None,

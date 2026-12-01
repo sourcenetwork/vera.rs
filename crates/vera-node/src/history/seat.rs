@@ -31,6 +31,20 @@ impl FinalizedHistory {
     /// held, and is not known to differ from anyone's.
     pub(crate) fn stored_block(&self, height: u64) -> Result<Option<Block>> {
         check_retained(height, self.floor_height()?)?;
+        self.held_block(height)
+    }
+
+    /// As [`Self::stored_block`], also for the floor's parent: the last
+    /// block of the epoch before the floor's, kept for its verifier material.
+    pub(crate) fn boundary_block(&self, height: u64) -> Result<Option<Block>> {
+        let floor = self.floor_height()?;
+        if height.saturating_add(1) < floor {
+            return Err(HistoryPruned { height, floor }.into());
+        }
+        self.held_block(height)
+    }
+
+    fn held_block(&self, height: u64) -> Result<Option<Block>> {
         let Some(bytes) = self.db.get(key(RECORD, height))? else {
             return Ok(None);
         };

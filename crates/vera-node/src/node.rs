@@ -292,7 +292,14 @@ pub async fn run_node_with_options(
     );
     let broadcast_network = p2p.register(BROADCAST_CHANNEL, channel_rate);
     let dkg_network = p2p.register(DKG_CHANNEL, channel_rate);
-    let dkg_probe_network = p2p.register(DKG_PROBE_CHANNEL, channel_rate);
+    let dkg_probe_network = p2p.register(
+        DKG_PROBE_CHANNEL,
+        if has_peers {
+            sizing.probe_rate()
+        } else {
+            channel_rate
+        },
+    );
     let (mempool_sender, mempool_receiver) = p2p.register(MEMPOOL_CHANNEL, channel_rate);
     let transfer_rate = if has_peers {
         sizing.transfer_rate()
@@ -813,8 +820,22 @@ pub async fn run_node_with_options(
             logs: snapshot.logs,
         },
         deadline: Duration::from_millis(snapshot.peer_timeout_ms),
+        defer: is_backup,
         #[cfg(feature = "fault-injection")]
         crash_marker: config.data_dir.join("snapshot-import-crash"),
+    };
+    let backfill = crate::backfill::Backfill {
+        history: history.clone(),
+        client: history_peer.clone(),
+        peers: oracle.clone(),
+        local: local.clone(),
+        limits: snapshot_history.limits,
+        deadline: snapshot_history.deadline,
+        epoch_length: blocks_per_epoch,
+        retained: history_retention.map(|retention| retention.retained),
+        status: node_state.clone(),
+        #[cfg(feature = "fault-injection")]
+        crash_directory: config.data_dir.clone(),
     };
     let sync_marshal = marshal.clone();
     let mut sync_peers = oracle.clone();
@@ -1209,6 +1230,10 @@ pub async fn run_node_with_options(
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
     }
     application_ready.send_replace(true);
+    node_state.set_history_floor(history.floor_height()?);
+    context
+        .child("history_backfill")
+        .spawn(move |_| backfill.run());
     let gossip = TxGossip::new(
         context.child("tx_clock"),
         mempool.clone(),
