@@ -1,3 +1,4 @@
+mod governance;
 mod jubjub;
 #[path = "../objects/registration_tests.rs"]
 mod object_registration;

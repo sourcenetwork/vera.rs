@@ -235,6 +235,12 @@ pub struct RingSettings {
     pub trusted_auth_relay_dids: Option<Vec<String>>,
     pub pending_reshare: Option<ReshareTarget>,
     pub pre_share_endpoints: Vec<String>,
+    /// Once set, administrative updates require the ring's own threshold
+    /// signature instead of ACP -- see `RingUpdate::EnableSelfGovernance`.
+    /// `serde(default)` so records written before this field existed still
+    /// deserialize (as not self-governed).
+    #[serde(default)]
+    pub self_governed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +272,11 @@ pub enum RingUpdate {
     },
     CancelReshare,
     SetPreShareEndpoints(Vec<String>),
+    /// One-time handover, ACP-authorized the same way as every other
+    ///  After this applies,
+    /// `update_ring`'s ACP path refuses every subsequent update for this
+    /// ring -- only `apply_ring_governance_update` can mutate it further.
+    EnableSelfGovernance,
 }
 
 impl RingRecord {
@@ -280,6 +291,7 @@ impl RingRecord {
             trusted_auth_relay_dids: self.config.trusted_auth_relay_dids.clone(),
             pending_reshare: None,
             pre_share_endpoints: self.config.pre_share_endpoints.clone(),
+            self_governed: false,
         })
     }
 }
