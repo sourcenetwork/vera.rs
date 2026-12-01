@@ -49,6 +49,13 @@ pub struct EmbeddedConfig {
     pub catch_up_timeout: Duration,
     /// Consensus network listener. A single validator dials no peers but still binds it.
     pub p2p_listen: SocketAddr,
+    /// The address the account's other devices reach the listener at, when
+    /// it is not `p2p_listen`, as through a forwarder or address translation.
+    ///
+    /// The node announces it to the devices it connects to, and they dial it
+    /// again after the connection ends. It must reach this device from every
+    /// one of them. `None` announces `p2p_listen`.
+    pub p2p_dialable: Option<SocketAddr>,
     /// Network JSON-RPC listener. `None` exposes methods in-process only.
     pub rpc_listen: Option<SocketAddr>,
     /// Time a leader has to propose before the view is abandoned.
@@ -133,6 +140,7 @@ impl EmbeddedConfig {
                 SnapshotConfig::default().initialization_timeout_ms,
             ),
             p2p_listen,
+            p2p_dialable: None,
             rpc_listen: None,
             leader_timeout: Duration::from_secs(12),
             certification_timeout: Duration::from_secs(13),
@@ -242,8 +250,8 @@ impl EmbeddedConfig {
             data_dir: self.data_dir.clone(),
             network: NetworkConfig {
                 listen_addr: self.p2p_listen.to_string(),
+                dialable_addr: self.p2p_dialable.map(|address| address.to_string()),
                 discovery: DiscoveryConfig::local(),
-                ..NetworkConfig::default()
             },
             pruning: self.pruning.clone(),
             history_retention: self.history_retention,
@@ -300,11 +308,33 @@ mod tests {
         let config = EmbeddedConfig::new("/tmp/embedded", genesis, listen).node_config();
         assert_eq!(config.chain_id, 9_271);
         assert_eq!(config.network.listen_addr, "127.0.0.1:0");
+        assert_eq!(config.network.dialable_addr, None);
         assert_eq!(config.network.discovery, DiscoveryConfig::local());
         assert_eq!(config.pruning, Some(EmbeddedConfig::RETENTION));
         assert_eq!(
             config.history_retention,
             Some(EmbeddedConfig::HISTORY_RETENTION)
         );
+    }
+
+    #[test]
+    fn a_forwarded_address_is_announced_in_place_of_the_listener() {
+        let genesis = SoloGenesis {
+            chain_id: 9_272,
+            operators: OperatorPolicy {
+                threshold: 1,
+                keys: vec![
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into(),
+                ],
+            },
+            timestamp: 1_800_000_000,
+            policies: Vec::new(),
+        };
+        let mut config =
+            EmbeddedConfig::new("/tmp/embedded", genesis, "0.0.0.0:7400".parse().unwrap());
+        config.p2p_dialable = Some("127.0.0.1:7500".parse().unwrap());
+        let network = config.node_config().network;
+        assert_eq!(network.listen_addr, "0.0.0.0:7400");
+        assert_eq!(network.dialable_addr.as_deref(), Some("127.0.0.1:7500"));
     }
 }

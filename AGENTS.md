@@ -528,7 +528,10 @@ a node whose switch failed or was dropped refuses further switch calls with
 start with `EmbedError::RpcBind`. `EmbeddedNode::rpc_addr` reports the bound
 RPC address, including a port the system chose for port 0, and stays the same
 across `take_over` and `follow`. The consensus listener always binds; `127.0.0.1:0` keeps
-it on loopback with a system-chosen port. An embedded node prunes consensus
+it on loopback with a system-chosen port. `EmbeddedConfig::p2p_dialable`
+announces the address other devices reach it at, such as a forwarder's, and
+a changed address takes a restart of the device and of those that dial it
+(docs/embedded-node.md#devices-behind-a-forwarder). An embedded node prunes consensus
 archives and state journals by default (`EmbeddedConfig::RETENTION`); finalized
 history keeps `EmbeddedConfig::HISTORY_RETENTION` (16,384 revisions); receipts
 and light blocks below its floor are unavailable on every device. A host may hold the key material itself:

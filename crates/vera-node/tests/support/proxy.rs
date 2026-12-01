@@ -1,4 +1,4 @@
-//! A TCP relay that a test opens and closes to cut two devices off from each other.
+//! TCP relays that tests open, close and drop to cut two devices off from each other.
 
 use std::{
     io::{Read as _, Write as _},
@@ -66,6 +66,80 @@ impl Relay {
 
     pub(crate) fn open(&self) {
         self.open.store(true, Ordering::Release);
+    }
+}
+
+/// A local forwarder, as a host runs on each device to reach another:
+/// it listens on its own port and relays every connection to `target`.
+/// Dropping it closes the port and cuts what it relayed.
+pub(crate) struct Forwarder {
+    address: SocketAddr,
+    running: Arc<AtomicBool>,
+    live: Arc<Mutex<Vec<TcpStream>>>,
+    accepting: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Forwarder {
+    /// Forward from a port the system chooses.
+    pub(crate) fn new(target: SocketAddr) -> Self {
+        Self::at("127.0.0.1:0".parse().unwrap(), target)
+    }
+
+    /// Forward from `address`, which an earlier forwarder may have held.
+    pub(crate) fn at(address: SocketAddr, target: SocketAddr) -> Self {
+        let listener = TcpListener::bind(address).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let live = Arc::new(Mutex::new(Vec::new()));
+        let (accepting, tracked) = (running.clone(), live.clone());
+        let accepting = std::thread::spawn(move || {
+            while accepting.load(Ordering::Acquire) {
+                let inbound = match listener.accept() {
+                    Ok((inbound, _)) => inbound,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
+                inbound.set_nonblocking(false).unwrap();
+                let Ok(outbound) = TcpStream::connect_timeout(&target, Duration::from_secs(1))
+                else {
+                    let _ = inbound.shutdown(Shutdown::Both);
+                    continue;
+                };
+                let mut live = tracked.lock().unwrap();
+                live.push(inbound.try_clone().unwrap());
+                live.push(outbound.try_clone().unwrap());
+                drop(live);
+                pump(inbound.try_clone().unwrap(), outbound.try_clone().unwrap());
+                pump(outbound, inbound);
+            }
+        });
+        Self {
+            address,
+            running,
+            live,
+            accepting: Some(accepting),
+        }
+    }
+
+    /// The address the other device dials.
+    pub(crate) const fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+impl Drop for Forwarder {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        if let Some(accepting) = self.accepting.take() {
+            let _ = accepting.join();
+        }
+        for stream in self.live.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }
 

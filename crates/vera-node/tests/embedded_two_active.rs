@@ -3,6 +3,10 @@
 #[expect(dead_code, reason = "shared with tests that hand over")]
 #[path = "support/devices.rs"]
 mod devices;
+#[expect(
+    dead_code,
+    reason = "the forwarder serves tests of announced addresses"
+)]
 #[path = "support/proxy.rs"]
 mod proxy;
 #[expect(dead_code, reason = "shared with tests that keep keys in files")]
