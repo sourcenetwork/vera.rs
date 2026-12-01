@@ -8,6 +8,7 @@ mod config;
 mod directory;
 mod error;
 mod launch;
+mod p2p_socket;
 mod role;
 mod rpc_socket;
 mod thread;
@@ -69,6 +70,18 @@ impl EmbeddedNode {
     #[must_use]
     pub fn rpc_addr(&self) -> Option<SocketAddr> {
         self.node.rpc_socket.as_ref().map(RpcSocket::address)
+    }
+
+    /// The address the consensus listener is bound to, with the port the
+    /// system chose when [`EmbeddedConfig::p2p_listen`] asked for port 0.
+    ///
+    /// Another device dials this address, unless the node announces
+    /// [`EmbeddedConfig::p2p_dialable`] in its place. [`Self::take_over`] and
+    /// [`Self::follow`] bind the same address again, so it does not change
+    /// while this node runs; a new [`Self::start`] with port 0 chooses again.
+    #[must_use]
+    pub const fn p2p_addr(&self) -> SocketAddr {
+        self.node.p2p_addr
     }
 
     /// The deployment's genesis.

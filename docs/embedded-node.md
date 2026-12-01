@@ -228,9 +228,11 @@ takes a restart of the active device. A later version records the devices in
 state under operator approval.
 
 The active device's listener must be reachable by its backups, so it cannot
-stay on `127.0.0.1:0` unless the host tunnels the connection to it. The
+stay on `127.0.0.1` unless the host tunnels the connection to it. The
 listener keeps the local discovery settings, which admit loopback and private
-addresses.
+addresses. A host that lets the system choose the port, with port 0, reads it
+from `EmbeddedNode::p2p_addr` and gives that address to the backups; see
+[The consensus listener's address](#the-consensus-listeners-address).
 
 ### Devices behind a forwarder
 
@@ -628,7 +630,8 @@ stays.
 
 For a deployment that no other validator reaches, pass `127.0.0.1:0`. The
 listener then binds loopback on a port the operating system chooses, so the
-host reserves no port and nothing outside the machine can connect. A
+host reserves no port and nothing outside the machine can connect;
+`EmbeddedNode::p2p_addr` reports the port. A
 connection from the same machine is accepted only from a peer the node tracks,
 after the authenticated handshake. Use another address only when other
 validators or the account's backups must reach the node. A node that they
@@ -640,6 +643,32 @@ The embedded listener states the local discovery settings, which admit
 loopback and private addresses, instead of the daemon's recommended profile
 ([settings](operating.md#configuration-knobs-operators-own)). `EmbeddedConfig`
 does not expose them.
+
+### The consensus listener's address
+
+`EmbeddedNode::p2p_addr` returns the address the consensus listener is bound
+to, with the port the system chose when `p2p_listen` asked for port 0. It is
+the address another device dials, unless the node announces `p2p_dialable` in
+its place. A host that sets port 0 starts the active device, reads the
+address and gives it to its backups (`EmbeddedConfig::backup`) and to the
+other devices' `Switching::devices`; it reserves no port itself.
+
+`start` binds `p2p_listen` before it starts the node thread, so an address in
+use fails the start with `EmbedError::P2pBind`. Commonware's network binds its
+listener itself and does not report the address, so the node binds first to
+learn the port and releases it to Commonware's listener as the node's runtime
+starts. Between the two binds the port is free: another process that takes it
+in that moment fails the start with `EmbedError::Stopped`, as an explicit
+address in use would without the first bind. A failed start is retried with
+port 0 again. Nothing short of a Commonware network that accepts a bound
+listener, or reports the one it bound, closes that window.
+
+`take_over` and `follow` start the node again on the address the first start
+bound, so `p2p_addr` does not change across a switch and the other devices
+keep dialing it. The port is free while the node restarts in place, the
+moment any explicit address is. A new `start` with port 0 chooses a port
+again: a host that restarts a device gives the other devices its new address,
+or configures an explicit port.
 
 ## Disk
 

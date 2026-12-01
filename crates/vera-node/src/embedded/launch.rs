@@ -13,7 +13,8 @@ use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
 use super::{
-    DeviceRole, EmbedError, EmbeddedConfig, directory, rpc_socket::RpcSocket, thread::NodeThread,
+    DeviceRole, EmbedError, EmbeddedConfig, directory, p2p_socket::P2pReservation,
+    rpc_socket::RpcSocket, thread::NodeThread,
 };
 use crate::{
     NodeOptions, NodeSettings, RpcMode, SoloDeployment, TermRefusal, WatchdogMode,
@@ -33,6 +34,7 @@ const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Debug)]
 pub(super) struct Launched {
     pub(super) rpc_socket: Option<RpcSocket>,
+    pub(super) p2p_addr: SocketAddr,
     pub(super) genesis: VeraGenesis,
     pub(super) consensus_key: ConsensusPublicKey,
     pub(super) identity: PublicKey,
@@ -57,8 +59,8 @@ pub(super) fn launch(
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
     }
-    let node_config = config.node_config();
-    let configured = Box::new(config.clone());
+    let mut node_config = config.node_config();
+    let mut configured = Box::new(config.clone());
     super::refuse_role(&config)?;
     if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
         return Err(EmbedError::Config("a backup takes no key material"));
@@ -95,6 +97,10 @@ pub(super) fn launch(
     if storage.is_dir() {
         directory::refuse_held(&storage)?;
     }
+    let p2p = P2pReservation::bind(config.p2p_listen)?;
+    // A restart in place binds the port this start chose.
+    node_config.network.listen_addr = p2p.address().to_string();
+    configured.p2p_listen = p2p.address();
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config
@@ -237,6 +243,7 @@ pub(super) fn launch(
                             },
                         })
                     };
+                    p2p.release();
                     let mut node =
                         std::pin::pin!(crate::run_node_with_options(context, settings, options));
                     let result = async {
@@ -273,6 +280,7 @@ pub(super) fn launch(
         .map_err(EmbedError::Thread)?;
     let launched = Launched {
         rpc_socket,
+        p2p_addr: configured.p2p_listen,
         genesis,
         consensus_key,
         identity,

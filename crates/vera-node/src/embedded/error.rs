@@ -23,6 +23,14 @@ pub enum EmbedError {
         /// Why binding failed.
         source: std::io::Error,
     },
+    /// The consensus listener's address could not be bound.
+    #[error("cannot bind consensus listener {address}: {source}")]
+    P2pBind {
+        /// The address that was requested.
+        address: std::net::SocketAddr,
+        /// Why binding failed.
+        source: std::io::Error,
+    },
     /// Another node, or one that has not finished stopping, holds the directory.
     #[error("node directory {} is in use", .0.display())]
     DirectoryInUse(std::path::PathBuf),

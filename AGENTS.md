@@ -534,7 +534,11 @@ a node whose switch failed or was dropped refuses further switch calls with
 start with `EmbedError::RpcBind`. `EmbeddedNode::rpc_addr` reports the bound
 RPC address, including a port the system chose for port 0, and stays the same
 across `take_over` and `follow`. The consensus listener always binds; `127.0.0.1:0` keeps
-it on loopback with a system-chosen port. `EmbeddedConfig::p2p_dialable`
+it on loopback with a system-chosen port. `EmbeddedNode::p2p_addr` reports the
+bound consensus address and stays the same across `take_over` and `follow`,
+which bind it again; `start` binds it first and releases it to Commonware's
+listener, so an address in use fails with `EmbedError::P2pBind`
+(docs/embedded-node.md#the-consensus-listeners-address). `EmbeddedConfig::p2p_dialable`
 announces the address other devices reach it at, such as a forwarder's, and
 a changed address takes a restart of the device and of those that dial it
 (docs/embedded-node.md#devices-behind-a-forwarder). An embedded node prunes consensus

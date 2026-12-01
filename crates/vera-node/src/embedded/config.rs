@@ -48,13 +48,17 @@ pub struct EmbeddedConfig {
     /// device to answer, and then for its state to arrive, before the start fails.
     pub catch_up_timeout: Duration,
     /// Consensus network listener. A single validator dials no peers but still binds it.
+    ///
+    /// Port 0 takes a port the system chooses, which
+    /// [`crate::EmbeddedNode::p2p_addr`] reports. An address in use fails
+    /// the start with [`crate::EmbedError::P2pBind`].
     pub p2p_listen: SocketAddr,
     /// The address the account's other devices reach the listener at, when
     /// it is not `p2p_listen`, as through a forwarder or address translation.
     ///
     /// The node announces it to the devices it connects to, and they dial it
     /// again after the connection ends. It must reach this device from every
-    /// one of them. `None` announces `p2p_listen`.
+    /// one of them. `None` announces the listener's bound address.
     pub p2p_dialable: Option<SocketAddr>,
     /// Network JSON-RPC listener. `None` exposes methods in-process only.
     pub rpc_listen: Option<SocketAddr>,
