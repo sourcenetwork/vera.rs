@@ -49,7 +49,8 @@ pub struct NodeOptions {
     /// runs a validator, whose network identity is its validator key.
     pub backup: Option<crate::DeviceKey>,
     /// Network identities of backups, accepted as peers of every epoch.
-    pub devices: Vec<vera_domain::PublicKey>,
+    /// The host may replace them while the node runs.
+    pub devices: crate::devices::DeviceList,
     /// The account's devices, for a node that may hand the deployment over
     /// or take it over.
     pub switching: Option<crate::Switching>,
@@ -97,7 +98,7 @@ impl SoloPacing {
 impl NodeOptions {
     /// The standalone daemon's behavior.
     #[must_use]
-    pub const fn daemon(listener: Option<std::net::TcpListener>) -> Self {
+    pub fn daemon(listener: Option<std::net::TcpListener>) -> Self {
         Self {
             rpc: RpcMode::Network(listener),
             watchdog: WatchdogMode::ExitProcess,
@@ -109,7 +110,7 @@ impl NodeOptions {
             hold: None,
             keys: None,
             backup: None,
-            devices: Vec::new(),
+            devices: crate::devices::DeviceList::new(Vec::new()),
             switching: None,
             term: None,
         }

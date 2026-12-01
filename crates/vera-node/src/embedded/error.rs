@@ -12,6 +12,9 @@ pub enum EmbedError {
     /// The configuration cannot run.
     #[error("invalid configuration: {0}")]
     Config(&'static str),
+    /// A running node refused a new set of devices.
+    #[error(transparent)]
+    Devices(#[from] crate::DeviceRefusal),
     /// The history retention is shorter than the deployment allows.
     #[error(transparent)]
     HistoryRetention(#[from] crate::RetentionTooShort),

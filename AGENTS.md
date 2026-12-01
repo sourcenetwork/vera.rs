@@ -91,7 +91,11 @@ stops:
   network key stays its validator key, because Commonware accepts votes and
   epoch-probe replies by that key. `NodeOptions::devices` adds backups to
   every tracked peer set as secondary peers, so a validator accepts them and
-  never dials them. A backup's watchdog counts a stall only while a peer is
+  never dials them. The peer manager numbers the tracked sets itself (each epoch's set
+  takes the next number), because Commonware refuses a set number at or below
+  one it holds; a replaced device list registers the retained sets again under
+  further numbers, as many as Commonware keeps, so a removed device is evicted
+  and disconnected. A backup's watchdog counts a stall only while a peer is
   connected, and its restart re-arms state sync once the deployment may have
   moved past the retained consensus revisions. A backup keeps certificates of
   an epoch it has not entered (Commonware's orchestrator drops them), at most
@@ -557,7 +561,16 @@ catches up by snapshot from an empty directory (importing older history
 after it has started), re-executes blocks, serves
 reads and proofs, and holds no validator key or share. The active device lists
 its backups' keys in `EmbeddedConfig::backups`, which is configuration, not
-state. See `docs/embedded-node.md`. Fault-injection builds abort an embedded
+state. `EmbeddedNode::set_devices` replaces `backups` and `Switching::devices`
+on a running node without storing them: an active device admits an added key
+and disconnects a removed one at once, a backup only takes the list for its
+switches, and the set outlives `take_over` and `follow`, which keep
+`p2p_addr`, so an added backup dials the address the node reports. It
+refuses with `DeviceRefusal` (thiserror) dropping the stored term's holder or
+an announced handover's successor, a node sized for no peer (started without
+backups or switching), and a set beyond a tracked set's capacity
+(docs/embedded-node.md#changing-the-devices-of-a-running-node). See
+`docs/embedded-node.md`. Fault-injection builds abort an embedded
 node at a point named in its directory's `crash-at` (`crate::crash`), and
 `embedded_crash.rs` and `embedded_crash_term.rs` kill a child process at each
 persisted first-boot, adoption, proposal, history, catch-up, backfill, handover,

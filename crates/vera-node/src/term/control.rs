@@ -38,6 +38,11 @@ pub(crate) enum Command {
     },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
+    /// Replace the account's other devices.
+    Devices {
+        devices: Vec<super::Device>,
+        reply: oneshot::Sender<Result<(), crate::DeviceRefusal>>,
+    },
 }
 
 /// What a device learned by asking the others where they stand.
@@ -84,6 +89,7 @@ impl std::fmt::Debug for Command {
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
             Self::Probe { .. } => "Probe",
+            Self::Devices { .. } => "Devices",
         })
     }
 }
@@ -158,6 +164,18 @@ impl TermControl {
             reply,
         })
         .await
+    }
+
+    /// Replace the devices the node asks, hands over to and follows.
+    pub(crate) async fn set_devices(
+        &self,
+        devices: Vec<super::Device>,
+    ) -> Result<(), crate::DeviceRefusal> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::Devices { devices, reply })
+            .map_err(|_| crate::DeviceRefusal::Stopped)?;
+        answer.await.map_err(|_| crate::DeviceRefusal::Stopped)?
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, TermRefusal> {
