@@ -175,6 +175,10 @@ fn check_pending_branches(handoff: bool) {
                 &StatefulVeraApp::<NoopSink>::sync_targets(&child.block)
             ));
         }
+        assert_eq!(child_a.block.module_state_root, a.block.module_state_root);
+        assert_eq!(child_a.block.native_targets, a.block.native_targets);
+        assert_eq!(child_b.block.module_state_root, b.block.module_state_root);
+        assert_eq!(child_b.block.native_targets, b.block.native_targets);
         assert_eq!(child_a.block.parent, a.block.id());
         assert_eq!(child_b.block.parent, b.block.id());
         assert_eq!(

@@ -201,18 +201,9 @@ fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb
     }
 }
 
-/// Stage and seal ordered logical changes without modifying committed records.
-pub async fn prepare<E>(
-    batches: <NativeSetFor<E> as DatabaseSet<E>>::Unmerkleized,
-    changes: ModuleChanges,
-) -> Result<<NativeSetFor<E> as DatabaseSet<E>>::Merkleized, BackendError>
-where
-    E: commonware_runtime::Spawner
-        + commonware_runtime::Storage
-        + commonware_runtime::Clock
-        + commonware_runtime::Metrics,
-{
-    for entries in &changes {
+/// Validate record size limits and strict key ordering for all four native partitions.
+pub fn validate_changes(changes: &ModuleChanges) -> Result<(), BackendError> {
+    for entries in changes {
         if entries.iter().any(|(key, value)| {
             key.len() > MAX_KEY_BYTES || value.as_ref().is_some_and(|v| v.len() > MAX_VALUE_BYTES)
         }) {
@@ -226,16 +217,32 @@ where
             ));
         }
     }
+    Ok(())
+}
+
+/// Stage and seal ordered logical changes without modifying committed records.
+pub async fn prepare<E>(
+    batches: <NativeSetFor<E> as DatabaseSet<E>>::Unmerkleized,
+    changes: ModuleChanges,
+) -> Result<<NativeSetFor<E> as DatabaseSet<E>>::Merkleized, BackendError>
+where
+    E: commonware_runtime::Spawner
+        + commonware_runtime::Storage
+        + commonware_runtime::Clock
+        + commonware_runtime::Metrics,
+{
+    validate_changes(&changes)?;
     let [acp, bulletin, vera, nonces] = changes;
     futures::try_join!(
-        seal(batches.0, acp),
-        seal(batches.1, bulletin),
-        seal(batches.2, vera),
-        seal(batches.3, nonces)
+        seal_partition(batches.0, acp),
+        seal_partition(batches.1, bulletin),
+        seal_partition(batches.2, vera),
+        seal_partition(batches.3, nonces)
     )
 }
 
-async fn seal<E>(
+/// Write `entries` into a single native partition batch and merkleize it.
+pub async fn seal_partition<E>(
     mut batch: <NativeDbFor<E> as ManagedDb<E>>::Unmerkleized,
     entries: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 ) -> Result<<NativeDbFor<E> as ManagedDb<E>>::Merkleized, BackendError>
