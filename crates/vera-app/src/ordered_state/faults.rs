@@ -8,7 +8,7 @@ impl OrderedState {
             .zip([batches.0, batches.1, batches.2, batches.3])
             .enumerate()
         {
-            database.apply(batch).await;
+            batch.apply(&database).await;
             assert!(database.finalize().await.durable().await);
             if changed {
                 self.executor.after_module_commit(height, index);

@@ -16,23 +16,30 @@ fn modules(version: u8) -> ModuleState {
 }
 
 pub(super) async fn revision(set: &OrderedState, version: u8) -> OrderedSealed {
-    let (acp, bulletin, vera, nonces, _) = set.databases.new_batches().await;
+    let pending = set.new_batches().await;
     let modules = modules(version);
-    let native = native::prepare(
-        (acp, bulletin, vera, nonces),
-        modules.diff_from(&ModuleState::default()),
+    let [acp, bulletin, vera, nonces] = modules.diff_from(&ModuleState::default());
+    let (acp, bulletin, vera, nonces) = futures::try_join!(
+        pending.databases.0.seal(acp),
+        pending.databases.1.seal(bulletin),
+        pending.databases.2.seal(vera),
+        pending.databases.3.seal(nonces),
     )
-    .await
     .unwrap();
     let snapshot = VeraExecutor::new(DEPLOYMENT);
     snapshot.set_base_modules(modules);
-    let module_root = native::state_root(&native);
+    let module_root = vera_modules::module_state::combine_module_roots(&[
+        acp.root().0,
+        bulletin.root().0,
+        vera.root().0,
+        nonces.root().0,
+    ]);
     OrderedSealed {
         databases: (
-            native.0,
-            native.1,
-            native.2,
-            native.3,
+            acp,
+            bulletin,
+            vera,
+            nonces,
             commitment::Commitment(Some(Digest::from(module_root.0))),
         ),
         modules: snapshot.snapshot(),
@@ -78,7 +85,7 @@ fn startup_recovers_each_partial_apply_before_publication() {
                 macro_rules! advance {
                     ($index:tt) => {
                         if durable_mask & (1 << $index) != 0 {
-                            state.databases.$index.apply(next.databases.$index).await;
+                            next.databases.$index.apply(&state.databases.$index).await;
                             assert!(state.databases.$index.finalize().await.durable().await);
                         }
                     };

@@ -5,9 +5,7 @@ use commonware_glue::stateful::db::{
     Anchor, AttachableResolverSet, Barrier, DatabaseSet, Shared, StateSyncSet, SyncEngineConfig,
     TipUpdate,
 };
-use commonware_storage::qmdb::sync::Target;
 use commonware_utils::channel::ring;
-use commonware_utils::non_empty_range;
 use vera_backend::{
     Ctx,
     native::{self, NativeConfig, NativeDb, NativeStateSet},
@@ -31,8 +29,19 @@ pub type OrderedDatabases = (
     Shared<NativeDb>,
     Shared<commitment::Commitment>,
 );
-type Pending = <OrderedDatabases as DatabaseSet<Ctx>>::Unmerkleized;
-type Sealed = <OrderedDatabases as DatabaseSet<Ctx>>::Merkleized;
+type Pending = (
+    partition::PartitionPending,
+    partition::PartitionPending,
+    partition::PartitionPending,
+    partition::PartitionPending,
+);
+type Sealed = (
+    partition::PartitionSealed,
+    partition::PartitionSealed,
+    partition::PartitionSealed,
+    partition::PartitionSealed,
+    commitment::Commitment,
+);
 type Config = <OrderedDatabases as DatabaseSet<Ctx>>::Config;
 /// Four operation-log targets and the commitment selected by one authenticated revision.
 pub type OrderedTargets = <OrderedDatabases as DatabaseSet<Ctx>>::SyncTargets;
@@ -41,6 +50,7 @@ mod commitment;
 mod durability;
 #[cfg(feature = "fault-injection")]
 mod faults;
+mod partition;
 pub use commitment::Commitment;
 mod checkpoint;
 pub use checkpoint::OrderedCheckpoint;
@@ -147,18 +157,11 @@ impl OrderedSealed {
     /// Operation-log targets authenticated by the revision that selects these batches.
     pub fn sync_targets(&self) -> <OrderedState as DatabaseSet<Ctx>>::SyncTargets {
         let db = &self.databases;
-        let native =
-            |batch: &<NativeDb as commonware_glue::stateful::db::ManagedDb<Ctx>>::Merkleized| {
-                Target::new(
-                    batch.ops_root(),
-                    non_empty_range!(batch.sync_boundary(), batch.bounds().tip.size),
-                )
-            };
         (
-            native(&db.0),
-            native(&db.1),
-            native(&db.2),
-            native(&db.3),
+            db.0.sync_target(),
+            db.1.sync_target(),
+            db.2.sync_target(),
+            db.3.sync_target(),
             db.4.0,
         )
     }
@@ -292,17 +295,26 @@ impl OrderedState {
         context: &BlockContext,
         txs: &[Tx],
     ) -> Result<(OrderedSealed, ExecutionOutcome), AppError> {
-        let (acp, bulletin, vera, nonces, _) = parent.databases;
+        let (acp, bulletin, vera, nonces) = parent.databases;
         let tx_bytes: Vec<alloy_primitives::Bytes> =
             txs.iter().map(|tx| tx.bytes.clone()).collect();
         let (mut outcome, modules) =
             executor.execute_with_modules(context, &tx_bytes, parent.modules.clone())?;
-        let native = native::prepare(
-            (acp, bulletin, vera, nonces),
-            modules.changes_from(&parent.modules),
-        )
-        .await?;
-        outcome.module_state_root = native::state_root(&native);
+        let changes = modules.changes_from(&parent.modules);
+        native::validate_changes(&changes)?;
+        let [acp_changes, bulletin_changes, vera_changes, nonces_changes] = changes;
+        let (acp, bulletin, vera, nonces) = futures::try_join!(
+            acp.seal(acp_changes),
+            bulletin.seal(bulletin_changes),
+            vera.seal(vera_changes),
+            nonces.seal(nonces_changes),
+        )?;
+        outcome.module_state_root = vera_modules::module_state::combine_module_roots(&[
+            acp.root().0,
+            bulletin.root().0,
+            vera.root().0,
+            nonces.root().0,
+        ]);
         if context
             .expected_module_state_root
             .is_some_and(|root| root != outcome.module_state_root)
@@ -312,10 +324,10 @@ impl OrderedState {
         Ok((
             OrderedSealed {
                 databases: (
-                    native.0,
-                    native.1,
-                    native.2,
-                    native.3,
+                    acp,
+                    bulletin,
+                    vera,
+                    nonces,
                     commitment::Commitment(Some(Digest::from(outcome.module_state_root.0))),
                 ),
                 modules,
@@ -366,21 +378,42 @@ impl DatabaseSet<Ctx> for OrderedState {
     }
 
     async fn new_batches(&self) -> OrderedPending {
-        OrderedPending {
-            databases: self.databases.new_batches().await,
-            modules: self.executor.snapshot(),
-        }
+        let [acp, bulletin, vera, nonces] = native::read_partitions([
+            &self.databases.0,
+            &self.databases.1,
+            &self.databases.2,
+            &self.databases.3,
+        ])
+        .await;
+        let databases = (
+            partition::PartitionPending::from_base(&self.databases.0, &acp),
+            partition::PartitionPending::from_base(&self.databases.1, &bulletin),
+            partition::PartitionPending::from_base(&self.databases.2, &vera),
+            partition::PartitionPending::from_base(&self.databases.3, &nonces),
+        );
+        let modules = self.executor.snapshot();
+        drop((acp, bulletin, vera, nonces));
+        OrderedPending { databases, modules }
     }
 
     fn fork_batches(parent: &OrderedSealed) -> OrderedPending {
         OrderedPending {
-            databases: OrderedDatabases::fork_batches(&parent.databases),
+            databases: (
+                parent.databases.0.fork(),
+                parent.databases.1.fork(),
+                parent.databases.2.fork(),
+                parent.databases.3.fork(),
+            ),
             modules: parent.modules.clone(),
         }
     }
 
     fn matches_sync_targets(batches: &OrderedSealed, targets: &Self::SyncTargets) -> bool {
-        OrderedDatabases::matches_sync_targets(&batches.databases, targets)
+        batches.databases.0.matches_sync_target(&targets.0)
+            && batches.databases.1.matches_sync_target(&targets.1)
+            && batches.databases.2.matches_sync_target(&targets.2)
+            && batches.databases.3.matches_sync_target(&targets.3)
+            && batches.databases.4.0 == targets.4
     }
 
     fn readers(&self) -> Self::Readers {
@@ -401,7 +434,16 @@ impl DatabaseSet<Ctx> for OrderedState {
         #[cfg(feature = "fault-injection")]
         Box::pin(self.apply_with_faults(batches.databases, batches.height, changed)).await;
         #[cfg(not(feature = "fault-injection"))]
-        Box::pin(self.databases.apply(batches.databases)).await;
+        Box::pin(async {
+            futures::join!(
+                batches.databases.0.apply(&self.databases.0),
+                batches.databases.1.apply(&self.databases.1),
+                batches.databases.2.apply(&self.databases.2),
+                batches.databases.3.apply(&self.databases.3),
+                self.databases.4.apply(batches.databases.4),
+            );
+        })
+        .await;
         let applied = started.map(|started| started.elapsed());
         self.executor.publish_snapshot(batches.modules);
         if let Some((started, applied)) = started.zip(applied) {

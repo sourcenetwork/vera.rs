@@ -226,7 +226,7 @@ async fn light_client_proof_verification() {
     assert!(mutate_receipt.success, "set_relationship should succeed");
     let h_mutate = mutate_receipt.block_number;
 
-    // Native proof roots may advance on empty revisions; require the confirmed mutation.
+    // Wait for the confirmed mutation revision so the old proof is invalidated.
     let invalidation_height = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let h = headers_sub
