@@ -5,6 +5,7 @@
 //! the same recovery path as an interrupted daemon.
 
 mod config;
+mod device_set;
 mod directory;
 mod error;
 mod launch;

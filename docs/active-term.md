@@ -127,6 +127,13 @@ the device's name in term certificates, and its network key while it is a
 backup. `Switching::devices` lists every other device with the address its
 consensus listener has while that device is active. The active device admits
 each listed device as a backup, in addition to `EmbeddedConfig::backups`.
+`EmbeddedNode::set_devices` replaces the list on a running node in either role:
+the active device admits an added device and drops a removed one at once, and
+the list is the one the device hands over to, takes over with and follows
+from then on, also after `take_over` and `follow` start it again. The holder
+of the newest term the device knows of and the successor of a handover it
+announced stay listed; see
+[Changing the devices of a running node](embedded-node.md#changing-the-devices-of-a-running-node).
 
 A device that switches holds its key material in the host
 ([adopted](embedded-node.md#key-material-held-by-the-host)): a backup's
@@ -707,7 +714,10 @@ Also:
   serves no certificate for a block below the cut from its archive; it
   serves them from the finalized history it kept.
 - `Switching::devices` is configuration. Nothing in state records the
-  account's devices, and a change takes a restart.
+  account's devices; `set_devices` changes them on a running node, and the
+  host passes them again at every `start`. Each device's list is its own: a
+  device added to the active device's list is known to the others only once
+  their hosts add it too.
 - A backup dials one address. After a switch its host restarts it with the
   new holder's address (`follow`, `EmbeddedConfig::following`).
 - Announced handover and takeover were exercised between two nodes in one

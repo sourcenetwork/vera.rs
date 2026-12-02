@@ -14,8 +14,11 @@ pub use bootstrap::{
 mod config;
 mod connectivity;
 mod consensus_timeouts;
+mod device_refusal;
 mod devices;
 pub use config::{NodeSettings, PeerSet, PeerSetError, load_peers};
+pub use device_refusal::DeviceRefusal;
+pub use devices::DeviceList;
 
 mod consts;
 pub use consts::*;

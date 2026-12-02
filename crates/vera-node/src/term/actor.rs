@@ -13,13 +13,13 @@ use vera_indexer::BlockIndex;
 use vera_jsonrpc::NodeState;
 
 use super::{
-    Accept, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
+    Accept, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
     control::{Asked, Command, View},
     device_id,
     probe::Probe,
     wire::{Message, Status},
 };
-use crate::ProposalHold;
+use crate::{DeviceRefusal, ProposalHold};
 
 /// Longest a handover waits for the blocks already proposed to finalize.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -193,6 +193,9 @@ where
             Command::Probe { reply } => {
                 let _ = reply.send(self.probe(true).await);
             }
+            Command::Devices { devices, reply } => {
+                let _ = reply.send(self.set_devices(devices));
+            }
         }
     }
 
@@ -362,6 +365,34 @@ where
         self.record
             .handed_over
             .map(|change| TermRefusal::HandedOver(Box::new(change)))
+    }
+
+    /// Replace the other devices, keeping the ones the stored term needs:
+    /// the holder of the newest term, and the successor of an announced
+    /// handover.
+    fn set_devices(&mut self, devices: Vec<Device>) -> Result<(), DeviceRefusal> {
+        let Some(switching) = &mut self.switching else {
+            return if devices.is_empty() {
+                Ok(())
+            } else {
+                Err(DeviceRefusal::NotSwitching)
+            };
+        };
+        let this = device_id(&switching.device_key.public_key());
+        let kept =
+            |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
+        if let Some(certificate) = self.record.deciding()
+            && !kept(&certificate.change.holder)
+        {
+            return Err(DeviceRefusal::Holder(certificate.change.holder));
+        }
+        if let Some(change) = &self.record.handed_over
+            && !kept(&change.holder)
+        {
+            return Err(DeviceRefusal::Successor(change.holder));
+        }
+        switching.devices = devices;
+        Ok(())
     }
 
     async fn hand_over(&mut self, successor: PublicKey) -> Result<TermChange, TermRefusal> {

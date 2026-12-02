@@ -223,9 +223,52 @@ retries while that device is away. Backups do not connect to
 each other, and a backup ignores the list.
 
 The list is configuration. Nothing in the deployment's state records which
-devices are backups, no operator approval is involved, and changing the list
-takes a restart of the active device. A later version records the devices in
-state under operator approval.
+devices are backups, and no operator approval is involved. A later version
+records the devices in state under operator approval.
+
+### Changing the devices of a running node
+
+`EmbeddedNode::set_devices(backups, devices)` replaces `EmbeddedConfig::backups`
+and `Switching::devices` while the node runs. On the active device a newly
+listed key is admitted at once, so a backup started against its
+`EmbeddedNode::p2p_addr` connects and catches up, and a key no longer listed is disconnected and refused from then
+on; a test observed both without restarting the active device. A backup admits
+no device whatever the lists say: it takes the new `Switching::devices` for the
+handovers, takeovers and follows its host asks for. `take_over` and `follow`
+start the node again with the lists it holds then, on the consensus address
+the first start bound, so a set given at runtime outlives both and the devices
+it lists keep dialing the same address. Nothing is stored: the host passes the lists again at the next
+`start`, as it would after a restart.
+
+A refused set changes nothing and fails with `EmbedError::Devices`:
+
+| Refusal | When |
+| --- | --- |
+| `DeviceRefusal::NotSwitching` | `devices` is not empty and the node was started without `switching` |
+| `DeviceRefusal::ListsItself` | `devices` names this device's own transport key |
+| `DeviceRefusal::Duplicate` | `devices` names a key twice |
+| `DeviceRefusal::Holder` | the set drops the device that holds the newest term this device knows of |
+| `DeviceRefusal::Successor` | the set drops the successor of a handover this device announced |
+| `DeviceRefusal::Capacity` | the devices and the committee exceed the peers one tracked set holds |
+| `DeviceRefusal::NoPeerChannels` | the node was started with neither a backup nor `switching` |
+
+A node started with neither a backup nor `switching` sizes its peer channels
+for no peer: a backup would fetch one block per fetch timeout and its state
+transfer would wait out a timeout for most requests. Such a node admits no
+device at runtime; a host that may add devices starts it with `switching`, or
+with a backup listed. A node started with `switching` gets the channel sizes of
+a node with peers even while it lists no device.
+
+Commonware's discovery network accepts a connection only from a peer in one of
+the newest few peer sets it tracks (four), numbered upwards, and ignores a set
+whose number is at or below one it holds; the node registers each epoch's
+committee as a set. The node therefore numbers the sets itself instead of by
+epoch: each epoch's set takes the next number, and a new list registers the
+retained epochs' sets again with it, as many registrations as Commonware
+keeps. No set Commonware holds then names a removed device, and it
+disconnects that device. Commonware's own interface takes no change to a set
+it already tracks, so this is the only way to change admission without a
+restart.
 
 The active device's listener must be reachable by its backups, so it cannot
 stay on `127.0.0.1` unless the host tunnels the connection to it. The

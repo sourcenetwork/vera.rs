@@ -215,8 +215,14 @@ pub async fn run_node_with_options(
         None if is_backup => 0,
         None => anyhow::bail!("validator key is not in peers.json"),
     };
-    let devices: Vec<_> = devices.into_iter().filter(|key| *key != local).collect();
-    let has_peers = peers.participants.len() > 1 || is_backup || !devices.is_empty();
+    let admitted: Vec<_> = devices
+        .devices()
+        .into_iter()
+        .filter(|key| *key != local)
+        .collect();
+    // A device that may switch is sized for the devices its host may add.
+    let has_peers =
+        peers.participants.len() > 1 || is_backup || !admitted.is_empty() || switching.is_some();
     let epoch_info = genesis
         .decode_epoch_info()?
         .ok_or_else(|| anyhow::anyhow!("genesis.json is missing epoch_info"))?;
@@ -260,13 +266,13 @@ pub async fn run_node_with_options(
         .iter()
         .chain(epoch_info.players.iter())
         .chain(epoch_info.next_players.iter())
-        .chain(devices.iter())
+        .chain(admitted.iter())
         .chain(std::iter::once(&local))
         .collect();
     anyhow::ensure!(
         tracked.len() <= max_peers_per_set.get(),
         "{} backup devices and the committee exceed the {max_peers_per_set} peers an epoch of {blocks_per_epoch} blocks tracks",
-        devices.len(),
+        admitted.len(),
     );
     let p2p_config = crate::peer_discovery::config(
         signing_key.clone(),
@@ -277,8 +283,18 @@ pub async fn run_node_with_options(
         &config.network.discovery,
     )?;
     let channel_rate = sizing.channel_rate();
+    let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
-    let manager = crate::devices::DeviceManager::new(oracle.clone(), devices);
+    let manager = crate::devices::DeviceManager::new(
+        oracle.clone(),
+        devices,
+        local.clone(),
+        crate::devices::Limits {
+            capacity: max_peers_per_set.get(),
+            retained: tracked_peer_sets.get(),
+            peers: has_peers,
+        },
+    );
     let vote_network = p2p.register(VOTE_CHANNEL, channel_rate);
     let certificate_network = p2p.register(CERTIFICATE_CHANNEL, channel_rate);
     let resolver_network = p2p.register(RESOLVER_CHANNEL, channel_rate);
