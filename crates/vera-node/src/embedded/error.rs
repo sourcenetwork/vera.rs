@@ -48,6 +48,11 @@ pub enum EmbedError {
     /// the node and starts it in the role the stored certificate names.
     #[error("a switch stopped the node and did not complete")]
     Interrupted,
+    /// The node has not read the device list from its state: the read
+    /// failed, and the node reads it again after the next finalized block
+    /// that carries requests.
+    #[error("the device list has not been read from state")]
+    DeviceListUnread,
     /// A node actor stopped; the node no longer makes progress.
     #[error("node stopped: {0}")]
     Stopped(String),

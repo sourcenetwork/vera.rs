@@ -250,7 +250,8 @@ impl EmbeddedNode {
     /// The node checks the certificate against the operator policy and the
     /// device list in its own state, and that it names another of the
     /// account's devices that its state does not hold as removed at or below
-    /// the certificate's cut. It then
+    /// the certificate's cut; a holder the host gave no address for, or one
+    /// removed there, is refused with [`TermRefusal::UnknownDevice`]. It then
     /// stops and starts again in place as a backup of that device. A refusal
     /// leaves the node running.
     ///
@@ -270,15 +271,32 @@ impl EmbeddedNode {
         if self.node.config.switching.is_none() {
             return Err(TermRefusal::NotConfigured.into());
         }
-        let holder = self
-            .node
-            .roster
-            .holder(&certificate.change)
-            .ok_or(TermRefusal::Holder)?;
+        let holder = self.followed(&certificate)?;
         let config = self.node.config.following(&holder.key)?;
         self.node.term.accept(certificate, Accept::Follow).await?;
         self.restart(config).await?;
         self.discarded()
+    }
+
+    /// The device to follow under `certificate`: its holder, when the host
+    /// gave an address for it and state does not hold it as removed at or
+    /// below the cut. A holder this device cannot switch with is refused as
+    /// [`Self::hand_over`] refuses such a successor.
+    fn followed(&self, certificate: &TermCertificate) -> Result<crate::Device, TermRefusal> {
+        let change = &certificate.change;
+        if let Some(holder) = self.node.roster.holder(change) {
+            return Ok(holder);
+        }
+        let this = self
+            .node
+            .config
+            .switching
+            .as_ref()
+            .map(|switching| device_id(&switching.device_key.public_key()));
+        if this == Some(change.holder) {
+            return Err(TermRefusal::Holder);
+        }
+        Err(TermRefusal::unknown_device(&change.holder))
     }
 
     /// The finalized submissions that rewinds of this device voided and the

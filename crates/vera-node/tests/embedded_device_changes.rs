@@ -171,7 +171,7 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
     below.term += 1;
     assert!(matches!(
         block_on(phone.approve_term(&below)),
-        Err(TermRefusal::NotAtCut { .. })
+        Err(EmbedError::Term(TermRefusal::NotAtCut { .. }))
     ));
     assert_eq!(phone.term(), 0);
     block_on(phone.take_over(dealt.keys().clone(), certify(change))).unwrap();

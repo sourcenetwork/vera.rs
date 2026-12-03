@@ -248,7 +248,7 @@ fn an_approval_killed_once_stored_binds_the_device_on_the_next_start() {
     for second in [other, ahead] {
         assert!(matches!(
             block_on(phone.approve_term(&second)),
-            Err(TermRefusal::Approved(approved)) if *approved == change
+            Err(EmbedError::Term(TermRefusal::Approved(approved))) if *approved == change
         ));
     }
     // It gives the approval it stored, also now that its newest block is

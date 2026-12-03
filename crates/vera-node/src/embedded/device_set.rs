@@ -79,10 +79,11 @@ impl EmbeddedNode {
     /// The operators admit and remove devices with administrative requests.
     /// The node admits, asks, hands over to and follows by this list, and
     /// reads it again after each finalized block that carries requests.
+    ///
+    /// A start reads the list before it returns. A node whose read failed
+    /// answers [`EmbedError::DeviceListUnread`] until a later read succeeds.
     pub fn devices(&self) -> Result<DeviceSet, EmbedError> {
         self.running()?;
-        self.node.roster.state().ok_or_else(|| {
-            EmbedError::Stopped("the device list could not be read from state".into())
-        })
+        self.node.roster.state().ok_or(EmbedError::DeviceListUnread)
     }
 }

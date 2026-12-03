@@ -236,7 +236,9 @@ The deployment's state lists the account's devices by transport key
 devices, and those the account key admitted with `AddDevice` and has not
 removed with `RemoveDevice`. `EmbeddedNode::devices()` returns the list the
 node last read from its finalized state as a `DeviceSet`, removed records
-included (`DeviceSet::entries`), or an `EmbedError` on a stopped node. The
+included (`DeviceSet::entries`). A start reads the list before it returns; a
+node whose read failed answers `EmbedError::DeviceListUnread` until a later
+read succeeds, and one a switch left stopped `EmbedError::Interrupted`. The
 host supplies what state does not hold: pre-admissions and addresses.
 
 - The active device admits as peers the devices state lists and the keys its
@@ -251,7 +253,8 @@ host supplies what state does not hold: pre-admissions and addresses.
 - `hand_over` names an entry that state lists: a key the host only
   pre-admitted is refused with `TermRefusal::UnknownDevice`.
 - `follow` follows an entry that state does not hold as removed at or below
-  the certificate's cut (`TermRefusal::Holder` otherwise). A removal above
+  the certificate's cut (`TermRefusal::UnknownDevice` otherwise, as for
+  `hand_over`). A removal above
   the cut is in a block the certificate voids.
 - A device removed in state is not admitted, asked or handed to, although
   the host still lists it. A device listed in state whose address the host

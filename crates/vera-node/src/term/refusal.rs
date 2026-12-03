@@ -146,6 +146,16 @@ pub enum TermRefusal {
 }
 
 impl TermRefusal {
+    /// The refusal for a device this one may not switch with, named by the
+    /// identifier a term change carries.
+    pub(crate) fn unknown_device(device: &alloy_primitives::B256) -> Self {
+        use commonware_codec::DecodeExt as _;
+        PublicKey::decode(commonware_codec::Copying(device.as_slice()))
+            .map_or(Self::Certificate(TermError::Holder(*device)), |device| {
+                Self::UnknownDevice(Box::new(device))
+            })
+    }
+
     /// The refusal for finalized history that could not be read or cut back.
     pub(crate) fn history(error: &anyhow::Error) -> Self {
         error.downcast_ref::<crate::HistoryPruned>().map_or_else(

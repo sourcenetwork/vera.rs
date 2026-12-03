@@ -52,7 +52,7 @@ fn a_node_without_switching_approves_nothing() {
     };
     assert!(matches!(
         block_on(node.approve_term(&change)),
-        Err(TermRefusal::NotConfigured)
+        Err(EmbedError::Term(TermRefusal::NotConfigured))
     ));
     block_on(node.stop()).unwrap();
 }
@@ -82,7 +82,7 @@ fn the_active_device_approves_only_the_handover_it_announced() {
     };
     assert!(matches!(
         block_on(laptop.approve_term(&unannounced)),
-        Err(TermRefusal::Active)
+        Err(EmbedError::Term(TermRefusal::Active))
     ));
 
     let change = hand_over(&laptop, &second.key.public_key());
@@ -90,7 +90,7 @@ fn the_active_device_approves_only_the_handover_it_announced() {
     later.term += 1;
     assert!(matches!(
         block_on(laptop.approve_term(&later)),
-        Err(TermRefusal::Active)
+        Err(EmbedError::Term(TermRefusal::Active))
     ));
     let approval = block_on(laptop.approve_term(&change)).unwrap();
     assert_eq!(approval.device.0, listed_key(&first.key.public_key()));
@@ -143,7 +143,10 @@ fn a_backup_approves_a_listed_holder_at_a_cut_that_voids_none_of_its_blocks() {
     stop_followed(laptop, &[&phone]);
     let change = takeover_change(&phone);
     assert_eq!(change.cut, head(&phone));
-    let refused = |change: TermChange| block_on(phone.approve_term(&change)).unwrap_err();
+    let refused = |change: TermChange| match block_on(phone.approve_term(&change)) {
+        Err(EmbedError::Term(refusal)) => refusal,
+        other => panic!("{other:?}"),
+    };
 
     let mut foreign = change;
     foreign.genesis_id = B256::repeat_byte(7);
@@ -229,7 +232,7 @@ fn a_device_approves_one_change_per_term() {
     for second in [other, ahead] {
         assert!(matches!(
             block_on(phone.approve_term(&second)),
-            Err(TermRefusal::Approved(approved)) if *approved == change
+            Err(EmbedError::Term(TermRefusal::Approved(approved))) if *approved == change
         ));
     }
 
@@ -239,7 +242,7 @@ fn a_device_approves_one_change_per_term() {
     block_on(phone.approve_term(&later)).unwrap();
     assert!(matches!(
         block_on(phone.approve_term(&change)),
-        Err(TermRefusal::Approved(approved)) if *approved == later
+        Err(EmbedError::Term(TermRefusal::Approved(approved))) if *approved == later
     ));
     // Neither does the device become the holder under the change it left.
     assert!(matches!(

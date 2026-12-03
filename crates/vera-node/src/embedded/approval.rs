@@ -2,8 +2,7 @@
 
 use vera_domain::{DeviceApproval, TermChange};
 
-use super::EmbeddedNode;
-use crate::TermRefusal;
+use super::{EmbedError, EmbeddedNode};
 
 impl EmbeddedNode {
     /// Approve `change` with this device's transport key, for a certificate
@@ -11,26 +10,27 @@ impl EmbeddedNode {
     /// ([`vera_domain::TermCertificate::by_devices`]).
     ///
     /// The active device approves only the change of the handover it
-    /// announced, and is refused with [`TermRefusal::Active`] otherwise. A
+    /// announced, and is refused with [`crate::TermRefusal::Active`] otherwise. A
     /// backup approves a change whose holder its state lists
-    /// ([`TermRefusal::UnknownDevice`]) and whose cut voids none of its
+    /// ([`crate::TermRefusal::UnknownDevice`]) and whose cut voids none of its
     /// blocks: its newest block is at or below the cut
-    /// ([`TermRefusal::NotAtCut`]) and, at the cut's height, is the cut
-    /// ([`TermRefusal::Diverged`]). Either refuses another deployment's
+    /// ([`crate::TermRefusal::NotAtCut`]) and, at the cut's height, is the cut
+    /// ([`crate::TermRefusal::Diverged`]). Either refuses another deployment's
     /// change and a term not above the newest it holds or has seen
-    /// ([`TermRefusal::Stale`]).
+    /// ([`crate::TermRefusal::Stale`]).
     ///
     /// A device approves one change per term. It stores the change before
     /// it signs, returns the same approval when asked for that change again,
     /// and refuses any other change for the term and any change for a lower
-    /// term with [`TermRefusal::Approved`], until it accepts a certificate
+    /// term with [`crate::TermRefusal::Approved`], until it accepts a certificate
     /// of that term or a later one. [`Self::hand_over`] and
     /// [`Self::takeover_change`] name a term past one the device approved
     /// another change for.
-    pub async fn approve_term(&self, change: &TermChange) -> Result<DeviceApproval, TermRefusal> {
-        if self.interrupted {
-            return Err(TermRefusal::Stopped);
-        }
-        self.node.term.approve(*change).await
+    ///
+    /// After a switch that failed or was dropped midway the call fails with
+    /// [`EmbedError::Interrupted`], like the other calls that switch.
+    pub async fn approve_term(&self, change: &TermChange) -> Result<DeviceApproval, EmbedError> {
+        self.running()?;
+        Ok(self.node.term.approve(*change).await?)
     }
 }

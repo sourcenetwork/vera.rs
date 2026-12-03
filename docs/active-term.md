@@ -296,9 +296,11 @@ configuration. State narrows the address book for each use:
 - `hand_over` names an entry that state lists.
 - `follow` follows the certificate's holder when the address book names it
   and state does not hold it as removed at or below the certificate's cut;
-  otherwise it fails with `TermRefusal::Holder` before the certificate is
-  checked. A removal above the cut does not prevent following: it is in a
-  block the certificate voids.
+  otherwise it fails with `TermRefusal::UnknownDevice` before the
+  certificate is checked, as `hand_over` does for such a successor. A
+  certificate naming this device itself fails with `TermRefusal::Holder`.
+  A removal above the cut does not prevent following: it is in a block the
+  certificate voids.
 
 A device that state lists and the address book does not is admitted as a
 peer and counts for approvals; it is asked, handed to and followed once the
@@ -342,10 +344,10 @@ once the certificate was accepted:
 
 - `stop` waits for the thread and joins it; when it returns the directory is
   free.
-- `take_over`, `follow`, `hand_over`, `resume` and `takeover_change` fail with
+- `take_over`, `follow`, `hand_over`, `resume`, `takeover_change`,
+  `approve_term`, `set_devices` and `devices` fail with
   `EmbedError::Interrupted` and change nothing, and `failed` resolves with it.
-  `approve_term` fails with `TermRefusal::Stopped`. `demoted` and
-  `contested` do not resolve. `rpc()` returns the method table of the node
+  `demoted` and `contested` do not resolve. `rpc()` returns the method table of the node
   that was stopped, whose calls fail with `LocalRpcError::Stopped`.
 - A start with `EmbeddedConfig::activated` or `EmbeddedConfig::following`
   completes the switch, as it does after a killed process: the start reads the
@@ -471,13 +473,13 @@ cut. A refusal leaves the backup running.
 ### Approving a change
 
 `EmbeddedNode::approve_term(&change)` is `async` and returns this device's
-`DeviceApproval` of a change, signed with `Switching::device_key`, or a
-`TermRefusal`. A device approves only a change that voids nothing it holds.
+`DeviceApproval` of a change, signed with `Switching::device_key`, or an
+`EmbedError`: `EmbedError::Term` with one of the refusals below. A device approves only a change that voids nothing it holds.
 The checks run in this order:
 
 | Refusal | When |
 |---|---|
-| `TermRefusal::Stopped` | A `take_over` or `follow` on this node failed or was dropped after its certificate was accepted |
+| `EmbedError::Interrupted` | A `take_over` or `follow` on this node failed or was dropped after its certificate was accepted |
 | `TermRefusal::NotConfigured` | The node was started without `switching` |
 | `TermRefusal::Certificate(TermError::Deployment)` | The change names another deployment |
 | `TermRefusal::Stale` | The term is not above the newest one the device holds a certificate of or has seen in a block |
@@ -1037,7 +1039,8 @@ Also:
     approvals together refused with `TermError::Mixed`, and accepted under
     the account key.
   - `embedded_approve_term.rs`: each refusal of `approve_term` except
-    `Stopped` and `TermError::Holder`, the approval of a cut above the
+    `EmbedError::Interrupted`, which a unit test of the node covers, and
+    `TermError::Holder`, the approval of a cut above the
     backup's newest block, and one approval per term: the same approval
     again, a second change and a lower term refused, `take_over` refused
     under the change the device left, and the term `hand_over` and

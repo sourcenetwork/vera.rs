@@ -1,6 +1,5 @@
 //! A device's own approval of a term change.
 
-use commonware_codec::DecodeExt as _;
 use commonware_p2p::{Receiver, Sender};
 use vera_domain::{DeviceApproval, PublicKey, TermChange, TermError};
 
@@ -64,12 +63,7 @@ where
 
     fn stands_behind(&self, change: &TermChange) -> Result<(), TermRefusal> {
         if !self.lists(&change.holder)? {
-            return Err(
-                PublicKey::decode(commonware_codec::Copying(change.holder.as_slice())).map_or(
-                    TermRefusal::Certificate(TermError::Holder(change.holder)),
-                    |holder| TermRefusal::UnknownDevice(Box::new(holder)),
-                ),
-            );
+            return Err(TermRefusal::unknown_device(&change.holder));
         }
         let head = self.head();
         if head.height > change.cut.height {
