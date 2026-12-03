@@ -16,6 +16,7 @@ use serde_json::json;
 use short_epochs::{BLOCKS_PER_EPOCH, deployment, height};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
+use vera_domain::{LightBlock, verify_finalized_block};
 use vera_jsonrpc::LocalRpcError;
 use vera_node::{DeviceKey, EmbeddedNode, minimum_history_retention};
 
@@ -27,6 +28,16 @@ fn refuses_as_pruned(node: &EmbeddedNode, height: u64) -> bool {
             vec![json!(format!("{height:#x}"))],
         ));
     matches!(refused, Err(LocalRpcError::Call { code: 4444, .. }))
+}
+
+/// The parent of `node`'s block 1, which names the deployment's genesis.
+fn first_parent(node: &EmbeddedNode) -> alloy_primitives::B256 {
+    let proof: LightBlock =
+        block_on(node.rpc().request("vera_getLightBlock", vec![json!("0x1")])).unwrap();
+    verify_finalized_block(&proof, node.consensus_key())
+        .unwrap()
+        .parent
+        .0
 }
 
 /// Asserts what `node` answers about `submission`, sent when its head was
@@ -68,6 +79,8 @@ fn a_backup_catches_up_from_a_pruned_active_device_and_keeps_its_window() {
     let signer = BlsSigner::new(90u64.into(), chain_id).unwrap();
     let sent_at = height(&active);
     let early = finalize_a_write(&active, &signer);
+    let genesis_id = active.genesis_id();
+    assert_eq!(genesis_id, first_parent(&active));
     let written_at = height(&active);
     let deadline = Instant::now() + Duration::from_secs(1_200);
     while !refuses_as_pruned(&active, written_at) {
@@ -75,6 +88,8 @@ fn a_backup_catches_up_from_a_pruned_active_device_and_keeps_its_window() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert_receipt_pruned(&active, early, sent_at);
+    assert!(refuses_as_pruned(&active, 1));
+    assert_eq!(active.genesis_id(), genesis_id);
     let late = finalize_a_write(&active, &signer);
 
     let mut settings = backup::backup(second.path(), &dealt, &active_settings, &key);
@@ -85,13 +100,21 @@ fn a_backup_catches_up_from_a_pruned_active_device_and_keeps_its_window() {
     await_certified_receipt(&follower, late);
     assert_receipt_pruned(&follower, early, sent_at);
     assert!(refuses_as_pruned(&follower, written_at));
+    assert_eq!(follower.genesis_id(), genesis_id);
     block_on(follower.stop()).unwrap();
 
     // The adopted window survives a restart and keeps following.
     let follower = block_on(EmbeddedNode::start(settings)).unwrap();
+    assert_eq!(follower.genesis_id(), genesis_id);
     await_certified_receipt(&follower, late);
     let last = finalize_a_write(&active, &signer);
     await_certified_receipt(&follower, last);
     block_on(follower.stop()).unwrap();
+    block_on(active.stop()).unwrap();
+
+    // A restart after pruning reads the identifier from the genesis record.
+    let active = block_on(EmbeddedNode::start(active_settings)).unwrap();
+    assert!(refuses_as_pruned(&active, 1));
+    assert_eq!(active.genesis_id(), genesis_id);
     block_on(active.stop()).unwrap();
 }

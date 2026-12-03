@@ -568,7 +568,9 @@ a changed address takes a restart of the device and of those that dial it
 (docs/embedded-node.md#devices-behind-a-forwarder). An embedded node prunes consensus
 archives and state journals by default (`EmbeddedConfig::RETENTION`); finalized
 history keeps `EmbeddedConfig::HISTORY_RETENTION` (16,384 revisions); receipts
-and light blocks below its floor are unavailable on every device. A host may hold the key material itself:
+and light blocks below its floor are unavailable on every device.
+`EmbeddedNode::genesis_id` names the genesis block (block 1's parent) from
+the node's genesis record, on every device and after pruning. A host may hold the key material itself:
 `SoloDeployment` pairs the genesis record with the validator key and share,
 `EmbeddedConfig::adopt` opens it in an empty directory or the one that already
 holds it without writing either secret, and `EmbeddedNode::export` returns it
