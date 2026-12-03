@@ -203,6 +203,15 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Drop the answers already received: a question is sent until it is
+    /// answered, so an earlier one may have been answered more than once.
+    pub(crate) fn forget(&mut self) {
+        use futures::FutureExt as _;
+        while let Some(Ok(_)) = self.receiver.recv().now_or_never() {}
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.network.abort();

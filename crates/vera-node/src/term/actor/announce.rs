@@ -170,6 +170,7 @@ where
                         if !decided.await.ok()? {
                             return Some(false);
                         }
+                        session.forget();
                         let taken = |message| matches!(message, Message::Status(_)).then_some(true);
                         session.ask(&announcement, taken).await
                     }
