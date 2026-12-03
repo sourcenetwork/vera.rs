@@ -47,6 +47,7 @@ pub(crate) fn deployment_under(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs(),
+        devices: Vec::new(),
         validators: vec![ValidatorConfig {
             address: format!("{:?}", vera_node::validator_address(&local)),
             consensus_pubkey: hex::encode(local.encode()),
@@ -66,6 +67,23 @@ pub(crate) fn deployment_under(
     SoloDeployment::new(
         serde_json::to_vec_pretty(&genesis).unwrap(),
         SoloKeys::decode(&key.encode(), &share.encode()).unwrap(),
+    )
+}
+
+/// `deployment` with `devices` as the devices its genesis lists.
+#[allow(dead_code, reason = "not every test that crosses epochs lists devices")]
+pub(crate) fn listing(
+    deployment: &SoloDeployment,
+    devices: &[vera_domain::PublicKey],
+) -> SoloDeployment {
+    let mut genesis: VeraGenesis = serde_json::from_slice(deployment.record()).unwrap();
+    genesis.devices = devices
+        .iter()
+        .map(|device| hex::encode(device.encode()))
+        .collect();
+    SoloDeployment::new(
+        serde_json::to_vec_pretty(&genesis).unwrap(),
+        deployment.keys().clone(),
     )
 }
 

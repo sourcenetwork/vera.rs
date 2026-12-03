@@ -5,6 +5,11 @@ use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_domain::{TermApproval, TermCertificate, TermChange, TermCut};
 use vera_light_client::Voided;
 use vera_modules::vera::administration::{AdministrationState, OperatorPolicy, STATE_KEY};
+use vera_modules::vera::devices::DEVICE_PREFIX;
+use vera_permission::{PrefixProof, PrefixResponse};
+
+#[path = "device_terms.rs"]
+mod device_terms;
 
 const SEED: u64 = 42;
 const GENESIS: B256 = B256::repeat_byte(7);
@@ -25,19 +30,28 @@ fn certificate(term: u64, cut: &LightBlock, signer: &SigningKey) -> TermCertific
         },
     };
     let signature: Signature = signer.sign_prehash(&change.signing_digest()).unwrap();
-    TermCertificate {
+    TermCertificate::by_operators(
         change,
-        approvals: vec![TermApproval {
+        vec![TermApproval {
             signer: 0,
             signature: alloy_primitives::FixedBytes::from_slice(&signature.to_bytes()),
             webauthn: None,
         }],
-    }
+    )
 }
 
-/// Native state holding an operator policy of `operator` alone, with the
-/// proofs of that record and of the absence of `POLICY`.
-fn administered_state(operator: &SigningKey) -> (B256, RecordProof, RecordProof) {
+/// Proofs at one root of the native state a device serves.
+struct StateProofs {
+    root: B256,
+    administration: RecordProof,
+    policy: RecordProof,
+    devices: PrefixProof,
+}
+
+/// Native state holding an operator policy of `operator` alone and the device
+/// records `devices`, with the proofs of the policy record, of the complete
+/// device list and of the absence of `POLICY`.
+fn administered_state(operator: &SigningKey, devices: Vec<(Vec<u8>, Vec<u8>)>) -> StateProofs {
     let state = AdministrationState {
         policy: OperatorPolicy {
             threshold: 1,
@@ -63,14 +77,13 @@ fn administered_state(operator: &SigningKey) -> (B256, RecordProof, RecordProof)
                     None,
                 )
                 .await;
-                let administration = vec![(STATE_KEY.to_vec(), Some(record))];
+                let mut identity = vec![(STATE_KEY.to_vec(), Some(record))];
+                identity.extend(devices.into_iter().map(|(key, value)| (key, Some(value))));
+                identity.sort();
                 set.apply(
-                    native::prepare(
-                        set.new_batches().await,
-                        [vec![], vec![], administration, vec![]],
-                    )
-                    .await
-                    .unwrap(),
+                    native::prepare(set.new_batches().await, [vec![], vec![], identity, vec![]])
+                        .await
+                        .unwrap(),
                 )
                 .await;
                 let (a, b, h, n) =
@@ -89,7 +102,16 @@ fn administered_state(operator: &SigningKey) -> (B256, RecordProof, RecordProof)
                 )
                 .await
                 .unwrap();
-                (root, administration, policy)
+                let devices =
+                    native::prefix_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, DEVICE_PREFIX)
+                        .await
+                        .unwrap();
+                StateProofs {
+                    root,
+                    administration,
+                    policy,
+                    devices,
+                }
             },
         )
     })
@@ -149,6 +171,7 @@ struct Device {
     certificate: Option<TermCertificate>,
     administration: RecordProof,
     policy: RecordProof,
+    devices: PrefixProof,
 }
 
 impl Device {
@@ -194,6 +217,11 @@ impl AcpTransport for DeviceTransport {
                 })
                 .unwrap())
             }
+            "vera_getCurrentPrefixProof" => Ok(serde_json::to_value(PrefixResponse {
+                revision: newest(),
+                prefix: device.devices.clone(),
+            })
+            .unwrap()),
             method => panic!("unexpected RPC: {method}"),
         };
         Box::pin(async move { result })
@@ -225,13 +253,24 @@ struct Deployment {
 
 impl Deployment {
     fn new() -> Self {
+        Self::with_devices(Vec::new())
+    }
+
+    /// A deployment whose state holds the device records `devices`.
+    fn with_devices(devices: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
         let operator = operator(11);
-        let (root, administration, policy) = administered_state(&operator);
+        let StateProofs {
+            root,
+            administration,
+            policy,
+            devices,
+        } = administered_state(&operator, devices);
         let device = Arc::new(RwLock::new(Device {
             blocks: BTreeMap::new(),
             certificate: None,
             administration,
             policy,
+            devices,
         }));
         let (headers, receive) = tokio::sync::mpsc::unbounded_channel();
         let transport = Arc::new(DeviceTransport {

@@ -10,7 +10,8 @@ pub enum TermRefusal {
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,
-    /// The key is not one of the devices the node was configured with.
+    /// The key is not a device this one may switch with: the host gave no
+    /// address for it, or the device list in state does not list it.
     #[error("device {0} is not one of the account's devices")]
     UnknownDevice(Box<PublicKey>),
     /// Only the active device hands the deployment over.
@@ -31,7 +32,8 @@ pub enum TermRefusal {
     /// Blocks this device proposed did not finalize before the handover.
     #[error("proposed blocks did not finalize in time")]
     Unsettled,
-    /// The certificate is not approved under the operator policy in this device's state.
+    /// The certificate is approved neither under the operator policy nor by
+    /// two devices of the list in this device's state.
     #[error("term certificate does not verify: {0}")]
     Certificate(#[from] TermError),
     /// The certificate names another device where this one was expected, or the reverse.
@@ -45,6 +47,11 @@ pub enum TermRefusal {
         /// The newest term this device holds or has seen in a block.
         held: u64,
     },
+    /// This device approved another change for the term, or a change for a
+    /// later term. It approves one change per term, and none below a term it
+    /// approved a change for.
+    #[error("this device approved a change for term {} at block {}", .0.term, .0.cut.height)]
+    Approved(Box<TermChange>),
     /// This device's newest block is not the block the term builds on.
     #[error("this device is at block {head}, and the term builds on block {cut}")]
     NotAtCut {
@@ -139,6 +146,16 @@ pub enum TermRefusal {
 }
 
 impl TermRefusal {
+    /// The refusal for a device this one may not switch with, named by the
+    /// identifier a term change carries.
+    pub(crate) fn unknown_device(device: &alloy_primitives::B256) -> Self {
+        use commonware_codec::DecodeExt as _;
+        PublicKey::decode(commonware_codec::Copying(device.as_slice()))
+            .map_or(Self::Certificate(TermError::Holder(*device)), |device| {
+                Self::UnknownDevice(Box::new(device))
+            })
+    }
+
     /// The refusal for finalized history that could not be read or cut back.
     pub(crate) fn history(error: &anyhow::Error) -> Self {
         error.downcast_ref::<crate::HistoryPruned>().map_or_else(

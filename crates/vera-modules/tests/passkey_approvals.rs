@@ -8,6 +8,10 @@ use vera_modules::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 50,
+    block_height: 0,
+};
 
 fn recovery() -> k256::ecdsa::SigningKey {
     k256::ecdsa::SigningKey::from_slice(&[1; 32]).unwrap()
@@ -69,7 +73,7 @@ fn apply(
     };
     let decoded: SignedAdministrativeRequest =
         serde_json::from_slice(&serde_json::to_vec(&signed).unwrap()).unwrap();
-    vera.apply_administrative_request(acp, GENESIS, 50, &decoded)
+    vera.apply_administrative_request(acp, GENESIS, &NOW, &decoded)
 }
 
 #[test]

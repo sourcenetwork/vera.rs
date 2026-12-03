@@ -37,3 +37,6 @@ mod anchors;
 
 #[path = "executor/passkeys.rs"]
 mod passkeys;
+
+#[path = "executor/devices.rs"]
+mod devices;

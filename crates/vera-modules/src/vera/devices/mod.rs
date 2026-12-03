@@ -1,0 +1,29 @@
+//! Devices: the transport keys of an account's devices, kept in the vera
+//! module's store.
+//!
+//! The operator policy admits and removes devices with administrative
+//! commands. Two listed devices approve a switch of the active device; a
+//! device key carries no other weight. A removed record stays, so a term
+//! certificate can be judged against the list at its cut.
+
+mod commands;
+mod error;
+mod record;
+mod set;
+#[cfg(test)]
+mod tests;
+
+pub use error::DeviceError;
+pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};
+pub use set::{DeviceEntry, DeviceSet};
+
+/// Most devices listed at once.
+pub const MAX_DEVICES: usize = 16;
+/// Most device records kept, removed ones included.
+pub const MAX_DEVICE_RECORDS: usize = 64;
+
+/// Whether `key` is an Ed25519 key a device can be listed under.
+#[must_use]
+pub fn valid_device_key(key: &[u8; 32]) -> bool {
+    *key != [0; 32] && vera_crypto::actor::ed25519_did(key).is_ok()
+}

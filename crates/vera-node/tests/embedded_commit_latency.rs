@@ -144,6 +144,7 @@ async fn commit_latency_breakdown() {
     let chain_id = 9412;
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id,
         operators: OperatorPolicy {
             threshold: 1,

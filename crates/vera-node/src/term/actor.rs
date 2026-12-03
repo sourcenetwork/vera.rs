@@ -1,6 +1,9 @@
 //! The node's side of a switch: it answers the host and the other devices.
 
 mod ancestry;
+mod announce;
+mod approve;
+mod devices;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -16,10 +19,10 @@ use super::{
     Accept, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
     control::{Asked, Command, View},
     device_id,
-    probe::Probe,
+    probe::{Herald, Probe},
     wire::{Message, Status},
 };
-use crate::{DeviceRefusal, ProposalHold};
+use crate::ProposalHold;
 
 /// Longest a handover waits for the blocks already proposed to finalize.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -54,6 +57,8 @@ pub(crate) struct Parts<S, R> {
     pub record: TermRecord,
     pub data_dir: PathBuf,
     pub switching: Option<Switching>,
+    /// The account's other devices, by the list in state and the host's addresses.
+    pub devices: crate::DeviceRoster,
     /// Whether this node follows the deployment instead of validating it.
     pub backup: bool,
     pub genesis_id: B256,
@@ -67,6 +72,8 @@ pub(crate) struct Parts<S, R> {
     pub network: (S, R),
     /// What a wake check dials the other devices with.
     pub probe: Option<Probe>,
+    /// What an active device makes itself known to its backups with.
+    pub herald: Option<Herald>,
     /// The check proposals pass; a contest makes the next one ask again.
     pub gate: WakeGate,
 }
@@ -77,6 +84,7 @@ struct Actor<S, R> {
     record: TermRecord,
     data_dir: PathBuf,
     switching: Option<Switching>,
+    devices: crate::DeviceRoster,
     backup: bool,
     genesis_id: B256,
     hold: ProposalHold,
@@ -89,6 +97,22 @@ struct Actor<S, R> {
     sender: S,
     receiver: R,
     probe: Option<Probe>,
+    herald: Option<Herald>,
+    /// This device's announcement of where it is reached, once made.
+    announcement: Option<Message>,
+    /// Where the attempts to reach a backup report the backup's standing.
+    reached: tokio::sync::mpsc::UnboundedSender<announce::Reached>,
+    /// The devices this one does not announce itself to: their blocks are
+    /// not on its history. One that was ahead names the block it stood on.
+    away: HashMap<PublicKey, Option<TermCut>>,
+    /// When each peer last sent this device a message on the term channel.
+    connected: HashMap<PublicKey, tokio::time::Instant>,
+    /// The devices of the address book that have not answered this
+    /// device's announcement.
+    unreached: HashMap<PublicKey, announce::Unreached>,
+    /// When the device whose announcement this backup took last started
+    /// listening where it announced.
+    announced: u64,
     gate: WakeGate,
     /// The newest answer of each device.
     heard: HashMap<PublicKey, Status>,
@@ -109,12 +133,14 @@ where
     let TermSeat {
         mut commands, view, ..
     } = parts.seat;
+    let (reached, mut reaching) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = Actor {
         context,
         view,
         record: parts.record,
         data_dir: parts.data_dir,
         switching: parts.switching,
+        devices: parts.devices,
         backup: parts.backup,
         genesis_id: parts.genesis_id,
         hold: parts.hold,
@@ -127,6 +153,13 @@ where
         sender: parts.network.0,
         receiver: parts.network.1,
         probe: parts.probe,
+        herald: parts.herald,
+        announcement: None,
+        reached,
+        away: HashMap::new(),
+        connected: HashMap::new(),
+        unreached: HashMap::new(),
+        announced: 0,
         gate: parts.gate,
         heard: HashMap::new(),
         asking: false,
@@ -141,6 +174,14 @@ where
     };
     let mut recheck = period.map(|period| {
         let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval
+    });
+    // An active device tells its backups where it is reached: one that
+    // dials an address this device no longer has does not find it.
+    let mut announce = (actor.herald.is_some() && !actor.backup).then(|| {
+        let first = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut interval = tokio::time::interval_at(first, announce::ANNOUNCE);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval
     });
@@ -160,6 +201,13 @@ where
                     None => std::future::pending().await,
                 }
             } => actor.recheck().await,
+            _ = async {
+                match &mut announce {
+                    Some(interval) => interval.tick().await,
+                    None => std::future::pending().await,
+                }
+            } => actor.make_known(),
+            Some(reached) = reaching.recv() => actor.receive(reached),
         }
     }
 }
@@ -193,13 +241,20 @@ where
             Command::Probe { reply } => {
                 let _ = reply.send(self.probe(true).await);
             }
+            Command::Approve { change, reply } => {
+                let _ = reply.send(self.approve(&change));
+            }
             Command::Devices { devices, reply } => {
-                let _ = reply.send(self.set_devices(devices));
+                let _ = reply.send(self.keeps(&devices));
             }
         }
     }
 
     fn hear(&mut self, peer: PublicKey, bytes: &[u8]) {
+        if self.herald.is_some() {
+            self.connected
+                .insert(peer.clone(), tokio::time::Instant::now());
+        }
         match Message::decode(bytes) {
             Some(Message::Query(asking)) => {
                 let answer = self.standing();
@@ -219,6 +274,7 @@ where
                 self.yield_to(peer, asking, &answer);
             }
             Some(Message::Status(status)) => {
+                self.judge(&peer, &status);
                 self.heard.insert(peer, status);
             }
             // A partial answer would read as a fork to the asking device;
@@ -236,6 +292,7 @@ where
                     "ancestry request left unanswered"
                 ),
             },
+            Some(Message::Active(announcement)) => self.heed(peer, &announcement),
             Some(Message::Blocks { .. }) | None => {}
         }
     }
@@ -250,7 +307,7 @@ where
         let Some(switching) = &self.switching else {
             return;
         };
-        let listed = switching.devices.iter().any(|device| device.key == peer);
+        let listed = self.devices.device(&peer).is_some();
         if self.backup || !answer.waiting || !listed || self.view.demoted.borrow().is_some() {
             return;
         }
@@ -367,34 +424,6 @@ where
             .map(|change| TermRefusal::HandedOver(Box::new(change)))
     }
 
-    /// Replace the other devices, keeping the ones the stored term needs:
-    /// the holder of the newest term, and the successor of an announced
-    /// handover.
-    fn set_devices(&mut self, devices: Vec<Device>) -> Result<(), DeviceRefusal> {
-        let Some(switching) = &mut self.switching else {
-            return if devices.is_empty() {
-                Ok(())
-            } else {
-                Err(DeviceRefusal::NotSwitching)
-            };
-        };
-        let this = device_id(&switching.device_key.public_key());
-        let kept =
-            |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
-        if let Some(certificate) = self.record.deciding()
-            && !kept(&certificate.change.holder)
-        {
-            return Err(DeviceRefusal::Holder(certificate.change.holder));
-        }
-        if let Some(change) = &self.record.handed_over
-            && !kept(&change.holder)
-        {
-            return Err(DeviceRefusal::Successor(change.holder));
-        }
-        switching.devices = devices;
-        Ok(())
-    }
-
     async fn hand_over(&mut self, successor: PublicKey) -> Result<TermChange, TermRefusal> {
         let this = self.this_device()?;
         let switching = self.switching()?;
@@ -404,8 +433,8 @@ where
         // A device that names itself renews its term: it settles a contest
         // in its favour, and needs no other device to confirm the cut.
         let renewal = successor == switching.device_key.public_key();
-        if !renewal && switching.device(&successor).is_none() {
-            return Err(TermRefusal::UnknownDevice(Box::new(successor)));
+        if !renewal {
+            self.admits_successor(&successor)?;
         }
         // A device that already gave the deployment up, or was replaced,
         // has no term to hand over, and a failure below must not let it propose.
@@ -434,12 +463,9 @@ where
         if !renewal && !self.confirmed(&successor, &cut, wait).await {
             return Err(TermRefusal::SuccessorNotCurrent { height: cut.height });
         }
-        let change = TermChange {
-            genesis_id: self.genesis_id,
-            term: self.seen() + 1,
-            holder: device_id(&successor),
-            cut,
-        };
+        let change =
+            self.record
+                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut);
         let mut record = self.record.clone();
         record.handed_over = Some(change);
         record.store(&self.data_dir)?;
@@ -497,12 +523,9 @@ where
             return Err(TermRefusal::Active);
         }
         let cut = self.executed(self.switching()?.answer_timeout).await?;
-        Ok(TermChange {
-            genesis_id: self.genesis_id,
-            term: self.seen() + 1,
-            holder,
-            cut,
-        })
+        Ok(self
+            .record
+            .next_change(self.genesis_id, self.seen(), holder, cut))
     }
 
     /// The newest block, once execution has reached every finalized block
@@ -533,20 +556,6 @@ where
         }
     }
 
-    fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
-        let policy = self
-            .modules
-            .read()
-            .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
-            .vera
-            .administration()
-            .map_err(|error| TermRefusal::Policy(error.to_string()))?
-            .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
-            .policy;
-        vera_permission::verify_term_certificate(certificate, &self.genesis_id, &policy)?;
-        Ok(())
-    }
-
     async fn accept(
         &mut self,
         certificate: TermCertificate,
@@ -571,10 +580,16 @@ where
                         held,
                     });
                 }
+                // A device that approved another change for this term, or one
+                // for a later term, does not become the holder under this one.
+                if let Some(refusal) = self.record.contradicts(&change) {
+                    return Err(refusal);
+                }
                 self.reach(&change.cut, wait).await?;
                 // The policy is read at the cut: a block on the way to it may have rotated the operators.
                 self.verify(&certificate)?;
                 let mut record = self.record.clone();
+                record.approved = record.approved_above(change.term);
                 record.taking_over = Some(certificate);
                 record.store(&self.data_dir)?;
                 #[cfg(feature = "fault-injection")]
@@ -648,6 +663,8 @@ where
             resync: self.record.resync,
             followed: self.record.followed,
             common: None,
+            approved: self.record.approved_above(certificate.change.term),
+            followers: self.record.followers.clone(),
         };
         record.store(&self.data_dir)?;
         self.record = record;
@@ -677,7 +694,7 @@ where
             return Asked::Clear;
         };
         let this = device_id(&switching.device_key.public_key());
-        let (devices, probe) = (switching.devices.clone(), probe.clone());
+        let (devices, probe) = (self.devices.devices(), probe.clone());
         self.asking = held;
         self.yielded = None;
         let asking = self.standing();

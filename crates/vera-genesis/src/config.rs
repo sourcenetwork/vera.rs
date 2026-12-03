@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::{VeraGenesisError, validators::registry_members};
+use crate::{VeraGenesisError, devices::device_keys, validators::registry_members};
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,11 @@ pub struct VeraGenesis {
     /// Genesis members of the validator registry.
     #[serde(default)]
     pub validators: Vec<ValidatorConfig>,
+    /// Transport keys of the account's first devices: Ed25519 keys in 64
+    /// lowercase hexadecimal characters, distinct, at most 16. Two listed
+    /// devices approve a switch of the active device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -135,14 +140,21 @@ impl VeraGenesis {
         registry_members(&self.validators)
     }
 
-    /// Check the operator policy and the validator registry's genesis members.
+    /// The transport keys of the genesis devices in listed order, validated.
+    pub fn device_keys(&self) -> Result<Vec<[u8; 32]>, VeraGenesisError> {
+        device_keys(&self.devices)
+    }
+
+    /// Check the operator policy, the validator registry's genesis members
+    /// and the genesis devices.
     pub fn validate(&self) -> Result<(), VeraGenesisError> {
         if let Some(policy) = &self.operators {
             policy
                 .validate()
                 .map_err(|error| VeraGenesisError::Parse(error.to_string()))?;
         }
-        self.registry_members().map(drop)
+        self.registry_members()?;
+        self.device_keys().map(drop)
     }
 
     /// Create a default devnet genesis (chain_id=9001).
@@ -156,6 +168,7 @@ impl VeraGenesis {
             chain_id: 9001,
             timestamp: 0,
             validators: Vec::new(),
+            devices: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -223,6 +236,7 @@ mod tests {
             chain_id: 1,
             timestamp: 0,
             validators,
+            devices: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),

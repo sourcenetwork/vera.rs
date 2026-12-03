@@ -78,11 +78,16 @@ fn a_platform_assertion_becomes_a_term_approval() {
     let signed = passkey.assert(&change().signing_digest());
     let (data, client, der) = parts(&signed);
     let approval = webauthn_term_approval(&change(), &policy, index, data, client, der).unwrap();
-    let certificate = TermCertificate {
-        change: change(),
-        approvals: vec![approval],
-    };
-    crate::term::verify_term_certificate(&certificate, &B256::repeat_byte(1), &policy).unwrap();
+    let certificate = TermCertificate::by_operators(change(), vec![approval]);
+    crate::term::verify_term_certificate(
+        &certificate,
+        &B256::repeat_byte(1),
+        &crate::term::TermPolicy {
+            operators: &policy,
+            devices: crate::term::TermDevices::Registered(&[]),
+        },
+    )
+    .unwrap();
     let json = serde_json::to_value(&certificate).unwrap();
     assert_eq!(
         json["approvals"][0]["webauthn"]["client_data_json"],

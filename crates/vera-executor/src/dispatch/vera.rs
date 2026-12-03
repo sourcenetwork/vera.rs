@@ -8,6 +8,7 @@ use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::vera::VeraModule;
 use vera_modules::vera::abi::IVera;
 use vera_modules::vera::administration::SignedAdministrativeRequest;
+use vera_modules::vera::error::VeraError;
 
 use super::{
     DispatchReturn, VERA_ADDRESS, decode_error, did_from_signer, err_dispatch, event_log,
@@ -197,12 +198,24 @@ pub(super) fn dispatch(
             match module.apply_administrative_request(
                 acp,
                 block_ctx.genesis_id,
-                block_ctx.timestamp.seconds,
+                &block_ctx.timestamp,
                 &signed,
             ) {
                 Ok(()) => Ok(ok_dispatch(500_000, Vec::new(), vec![])),
+                Err(VeraError::Corrupt(reason)) => Err(super::internal_fault(reason)),
                 Err(error) => Ok(err_dispatch(error)),
             }
+        }
+        IVera::getDevicesCall::SELECTOR => {
+            if gas_limit < READ_GAS {
+                return Ok(oog_dispatch());
+            }
+            let devices = module.devices().map_err(super::internal_fault)?;
+            Ok(ok_dispatch(
+                READ_GAS,
+                IVera::getDevicesCall::abi_encode_returns(&json_bytes(&devices)),
+                vec![],
+            ))
         }
         IVera::getAdministrationCall::SELECTOR => {
             if gas_limit < READ_GAS {
@@ -391,6 +404,10 @@ fn threshold_object_requires_gas_before_decoding_or_admission() {
 #[cfg(test)]
 #[path = "vera_issuer_revocation_tests.rs"]
 mod issuer_revocation_tests;
+
+#[cfg(test)]
+#[path = "vera_devices_tests.rs"]
+mod devices_tests;
 
 #[cfg(test)]
 mod tests {

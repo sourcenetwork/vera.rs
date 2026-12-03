@@ -151,6 +151,7 @@ mod tests {
                     },
                 },
                 approvals: Vec::new(),
+                devices: Vec::new(),
             }),
             waiting,
         }

@@ -29,4 +29,8 @@ pub enum VeraError {
 
     #[error("state error: {0}")]
     State(String),
+
+    /// Stored state that does not read back: the node's own fault.
+    #[error("state is unreadable: {0}")]
+    Corrupt(String),
 }

@@ -51,6 +51,10 @@ pub struct NodeOptions {
     /// Network identities of backups, accepted as peers of every epoch.
     /// The host may replace them while the node runs.
     pub devices: crate::devices::DeviceList,
+    /// The account's devices as the node follows them from its finalized
+    /// state. With it, the node admits by that list in place of `devices`,
+    /// which starts empty.
+    pub roster: Option<crate::DeviceRoster>,
     /// The account's devices, for a node that may hand the deployment over
     /// or take it over.
     pub switching: Option<crate::Switching>,
@@ -111,6 +115,7 @@ impl NodeOptions {
             keys: None,
             backup: None,
             devices: crate::devices::DeviceList::new(Vec::new()),
+            roster: None,
             switching: None,
             term: None,
         }

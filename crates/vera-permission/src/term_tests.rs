@@ -64,10 +64,22 @@ fn certificate(passkey: &Authenticator, signed: &Signed) -> TermCertificate {
         },
     ];
     approvals.sort_by_key(|approval| approval.signer);
-    TermCertificate {
-        change: change(),
-        approvals,
-    }
+    TermCertificate::by_operators(change(), approvals)
+}
+
+/// Verify under `operators` and no device.
+fn verify_by_operators(
+    certificate: &TermCertificate,
+    operators: &OperatorPolicy,
+) -> Result<(), TermError> {
+    verify_term_certificate(
+        certificate,
+        &GENESIS,
+        &TermPolicy {
+            operators,
+            devices: TermDevices::Registered(&[]),
+        },
+    )
 }
 
 #[test]
@@ -75,10 +87,10 @@ fn a_passkey_and_a_raw_key_approve_a_term_together() {
     let passkey = Authenticator::new([8; 32]);
     let signed = passkey.assert(&change().signing_digest());
     let certificate = certificate(&passkey, &signed);
-    verify_term_certificate(&certificate, &GENESIS, &policy(&passkey)).unwrap();
+    verify_by_operators(&certificate, &policy(&passkey)).unwrap();
     let decoded: TermCertificate =
         serde_json::from_slice(&serde_json::to_vec(&certificate).unwrap()).unwrap();
-    verify_term_certificate(&decoded, &GENESIS, &policy(&passkey)).unwrap();
+    verify_by_operators(&decoded, &policy(&passkey)).unwrap();
 }
 
 #[test]
@@ -94,7 +106,7 @@ fn a_passkey_approval_of_another_change_or_without_verification_fails() {
         unverified.assert(&change().signing_digest()),
     ] {
         assert_eq!(
-            verify_term_certificate(&certificate(&passkey, &signed), &GENESIS, &policy(&passkey)),
+            verify_by_operators(&certificate(&passkey, &signed), &policy(&passkey)),
             Err(TermError::Signature(signer))
         );
     }
@@ -110,14 +122,14 @@ fn an_assertion_without_its_member_or_on_another_key_fails() {
     let mut stripped = certificate.clone();
     stripped.approvals[passkey_index].webauthn = None;
     assert_eq!(
-        verify_term_certificate(&stripped, &GENESIS, &policy),
+        verify_by_operators(&stripped, &policy),
         Err(TermError::Signature(passkey_index as u16))
     );
     let account_index = 1 - passkey_index;
     certificate.approvals[account_index].webauthn =
         certificate.approvals[passkey_index].webauthn.clone();
     assert_eq!(
-        verify_term_certificate(&certificate, &GENESIS, &policy),
+        verify_by_operators(&certificate, &policy),
         Err(TermError::Signature(account_index as u16))
     );
 }
@@ -133,7 +145,10 @@ fn a_certificate_longer_than_a_chain_records_does_not_verify() {
         certificate.approvals.push(approval.clone());
     }
     assert_eq!(
-        verify_term_certificate(&certificate, &GENESIS, &policy(&passkey)),
+        verify_by_operators(&certificate, &policy(&passkey)),
         Err(TermError::TooLarge)
     );
 }
+
+#[path = "term_device_tests.rs"]
+mod devices;

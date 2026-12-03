@@ -4,6 +4,8 @@ use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
 use vera_domain::{MAX_TERM_CERTIFICATE_BYTES, TermCertificate};
 
+use super::announcement::Announcement;
+
 /// Bytes a status takes besides its certificate: its kind, height, block and
 /// flag.
 const STATUS_BYTES: usize = 256;
@@ -33,6 +35,9 @@ pub(crate) enum Message {
         floor: u64,
         blocks: Vec<(u64, B256)>,
     },
+    /// Says that the sender is the active device and where it is reached.
+    /// A backup that takes it answers with its status.
+    Active(Announcement),
 }
 
 /// The newest block a device has and the newest term it holds.
@@ -87,6 +92,12 @@ mod tests {
                 floor: 1,
                 blocks: vec![(5, B256::repeat_byte(2))],
             },
+            Message::Active(Announcement::sign(
+                &commonware_cryptography::Signer::from_seed(3),
+                B256::repeat_byte(1),
+                "[::1]:65535".parse().unwrap(),
+                u64::MAX,
+            )),
         ] {
             assert_eq!(Message::decode(&message.encode()), Some(message));
         }

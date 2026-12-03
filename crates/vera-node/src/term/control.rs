@@ -36,9 +36,14 @@ pub(crate) enum Command {
         role: Accept,
         reply: Reply<()>,
     },
+    /// Sign a change with this device's transport key.
+    Approve {
+        change: TermChange,
+        reply: Reply<vera_domain::DeviceApproval>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
-    /// Replace the account's other devices.
+    /// Check that the account's other devices may be replaced by these.
     Devices {
         devices: Vec<super::Device>,
         reply: oneshot::Sender<Result<(), crate::DeviceRefusal>>,
@@ -64,6 +69,9 @@ pub(crate) struct View {
     pub(crate) certificate: RwLock<Option<TermCertificate>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
+    /// Where the active device last announced its consensus listener to
+    /// this backup.
+    pub(crate) active: watch::Sender<Option<std::net::SocketAddr>>,
 }
 
 /// The host's side: reads the term and asks the node to change it.
@@ -88,6 +96,7 @@ impl std::fmt::Debug for Command {
             Self::Resume { .. } => "Resume",
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
+            Self::Approve { .. } => "Approve",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -140,6 +149,25 @@ impl TermControl {
         }
     }
 
+    pub(crate) fn active_address(&self) -> Option<std::net::SocketAddr> {
+        *self.view.active.borrow()
+    }
+
+    /// Resolves once the active device has announced an address other than `known`.
+    pub(crate) async fn active_moved(
+        &self,
+        known: Option<std::net::SocketAddr>,
+    ) -> std::net::SocketAddr {
+        let mut active = self.view.active.subscribe();
+        let moved = active
+            .wait_for(|address| address.is_some() && *address != known)
+            .await;
+        match moved {
+            Ok(address) => address.expect("an announced address"),
+            Err(_) => std::future::pending().await,
+        }
+    }
+
     pub(crate) async fn hand_over(&self, successor: PublicKey) -> Result<TermChange, TermRefusal> {
         self.ask(|reply| Command::HandOver { successor, reply })
             .await
@@ -166,7 +194,14 @@ impl TermControl {
         .await
     }
 
-    /// Replace the devices the node asks, hands over to and follows.
+    pub(crate) async fn approve(
+        &self,
+        change: TermChange,
+    ) -> Result<vera_domain::DeviceApproval, TermRefusal> {
+        self.ask(|reply| Command::Approve { change, reply }).await
+    }
+
+    /// Whether the stored term lets `devices` replace the host's address book.
     pub(crate) async fn set_devices(
         &self,
         devices: Vec<super::Device>,

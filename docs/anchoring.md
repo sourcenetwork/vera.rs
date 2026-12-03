@@ -2,7 +2,8 @@
 
 One deployment (the *anchoring* deployment, S) keeps an ordered, authenticated
 record of other deployments (D): each D's finalized revisions as one chain,
-the device switches its operators certified, and the forks its key produced.
+the device switches its operators or devices certified, and the forks its
+key produced.
 D's owner captures one of its policies at a revision, anchors that revision in
 S, and hands out the result as a snapshot. Anyone may hold and relay a
 snapshot. A reader that trusts only S's consensus key verifies it and answers
@@ -32,15 +33,17 @@ S's operators register a deployment before anything of it is anchored, with an
 | `consensus_key` | D's consensus key, 96 bytes in lowercase hexadecimal |
 | `genesis_id` | Identifier of D's genesis block, which D's term certificates name |
 | `operators` | D's operator policy, which approves D's term certificates |
+| `devices` | Transport keys of D's devices, two of which approve a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty |
 
-The registration is stored as JSON at `"anchor-deployment/v1/" ||
+The registration is stored as JSON at `"anchor-deployment/v2/" ||
 hex(deployment)` in S's identity (`vera`) partition, with the block time it was
 first registered at and the term certified last.
 `VeraClient::read_registered_deployment` reads it with proof. S does not prove
-the three fields against each other: its operators' approval is the authority
-for them. Registering the same key again replaces the operator policy, which
-is how S learns that D rotated its operators; another genesis block for a
-registered key is refused.
+the fields against each other: its operators' approval is the authority for
+them. Registering the same key again replaces the operator policy and the
+devices, which is how S learns that D rotated its operators or changed its
+devices; another genesis block for a registered key is refused, and so are
+devices that are not valid keys in ascending order.
 
 ### Submitters
 
@@ -94,8 +97,8 @@ and `VeraModule::record_anchor` records it:
    pairing.
 3. The block's height is above the tip. Resubmitting the latest anchored block
    succeeds without changing anything or emitting an event.
-4. The block is in the term certified last (see [terms](#terms)): 0 until D's
-   operators certify one.
+4. The block is in the term certified last (see [terms](#terms)): 0 until a
+   term of D is certified and recorded.
 5. The proof shows that the tip is the block's ancestor at the tip's height
    (`Block::has_ancestor`, against the ancestry the block itself carries; see
    [receipt-commitments.md](receipt-commitments.md#ancestry)). The tip is the
@@ -189,8 +192,8 @@ key who signs arbitrary blocks can claim any ancestry; what S guarantees then
 is that each anchored block *commits* to every earlier anchor of its term, so
 the anchors remain one chain of commitments, and the honest history, which
 does not contain the forged block, is refused from then on and shows up as a
-fork. D's operators end that with a term certificate whose cut is below the
-forged anchor.
+fork. D's operators or devices end that with a term certificate whose cut is
+below the forged anchor.
 
 The first anchor is not proven against the registered genesis block. A proof
 of the genesis block needs every record since it, which a device that prunes
@@ -209,11 +212,19 @@ event TermChanged(bytes32 indexed deployment, uint64 term, uint64 cutHeight, byt
 ```
 
 `certificate` is the JSON certificate, at most 32 KiB. The executor verifies
-it with `vera_permission::verify_term_certificate` against the registered genesis block and
-operator policy, and `VeraModule::record_term` records it when its term is
-above the one recorded last. A certificate that does not verify is refused
-with `invalid_proof`, a term that is not newer with `not_newer`. Terms may
-skip numbers: S holds only the certificates it was given.
+it with `vera_permission::verify_term_certificate` against the registered
+genesis block and a `TermPolicy` of the registered operator policy and
+devices (`TermDevices::Registered`), and `VeraModule::record_term` records it
+when its term is above the one recorded last. A certificate is approved by
+the registered operators or by two of the registered devices for a holder
+that is one of them
+([active-term.md](active-term.md#who-signs)). Every registered device counts
+at any cut: S holds D's devices as its operators stated them, not D's device
+records, so it does not judge a device against the cut. A registration
+without devices leaves only operator-approved certificates. A certificate
+that does not verify is refused with `invalid_proof`, a term that is not
+newer with `not_newer`. Terms may skip numbers: S holds only the certificates
+it was given.
 
 The record is JSON at `"anchor-term/v1/" || hex(deployment) || "/" || term`
 (16 hexadecimal digits):
@@ -232,8 +243,9 @@ From then on:
   shut out lower-term anchors by minting a high-term block.
 - The tip is the cut, so the term's first anchor proves the cut is its
   ancestor, and anchors at or below the cut are refused. S does not check
-  that the cut descends from the anchors below it: D's operators certified
-  the cut, and a device that took over may hold no history from before it.
+  that the cut descends from the anchors below it: the certificate's
+  approvers certified the cut, and a device that took over may hold no
+  history from before it.
   Linearity is proven within each term and certified across a switch.
 - Anchors recorded before the term that the cut does not keep are superseded:
   those above the cut, and one at the cut's height that is another block
@@ -439,14 +451,16 @@ a release that knows them.
 
 - A key holder that signs arbitrary blocks can forge an ancestry (see above);
   S then holds a chain of commitments and the honest history is a fork until
-  D's operators certify a term below the forged anchor.
-- Continuity across a term change, and the binding of a key to its genesis
-  block and operator policy, rest on operators' approvals, not on proofs.
+  D's operators or devices certify a term below the forged anchor.
+- Continuity across a term change rests on the approvals of its certificate,
+  and the binding of a key to its genesis block, operator policy and devices
+  on the approval of S's operators, not on proofs.
 - A proof needs D's records from the tip on. A device whose history floor is
   above the tip, or more than 65,536 revisions past it, renews its term to go
   on.
-- S learns a rotation of D's operators from S's own operators, not from D's
-  anchored state.
+- S learns a rotation of D's operators and a change of D's devices from S's
+  own operators, by a registration, not from D's anchored state. Until then a
+  device D removed still counts for S, and one D admitted does not.
 - S decodes one block format. Accepting an older or newer format of D would
   be a second decoder in `vera_domain::light_block::decode_block`, selected by
   the block's first byte; nothing activates a format in protocol.

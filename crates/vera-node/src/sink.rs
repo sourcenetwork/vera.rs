@@ -55,6 +55,7 @@ pub struct NodeSink {
     validator: SharedValidator,
     metrics: Option<Arc<crate::finalization_metrics::FinalizationMetrics>>,
     retention: Option<HistoryRetention>,
+    devices: Option<crate::DeviceRoster>,
     #[cfg(feature = "fault-injection")]
     crash_directory: Option<std::path::PathBuf>,
 }
@@ -125,6 +126,13 @@ impl NodeSink {
         self
     }
 
+    /// Admit the account's devices by the list in finalized state, read
+    /// again after every block that carries requests.
+    pub(crate) fn with_devices(mut self, devices: Option<crate::DeviceRoster>) -> Self {
+        self.devices = devices;
+        self
+    }
+
     /// Build the sink from its parts.
     pub fn new(parts: SinkParts) -> Self {
         Self {
@@ -142,6 +150,7 @@ impl NodeSink {
             validator: parts.validator,
             metrics: None,
             retention: None,
+            devices: None,
             #[cfg(feature = "fault-injection")]
             crash_directory: None,
         }
@@ -214,6 +223,13 @@ impl FinalizedSink for NodeSink {
         }
         let persisted_elapsed = started.map(|started| started.elapsed());
         self.node_state.inc_finalized();
+        // Before the receipt is served: a host that saw a device change
+        // finalize finds it applied.
+        if let Some(devices) = &self.devices
+            && !block.txs.is_empty()
+        {
+            devices.read(self.executor.modules());
+        }
 
         let gas_used = receipts.iter().map(|r| r.gas_used).sum();
         // One identifier serves indexing, subscriptions, the header and the light index.

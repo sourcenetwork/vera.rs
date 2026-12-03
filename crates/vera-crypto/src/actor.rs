@@ -73,6 +73,17 @@ pub fn verify_digest(actor: &str, digest: &[u8; 32], signature: &[u8]) -> Result
     ActorKey::from_did(actor)?.verify_digest(digest, signature)
 }
 
+/// Sign a 32-byte digest as the message with the Ed25519 key of `seed`.
+///
+/// Returns the public key and the signature [`verify_digest`] accepts from
+/// that key's `did:key`.
+#[must_use]
+pub fn ed25519_sign_digest(seed: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
+    use ed25519_dalek::Signer as _;
+    let key = ed25519_dalek::SigningKey::from_bytes(seed);
+    (key.verifying_key().to_bytes(), key.sign(digest).to_bytes())
+}
+
 /// The JWT `alg` an actor's tokens must name.
 pub fn algorithm(actor: &str) -> Result<&'static str, JwtError> {
     ActorKey::from_did(actor).map(|key| key.algorithm())

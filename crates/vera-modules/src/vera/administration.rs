@@ -4,10 +4,12 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::devices::DeviceError;
 pub use super::passkey_approval::PasskeyAssertion;
 use super::{Result, VeraError, VeraModule, operator_key};
 use crate::acp::{AcpModule, types::AcpParams};
 use crate::kv_store::ModuleKvStore;
+use crate::types::Timestamp;
 
 /// Native record key for the current operator policy and administrative sequence.
 pub const STATE_KEY: &[u8] = b"admin/v1";
@@ -149,6 +151,10 @@ pub enum AdministrativeCommand {
     SetAnchorSubmitter(super::anchors::AnchorSubmitterGrant),
     /// Remove a signer's right to submit anchors of a deployment.
     RevokeAnchorSubmitter(super::anchors::AnchorSubmitterRevocation),
+    /// List the device with this transport key from this block on.
+    AddDevice([u8; 32]),
+    /// Remove the listed device with this transport key.
+    RemoveDevice([u8; 32]),
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -236,14 +242,16 @@ impl VeraModule {
             .transpose()
     }
 
-    /// Verify a quorum and apply one administrative change atomically.
+    /// Verify a quorum and apply one administrative change atomically, in
+    /// the block with time and height `block`.
     pub fn apply_administrative_request(
         &mut self,
         acp: &mut AcpModule,
         genesis_id: [u8; 32],
-        now: u64,
+        block: &Timestamp,
         signed: &SignedAdministrativeRequest,
     ) -> Result<()> {
+        let now = block.seconds;
         let mut state = self
             .administration()?
             .ok_or_else(|| invalid("operator authority is not configured"))?;
@@ -316,10 +324,26 @@ impl VeraModule {
             AdministrativeCommand::RevokeAnchorSubmitter(revocation) => {
                 self.revoke_anchor_submitter(revocation).map_err(invalid)?;
             }
+            AdministrativeCommand::AddDevice(device) => {
+                self.add_device(device, block.block_height)
+                    .map_err(device_refusal)?;
+            }
+            AdministrativeCommand::RemoveDevice(device) => {
+                self.remove_device(device, block.block_height)
+                    .map_err(device_refusal)?;
+            }
             _ => {}
         }
         self.store.put(STATE_KEY, encoded_state);
         Ok(())
+    }
+}
+
+/// Unreadable device state is the node's fault; anything else refuses the request.
+fn device_refusal(error: DeviceError) -> VeraError {
+    match error {
+        DeviceError::Corrupt(reason) => VeraError::Corrupt(reason.into()),
+        error => invalid(error),
     }
 }
 

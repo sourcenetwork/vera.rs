@@ -24,7 +24,9 @@ pub struct Switching {
     /// This device's transport key: its name in term certificates and its
     /// network key while it is a backup.
     pub device_key: DeviceKey,
-    /// The account's other devices. The active device admits each as a backup.
+    /// The account's other devices and where each is reached. The active
+    /// device admits each as a backup unless the device list in state holds
+    /// it as removed, and asks, hands over to and follows only those.
     pub devices: Vec<Device>,
     /// Longest gap in this device's own blocks after which it asks the other
     /// devices for the current term before it proposes again.

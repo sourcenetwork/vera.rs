@@ -12,7 +12,7 @@ devices of the account can follow the deployment as
 ## Starting a node
 
 ```rust
-let genesis = SoloGenesis { chain_id, operators, timestamp };
+let genesis = SoloGenesis { chain_id, operators, devices, timestamp, policies };
 let node = EmbeddedNode::start(EmbeddedConfig::new(data_dir, genesis, p2p_listen)).await?;
 let status: NodeStatus = node.rpc().call_empty("vera_nodeStatus").await?;
 node.stop().await?;
@@ -37,13 +37,23 @@ holder of that lock alone that arrives in between is waited for instead.
 
 `SoloGenesis` fixes the deployment when its directory is first used:
 
-- `operators` is the account's administrative policy. It, not the device's
-  validator key, is the authority for later administrative changes. Its keys
-  may be secp256k1, Ed25519 or P-256; see
+- `operators` is the administrator: the account's administrative policy. It,
+  not the device's validator key, is the authority for administrative
+  changes, the device list among them, and it may approve a term change. Its
+  keys may be secp256k1, Ed25519 or P-256; see
   [operator keys](consensus-membership.md#operator-keys). For a personal
-  deployment, list the account key and each master device's key with a
-  threshold of two: every change then needs two distinct approvals, and one
-  device alone approves nothing.
+  deployment it is the account key at a threshold of one: a passkey's P-256
+  key, or a P-256 or Ed25519 key the installation is configured with when it
+  runs headless. Device keys are not listed in it.
+- `devices` lists the transport keys of the account's first devices,
+  normally one: this device's `DeviceKey`. They are seeded as the
+  deployment's [device list](consensus-membership.md#device-records), whose
+  members approve a switch of the active device two at a time
+  ([active-term.md](active-term.md#who-signs)). Later devices are admitted
+  with `AddDevice` under the account key. The node adds no key: the host
+  lists this device's own transport key itself, and a deployment created
+  without it does not list its first device. A key listed twice, or more
+  than 16 keys, fails the first start with `SoloError::Genesis`.
 - The device's validator key (`validator.key`) is created in the directory and
   becomes the only validator.
 - The consensus share is dealt once from operating-system randomness and stored
@@ -52,8 +62,11 @@ holder of that lock alone that arrives in between is waited for instead.
 - The genesis uses pipelined, native-only consensus with 256-block epochs.
 
 Reopening the directory reuses the stored genesis (`solo-genesis.json`) and
-share. A different chain identifier, operator policy or validator key is
-rejected, and so is a directory that holds a genesis without its share. A first
+share. A different chain identifier, operator policy, device list
+(`SoloError::Mismatch("devices")`) or validator key is rejected, and so is a
+directory that holds a genesis without its share. The device list is
+compared in the order given, so a host passes `devices` in the same order at
+every start. A first
 start interrupted after the share is stored leaves the genesis as
 `solo-genesis.pending`; the next start publishes it. Losing
 `secrets.json` or `validator.key` makes the deployment unrecoverable; back them
@@ -90,8 +103,8 @@ carries key material. The node does not lock or protect its own memory.
 
 The share is checked against the record before anything is stored. Everything
 else is checked as for a deployment kept in files: the chain identifier,
-operator policy, seeded policies and the validator derived from the supplied
-key.
+operator policy, genesis devices, seeded policies and the validator derived
+from the supplied key.
 
 - An empty directory receives the genesis record, written under
   `solo-genesis.pending`, synchronized and renamed, and the node starts that
@@ -128,10 +141,12 @@ in the node's memory would be lost with it.
 
 `EmbeddedNode::export()` returns the running deployment as a `SoloDeployment`:
 the genesis record with the validator key and the newest share, read from the
-files or from the material the host supplied. It can be called only in the
-host process, is not an RPC method and logs nothing. The host carries the
-result to another device over its own protected channel, and that device
-opens it with `EmbeddedConfig::adopt`.
+files or from the material the host supplied. The record names the genesis
+devices by their public transport keys, so the export holds no secret beyond
+the validator key and the share; a device's transport key never leaves it.
+It can be called only in the host process, is not an RPC method and logs
+nothing. The host carries the result to another device over its own
+protected channel, and that device opens it with `EmbeddedConfig::adopt`.
 
 - The export carries no state. A device that adopts it has the same chain
   identifier, consensus key and validator identity, and an empty chain at
@@ -145,8 +160,9 @@ opens it with `EmbeddedConfig::adopt`.
   with a [term certificate](active-term.md).
 - Without `EmbeddedConfig::switching`, nothing detects it: neither device
   asks the other, neither stops, and a client sees both histories verify.
-  With it, each device lists the others, and two that both validate notice
-  each other as soon as one can reach the other: a device does not start
+  With it, each device asks the account's other devices at the addresses its
+  host gives, and two that both validate notice each other as soon as one
+  can reach the other: a device does not start
   proposing while another answers as the validator, and an active device
   asks again every `Switching::freshness`. One of the two then stops
   proposing and reports it (`EmbeddedNode::contested`, or
@@ -194,8 +210,12 @@ names a `deployment` together with the backup role fails with
 verify certificates and cannot sign, and `EmbeddedNode::export()` fails on it.
 
 The transport key (`DeviceKey`) authenticates the device to the active device
-and signs nothing else. With `Backup::transport_key` unset it is kept in
-`transport.key` in the directory, created on first use and readable only by
+and signs the device's approvals of term changes
+(`EmbeddedNode::approve_term`) and, while the device is active, the
+[announcement of its address](#an-active-device-that-moved), each under a
+namespace of its own; it signs nothing else. It is the key the device list names the device by. With
+`Backup::transport_key` unset it is kept in `transport.key` in the
+directory, created on first use and readable only by
 its owner; `DeviceKey::load_or_create` returns it before the node starts so
 the host can read its public key. A host that keeps keys in a keystore
 supplies it instead (`DeviceKey::generate`, `encode`, `decode`), and no file
@@ -212,33 +232,108 @@ in no committee, runs under a key of its own.
 
 ### How devices are listed
 
-`EmbeddedConfig::backups` on the active device lists the transport public keys
-of its backups. The active device accepts a connection only from a listed
-key, after the authenticated handshake. It is given no backup's address, so a
-backup needs no reachable address; once a backup has connected, the active
-device also learns the address the backup announces and can reach it there
-after the backup restarts, which a test that cut the two apart with a relay
-observed. A backup dials the active device at the address it was given and
-retries while that device is away. Backups do not connect to
-each other, and a backup ignores the list.
+The deployment's state lists the account's devices by transport key
+([device records](consensus-membership.md#device-records)): the genesis
+devices, and those the account key admitted with `AddDevice` and has not
+removed with `RemoveDevice`. `EmbeddedNode::devices()` returns the list the
+node last read from its finalized state as a `DeviceSet`, removed records
+included (`DeviceSet::entries`). A start reads the list before it returns; a
+node whose read failed answers `EmbedError::DeviceListUnread` until a later
+read succeeds, and one a switch left stopped `EmbedError::Interrupted`. The
+host supplies what state does not hold: pre-admissions and addresses.
 
-The list is configuration. Nothing in the deployment's state records which
-devices are backups, and no operator approval is involved. A later version
-records the devices in state under operator approval.
+- The active device admits as peers the devices state lists and the keys its
+  host pre-admitted, `EmbeddedConfig::backups` and the keys of
+  `Switching::devices`, except a key whose record in state is removed and
+  its own. It accepts a connection only from an admitted key, after the
+  authenticated handshake.
+- The devices a node asks where they stand are the entries of its host's
+  `Switching::devices` whose record in state is not removed. An entry gives
+  a key and an address. Addresses stay host configuration: they are local
+  forwarder or LAN addresses, and state holds none.
+- `hand_over` names an entry that state lists: a key the host only
+  pre-admitted is refused with `TermRefusal::UnknownDevice`.
+- `follow` follows an entry that state does not hold as removed at or below
+  the certificate's cut (`TermRefusal::UnknownDevice` otherwise, as for
+  `hand_over`). A removal above
+  the cut is in a block the certificate voids.
+- A device removed in state is not admitted, asked or handed to, although
+  the host still lists it. A device listed in state whose address the host
+  has not given is admitted as a peer and counts for approvals, and is
+  asked, handed to and followed once the host supplies the address.
+
+The active device works out whom it admits when its state has been read at
+start, after every finalized block that carries requests, and on
+`set_devices`:
+
+- Until the start has read the state, it admits nobody. A device that state
+  holds as removed therefore cannot connect during startup because the host
+  names it.
+- A removal drops the device without a host call, and the active device
+  disconnects it; an `AddDevice` admits the device the same way.
+- When nobody's admission changed, no peer set is registered again.
+- When the devices and the committee exceed the peers one tracked set holds,
+  the new set is not admitted: only the devices that were admitted and still
+  are stay, and the node logs a warning.
+- A node started with neither a backup nor `switching` admits no device that
+  state lists; see
+  [Changing the devices of a running node](#changing-the-devices-of-a-running-node).
+
+A backup reads the list the same way and applies it to the devices it asks
+and follows.
+
+A backup needs no reachable address to follow: it dials the active device
+at the address it was given and retries while that device is away. Once a
+backup has connected, the active device also learns the address the backup
+announces and can reach it there after the backup restarts, which a test
+that cut the two apart with a relay observed. An active device whose host
+gives it a backup's address (`Switching::devices`) reaches that backup when
+the backup does not find it; see
+[An active device that moved](#an-active-device-that-moved). Backups do not
+connect to each other, and a backup admits no device. A backup that follows an active device keeps
+receiving its blocks after state removes that device: blocks are delivered
+under the validator key, and the device list names transport keys.
+
+A device joins an account in this order:
+
+1. The active device's host pre-admits the newcomer's transport key
+   (`EmbeddedConfig::backups`, or `set_devices` on a running node).
+2. The newcomer starts as a backup, connects and catches up.
+3. The account key approves `AddDevice` with the newcomer's key. From the
+   block that lists it, the device approves term changes and may be named as
+   a holder by other devices.
+
+A pre-admitted device that state does not list follows the deployment and
+has no say in a term change.
 
 ### Changing the devices of a running node
 
-`EmbeddedNode::set_devices(backups, devices)` replaces `EmbeddedConfig::backups`
-and `Switching::devices` while the node runs. On the active device a newly
-listed key is admitted at once, so a backup started against its
-`EmbeddedNode::p2p_addr` connects and catches up, and a key no longer listed is disconnected and refused from then
-on; a test observed both without restarting the active device. A backup admits
-no device whatever the lists say: it takes the new `Switching::devices` for the
-handovers, takeovers and follows its host asks for. `take_over` and `follow`
-start the node again with the lists it holds then, on the consensus address
-the first start bound, so a set given at runtime outlives both and the devices
-it lists keep dialing the same address. Nothing is stored: the host passes the lists again at the next
-`start`, as it would after a restart.
+`EmbeddedNode::set_devices(backups, devices)` replaces the host's
+pre-admissions and address book, `EmbeddedConfig::backups` and
+`Switching::devices`, while the node runs. It does not change the device
+list: that is state, changed by `AddDevice` and `RemoveDevice`.
+
+- On the active device a newly pre-admitted key is admitted at once, so a
+  backup started against its `EmbeddedNode::p2p_addr` connects and catches
+  up before the block that lists it. A key the host withdraws is
+  disconnected and refused from then on, unless state lists it.
+- A pre-admission lasts until the host withdraws it. It is not bounded in
+  time: the block that lists the device waits for the account key, which
+  needs the user, and a bound would cut a newcomer off in the middle of its
+  transfer.
+- Once state holds a record of the key, state decides. A removal in state
+  drops the device whatever the host pre-admits, also at later starts, for
+  as long as the removed record is kept. A host readmits a removed device
+  with `AddDevice`, not with a pre-admission.
+- A backup admits no device whatever the lists say: it takes the new
+  `Switching::devices` as the addresses for the handovers, takeovers and
+  follows its host asks for.
+
+`take_over` and `follow` start the node again with the lists it holds then,
+on the consensus address the first start bound, so a set given at runtime
+outlives both and the devices it names keep dialing the same address.
+Nothing is stored: the host passes the lists again at the next `start`, as it
+would after a restart.
 
 A refused set changes nothing and fails with `EmbedError::Devices`:
 
@@ -277,6 +372,112 @@ addresses. A host that lets the system choose the port, with port 0, reads it
 from `EmbeddedNode::p2p_addr` and gives that address to the backups; see
 [The consensus listener's address](#the-consensus-listeners-address).
 
+### An active device that moved
+
+A backup dials the address its host configured for the active device, and
+the active device's own network dials no backup: Commonware dials an epoch's
+committee and its bootstrappers, and a backup is neither. An active device
+that starts on another address, as one that binds port 0 does at every
+`start`, is therefore not found by its backups. It makes itself known to
+them, without a call from either host.
+
+```rust
+// On the backup: the host keeps the address for its next start.
+let address = backup.active_moved(configured).await;
+```
+
+- Every five seconds the active device sends each device of its address
+  book an announcement on the term channel: its transport key, the address
+  its consensus listener is reached at (`p2p_dialable`, or the address it
+  bound) and the time it started, signed with its transport key. The address
+  book is `Switching::devices` less the devices state holds as removed, so
+  only a node started with `switching` announces itself; a backup named in
+  `EmbeddedConfig::backups` alone has no address there.
+- A connected backup answers every announcement, and the active device
+  remembers it in `term.json` as a follower of the term it holds: in term 0
+  any backup that answers, and in a term a certificate started one that
+  holds that certificate or a block above its cut.
+- A follower that has not answered for one interval is dialed: the active
+  device opens a connection of its own to the address its host gave for
+  that device, apart from its network and under the validator key. It dials
+  again after 10, 20 and 40 seconds and then once a minute, each attempt
+  lasting at most ten seconds, until the device answers on the node's
+  network. A backup that returns after a long absence with an address that
+  no longer reaches the active device is therefore found within about a
+  minute. A device that has not followed the term is not
+  dialed. It may hold what the term voids, such as the certificate of a
+  block it never received, and `follow` clears that before the device takes
+  a block of the term; dialed first, it would keep both.
+- The backup accepts that connection because it comes from the deployment's
+  validator, its only peer. Commonware takes the address the connection's
+  greeting announces under the validator key as the validator's address,
+  and the backup dials it when the connection closes. From there it follows
+  as it did before.
+- Over that connection the active device first asks the backup where it
+  stands, and announces itself only to a backup its own blocks extend: one
+  that knows of no later term held by another device, and whose newest
+  block the active device holds. A backup that fails this would stop on the
+  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::Diverged`),
+  so the active device stops admitting it as a peer for as long as the node
+  runs, before it closes the connection. Such a backup finds nothing at the
+  address it was pointed to, and finalizes nothing, until the device it
+  follows dials it. A backup that is ahead of the active device is admitted
+  again once the active device holds the block the backup stood on. A later
+  term the active device can verify also demotes it, as an answer to its
+  wake check does.
+- A backup that was reached and did not answer in time, as one that is
+  still starting, connects without having been asked, like a backup that
+  dialed in by itself. The active device judges both by their answers to
+  its announcements on its own network, the first at most one interval
+  after they connect, and disconnects one that knows of a later term or
+  holds another block than the active device at its height. Until that
+  answer such a backup can receive a block it stops on.
+- A device that may not propose announces nothing and dials nobody: one
+  that announced a handover, one that another device replaced, and one
+  that another device answered as the validator.
+
+The backup takes an announcement that is signed by a device the device list
+in its state lists and, once it holds a term certificate, by the holder that
+certificate names. In term 0 no certificate names a holder, and any listed
+device is taken. `EmbeddedNode::active_address()` returns the address of the
+newest announcement taken, `None` before one and on the active device, and
+`active_moved(known)` resolves with it once it differs from `known`. Nothing
+is stored: the host keeps the address and passes it at the next start, in
+`EmbeddedConfig::backup` and `Switching::devices`. A host that does not is
+found again after each start, as above.
+
+What decides which address a backup dials is Commonware's rule, not the
+announcement: the newest address signed by the validator key. Every device
+that holds the validator key can therefore point a backup that is not
+connected at itself, as it could already finalize blocks; the announcement's
+signature decides only what `active_address` reports. Among devices that
+keep to the rules, the checks above are what keeps a replaced device from
+taking a backup from the device that replaced it.
+
+When both devices moved, neither finds the other: the backup dials an
+address the active device left, and the active device dials one the backup
+left. The same holds for a backup that has not followed the term the active
+device holds, and for one that last answered a device that has since lost
+its directory. One host then supplies one address. `set_devices` on the active device
+with the backup's new address takes effect at its next attempt, without a
+restart; or the backup is started with the active device's new address.
+
+`crates/vera-node/tests/embedded_active_moves.rs` runs an active device and
+a backup in one process on loopback, stops the active device and starts it
+on another port. The active device announces itself one second after it
+starts and dials a device that has not answered five seconds later; in one
+run the backup took the announcement 1.5 seconds after it was dialed and
+then received the active device's next block. The same test then restarts
+the backup with the old address in its configuration, and it is found the
+same way. Without the dialing the backup received nothing within the
+test's 60 seconds. A backup that holds the certificate of a block it never
+received and has not followed the new term is not dialed by the new holder
+(`embedded_term_faults.rs`): dialed, it served a certificate of the old
+term for the new term's block. Devices behind forwarders, a backup turned
+away and a backup judged on the node's network were not exercised on a
+node; the rules that take an announcement, remember a follower and stop
+admitting a device are covered by unit tests.
+
 ### Devices behind a forwarder
 
 A device that the others reach at an address other than its listener's,
@@ -304,8 +505,11 @@ A forwarded address that changes takes a restart. A device learns another
 device's address from that device once they connect and keeps it until it
 restarts, and Commonware 2026.10's discovery network has no call that
 replaces a known peer's address while it runs. A new address therefore needs
-a restart of the device that announces it, with the new `p2p_dialable`, and
-of every device that dials it, with the new address in its configuration. In
+a restart of the device that announces it, with the new `p2p_dialable`. A
+backup whose address the active device's host names is then
+[found by it](#an-active-device-that-moved), which was not exercised
+through forwarders; any other device that dials the old address is
+restarted with the new one in its configuration. In
 the test, a backup restarted alone with the new address connected once and
 then, after its forwarder was dropped and opened again, did not reconnect
 within ten seconds, which agrees with Commonware's tracker: it replaces the
@@ -335,6 +539,14 @@ blocks from the first block of that epoch on. It fails with
 `EmbedError::Stopped` if the active device does not answer within
 `EmbeddedConfig::catch_up_timeout` (5 minutes by default), or if the transfer
 and import then take longer than that again.
+
+A backup learns the device list from the state it transferred. Until `start`
+returns it knows only the active device's address; afterwards it applies the
+list in its own state, as every node does, to the devices its host names and
+to the changes it is asked to approve. A test started a backup in an empty
+directory against an active device whose genesis listed only itself, and the
+backup held the device that `AddDevice` had listed once it had caught up
+(`embedded_device_list.rs`).
 
 The older history is imported after `start` has returned, in the background,
 from the newest record down to the active device's floor, or to genesis while
@@ -425,6 +637,10 @@ on any node, against its own state.
   reconnects, and a device lost before then takes the request with it.
 - The first start needs the active device. A backup cannot be created from
   another backup.
+- The device list changes only through blocks, so admitting or removing a
+  device needs an active device and the account key. Pre-admissions and
+  addresses are host configuration, are not stored, and are each device's
+  own.
 - The first start transfers the state and imports one epoch of history, at
   most 257 records with the default epochs, so its length does not grow with
   the deployment's age; the rest of the history follows in the background.
@@ -457,8 +673,13 @@ on any node, against its own state.
   own.
 - A device reached through a forwarder or address translation announces
   that address with `p2p_dialable`, and every other device must reach it
-  there. Changing it takes a restart of the device and of the devices that
-  dial it; see [Devices behind a forwarder](#devices-behind-a-forwarder).
+  there. Changing it takes a restart of the device; see
+  [Devices behind a forwarder](#devices-behind-a-forwarder).
+- An active device that moved finds only the backups that followed it in
+  the term it holds and whose current address its host has, and only while
+  it runs with `switching`. A backup that is not connected follows
+  whichever device holding the validator key reaches it first; see
+  [An active device that moved](#an-active-device-that-moved).
 
 ## Calling the node
 
@@ -629,6 +850,7 @@ points and what the next start was shown to do:
 | a backup during snapshot catch-up, after the first imported history record (the daemon's `snapshot-import-crash`) | completes the catch-up |
 | a backup importing older history in the background, after it lowered its floor by an epoch (`backfill-lowered`) | starts at that floor and imports the rest |
 | after a handover is announced (`handover-announced`) | refuses to validate with `TermRefusal::HandedOver`, and the change is certified and taken over |
+| a backup after it stored the change it approves and before the host has the approval (`term-approved`) | refuses another change for that term with `TermRefusal::Approved` and gives the stored approval again |
 | after a takeover is accepted (`takeover-accepted`) and after the start under it decided to clear consensus storage (`seating-decided`) | starts as the validator in the new term |
 | a rewind after the discarded submissions are reported (`rewind-reported`) and after history is cut back (`rewind-cut`) | completes the rewind and reports each submission once |
 
@@ -636,7 +858,8 @@ After each restart the test checks that every request the killed process saw
 finalized has a receipt that verifies, that its signer's sequence moved past
 it once, and that sending the signed request again is refused. A kill while
 Commonware destroys or refills an archive, or inside a journal write, is not
-among the points.
+among the points. The node's admission by the device list has no point:
+admission is worked out again from state at every start.
 
 Once the node has stopped, by `stop` or by itself, its directory is free and
 another node can start on it. That holds while clones of its `LocalRpc` are
@@ -710,8 +933,11 @@ listener, or reports the one it bound, closes that window.
 bound, so `p2p_addr` does not change across a switch and the other devices
 keep dialing it. The port is free while the node restarts in place, the
 moment any explicit address is. A new `start` with port 0 chooses a port
-again: a host that restarts a device gives the other devices its new address,
-or configures an explicit port.
+again. A restarted active device makes itself known to the backups its host
+has addresses for ([An active device that moved](#an-active-device-that-moved)),
+and a restarted backup dials the active device itself. When both restarted
+on new ports, one host gives the other device's new address, or both
+configure explicit ports.
 
 ## Disk
 
@@ -989,7 +1215,9 @@ are not a capacity or multi-validator measurement.
 
 - One validator. A stopped or lost device stops the deployment until a
   backup takes it over with a term certificate; see
-  [Terms and the active device](active-term.md).
+  [Terms and the active device](active-term.md). Two listed devices approve
+  the certificate; a home with a single remaining device needs the account
+  key.
 - Running a second device as validator forks the deployment while the two
   cannot reach each other, and without `switching` for as long as both run;
   see [A second device](#a-second-device).

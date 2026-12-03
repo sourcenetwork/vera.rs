@@ -1,0 +1,104 @@
+//! The device list in this node's state, as the term actor reads it.
+
+use alloy_primitives::B256;
+use commonware_p2p::{Receiver, Sender};
+use vera_domain::{PublicKey, TermCertificate};
+use vera_modules::vera::devices::DeviceSet;
+
+use super::{Actor, Device, TermRefusal, device_id};
+use crate::DeviceRefusal;
+
+impl<S, R> Actor<S, R>
+where
+    S: Sender<PublicKey = PublicKey>,
+    R: Receiver<PublicKey = PublicKey>,
+{
+    /// Whether `devices` may replace the host's address book: it keeps the
+    /// devices the stored term needs, the holder of the newest term and the
+    /// successor of an announced handover.
+    pub(super) fn keeps(&self, devices: &[Device]) -> Result<(), DeviceRefusal> {
+        let Some(switching) = &self.switching else {
+            return if devices.is_empty() {
+                Ok(())
+            } else {
+                Err(DeviceRefusal::NotSwitching)
+            };
+        };
+        let this = device_id(&switching.device_key.public_key());
+        let kept =
+            |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
+        if let Some(certificate) = self.record.deciding()
+            && !kept(&certificate.change.holder)
+        {
+            return Err(DeviceRefusal::Holder(certificate.change.holder));
+        }
+        if let Some(change) = &self.record.handed_over
+            && !kept(&change.holder)
+        {
+            return Err(DeviceRefusal::Successor(change.holder));
+        }
+        Ok(())
+    }
+
+    /// Refuse a successor the host gave no address for, or that the device
+    /// list in state does not list: two devices could not hand the role on
+    /// from it, and no device would follow it.
+    pub(super) fn admits_successor(&self, successor: &PublicKey) -> Result<(), TermRefusal> {
+        if self.devices.device(successor).is_none() || !self.lists(&device_id(successor))? {
+            return Err(TermRefusal::UnknownDevice(Box::new(successor.clone())));
+        }
+        Ok(())
+    }
+
+    /// Whether the device list at this node's newest block lists `device`.
+    pub(super) fn lists(&self, device: &B256) -> Result<bool, TermRefusal> {
+        Ok(self
+            .listed()?
+            .get(&device.0)
+            .is_some_and(|entry| entry.removed.is_none()))
+    }
+
+    fn listed(&self) -> Result<DeviceSet, TermRefusal> {
+        self.modules
+            .read()
+            .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+            .vera
+            .devices()
+            .map_err(|error| TermRefusal::Policy(error.to_string()))
+    }
+
+    /// Verify `certificate` against the operator policy and the device list
+    /// of this node's finalized state, read in the term of its newest block.
+    pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
+        let (operators, devices) = {
+            let modules = self
+                .modules
+                .read()
+                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?;
+            let operators = modules
+                .vera
+                .administration()
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?
+                .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
+                .policy;
+            let devices = modules
+                .vera
+                .devices()
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+            (operators, devices)
+        };
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        vera_permission::verify_term_certificate(
+            certificate,
+            &self.genesis_id,
+            &vera_permission::TermPolicy {
+                operators: &operators,
+                devices: vera_permission::TermDevices::Listed {
+                    devices: &devices,
+                    term,
+                },
+            },
+        )?;
+        Ok(())
+    }
+}

@@ -107,7 +107,8 @@ pub enum ClientError {
     #[error("signing error: {0}")]
     Signing(String),
 
-    /// A term certificate does not verify under the certified operator policy.
+    /// A term certificate does not verify under the certified operator policy
+    /// and device list.
     #[error(transparent)]
     Term(#[from] vera_domain::TermError),
 

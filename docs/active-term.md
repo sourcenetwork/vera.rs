@@ -47,14 +47,63 @@ follow when two devices finalized blocks at the same height.
 }
 ```
 
+A certificate carries `approvals`, by operators, or `devices`, by the
+account's devices; see [Who signs](#who-signs).
+
 `cut` is the last block of the term before. Blocks above it in a lower term
 are void, whoever certified them.
 
 ### Who signs
 
-The deployment's operator policy approves a term change, as it approves an
-administrative change. Each approval names an operator by its index in the
-policy and carries that key's signature of `TermChange::signing_digest`:
+A term change is approved in exactly one of two ways, and a certificate
+carries the approvals of one: `devices` or `approvals`. A certificate that
+carries both does not verify (`TermError::Mixed`).
+
+**Devices.** Two of the account's devices approve the change. An approval
+names a device by its transport key (`DeviceKey`, Ed25519), the key a
+certificate names the holder by, and carries that key's strict Ed25519
+signature with the 32 bytes of `TermChange::device_digest` as the message:
+
+```
+SHA-256("vera/term/device/v1\0" || genesis_id || term || holder || cut.height || cut.block)
+```
+
+with both integers as 8 bytes, big-endian.
+
+```json
+{
+  "change": {"genesis_id": "0x..", "term": 1, "holder": "0x..", "cut": {"height": 120, "block": "0x.."}},
+  "devices": [
+    {"device": "0x<32 bytes>", "signature": "0x<64 bytes>"},
+    {"device": "0x<32 bytes>", "signature": "0x<64 bytes>"}
+  ]
+}
+```
+
+- A certificate lists at least `TERM_DEVICE_APPROVALS` (2) and at most
+  `MAX_TERM_DEVICE_APPROVALS` (16) approvals, in strictly ascending `device`
+  order, so a device counts once. Anything else is refused with
+  `TermError::Devices`.
+- Every listed approval must be by a device that counts for the certificate
+  and must verify, not only the first two (`TermError::Device`).
+- The holder must itself be a device that counts (`TermError::Holder`): two
+  devices cannot hand the role to a device the account key never admitted.
+
+Which devices count is decided by the deployment's device list at the cut;
+see [The device list that judges a certificate](#the-device-list-that-judges-a-certificate).
+
+A device signs with its transport key because it has exactly one, and the
+device's record in state is then the key alone. A separate approval key would
+protect nothing: a device that can be made to sign with it also holds the
+validator key and share, which finalize blocks in any term. The transport key
+otherwise signs Commonware's p2p handshake and the device's
+[announcement of its address](#finding-the-active-device), each under a
+namespace, so neither is a bare 32-byte message.
+
+**Operators.** The deployment's operator policy, which is the account's
+administrative policy (the account key), approves the change as it approves
+an administrative request. Each approval names an operator by its index in
+the policy and carries that key's signature of `TermChange::signing_digest`:
 
 ```
 SHA-256("vera/term/v1\0" || genesis_id || term || holder || cut.height || cut.block)
@@ -75,47 +124,157 @@ with a passkey assertion of the digest instead, carried in the approval's
 [passkeys.md](passkeys.md) gives the rules and what such an approval does not
 prove; in particular the credential must be dedicated to these approvals.
 
-The certificate does not carry the policy. A certificate verifies when it
-names the verifier's deployment, starts a term above 0, and lists at least the
-policy's threshold of approvals, in ascending signer order, each of which
-verifies; an approval that does not verify fails the certificate even when
-enough others do. The same certificate therefore serves a policy of one key at
-threshold 1 and a policy of an account key and a device key at threshold 2.
-The node holds no operator key and signs no certificate: the host collects the
-approvals. `approve_term`, `external_term_approval`,
-`external_der_term_approval` and `webauthn_term_approval` in `vera-client`
-build them.
+An operator-approved certificate lists at least the policy's threshold of
+approvals, in ascending signer order, each of which verifies; an approval
+that does not verify fails the certificate even when enough others do.
+
+The two digests cover the same fields in the same order under different
+namespaces. A device approval is therefore never an operator approval, nor
+the reverse, even when one Ed25519 key is a device's transport key and an
+operator key. Administrative requests take operator approvals only: a device
+key carries no weight in them.
+
+Devices approve the switches they can witness, without the user: an announced
+handover, signed by the device that hands over and its successor, and a
+takeover by a backup that a second backup approves too. The account key
+approves what two devices cannot:
+
+- a takeover in a home with a single remaining device, which has no second
+  device to approve;
+- a takeover by a backup that state does not list, which devices cannot
+  name as holder (a handover names a listed successor whoever approves it);
+- a [contest](#settling-a-contest) between two devices that both validate.
+
+The account-key path asks the user once: with an administrative policy of one
+key, a single passkey assertion or signature approves the change.
+
+The certificate carries neither the operator policy nor the device list. The
+node holds no operator key. It signs a device approval when its host asks
+(`EmbeddedNode::approve_term`) and assembles no certificate: the host
+collects the approvals. `vera_client::term::device_term_approval(seed,
+change)` signs a device approval from the 32-byte seed of a transport key
+the host holds (`DeviceApproval::sign`), and `TermCertificate::by_devices`
+puts approvals in device order. `approve_term`, `external_term_approval`,
+`external_der_term_approval` and `webauthn_term_approval` in
+`vera_client::term` build operator approvals for
+`TermCertificate::by_operators`.
 
 ### Verifying one
 
-- `TermCertificate::verify` in `vera-domain` checks the structure and calls
-  back for each approval, with its signature and any passkey assertion. It
-  takes the policy's threshold and size.
-- `vera_permission::verify_term_certificate` checks a certificate against an
-  `OperatorPolicy`, and `vera_permission::approves_term` checks one approval.
+A certificate verifies when it names the verifier's deployment, starts a
+term above 0, and is approved in one of the two ways above.
+
+- `TermCertificate::verify` in `vera-domain` checks the structure. For
+  operator approvals it takes the policy's threshold and size and calls back
+  for each approval, with its signature and any passkey assertion. For device
+  approvals it verifies each Ed25519 signature itself and calls back to ask
+  whether a device, an approver or the holder, counts.
+- `vera_permission::verify_term_certificate` checks a certificate against a
+  `TermPolicy`: the `OperatorPolicy` and the devices, as `TermDevices`.
+  `TermDevices::Listed` is the device list of the deployment's own state
+  (`DeviceSet`) with the term of the block of the revision it was read at;
+  `TermDevices::Registered` is the device keys an anchoring deployment
+  registered. `vera_permission::approves_term` checks one operator approval.
   The node, the executor and the client verify through them. A certificate
   whose JSON encoding exceeds `MAX_TERM_CERTIFICATE_BYTES` (32 KiB) does not
-  verify: that holds an approval from each of 128 operators signing raw, or
-  at least 13 passkey approvals with 1,024 bytes of client data each (about
-  57 with the 135 bytes Chrome writes).
-- `VeraClient::verify_term_certificate` reads the operator policy from
-  certified state, as `read_administration` does, and checks the certificate
-  against it. It returns the revision the policy was read at.
+  verify: that holds an approval from each of 128 operators signing raw, at
+  least 13 passkey approvals with 1,024 bytes of client data each (about 57
+  with the 135 bytes Chrome writes), or 16 device approvals, which take
+  about 3.5 KiB.
+- `VeraClient::verify_term_certificate(certificate, genesis_id, minimum,
+  trusted)` makes two certified reads: the operator policy at `minimum` or
+  later, as `read_administration` does, and then the device list at the
+  policy's revision or later, as `read_devices` does. It checks the
+  certificate against the policy and against the list as
+  `TermDevices::Listed` under the term of the block the list was read at
+  (`DeviceList::term_devices`), and returns the revision the operator policy
+  was read at. The two reads need not name one revision: a certificate is
+  judged under exactly one of the two.
+- `VeraClient::read_devices(minimum, trusted)` is the certified
+  complete-prefix read of the device records. It returns a
+  `DeviceList { revision, timestamp, term, devices }`: the `DeviceSet` with
+  the height and timestamp of the revision read and the term of its block.
+- The light client (`ProofClient::verified_term` in `vera-light-client`)
+  reads the same way: the operator policy at its minimum height, then the
+  device list at the policy's revision or later.
+- A node verifies every certificate it takes over under, follows or learns
+  from another device against the operator policy and device list in its
+  own state at its newest block, with that block's term.
+- Every one of them reads the operator policy first, and a deployment whose
+  state holds no operator policy verifies no certificate, a device-approved
+  one included: the client fails with `ClientError::InvalidResponse`, the
+  node with `TermRefusal::Policy`.
 
 A deployment that anchors this one verifies a certificate against the
-operator policy its own operators registered for it, records the term, and
-continues this deployment's chain of anchors from the cut
-([anchoring.md](anchoring.md#terms)).
+operator policy and the device keys its own operators registered for it,
+records the term, and continues this deployment's chain of anchors from the
+cut ([anchoring.md](anchoring.md#terms)). Every registered device counts at
+any cut, and a registration without devices leaves only operator-approved
+certificates.
 
-The policy must come from state the verifier has authenticated. A verified
-certificate says who may propose from its term on. It does not prove that its
-cut is a finalized block; a verifier compares the cut with the blocks it has
-accepted: `TermCertificate::keeps` says whether an accepted block survives the
-switch, and `TermCertificate::admits` whether a block may carry a given term.
+The policy and the device list must come from state the verifier has
+authenticated. A verified certificate says who may propose from its term on.
+It does not prove that its cut is a finalized block; a verifier compares the
+cut with the blocks it has accepted: `TermCertificate::keeps` says whether an
+accepted block survives the switch, and `TermCertificate::admits` whether a
+block may carry a given term.
+
+### The device list that judges a certificate
+
+The deployment's state lists the account's devices
+([device records](consensus-membership.md#device-records)). A record names
+the block that admitted the device and, once it is removed, the block that
+removed it; a removed record stays, so a certificate can be judged against
+the list at its cut.
+
+A device counts for a certificate, as an approver or as the holder, under a
+device list read at a revision whose block is in term `T`, when:
+
+1. it has a record admitted at or below the cut (`admitted <= cut.height`),
+   and
+2. the record is not removed, or it was removed above the cut
+   (`removed > cut.height`) and `T` is at or above the certificate's term.
+
+`DeviceSet::counts` is the rule. The list that judges a certificate is
+therefore the one at its cut.
+
+- The device that takes over waits until its newest block is the cut and
+  reads exactly that list.
+- A verifier whose state has not entered the certificate's term treats every
+  removal it holds as binding. Such a removal is at or below the cut, or in
+  a block the certificate would void, and a certificate does not void the
+  removal of a device that approved it.
+- A verifier whose state is in the certificate's term or a later one holds
+  removals above the cut that happened after the switch. They leave the
+  certificate valid.
+- A device admitted above the cut never counts.
+
+A change of the list that races a certificate cannot be used to approve it:
+
+- A change at or below the cut is in the state of every verifier that
+  reached the cut.
+- An admission above the cut never counts, so a device cannot approve a
+  term that voids the block that admitted it.
+- A removal above the cut defeats the removed device on every device that
+  finalized it, so two removed devices cannot undo their removal by choosing
+  an earlier cut. The device that takes over at the cut has not seen the
+  removal and accepts the certificate. The two devices then contest each
+  other, and the account key [settles it](#settling-a-contest).
+
+The last case has an accepted side effect: two backups cut off from a
+healthy active device can take over, and the term voids the blocks the
+other device finalized above the cut, a racing device change among them. The
+device reports them as [discarded submissions](#discarded-submissions), and
+the host submits them again.
+
+A verifier behind the cut judges with the list it has, as it does with the
+operator policy: it does not wait for the cut. A device admitted between its
+newest block and the cut does not count for it yet, and a device removed
+there still does.
 
 ## Switching the active device
 
-An embedded node switches when its configuration names the account's devices:
+An embedded node switches when it is configured for it:
 
 ```rust
 let mut config = EmbeddedConfig::adopt(data_dir, deployment, p2p_listen)?;
@@ -123,16 +282,37 @@ config.switching = Some(Switching::new(device_key, vec![Device { key, address }]
 ```
 
 `Switching::device_key` is this device's transport key (`DeviceKey`). It is
-the device's name in term certificates, and its network key while it is a
-backup. `Switching::devices` lists every other device with the address its
-consensus listener has while that device is active. The active device admits
-each listed device as a backup, in addition to `EmbeddedConfig::backups`.
-`EmbeddedNode::set_devices` replaces the list on a running node in either role:
-the active device admits an added device and drops a removed one at once, and
-the list is the one the device hands over to, takes over with and follows
-from then on, also after `take_over` and `follow` start it again. The holder
-of the newest term the device knows of and the successor of a handover it
-announced stay listed; see
+the device's name in term certificates and in the device list, the key its
+approvals are signed with, and its network key while it is a backup.
+
+Which devices are the account's comes from state: the
+[device list](consensus-membership.md#device-records) at the node's newest
+block. `Switching::devices` is the host's address book. It names other
+devices with the address each one's consensus listener has while that device
+is active; addresses are local forwarder or LAN addresses and stay host
+configuration. State narrows the address book for each use:
+
+- A node asks where they stand the entries whose record in state is not
+  removed, a pre-admitted key without a record included.
+- `hand_over` names an entry that state lists.
+- `follow` follows the certificate's holder when the address book names it
+  and state does not hold it as removed at or below the certificate's cut;
+  otherwise it fails with `TermRefusal::UnknownDevice` before the
+  certificate is checked, as `hand_over` does for such a successor. A
+  certificate naming this device itself fails with `TermRefusal::Holder`.
+  A removal above the cut does not prevent following: it is in a block the
+  certificate voids.
+
+A device that state lists and the address book does not is admitted as a
+peer and counts for approvals; it is asked, handed to and followed once the
+host supplies its address.
+
+`EmbeddedNode::set_devices` replaces the address book and the host's
+pre-admissions (`EmbeddedConfig::backups` and the keys of
+`Switching::devices`) on a running node in either role, also across
+`take_over` and `follow`. A pre-admission lets a device connect and catch up
+before the block that lists it; it gives the device no say in a term change.
+See
 [Changing the devices of a running node](embedded-node.md#changing-the-devices-of-a-running-node).
 
 A device that switches holds its key material in the host
@@ -165,10 +345,11 @@ once the certificate was accepted:
 
 - `stop` waits for the thread and joins it; when it returns the directory is
   free.
-- `take_over`, `follow`, `hand_over`, `resume` and `takeover_change` fail with
+- `take_over`, `follow`, `hand_over`, `resume`, `takeover_change`,
+  `approve_term`, `set_devices` and `devices` fail with
   `EmbedError::Interrupted` and change nothing, and `failed` resolves with it.
-  `demoted` and `contested` do not resolve. `rpc()` returns the method table
-  of the node that was stopped, whose calls fail with `LocalRpcError::Stopped`.
+  `demoted` and `contested` do not resolve. `rpc()` returns the method table of the node
+  that was stopped, whose calls fail with `LocalRpcError::Stopped`.
 - A start with `EmbeddedConfig::activated` or `EmbeddedConfig::following`
   completes the switch, as it does after a killed process: the start reads the
   stored decision and finishes a clearing of consensus storage that the
@@ -185,10 +366,19 @@ connected and current.
 
 ```rust
 let change = active.hand_over(&successor_key).await?;   // on the active device
-let certificate = TermCertificate { change, approvals }; // approved by the operators
+let certificate = TermCertificate::by_devices(change, vec![
+    active.approve_term(&change).await?,                 // the device that hands over
+    backup.approve_term(&change).await?,                 // the successor
+]);
 backup.take_over(keys, certificate.clone()).await?;      // on the successor
 active.follow(certificate).await?;                       // on the device that handed over
 ```
+
+The successor must be a device the host gave an address for
+(`Switching::devices`) and that state lists; any other key fails the call
+with `TermRefusal::UnknownDevice`, also when the account key is to approve
+the change. A device the host only pre-admitted is listed with `AddDevice`
+before it is handed to.
 
 `hand_over` holds back new proposals, waits up to two seconds for the blocks
 already proposed to finalize, and asks the successor where it stands until it
@@ -214,7 +404,7 @@ nothing, also after a restart: a start as the active device fails with
 `TermRefusal::HandedOver`. It follows the successor (`follow`, or a start with
 `EmbeddedConfig::following`), or the host calls `resume` when no certificate
 was issued, or `EmbeddedNode::resume_stopped(&config)` when the node is not
-running: the host quit before the operators approved. Only the host knows
+running: the host quit before the change was approved. Only the host knows
 whether the successor received a certificate; resuming after it did forks
 the deployment. Both are refused with `TermRefusal::Superseded` on a device
 that holds a certificate naming another device. A device that started to
@@ -225,26 +415,40 @@ accepts under a certificate naming it replaces the announcement. A proposal that
 answered when the hold is lifted, so the first block after `resume`, or after
 a refused handover, can be late by the leader timeout.
 
-The node signs nothing in a handover. With an operator policy of one key that
-the host can use unattended, the host signs the change itself and the
-handover needs no user. A policy that requires a key behind user presence
-needs the user for a handover too.
+A handover needs no user and no account key: the device that hands over and
+its successor approve the change with their transport keys, and the host
+carries the two approvals between them. `approve_term` on the active device
+signs only the change of the handover it announced.
 
 ### Confirmed takeover
 
-Without a handover, a backup takes over only when the user confirms it on
-that device.
+Without a handover, a backup takes over only under a certificate that a
+second backup or the account key approves.
 
 ```rust
 let change = backup.takeover_change().await?;            // next term, this device, its newest block
-let certificate = TermCertificate { change, approvals };
+
+// Two backups: this one and another approve.
+let certificate = TermCertificate::by_devices(change, vec![
+    backup.approve_term(&change).await?,
+    other_backup.approve_term(&change).await?,
+]);
+// A single remaining device: the account key approves.
+let certificate = TermCertificate::by_operators(change, approvals);
+
 backup.take_over(keys, certificate).await?;
 ```
 
+Two backups take over without the account key. The backup that approves for
+another must not hold a block above the cut, so the host names the backup
+with the newest block as the holder. A home whose only other device was the
+active one has a single device left, and the account key approves its
+takeover: one prompt for the user.
+
 The cut is the backup's own newest block. Whatever the active device
 finalized and this backup never received is above the cut and void in the new
-term; the host shows the user how old the backup's newest block is before the
-operators approve.
+term; the host shows the user how old the backup's newest block is before
+the change is approved.
 
 `takeover_change` waits, up to `Switching::answer_timeout`, until the backup
 has executed every finalized block its consensus archive holds, and fails
@@ -264,8 +468,68 @@ certificate; see [Consensus storage across a switch](#consensus-storage-across-a
 above every term the device holds or has seen in a block, and that the
 device's newest block is exactly the cut; for the final block of a handover
 it waits up to `Switching::answer_timeout`. It then checks the certificate
-against the operator policy in the backup's state at the cut. A refusal
-leaves the backup running.
+against the operator policy and the device list in the backup's state at the
+cut. A refusal leaves the backup running.
+
+### Approving a change
+
+`EmbeddedNode::approve_term(&change)` is `async` and returns this device's
+`DeviceApproval` of a change, signed with `Switching::device_key`, or an
+`EmbedError`: `EmbedError::Term` with one of the refusals below. A device approves only a change that voids nothing it holds.
+The checks run in this order:
+
+| Refusal | When |
+|---|---|
+| `EmbedError::Interrupted` | A `take_over` or `follow` on this node failed or was dropped after its certificate was accepted |
+| `TermRefusal::NotConfigured` | The node was started without `switching` |
+| `TermRefusal::Certificate(TermError::Deployment)` | The change names another deployment |
+| `TermRefusal::Stale` | The term is not above the newest one the device holds a certificate of or has seen in a block |
+| `TermRefusal::Approved` | The device approved another change for the term, or a change for a later term; the refusal carries that change |
+| `TermRefusal::Active` | The device is active and the change is not the one of the handover it announced |
+| `TermRefusal::UnknownDevice` | The device is a backup and the holder is not a device listed in its state at its newest block |
+| `TermRefusal::Certificate(TermError::Holder)` | The same, when the holder's 32 bytes are not a key |
+| `TermRefusal::NotAtCut` | The device is a backup and its newest block is above the cut |
+| `TermRefusal::Diverged` | The device is a backup at the cut's height and its block there is not the cut |
+
+- The active device approves the change `hand_over` returned, a renewal
+  that names the device itself included, and no other.
+- A backup approves a cut above its newest block: the change voids none of
+  its blocks, and the backup has not seen the cut.
+- A device list that cannot be read from state fails the call with
+  `TermRefusal::Policy`.
+- An approval changes no role.
+
+A device approves one change per term. Two certificates of one term number
+would each verify, and two devices that each approved both would have made
+them.
+
+- The device stores the change it approves in `term.json`, durably, before
+  it signs. A device killed after the write and before the host has the
+  approval is bound by it at its next start.
+- Asked for the stored change again, the device returns the same approval:
+  the signature is deterministic. Only the deployment and the term are
+  checked again, so the active device gives it after `resume`, and a backup
+  after its newest block passed the cut.
+- Any other change for that term, and any change for a lower term, is
+  refused with `TermRefusal::Approved`.
+- A change for a later term that passes the checks replaces the stored one.
+- The stored change is dropped when the device accepts a certificate of its
+  term or a later one, by `take_over`, by `follow`, or from another device's
+  question or answer.
+
+The device's own switches keep to it:
+
+- `hand_over` and `takeover_change` name the term after the newest the
+  device holds or has seen. When the device approved a change for that term
+  or a later one, they name the approved term if the change is the approved
+  one again, and otherwise the term after it. A device that approved the
+  handover it announced and then resumed therefore announces its next
+  handover one term further on, and a chain can skip a term number.
+- `take_over` refuses with `TermRefusal::Approved` a certificate whose
+  change the device could not approve under this rule: another change for
+  the term it approved one for, or a change for a lower term.
+- `follow` is not restricted: a device follows a certificate that verifies,
+  whatever it approved.
 
 A backup's directory opens as the validator only this way. A start as the
 active device in a directory that last ran as a backup, without a
@@ -283,8 +547,10 @@ dropped, and the device starts as a backup again with
 ### What a device stores
 
 `term.json` in the data directory holds the newest certificate the device
-verified, an announced handover, a takeover it accepted and has not started
-under, the role consensus last opened its storage in, consensus storage a
+verified, an announced handover, the change it approved, the backups that
+followed it in the term it holds, a takeover it accepted and has not started
+under, the role consensus last opened its
+storage in, consensus storage a
 start decided to clear and has not finished clearing, whether the device last
 ran as a backup, and whether its stores must be taken again.
 None of it is secret. Every embedded node keeps it, with or without
@@ -391,12 +657,12 @@ A backup watches each epoch's resharing ceremony as an observer: its journal
 records the validator's dealer log and none of the dealing a player keeps. A
 backup that becomes the validator after the epoch's midpoint therefore ends
 that ceremony without a share, and Commonware registers the next epoch's
-scheme for it as a member that cannot sign. The deployment used to stop at
-the epoch's last block.
+scheme for it as a member that cannot sign. With that scheme alone the
+deployment would stop at the epoch's last block.
 
-A lone validator's share is the same in every epoch, so the node now signs
-with the share its host holds whenever the epoch's public sharing confirms
-it. No dealing is copied between devices. This holds for one validator only,
+A lone validator's share is the same in every epoch, so the node signs with
+the share its host holds whenever the epoch's public sharing confirms it.
+No dealing is copied between devices. This holds for one validator only,
 like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
 
 ### What other devices and clients see
@@ -407,7 +673,9 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
   fetches it.
 - Devices ask each other where they stand on p2p channel 14: a question, and
   an answer with the newest block and the newest certificate. The active
-  device uses it to confirm a successor is current. A message is at most
+  device uses it to confirm a successor is current. The active device also
+  announces on it where its consensus listener is reached; see
+  [Finding the active device](#finding-the-active-device). A message is at most
   `MAX_TERM_CERTIFICATE_BYTES` plus 256 bytes for the rest of a status, and
   a longer one is dropped before it is parsed; a device holds and sends only
   certificates that verify.
@@ -429,8 +697,51 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
 A block that raises the term carries no certificate. A re-executing node
 accepts any term at or above its parent's; it requires a certificate only to
 change its own role and to refuse lower terms. A client that must not follow
-a device holding the validator key without the operators' approval checks the
+a device holding the validator key without an approved term checks the
 certificate itself, as [Verifying one](#verifying-one) describes.
+
+## Finding the active device
+
+A backup dials one address for the active device, and the active device's
+network dials no backup. An active device that starts on another address
+makes itself known to the backups that followed it
+([An active device that moved](embedded-node.md#an-active-device-that-moved)):
+
+- It announces its address on channel 14, signed with its transport key, to
+  every device of its address book. A backup that answers is a follower of
+  the term the device holds when, in a term a certificate started, it holds
+  that certificate or a block above its cut; in term 0 every backup that
+  answers is. The device keeps its followers in `term.json`.
+- It dials a follower that does not answer, under the validator key. A
+  backup takes the address a connection under the validator key announces,
+  so the backup then dials the device's listener. A device that has not
+  followed the term is not dialed: it takes the term through `follow`,
+  which clears what the term voids before the device receives a block of
+  it.
+- A device announces itself only while it may propose: not after it
+  announced a handover, learned of a later term held by another device, or
+  was answered by another device as the validator.
+- Before it announces itself over a connection it opened, it asks the backup
+  where it stands. A backup that answers with a certificate of a later term
+  held by another device, valid under the term policy in this device's
+  state, demotes this device as an answer to its wake check does. This
+  device does not admit as a peer a backup that knows of such a term,
+  whether or not the certificate verifies, nor one whose newest block is not
+  a block of this device's history: its blocks would stop that backup. It
+  judges a backup that connected without being asked the same way, by the
+  backup's answers to its announcements.
+- A backup takes an announcement signed by a device its state lists, and
+  once it holds a certificate, by that certificate's holder.
+  `EmbeddedNode::active_address` and `active_moved` report the address; the
+  certificate itself still reaches the backup through `follow`.
+
+A new holder has no followers until a backup has followed it and answered
+it once, so after a switch a backup still reaches the holder through
+`follow`. A replaced device that reaches no other device still proposes,
+and it dials the backups that followed it: one that is connected to nobody
+and holds neither a later certificate nor a block the device does not have
+follows its side of the fork until its host calls `follow` with the
+certificate, which rewinds it.
 
 ## The wake check
 
@@ -438,9 +749,9 @@ An active device that slept, or was stopped, cannot tell whether another
 device took the deployment over meanwhile. Nothing expires in this design:
 the active device never stops on its own. So before it proposes after a gap in
 its own blocks longer than `Switching::freshness` (30 seconds by default, the
-age a verifying client still accepts a state at), it asks every device in
-`Switching::devices` where it stands, and it asks again every
-`Switching::freshness` while it proposes.
+age a verifying client still accepts a state at), it asks every device of
+the account whose address `Switching::devices` gives where it stands, and it
+asks again every `Switching::freshness` while it proposes.
 
 - The gap is measured on the wall clock, from the timestamp of the device's
   newest block at start and from each block it proposes afterwards. The wall
@@ -467,8 +778,8 @@ age a verifying client still accepts a state at), it asks every device in
   an answer, answering questions from the others meanwhile.
 - The question carries the asker's standing: its newest block and the newest
   certificate it holds. A device asked by one that holds a later term, valid
-  under the operator policy in the asked device's own state, learns of it
-  from the question and is demoted as below.
+  under the term policy in the asked device's own state (its operator policy
+  and device list), learns of it from the question and is demoted as below.
 - Only a device that runs as the validator answers under the validator key,
   so an answer means another device is active, and the device does not
   propose, with two exceptions. An answer in a lower term than the
@@ -505,14 +816,15 @@ age a verifying client still accepts a state at), it asks every device in
   that carries its own certificate: it replaced the first, the second
   follows it, and the answer of either would not stop its own check.
 - An answer that carries a certificate of a later term, held by another
-  device and valid under the operator policy in this device's own state,
+  device and valid under the term policy in this device's own state,
   demotes the device: it stores the certificate, proposes nothing more, and
   `EmbeddedNode::demoted` resolves with the certificate. Blocks it proposed
   before it learned still finalize on it; they are above the cut and void.
   The host then calls `follow`. `resume` and `hand_over` are refused with
   `TermRefusal::Superseded`.
 - Any other answer is a contest: no certificate, one the device cannot
-  verify (the operators were rotated in blocks it does not have), one of a
+  verify (the operators or the devices changed in blocks it does not have, or
+  a device that approved it was removed in a block it holds), one of a
   term it already holds, or one it could not store. Nothing is stored and
   nothing is demoted on unverified data. The proposal is dropped,
   `EmbeddedNode::contested` resolves with the `Contest` (the device that
@@ -549,12 +861,12 @@ voter, which this version does not have.
 
 Two devices that validated in the same term without a certificate between
 them, as two devices that adopted one export, end with one of them
-proposing and the other answered. The operators decide which history the
+proposing and the other answered. The account key decides which history the
 deployment keeps. The device that keeps it renews its term:
 
 ```rust
 let change = keeper.hand_over(&keeper_device_key.public_key()).await?; // next term, itself, its newest block
-let certificate = TermCertificate { change, approvals };
+let certificate = TermCertificate::by_operators(change, approvals);    // the account key
 keeper.take_over(keys, certificate.clone()).await?;   // restarts in place in the new term
 other.follow(certificate).await?;                     // returns what it finalized alone
 ```
@@ -563,6 +875,14 @@ A `hand_over` that names the device itself holds proposals, waits for the
 blocks already proposed to finalize, and names its newest block as the cut,
 with no successor to confirm it. `take_over` on the active device accepts
 only the certificate of that announcement.
+
+The account key settles a contest the devices cannot. The keeper approves
+its own renewal, and the other device, which is active too, refuses a change
+it did not announce (`TermRefusal::Active`): two contesting devices never
+gather two device approvals. A backup gives the second approval only while
+its newest block is the cut or below it. The same holds for two
+certificates of one term number and for a takeover that raced the removal of
+a device that approved it.
 
 The other device's history left the keeper's below the cut, so the cut does
 not tell it which of its blocks are void. `follow` asks the holder for its
@@ -664,7 +984,8 @@ snapshot is taken at and refuses the same way.
 
 ## Limits
 
-These follow from sticky active without a lease and from one shared key:
+These follow from sticky active without a lease, from one shared key and from
+devices that approve their own switches:
 
 - An unanswered check permits proposing. Two devices that cannot reach each
   other both validate, and both finalize blocks, until they can; then they
@@ -675,12 +996,44 @@ These follow from sticky active without a lease and from one shared key:
 - A device without `switching`, or one whose listed address does not reach
   it, asks nobody and is asked by nobody: nothing detects two such devices
   validating.
-- Nothing binds a certificate to a version of the operator policy. A
-  verifier reads the policy at its own newest state, so a certificate
-  approved before a rotation may not verify after it, and the reverse.
-- Two certificates for one term number, naming different devices or cuts,
-  are an operator error. A device does not detect it from the certificates;
-  the two devices contest each other when one asks.
+- Nothing binds an operator-approved certificate to a version of the
+  operator policy. A verifier reads the policy at its own newest state, so a
+  certificate approved before a rotation may not verify after it, and the
+  reverse.
+- A device-approved certificate is judged by the device list at its cut, as
+  far as the verifier's state shows it. A verifier behind the cut judges
+  with the list it has.
+- A client and the light client read the operator policy and the device
+  list in two certified reads. Nothing pins the second to the revision of
+  the first: the device list is read at the policy's revision or later.
+- A deployment without an operator policy in state verifies no certificate,
+  a device-approved one included.
+- Two backups cut off from a healthy active device can take over without
+  the account key. The term voids the blocks the active device finalized
+  above the cut, a racing device change among them; the device reports them
+  as discarded submissions when it follows.
+- A chain that skips a term number lets a reader whose state is in a later
+  term count a device that was removed above the cut of the skipped term's
+  certificate, although no block of that term followed the removal. Devices
+  refuse a certificate at or below the term they hold
+  (`TermRefusal::Stale`), so such a certificate changes no device's role.
+- A device record that was replaced by a later admission, or dropped to keep
+  the list within its 64 records, fails closed: a certificate with a cut
+  below the later admission, or one the dropped device approved, does not
+  verify.
+- A deployment that anchors this one learns a device change only when its
+  own operators register the deployment again.
+- Device addresses are host configuration. State lists keys only, and a
+  device that state lists is asked and followed once the host supplies its
+  address.
+- A device approves one change per term, so two device-approved
+  certificates of one term number need four devices that each approved one.
+  Nothing stops the operators from approving two changes for one term
+  number, or one that differs from a device-approved certificate. A device
+  does not detect it from the certificates; the two devices contest each
+  other when one asks, and the account key settles it.
+- A device that lost its directory lost the change it approved, and approves
+  another for that term when it joins again.
 - A re-executing node accepts any term at or above its parent's without a
   certificate.
 - `LightBlock` JSON and the C verifier's results do not expose a block's
@@ -694,7 +1047,7 @@ These follow from sticky active without a lease and from one shared key:
   the successor did take over, and the device should follow it.
 - A certificate above the cut whose block arrives after `takeover_change`
   stopped waiting for it is voided with the block. The host shows the user
-  the age of the cut before the operators approve.
+  the age of the cut before the change is approved.
 
 Also:
 
@@ -713,26 +1066,65 @@ Also:
 - A rewind removes the consensus archives, so a device that was rewound
   serves no certificate for a block below the cut from its archive; it
   serves them from the finalized history it kept.
-- `Switching::devices` is configuration. Nothing in state records the
-  account's devices; `set_devices` changes them on a running node, and the
-  host passes them again at every `start`. Each device's list is its own: a
-  device added to the active device's list is known to the others only once
-  their hosts add it too.
+- A change of the device list is a block, so it needs an active device.
+  After a takeover from a lost device, removing that device is one
+  account-key request to the new active device.
+- The address book and the pre-admissions are not stored: the host passes
+  them again at every `start`, and each device's are its own.
 - A backup dials one address. After a switch its host restarts it with the
-  new holder's address (`follow`, `EmbeddedConfig::following`).
+  new holder's address (`follow`, `EmbeddedConfig::following`). Once it has
+  followed and answered the holder, the holder finds it again after the
+  holder moves.
+- An active device finds a backup only if the backup followed it in the
+  term it holds, and only at the address its host has for it. When both
+  changed address, one host supplies the other's. A backup that is
+  connected to no device is pointed at whichever device holding the
+  validator key dials it first; devices that keep to the rules dial only
+  their followers, only while they may propose, and turn away a backup
+  their blocks do not extend
+  ([Finding the active device](#finding-the-active-device)).
+- The announcement was exercised between two devices in one process on
+  loopback (`embedded_active_moves.rs`). A backup turned away, a backup
+  reached by a replaced device and devices behind forwarders were not.
 - Announced handover and takeover were exercised between two nodes in one
   process on loopback, and a takeover past an unreceived certificate between
   three. Partitions were made with a TCP relay between two nodes in one
   process (`crates/vera-node/tests/embedded_two_active.rs`). Devices on
   separate hosts were not.
+- Device approvals were exercised in one process on loopback, in
+  `crates/vera-node/tests`:
+  - `embedded_device_terms.rs`: a handover approved by the two devices
+    alone, a takeover by two backups of a stopped active device, and one
+    backup alone refused with `TermError::Devices`, with operator and device
+    approvals together refused with `TermError::Mixed`, and accepted under
+    the account key.
+  - `embedded_approve_term.rs`: each refusal of `approve_term` except
+    `EmbedError::Interrupted`, which a unit test of the node covers, and
+    `TermError::Holder`, the approval of a cut above the
+    backup's newest block, and one approval per term: the same approval
+    again, a second change and a lower term refused, `take_over` refused
+    under the change the device left, and the term `hand_over` and
+    `takeover_change` name afterwards.
+  - `embedded_device_changes.rs`: an administrative request signed with a
+    device key is refused; a device removed below the cut fails a takeover
+    it approved with `TermError::Device`; a removal above the cut leaves the
+    device that finalized it contested and refusing to follow until the
+    account key approves the same change, after which the removal is
+    reported as a discarded submission.
+  - `embedded_device_list.rs`: admission by the list in state, and a
+    handover between a genesis device and one admitted with `AddDevice`.
+
+  A device-approved renewal and a chain that skips a term number were not
+  exercised on a node; the eviction of a 65th record is covered by the
+  module's unit tests alone.
 - The certificate of a block stored without the block is produced in tests
   by a fault-injection build that writes it into the archive at start. A
   stop between marshal's two writes was not reproduced.
 - An interrupted clearing is tested at two points: a process killed after
   the decision is stored, and a start that fails after `kept-finalizations`
   is complete and before the archive is destroyed. A process killed after
-  a handover is announced, after a takeover is accepted, and at each step of
-  a rewind is tested too; see
+  a handover is announced, after a change is approved, after a takeover is
+  accepted, and at each step of a rewind is tested too; see
   [A killed process](embedded-node.md#a-killed-process). A stop while Commonware
   destroys the archive, or while it is filled again, is repeated from the
   same file, provided Commonware opens the partly removed archive at the

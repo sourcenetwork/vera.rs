@@ -28,9 +28,11 @@ pub struct EmbeddedConfig {
     pub role: DeviceRole,
     /// Transport keys of the account's backup devices.
     ///
-    /// The active device accepts a connection only from a backup listed here.
-    /// A backup connects to the active device alone and ignores the list. It
-    /// is configuration: nothing in the deployment's state records it.
+    /// The active device accepts a connection from a backup named here, and
+    /// from every device the list in finalized state lists; a device that
+    /// list holds as removed is refused although it is named. Naming a key
+    /// lets a new device catch up before the block that lists it. A backup
+    /// connects to the active device alone and ignores the list.
     pub backups: Vec<PublicKey>,
     /// The account's devices, for a deployment whose active device may
     /// change. `None` runs the role the configuration states for good.
@@ -307,6 +309,7 @@ mod tests {
             },
             timestamp: 1_800_000_000,
             policies: Vec::new(),
+            devices: Vec::new(),
         };
         let listen = "127.0.0.1:0".parse().unwrap();
         let config = EmbeddedConfig::new("/tmp/embedded", genesis, listen).node_config();
@@ -333,6 +336,7 @@ mod tests {
             },
             timestamp: 1_800_000_000,
             policies: Vec::new(),
+            devices: Vec::new(),
         };
         let mut config =
             EmbeddedConfig::new("/tmp/embedded", genesis, "0.0.0.0:7400".parse().unwrap());

@@ -185,6 +185,19 @@ fn a_backup_takes_over_on_confirmation_while_the_active_device_is_down() {
         block_on(phone.follow(certify(change))),
         Err(EmbedError::Term(TermRefusal::Holder))
     ));
+    // A holder the host gave no address for is refused as such a successor is.
+    let stranger = vera_node::DeviceKey::generate().unwrap().public_key();
+    let mut unknown = change;
+    unknown.term += 1;
+    unknown.holder = alloy_primitives::B256::from_slice(stranger.as_ref());
+    assert!(matches!(
+        block_on(phone.follow(certify(unknown))),
+        Err(EmbedError::Term(TermRefusal::UnknownDevice(device))) if *device == stranger
+    ));
+    assert!(matches!(
+        block_on(phone.hand_over(&stranger)),
+        Err(EmbedError::Term(TermRefusal::UnknownDevice(device))) if *device == stranger
+    ));
     block_on(phone.stop()).unwrap();
 }
 

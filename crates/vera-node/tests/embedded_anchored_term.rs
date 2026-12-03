@@ -90,6 +90,7 @@ impl Anchoring {
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
                 consensus_key: hex::encode(owner.encode()),
                 genesis_id: genesis.0,
+                devices: Vec::new(),
                 operators: OperatorPolicy {
                     threshold: 1,
                     keys: vec![ACCOUNT_KEY.into()],

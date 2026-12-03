@@ -9,6 +9,10 @@ use vera_modules::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 50,
+    block_height: 0,
+};
 
 enum Operator {
     Secp256k1(k256::ecdsa::SigningKey),
@@ -100,7 +104,7 @@ fn any_two_operators_of_any_key_type_approve_a_change() {
     for (sequence, signers) in [[0, 1], [0, 2], [1, 2]].into_iter().enumerate() {
         let (mut vera, mut acp) = deployment(policy.clone());
         let signed = approve(request(0), &operators, &signers);
-        vera.apply_administrative_request(&mut acp, GENESIS, 50, &signed)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &signed)
             .unwrap_or_else(|error| panic!("signers {signers:?} ({sequence}): {error}"));
         assert_eq!(vera.administration().unwrap().unwrap().sequence, 1);
     }
@@ -114,7 +118,7 @@ fn one_operator_alone_approves_nothing() {
         let before = (vera.store().serialize(), acp.store().serialize());
         let signed = approve(request(0), &operators, &[signer]);
         assert!(
-            vera.apply_administrative_request(&mut acp, GENESIS, 50, &signed)
+            vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &signed)
                 .is_err()
         );
         assert_eq!((vera.store().serialize(), acp.store().serialize()), before);
@@ -218,18 +222,18 @@ fn rotation_installs_and_then_requires_the_new_key_types() {
         command: AdministrativeCommand::RotateOperators(policy.clone()),
         ..request(0)
     };
-    vera.apply_administrative_request(&mut acp, GENESIS, 50, &approve(rotate, &old, &[0, 1]))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(rotate, &old, &[0, 1]))
         .unwrap();
     assert_eq!(vera.administration().unwrap().unwrap().policy, policy);
     assert!(
         vera.apply_administrative_request(
             &mut acp,
             GENESIS,
-            50,
+            &NOW,
             &approve(request(1), &old, &[0, 1])
         )
         .is_err()
     );
-    vera.apply_administrative_request(&mut acp, GENESIS, 50, &approve(request(1), &new, &[1, 2]))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(request(1), &new, &[1, 2]))
         .unwrap();
 }

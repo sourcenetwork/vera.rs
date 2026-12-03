@@ -9,6 +9,10 @@ use vera_modules::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 100,
+    block_height: 0,
+};
 
 fn operators() -> (OperatorPolicy, Vec<SigningKey>) {
     let mut keys: Vec<_> = (1..=3)
@@ -61,12 +65,12 @@ fn quorum_changes_parameters_once_and_survives_serialization() {
     let mut acp = AcpModule::new();
     let signed = approve(request(0), &keys);
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &signed)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &signed)
             .is_err()
     );
     vera.initialize_administration(policy.clone()).unwrap();
     assert!(vera.initialize_administration(policy).is_err());
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &signed)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &signed)
         .unwrap();
     assert_eq!(
         acp.query_params()
@@ -79,7 +83,7 @@ fn quorum_changes_parameters_once_and_survives_serialization() {
     let mut reopened = VeraModule::from_store(InMemoryKvStore::deserialize(&bytes).unwrap());
     assert!(
         reopened
-            .apply_administrative_request(&mut acp, GENESIS, 100, &signed)
+            .apply_administrative_request(&mut acp, GENESIS, &NOW, &signed)
             .is_err()
     );
     assert_eq!(reopened.store().serialize(), bytes);
@@ -98,11 +102,11 @@ fn outcome_budget_requires_operator_approval_and_survives_reopen() {
     unauthorized.approvals.pop();
     let before = (vera.store().serialize(), acp.store().serialize());
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &unauthorized)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &unauthorized)
             .is_err()
     );
     assert_eq!(before, (vera.store().serialize(), acp.store().serialize()));
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approved)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approved)
         .unwrap();
     assert_eq!(acp.operation_budget().unwrap(), 128 << 20);
     let mut acp =
@@ -112,7 +116,7 @@ fn outcome_budget_requires_operator_approval_and_survives_reopen() {
     let mut invalid = request(1);
     invalid.command = AdministrativeCommand::SetOperationBudget(0);
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(invalid, &keys))
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(invalid, &keys))
             .is_err()
     );
     assert_eq!(before, (vera.store().serialize(), acp.store().serialize()));
@@ -157,7 +161,7 @@ fn rejected_approvals_leave_both_stores_unchanged() {
     let before = (vera.store().serialize(), acp.store().serialize());
     for invalid in cases {
         assert!(
-            vera.apply_administrative_request(&mut acp, GENESIS, 100, &invalid)
+            vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &invalid)
                 .is_err()
         );
         assert_eq!((vera.store().serialize(), acp.store().serialize()), before);
@@ -178,17 +182,17 @@ fn rotation_requires_existing_quorum_and_revokes_old_keys() {
     });
     let unauthorized = approve(rotation.clone(), std::slice::from_ref(&next));
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &unauthorized)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &unauthorized)
             .is_err()
     );
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(rotation, &old_keys))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(rotation, &old_keys))
         .unwrap();
     let old_approval = approve(request(1), &old_keys[..1]);
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &old_approval)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &old_approval)
             .is_err()
     );
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(request(1), &[next]))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(request(1), &[next]))
         .unwrap();
     assert_eq!(vera.administration().unwrap().unwrap().sequence, 2);
 }
@@ -204,11 +208,11 @@ fn invalid_rotation_does_not_consume_sequence() {
     invalid.command = AdministrativeCommand::RotateOperators(policy);
     let before = vera.store().serialize();
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(invalid, &keys))
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(invalid, &keys))
             .is_err()
     );
     assert_eq!(vera.store().serialize(), before);
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(request(0), &keys))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(request(0), &keys))
         .unwrap();
 }
 
@@ -273,7 +277,7 @@ fn exhausted_sequence_cannot_change_parameters() {
         vera.apply_administrative_request(
             &mut acp,
             GENESIS,
-            100,
+            &NOW,
             &approve(request(u64::MAX), &keys)
         )
         .is_err()
@@ -317,12 +321,13 @@ fn operators_register_a_deployment_and_grant_and_revoke_its_submitters() {
     // A grant for a deployment that is not registered is refused and consumes no sequence.
     let early = command(0, AdministrativeCommand::SetAnchorSubmitter(grant.clone()));
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &early)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &early)
             .is_err()
     );
     let registration = DeploymentRegistration {
         consensus_key: hex::encode(&consensus_key),
         genesis_id: [9; 32],
+        devices: Vec::new(),
         operators: policy,
     };
     let register = command(0, AdministrativeCommand::RegisterDeployment(registration));
@@ -330,18 +335,18 @@ fn operators_register_a_deployment_and_grant_and_revoke_its_submitters() {
     let mut insufficient = register.clone();
     insufficient.approvals.truncate(1);
     assert!(
-        vera.apply_administrative_request(&mut acp, GENESIS, 100, &insufficient)
+        vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &insufficient)
             .is_err()
     );
     assert_eq!(vera.deployment(&deployment), Ok(None));
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &register)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &register)
         .unwrap();
     let record = vera.deployment(&deployment).unwrap().unwrap();
     assert_eq!(record.genesis_id.0, [9; 32]);
     assert_eq!(record.registered_at, 100);
 
     let granted = command(1, AdministrativeCommand::SetAnchorSubmitter(grant));
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &granted)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &granted)
         .unwrap();
     assert_eq!(
         vera.anchor_submitter(&deployment, SUBMITTER)
@@ -355,7 +360,7 @@ fn operators_register_a_deployment_and_grant_and_revoke_its_submitters() {
         submitter: SUBMITTER.into(),
     };
     let revoked = command(2, AdministrativeCommand::RevokeAnchorSubmitter(revocation));
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &revoked)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &revoked)
         .unwrap();
     assert_eq!(vera.anchor_submitter(&deployment, SUBMITTER), Ok(None));
     assert_eq!(vera.administration().unwrap().unwrap().sequence, 3);

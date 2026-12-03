@@ -229,6 +229,7 @@ mod tests {
                 },
             },
             approvals: Vec::new(),
+            devices: Vec::new(),
         };
         let record = TermRecord {
             certificate: Some(certificate),

@@ -8,8 +8,8 @@ use vera_client::administration::{
     PasskeyAssertion,
 };
 use vera_client::term::{
-    TermApproval, TermCertificate, TermChange, TermCut, TermPasskeyAssertion,
-    verify_term_certificate,
+    TermApproval, TermCertificate, TermChange, TermCut, TermDevices, TermPasskeyAssertion,
+    TermPolicy, verify_term_certificate,
 };
 use vera_crypto::jwt::DelegationScope;
 use vera_crypto::webauthn::testing::{Authenticator, Signed};
@@ -98,9 +98,9 @@ impl Operator {
                     .is_ok()
             }
             Use::Term => {
-                let certificate = TermCertificate {
-                    change: Self::change(),
-                    approvals: vec![TermApproval {
+                let certificate = TermCertificate::by_operators(
+                    Self::change(),
+                    vec![TermApproval {
                         signer: 0,
                         signature: FixedBytes::from(signed.signature),
                         webauthn: Some(TermPasskeyAssertion {
@@ -108,8 +108,16 @@ impl Operator {
                             client_data_json: Bytes::copy_from_slice(&signed.client_data_json),
                         }),
                     }],
-                };
-                verify_term_certificate(&certificate, &B256::from(GENESIS), &self.policy).is_ok()
+                );
+                verify_term_certificate(
+                    &certificate,
+                    &B256::from(GENESIS),
+                    &TermPolicy {
+                        operators: &self.policy,
+                        devices: TermDevices::Registered(&[]),
+                    },
+                )
+                .is_ok()
             }
             Use::Token => self
                 .token()

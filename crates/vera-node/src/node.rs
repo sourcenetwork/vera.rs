@@ -112,6 +112,7 @@ pub async fn run_node_with_options(
         keys,
         backup,
         devices,
+        roster,
         switching,
         term: seat,
     } = options;
@@ -215,8 +216,11 @@ pub async fn run_node_with_options(
         None if is_backup => 0,
         None => anyhow::bail!("validator key is not in peers.json"),
     };
-    let admitted: Vec<_> = devices
-        .devices()
+    // A node that follows the device list sizes its network for the devices
+    // its host names: it has not read its state yet.
+    let admitted: Vec<_> = roster
+        .as_ref()
+        .map_or_else(|| devices.devices(), crate::DeviceRoster::sized)
         .into_iter()
         .filter(|key| *key != local)
         .collect();
@@ -783,7 +787,8 @@ pub async fn run_node_with_options(
         validator: validator.clone(),
     })
     .with_metrics(finalization_metrics)
-    .with_history_retention(history_retention);
+    .with_history_retention(history_retention)
+    .with_devices(roster.clone());
     #[cfg(feature = "fault-injection")]
     let sink = sink.with_crash_directory(config.data_dir.clone());
     hold.attach({
@@ -1245,6 +1250,9 @@ pub async fn run_node_with_options(
         admission.reset(recovered_modules.nonces.clone());
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
     }
+    if let Some(roster) = &roster {
+        roster.read(&modules);
+    }
     application_ready.send_replace(true);
     node_state.set_history_floor(history.floor_height()?);
     context
@@ -1346,11 +1354,21 @@ pub async fn run_node_with_options(
             rate: channel_rate,
             timeout: switching.answer_timeout,
         });
+        // Only a device that may switch has the transport key an
+        // announcement is signed with and the addresses of its backups.
+        let herald = (switching.is_some() && !is_backup).then(|| crate::term::Herald {
+            signer: signing_key.clone(),
+            dialable: dial,
+            max_peers: max_peers_per_set,
+            rate: channel_rate,
+            timeout: crate::term::Herald::TIMEOUT,
+        });
         let parts = crate::term::Parts {
             seat,
             record: term_record,
             data_dir: config.data_dir.clone(),
             switching,
+            devices: roster.unwrap_or_default(),
             backup: is_backup,
             genesis_id: genesis_block.id().0,
             hold,
@@ -1374,6 +1392,7 @@ pub async fn run_node_with_options(
             status: node_state.clone(),
             network: term_network,
             probe,
+            herald,
             gate: wake.clone(),
         };
         state_resolver_handles.push(

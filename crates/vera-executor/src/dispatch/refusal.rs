@@ -106,7 +106,7 @@ impl Refuse for VeraError {
                 RefusalKind::InvalidToken
             }
             Self::Unauthorized { .. } => RefusalKind::Unauthorized,
-            Self::State(_) => RefusalKind::StateError,
+            Self::State(_) | Self::Corrupt(_) => RefusalKind::StateError,
         }
     }
 }

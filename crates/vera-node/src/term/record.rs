@@ -46,7 +46,29 @@ pub(crate) struct TermRecord {
     /// when its history left the holder's below the cut. A rewind cuts the
     /// history back to it instead of to the cut.
     pub common: Option<TermCut>,
+    /// The one change this device approved for its term. It approves no
+    /// other change for that term and none for a lower one, until it accepts
+    /// a certificate of that term or a later one.
+    pub approved: Option<TermChange>,
+    /// The devices that followed this device while it was active.
+    pub followers: Followers,
 }
+
+/// The devices that followed a device as its backups while it was active in
+/// one term. The device dials only these when they do not find it: a backup
+/// that has not followed its term may hold what the term voids, and takes
+/// the term through `follow`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Followers {
+    /// The term the device held when they followed it.
+    pub term: u64,
+    /// Their transport keys.
+    pub devices: Vec<alloy_primitives::B256>,
+}
+
+/// Most followers a device keeps: the records the device list holds.
+const MAX_FOLLOWERS: usize = 64;
 
 impl TermRecord {
     /// The record in `directory`, or an empty one when none was stored.
@@ -84,6 +106,75 @@ impl TermRecord {
     /// one it is taking over under, or else the newest it holds.
     pub(crate) fn deciding(&self) -> Option<&TermCertificate> {
         self.taking_over.as_ref().or(self.certificate.as_ref())
+    }
+
+    /// Whether `device` followed this device while it was active in `term`.
+    pub(crate) fn followed(&self, term: u64, device: &alloy_primitives::B256) -> bool {
+        self.followers.term == term && self.followers.devices.contains(device)
+    }
+
+    /// This record with `device` among the followers of `term`, if it is
+    /// not there yet. Followers of another term are forgotten.
+    pub(crate) fn following(&self, term: u64, device: alloy_primitives::B256) -> Option<Self> {
+        if self.followed(term, &device) {
+            return None;
+        }
+        let mut record = self.clone();
+        if record.followers.term != term {
+            record.followers = Followers {
+                term,
+                devices: Vec::new(),
+            };
+        }
+        if record.followers.devices.len() >= MAX_FOLLOWERS {
+            record.followers.devices.remove(0);
+        }
+        record.followers.devices.push(device);
+        Some(record)
+    }
+
+    /// The approval that still binds this device once it has accepted a
+    /// certificate of `term`: one for a later term.
+    pub(crate) fn approved_above(&self, term: u64) -> Option<TermChange> {
+        self.approved.filter(|approved| approved.term > term)
+    }
+
+    /// The change this device names next for `holder` at `cut`, where
+    /// `seen` is the newest term it holds or has seen in a block.
+    ///
+    /// It is in the next term, unless the device approved a change for that
+    /// term or a later one: the same change is named again, and any other
+    /// takes the term after the approved one.
+    pub(crate) fn next_change(
+        &self,
+        genesis_id: alloy_primitives::B256,
+        seen: u64,
+        holder: alloy_primitives::B256,
+        cut: TermCut,
+    ) -> TermChange {
+        let mut change = TermChange {
+            genesis_id,
+            term: seen + 1,
+            holder,
+            cut,
+        };
+        if let Some(approved) = self.approved
+            && approved.term >= change.term
+        {
+            change.term = approved.term;
+            if approved != change {
+                change.term += 1;
+            }
+        }
+        change
+    }
+
+    /// Why this device does not stand behind `change`, if it approved
+    /// another change for that term or one for a later term.
+    pub(crate) fn contradicts(&self, change: &TermChange) -> Option<TermRefusal> {
+        self.approved
+            .filter(|approved| approved.term >= change.term && approved != change)
+            .map(|approved| TermRefusal::Approved(Box::new(approved)))
     }
 }
 
@@ -123,10 +214,7 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
-            certificate: Some(TermCertificate {
-                change: change(2),
-                approvals: Vec::new(),
-            }),
+            certificate: Some(TermCertificate::by_operators(change(2), Vec::new())),
             handed_over: Some(change(3)),
             taking_over: None,
             ran: Some(Role::Validator),
@@ -140,6 +228,11 @@ mod tests {
                 height: 4,
                 block: B256::repeat_byte(5),
             }),
+            approved: Some(change(4)),
+            followers: Followers {
+                term: 2,
+                devices: vec![B256::repeat_byte(6)],
+            },
         };
         record.store(directory.path()).unwrap();
         assert_eq!(TermRecord::load(directory.path()).unwrap(), record);
@@ -150,6 +243,72 @@ mod tests {
             TermRecord::load(directory.path()).unwrap(),
             TermRecord::default()
         );
+    }
+
+    #[test]
+    fn a_device_names_one_change_per_term_it_approved() {
+        let genesis = B256::repeat_byte(1);
+        let cut = |height| TermCut {
+            height,
+            block: B256::repeat_byte(3),
+        };
+        let mut record = TermRecord::default();
+        let first = record.next_change(genesis, 0, B256::repeat_byte(2), cut(10));
+        assert_eq!(first.term, 1);
+        assert!(record.contradicts(&first).is_none());
+        record.approved = Some(first);
+        // The approved change is named again; any other takes the next term.
+        assert_eq!(
+            record.next_change(genesis, 0, B256::repeat_byte(2), cut(10)),
+            first
+        );
+        assert!(record.contradicts(&first).is_none());
+        for other in [
+            record.next_change(genesis, 0, B256::repeat_byte(4), cut(10)),
+            record.next_change(genesis, 0, B256::repeat_byte(2), cut(11)),
+        ] {
+            assert_eq!(other.term, 2);
+            assert!(record.contradicts(&other).is_none());
+            let same_term = TermChange { term: 1, ..other };
+            assert!(matches!(
+                record.contradicts(&same_term),
+                Some(TermRefusal::Approved(approved)) if *approved == first
+            ));
+        }
+        // A change for a lower term than the approved one is refused too.
+        record.approved = Some(TermChange { term: 3, ..first });
+        assert!(record.contradicts(&first).is_some());
+        // Past the approved term the approval decides nothing.
+        assert_eq!(
+            record
+                .next_change(genesis, 3, B256::repeat_byte(4), cut(12))
+                .term,
+            4
+        );
+        assert_eq!(record.approved_above(2), record.approved);
+        assert_eq!(record.approved_above(3), None);
+    }
+
+    #[test]
+    fn followers_are_kept_for_one_term() {
+        let (first, second) = (B256::repeat_byte(1), B256::repeat_byte(2));
+        let record = TermRecord::default().following(0, first).unwrap();
+        assert!(record.followed(0, &first));
+        assert!(!record.followed(0, &second) && !record.followed(1, &first));
+        assert!(record.following(0, first).is_none());
+        let record = record.following(0, second).unwrap();
+        assert_eq!(record.followers.devices, [first, second]);
+        // A follower of the next term replaces those of the term before.
+        let record = record.following(1, second).unwrap();
+        assert!(record.followed(1, &second) && !record.followed(1, &first));
+        assert!(!record.followed(0, &second));
+        let mut full = record;
+        for device in 0..=MAX_FOLLOWERS as u8 {
+            if let Some(next) = full.following(1, B256::repeat_byte(100 + device)) {
+                full = next;
+            }
+        }
+        assert_eq!(full.followers.devices.len(), MAX_FOLLOWERS);
     }
 
     #[test]

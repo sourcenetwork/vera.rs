@@ -17,6 +17,10 @@ use vera_modules::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 100,
+    block_height: 0,
+};
 
 fn consensus(seed: u8) -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -75,7 +79,7 @@ fn authorized() -> VeraExecutor {
         .apply_administrative_request(
             &mut modules.acp,
             GENESIS,
-            100,
+            &NOW,
             &SignedAdministrativeRequest {
                 request,
                 approvals: vec![OperatorApproval {

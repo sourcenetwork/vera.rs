@@ -30,12 +30,12 @@ fn the_long_budget_needs_a_quorum_and_the_next_sequence_and_survives_reopen() {
     let before = stores(&vera, &acp);
     for invalid in [unauthorized, approve(budget(1, 128 << 20), &keys)] {
         assert!(
-            vera.apply_administrative_request(&mut acp, GENESIS, 100, &invalid)
+            vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &invalid)
                 .is_err()
         );
         assert_eq!(stores(&vera, &acp), before);
     }
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approved)
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approved)
         .unwrap();
     assert_eq!(vera.administration().unwrap().unwrap().sequence, 1);
     assert_eq!(acp.operation_budget().unwrap(), DEFAULT_OPERATION_BYTES);
@@ -60,14 +60,14 @@ fn a_long_budget_below_the_record_limit_or_its_usage_is_refused_without_the_sequ
             vera.apply_administrative_request(
                 &mut acp,
                 GENESIS,
-                100,
+                &NOW,
                 &approve(budget(0, bytes), &keys)
             )
             .is_err()
         );
         assert_eq!(stores(&vera, &acp), before);
     }
-    vera.apply_administrative_request(&mut acp, GENESIS, 100, &approve(budget(0, usage), &keys))
+    vera.apply_administrative_request(&mut acp, GENESIS, &NOW, &approve(budget(0, usage), &keys))
         .unwrap();
     assert_eq!(acp.long_operation_budget().unwrap(), usage);
     let command: AdministrativeCommand =

@@ -7,6 +7,7 @@ pub mod administration;
 /// Anchors of other deployments' finalized revisions.
 pub mod anchors;
 mod delegation;
+pub mod devices;
 /// Vera error types.
 pub mod error;
 mod issuer_revocation;

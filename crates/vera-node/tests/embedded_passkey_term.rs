@@ -31,9 +31,9 @@ fn certify(
     change: TermChange,
 ) -> TermCertificate {
     let signed = passkey.assert(&change.signing_digest());
-    TermCertificate {
+    TermCertificate::by_operators(
         change,
-        approvals: vec![
+        vec![
             webauthn_term_approval(
                 &change,
                 policy,
@@ -44,7 +44,7 @@ fn certify(
             )
             .unwrap(),
         ],
-    }
+    )
 }
 
 #[test]

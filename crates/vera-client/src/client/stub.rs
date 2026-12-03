@@ -5,7 +5,7 @@ use std::io::{BufRead, Read, Write};
 use serde_json::{Value, json};
 use vera_domain::NativeTx;
 
-pub(super) enum Reply {
+pub(crate) enum Reply {
     Result(Value),
     Error(Value),
     /// Answer `vera_sendNativeTx` with the submitted request's own identifier.
@@ -13,13 +13,13 @@ pub(super) enum Reply {
     Disconnect,
 }
 
-pub(super) struct Stub {
-    pub(super) url: String,
+pub(crate) struct Stub {
+    pub(crate) url: String,
     server: std::thread::JoinHandle<Vec<Value>>,
 }
 
 impl Stub {
-    pub(super) fn serve(replies: Vec<Reply>) -> Self {
+    pub(crate) fn serve(replies: Vec<Reply>) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -32,7 +32,7 @@ impl Stub {
     }
 
     /// Requests received, once every scripted reply has been consumed.
-    pub(super) fn requests(self) -> Vec<Value> {
+    pub(crate) fn requests(self) -> Vec<Value> {
         self.server.join().unwrap()
     }
 }
@@ -78,7 +78,7 @@ fn answer(listener: &std::net::TcpListener, reply: Reply) -> Value {
 }
 
 /// Decode the native request carried by a recorded `vera_sendNativeTx` call.
-pub(super) fn submitted(request: &Value) -> NativeTx {
+pub(crate) fn submitted(request: &Value) -> NativeTx {
     let wire = request["params"][0].as_str().unwrap();
     NativeTx::decode_wire(&hex::decode(wire.trim_start_matches("0x")).unwrap()).unwrap()
 }

@@ -44,6 +44,11 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+vera-backend = { path = "../vera-backend" }
+commonware-glue.workspace = true
+commonware-runtime.workspace = true
+commonware-utils.workspace = true
+futures.workspace = true
 sourcenetwork-acp.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 vera-crypto = { workspace = true, features = ["testing"] }

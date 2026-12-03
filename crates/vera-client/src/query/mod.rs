@@ -29,6 +29,7 @@
 //! | `get_jws_token` | [`VeraClient::read_token_record`] |
 //! | `get_jws_tokens_by_did`, `get_jws_tokens_by_account`, `get_delegations_by_submitter` | [`VeraClient::read_current_prefix`] on the vera module with [`VeraClient::read_token_record`] |
 //! | `administration` | [`VeraClient::read_administration`] |
+//! | `devices` | [`VeraClient::read_devices`] |
 //!
 //! `validate_policy` has no verified RPC: parse a policy locally with acp-rs's
 //! `acp::policy::compile_text`.

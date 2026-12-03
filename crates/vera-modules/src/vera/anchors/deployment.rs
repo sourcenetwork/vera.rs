@@ -8,10 +8,11 @@ use super::{AnchorError, CONSENSUS_KEY_BYTES, deployment_id};
 use crate::kv_store::ModuleKvStore as _;
 use crate::vera::VeraModule;
 use crate::vera::administration::OperatorPolicy;
+use crate::vera::devices::{MAX_DEVICES, valid_device_key};
 
-const KEY_PREFIX: &[u8] = b"anchor-deployment/v1/";
+const KEY_PREFIX: &[u8] = b"anchor-deployment/v2/";
 /// Longest stored deployment record, in bytes: a policy of the most operators
-/// in their longest spelling.
+/// in their longest spelling and the most devices.
 pub const MAX_DEPLOYMENT_RECORD_BYTES: usize = 16 << 10;
 
 /// Storage key of a registered deployment in the identity partition.
@@ -21,9 +22,10 @@ pub fn deployment_key(deployment: &B256) -> Vec<u8> {
 }
 
 /// What this deployment's operators state about a deployment they admit for
-/// anchoring: its consensus key, its genesis block and its operator policy.
+/// anchoring: its consensus key, its genesis block, its operator policy and
+/// its devices.
 ///
-/// The three are not proven against each other. The operators' approval of
+/// They are not proven against each other. The operators' approval of
 /// the registration is the authority for them, as it is for any
 /// administrative change.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
@@ -35,6 +37,10 @@ pub struct DeploymentRegistration {
     pub genesis_id: [u8; 32],
     /// The deployment's operator policy, which approves its term certificates.
     pub operators: OperatorPolicy,
+    /// Transport keys of the deployment's devices, two of which approve a
+    /// term certificate: ascending, at most [`MAX_DEVICES`]. Every one counts
+    /// at any cut.
+    pub devices: Vec<[u8; 32]>,
 }
 
 /// A registered deployment as stored and as proven to readers.
@@ -49,11 +55,21 @@ pub struct DeploymentRecord {
     pub genesis_id: B256,
     /// The deployment's operator policy.
     pub operators: OperatorPolicy,
+    /// Transport keys of the deployment's devices, ascending.
+    pub devices: Vec<B256>,
     /// Block time, in Unix seconds, of the revision of this deployment that first registered it.
     pub registered_at: u64,
     /// The term certified last, whose record holds its cut; 0 until the
     /// deployment's first term change is recorded.
     pub term: u64,
+}
+
+/// Whether `devices` are valid device keys in ascending order, at most
+/// [`MAX_DEVICES`].
+fn valid_devices<'a>(devices: impl ExactSizeIterator<Item = &'a [u8; 32]> + Clone) -> bool {
+    devices.len() <= MAX_DEVICES
+        && devices.clone().all(valid_device_key)
+        && devices.clone().zip(devices.skip(1)).all(|(a, b)| a < b)
 }
 
 impl DeploymentRecord {
@@ -68,6 +84,7 @@ impl DeploymentRecord {
             || record.consensus_key.len() != CONSENSUS_KEY_BYTES
             || deployment_id(&record.consensus_key) != *deployment
             || record.operators.validate().is_err()
+            || !valid_devices(record.devices.iter().map(|device| &device.0))
         {
             return Err(AnchorError::MalformedRecord);
         }
@@ -82,8 +99,8 @@ impl DeploymentRecord {
 }
 
 impl VeraModule {
-    /// Register a deployment, or replace the operator policy of one already
-    /// registered under the same key and genesis block.
+    /// Register a deployment, or replace the operator policy and devices of
+    /// one already registered under the same key and genesis block.
     pub(in crate::vera) fn register_deployment(
         &mut self,
         registration: &DeploymentRegistration,
@@ -95,7 +112,10 @@ impl VeraModule {
                 key.len() == CONSENSUS_KEY_BYTES && hex::encode(key) == registration.consensus_key
             })
             .ok_or(AnchorError::InvalidConsensusKey)?;
-        if registration.genesis_id == [0; 32] || registration.operators.validate().is_err() {
+        if registration.genesis_id == [0; 32]
+            || registration.operators.validate().is_err()
+            || !valid_devices(registration.devices.iter())
+        {
             return Err(AnchorError::InvalidRegistration);
         }
         let deployment = deployment_id(&consensus_key);
@@ -112,6 +132,7 @@ impl VeraModule {
             consensus_key: consensus_key.into(),
             genesis_id,
             operators: registration.operators.clone(),
+            devices: registration.devices.iter().map(B256::from).collect(),
             registered_at,
             term,
         };

@@ -18,6 +18,7 @@ fn solo(directory: &Path) -> EmbeddedConfig {
         },
         timestamp: 1_800_000_000,
         policies: Vec::new(),
+        devices: Vec::new(),
     };
     EmbeddedConfig::new(directory, genesis, "127.0.0.1:0".parse().unwrap())
 }
@@ -67,6 +68,20 @@ async fn stop_after_a_dropped_restart(polls: usize) {
         node.hand_over(node.identity()).await,
         Err(EmbedError::Interrupted)
     ));
+    let change = vera_domain::TermChange {
+        genesis_id: alloy_primitives::B256::ZERO,
+        term: 1,
+        holder: alloy_primitives::B256::ZERO,
+        cut: vera_domain::TermCut {
+            height: 0,
+            block: alloy_primitives::B256::ZERO,
+        },
+    };
+    assert!(matches!(
+        node.approve_term(&change).await,
+        Err(EmbedError::Interrupted)
+    ));
+    assert!(matches!(node.devices(), Err(EmbedError::Interrupted)));
     assert!(matches!(node.failed().await, EmbedError::Interrupted));
 
     tokio::time::timeout(DEADLINE, node.stop())

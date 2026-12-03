@@ -15,9 +15,11 @@ mod config;
 mod connectivity;
 mod consensus_timeouts;
 mod device_refusal;
+mod device_roster;
 mod devices;
 pub use config::{NodeSettings, PeerSet, PeerSetError, load_peers};
 pub use device_refusal::DeviceRefusal;
+pub use device_roster::DeviceRoster;
 pub use devices::DeviceList;
 
 mod consts;
