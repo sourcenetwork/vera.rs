@@ -74,6 +74,13 @@ up with the rest of the directory.
 
 Finality proofs verify against `EmbeddedNode::consensus_key()`.
 
+`EmbeddedNode::genesis_id()` is the identifier of the deployment's genesis
+block, the parent of block 1, which term changes, device approvals and
+anchor registrations name. The node reads it from its genesis record
+(`native-genesis.bin`) when it starts, so the active device and its backups
+report the same value from `start` on, also once history retention has
+pruned block 1 and its light block is no longer served.
+
 ## Key material held by the host
 
 By default the validator key and the consensus share are plaintext files in the

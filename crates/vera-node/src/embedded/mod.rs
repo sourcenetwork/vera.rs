@@ -20,6 +20,7 @@ mod thread_setup;
 
 use std::net::SocketAddr;
 
+use alloy_primitives::B256;
 use launch::Launched;
 use vera_domain::{ConsensusPublicKey, PublicKey, TermCertificate, TermChange};
 use vera_genesis::VeraGenesis;
@@ -42,6 +43,7 @@ use crate::{
 pub struct EmbeddedNode {
     rpc: LocalRpc,
     node: Launched,
+    genesis_id: B256,
     /// Set while a switch runs, and left set by one that failed or was dropped.
     interrupted: bool,
 }
@@ -54,9 +56,17 @@ impl EmbeddedNode {
     pub async fn start(config: EmbeddedConfig) -> Result<Self, EmbedError> {
         let (mut node, mut ready) = launch::launch(config, None)?;
         let rpc = node.thread.started(&mut ready).await?;
+        let genesis_id = match crate::native_genesis::stored_id(&node.data_dir, &node.genesis) {
+            Ok(id) => id,
+            Err(error) => {
+                node.thread.halt().await?;
+                return Err(SoloError::Genesis(format!("{error:#}")).into());
+            }
+        };
         Ok(Self {
             rpc,
             node,
+            genesis_id,
             interrupted: false,
         })
     }
@@ -91,6 +101,17 @@ impl EmbeddedNode {
     #[must_use]
     pub const fn genesis(&self) -> &VeraGenesis {
         &self.node.genesis
+    }
+
+    /// The identifier of the deployment's genesis block: the parent of
+    /// block 1, which term changes, device approvals and anchors name.
+    ///
+    /// Read from the genesis record the node keeps in its directory, so it
+    /// is the same on the active device and its backups and stays available
+    /// after history retention pruned block 1.
+    #[must_use]
+    pub const fn genesis_id(&self) -> B256 {
+        self.genesis_id
     }
 
     /// The consensus key that finality proofs from this deployment verify against.

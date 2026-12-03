@@ -48,25 +48,7 @@ pub(super) async fn load_or_create(
     let fingerprint = fingerprint(genesis)?;
     let path = data_dir.join("native-genesis.bin");
     if marker_exists(&path)? {
-        let record = fs::read(&path)?;
-        let record = after_layout_version(&record)?;
-        ensure!(
-            record.get(..32) == Some(fingerprint.as_slice()),
-            "native genesis configuration does not match this node"
-        );
-        let block = Block::decode_cfg(
-            commonware_codec::Copying(&record[32..]),
-            &crate::node::block_cfg(),
-        )?;
-        ensure!(
-            block.timestamp == genesis.timestamp,
-            "native genesis timestamp does not match configuration"
-        );
-        ensure!(
-            block.receipt_commitment == vera_executor::receipt_commitment(0, &[]),
-            "native genesis receipt commitment is invalid"
-        );
-        return Ok(block);
+        return stored(&path, genesis, &fingerprint);
     }
     ensure!(
         !marker_exists(&data_dir.join("history"))?,
@@ -163,6 +145,53 @@ pub(super) async fn load_or_create(
     fs::remove_file(intent)?;
     fs::File::open(data_dir)?.sync_all()?;
     Ok(block)
+}
+
+/// The genesis block recorded at `path`, checked against `genesis`.
+fn stored(
+    path: &Path,
+    genesis: &VeraGenesis,
+    fingerprint: &alloy_primitives::B256,
+) -> anyhow::Result<Block> {
+    let record = fs::read(path)?;
+    let record = after_layout_version(&record)?;
+    ensure!(
+        record.get(..32) == Some(fingerprint.as_slice()),
+        "native genesis configuration does not match this node"
+    );
+    let block = Block::decode_cfg(
+        commonware_codec::Copying(&record[32..]),
+        &crate::node::block_cfg(),
+    )?;
+    ensure!(
+        block.timestamp == genesis.timestamp,
+        "native genesis timestamp does not match configuration"
+    );
+    ensure!(
+        block.receipt_commitment == vera_executor::receipt_commitment(0, &[]),
+        "native genesis receipt commitment is invalid"
+    );
+    Ok(block)
+}
+
+/// The identifier of the genesis block a node that started in `data_dir`
+/// recorded: the parent of its block 1, with the genesis epoch's material.
+pub(crate) fn stored_id(
+    data_dir: &Path,
+    genesis: &VeraGenesis,
+) -> anyhow::Result<alloy_primitives::B256> {
+    let epoch_info = genesis
+        .decode_epoch_info()?
+        .ok_or_else(|| anyhow::anyhow!("genesis.json is missing epoch_info"))?;
+    let block = stored(
+        &data_dir.join("native-genesis.bin"),
+        genesis,
+        &fingerprint(genesis)?,
+    )?;
+    Ok(block
+        .with_payload(commonware_glue::dkg::types::Payload::EpochInfo(epoch_info))
+        .id()
+        .0)
 }
 
 fn marker_exists(path: &Path) -> std::io::Result<bool> {
