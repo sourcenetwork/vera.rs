@@ -17,8 +17,14 @@ where
     /// can stand behind. The active device gives the role up by announcing
     /// a handover and approves that change alone. A backup approves a holder
     /// its state lists and a cut that voids none of its own blocks.
-    pub(super) fn approve(&self, change: &TermChange) -> Result<DeviceApproval, TermRefusal> {
-        let key = &self.switching()?.device_key;
+    ///
+    /// A device approves one change per term: two certificates of one term
+    /// would each verify. The change is stored before it is signed, so a
+    /// device that stops after signing refuses another change for the term
+    /// when it runs again. Asked for the stored change again, it signs
+    /// again; the signature is deterministic.
+    pub(super) fn approve(&mut self, change: &TermChange) -> Result<DeviceApproval, TermRefusal> {
+        let key = self.switching()?.device_key.clone();
         if change.genesis_id != self.genesis_id {
             return Err(TermError::Deployment.into());
         }
@@ -31,11 +37,22 @@ where
                 held,
             });
         }
-        if self.backup {
-            self.stands_behind(change)?;
-        } else if self.record.handed_over != Some(*change) {
-            return Err(TermRefusal::Active);
+        if self.record.approved != Some(*change) {
+            if let Some(refusal) = self.record.contradicts(change) {
+                return Err(refusal);
+            }
+            if self.backup {
+                self.stands_behind(change)?;
+            } else if self.record.handed_over != Some(*change) {
+                return Err(TermRefusal::Active);
+            }
+            let mut record = self.record.clone();
+            record.approved = Some(*change);
+            record.store(&self.data_dir)?;
+            self.record = record;
         }
+        #[cfg(feature = "fault-injection")]
+        crate::crash::point(&self.data_dir, "term-approved");
         let seed: [u8; 32] = key
             .encode()
             .as_slice()

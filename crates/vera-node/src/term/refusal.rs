@@ -47,6 +47,11 @@ pub enum TermRefusal {
         /// The newest term this device holds or has seen in a block.
         held: u64,
     },
+    /// This device approved another change for the term, or a change for a
+    /// later term. It approves one change per term, and none below a term it
+    /// approved a change for.
+    #[error("this device approved a change for term {} at block {}", .0.term, .0.cut.height)]
+    Approved(Box<TermChange>),
     /// This device's newest block is not the block the term builds on.
     #[error("this device is at block {head}, and the term builds on block {cut}")]
     NotAtCut {

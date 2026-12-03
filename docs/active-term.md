@@ -481,6 +481,7 @@ The checks run in this order:
 | `TermRefusal::NotConfigured` | The node was started without `switching` |
 | `TermRefusal::Certificate(TermError::Deployment)` | The change names another deployment |
 | `TermRefusal::Stale` | The term is not above the newest one the device holds a certificate of or has seen in a block |
+| `TermRefusal::Approved` | The device approved another change for the term, or a change for a later term; the refusal carries that change |
 | `TermRefusal::Active` | The device is active and the change is not the one of the handover it announced |
 | `TermRefusal::UnknownDevice` | The device is a backup and the holder is not a device listed in its state at its newest block |
 | `TermRefusal::Certificate(TermError::Holder)` | The same, when the holder's 32 bytes are not a key |
@@ -493,8 +494,39 @@ The checks run in this order:
   its blocks, and the backup has not seen the cut.
 - A device list that cannot be read from state fails the call with
   `TermRefusal::Policy`.
-- An approval stores nothing and changes no role. A device asked twice
-  approves two changes for one term number when each passes the checks.
+- An approval changes no role.
+
+A device approves one change per term. Two certificates of one term number
+would each verify, and two devices that each approved both would have made
+them.
+
+- The device stores the change it approves in `term.json`, durably, before
+  it signs. A device killed after the write and before the host has the
+  approval is bound by it at its next start.
+- Asked for the stored change again, the device returns the same approval:
+  the signature is deterministic. Only the deployment and the term are
+  checked again, so the active device gives it after `resume`, and a backup
+  after its newest block passed the cut.
+- Any other change for that term, and any change for a lower term, is
+  refused with `TermRefusal::Approved`.
+- A change for a later term that passes the checks replaces the stored one.
+- The stored change is dropped when the device accepts a certificate of its
+  term or a later one, by `take_over`, by `follow`, or from another device's
+  question or answer.
+
+The device's own switches keep to it:
+
+- `hand_over` and `takeover_change` name the term after the newest the
+  device holds or has seen. When the device approved a change for that term
+  or a later one, they name the approved term if the change is the approved
+  one again, and otherwise the term after it. A device that approved the
+  handover it announced and then resumed therefore announces its next
+  handover one term further on, and a chain can skip a term number.
+- `take_over` refuses with `TermRefusal::Approved` a certificate whose
+  change the device could not approve under this rule: another change for
+  the term it approved one for, or a change for a lower term.
+- `follow` is not restricted: a device follows a certificate that verifies,
+  whatever it approved.
 
 A backup's directory opens as the validator only this way. A start as the
 active device in a directory that last ran as a backup, without a
@@ -512,8 +544,9 @@ dropped, and the device starts as a backup again with
 ### What a device stores
 
 `term.json` in the data directory holds the newest certificate the device
-verified, an announced handover, a takeover it accepted and has not started
-under, the role consensus last opened its storage in, consensus storage a
+verified, an announced handover, the change it approved, a takeover it
+accepted and has not started under, the role consensus last opened its
+storage in, consensus storage a
 start decided to clear and has not finished clearing, whether the device last
 ran as a backup, and whether its stores must be taken again.
 None of it is secret. Every embedded node keeps it, with or without
@@ -944,11 +977,14 @@ devices that approve their own switches:
 - Device addresses are host configuration. State lists keys only, and a
   device that state lists is asked and followed once the host supplies its
   address.
-- Two certificates for one term number, naming different devices or cuts,
-  can both verify: `approve_term` persists nothing, so nothing stops a
-  device, or an operator, from approving both. A device does not detect it
-  from the certificates; the two devices contest each other when one asks,
-  and the account key settles it.
+- A device approves one change per term, so two device-approved
+  certificates of one term number need four devices that each approved one.
+  Nothing stops the operators from approving two changes for one term
+  number, or one that differs from a device-approved certificate. A device
+  does not detect it from the certificates; the two devices contest each
+  other when one asks, and the account key settles it.
+- A device that lost its directory lost the change it approved, and approves
+  another for that term when it joins again.
 - A re-executing node accepts any term at or above its parent's without a
   certificate.
 - `LightBlock` JSON and the C verifier's results do not expose a block's
@@ -1001,8 +1037,11 @@ Also:
     approvals together refused with `TermError::Mixed`, and accepted under
     the account key.
   - `embedded_approve_term.rs`: each refusal of `approve_term` except
-    `Stopped` and `TermError::Holder`, and the approval of a cut above the
-    backup's newest block.
+    `Stopped` and `TermError::Holder`, the approval of a cut above the
+    backup's newest block, and one approval per term: the same approval
+    again, a second change and a lower term refused, `take_over` refused
+    under the change the device left, and the term `hand_over` and
+    `takeover_change` name afterwards.
   - `embedded_device_changes.rs`: an administrative request signed with a
     device key is refused; a device removed below the cut fails a takeover
     it approved with `TermError::Device`; a removal above the cut leaves the
@@ -1021,8 +1060,8 @@ Also:
 - An interrupted clearing is tested at two points: a process killed after
   the decision is stored, and a start that fails after `kept-finalizations`
   is complete and before the archive is destroyed. A process killed after
-  a handover is announced, after a takeover is accepted, and at each step of
-  a rewind is tested too; see
+  a handover is announced, after a change is approved, after a takeover is
+  accepted, and at each step of a rewind is tested too; see
   [A killed process](embedded-node.md#a-killed-process). A stop while Commonware
   destroys the archive, or while it is filled again, is repeated from the
   same file, provided Commonware opens the partly removed archive at the

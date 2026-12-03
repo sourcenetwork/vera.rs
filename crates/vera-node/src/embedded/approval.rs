@@ -18,7 +18,15 @@ impl EmbeddedNode {
     /// ([`TermRefusal::NotAtCut`]) and, at the cut's height, is the cut
     /// ([`TermRefusal::Diverged`]). Either refuses another deployment's
     /// change and a term not above the newest it holds or has seen
-    /// ([`TermRefusal::Stale`]). Nothing is stored.
+    /// ([`TermRefusal::Stale`]).
+    ///
+    /// A device approves one change per term. It stores the change before
+    /// it signs, returns the same approval when asked for that change again,
+    /// and refuses any other change for the term and any change for a lower
+    /// term with [`TermRefusal::Approved`], until it accepts a certificate
+    /// of that term or a later one. [`Self::hand_over`] and
+    /// [`Self::takeover_change`] name a term past one the device approved
+    /// another change for.
     pub async fn approve_term(&self, change: &TermChange) -> Result<DeviceApproval, TermRefusal> {
         if self.interrupted {
             return Err(TermRefusal::Stopped);

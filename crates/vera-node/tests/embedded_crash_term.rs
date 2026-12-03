@@ -1,5 +1,6 @@
 //! Devices killed at each step a switch of the active device persists:
-//! an announced handover, an accepted takeover and a rewind. See
+//! an announced handover, an approved change, an accepted takeover and a
+//! rewind. See
 //! `support/crash.rs` for how a test kills a child process.
 
 #[expect(
@@ -198,4 +199,69 @@ fn a_rewind_killed_at_each_step_reports_the_discarded_request_once() {
         block_on(laptop.stop()).unwrap();
         block_on(phone.stop()).unwrap();
     }
+}
+
+/// Run the laptop and its backup, stop the laptop, and have the phone
+/// approve its own takeover until it is killed.
+fn approve_and_wait(spec: &Spec) -> ! {
+    let [first, second] = spec.pair();
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let kept = finalize_a_write(&laptop, &spec.signer(95));
+    await_certified_receipt(&phone, kept);
+    let reached = height(&laptop);
+    run_until(&phone, |now| now >= reached);
+    block_on(laptop.stop()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let change = takeover_change(&phone);
+    spec.note(&Seen {
+        label: "change".into(),
+        submission: None,
+        request: None,
+        certificate: Some(vera_domain::TermCertificate::by_devices(change, Vec::new())),
+    });
+    arm();
+    let _ = block_on(phone.approve_term(&change));
+    survived();
+}
+
+#[test]
+fn an_approval_killed_once_stored_binds_the_device_on_the_next_start() {
+    const TEST: &str = "an_approval_killed_once_stored_binds_the_device_on_the_next_start";
+    if let Some(spec) = child() {
+        approve_and_wait(&spec);
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let spec = Spec::new(scratch.path(), 2, 9_539, 12);
+    spec.crash(TEST, &spec.directories[1], "term-approved");
+    let [first, second] = spec.pair();
+    let change = spec.seen("change").certificate.unwrap().change;
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    // The host never received the approval; the device still made it. A
+    // cut the device has not reached voids none of its blocks, so only the
+    // stored approval refuses the second of these.
+    let mut other = change;
+    other.holder = alloy_primitives::B256::from_slice(first.key.public_key().as_ref());
+    let mut ahead = change;
+    ahead.cut.height += 1_000;
+    for second in [other, ahead] {
+        assert!(matches!(
+            block_on(phone.approve_term(&second)),
+            Err(TermRefusal::Approved(approved)) if *approved == change
+        ));
+    }
+    // It gives the approval it stored, also now that its newest block is
+    // above the cut.
+    run_until(&phone, |now| now > change.cut.height);
+    let approval = block_on(phone.approve_term(&change)).unwrap();
+    assert_eq!(
+        approval,
+        vera_client::term::device_term_approval(
+            &<[u8; 32]>::try_from(spec.devices[1].as_slice()).unwrap(),
+            &change
+        )
+    );
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
 }

@@ -166,7 +166,9 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
         Err(EmbedError::Term(TermRefusal::Certificate(TermError::Device(device))))
             if device.0 == listed_key(&third.key.public_key())
     ));
-    // Nor does the phone approve the cut the removed device stopped at.
+    // Nor does the phone approve the cut the removed device stopped at, in
+    // a term it has approved no change for.
+    below.term += 1;
     assert!(matches!(
         block_on(phone.approve_term(&below)),
         Err(TermRefusal::NotAtCut { .. })

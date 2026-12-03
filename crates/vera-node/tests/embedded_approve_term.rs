@@ -3,7 +3,6 @@
 #[expect(dead_code, reason = "these tests change no device")]
 #[path = "support/device_terms.rs"]
 mod device_terms;
-#[expect(dead_code, reason = "these tests take nothing over")]
 #[path = "support/devices.rs"]
 mod devices;
 #[expect(dead_code, reason = "these tests keep keys in memory")]
@@ -21,7 +20,7 @@ use support::{block_on, finalize_a_write};
 use vera_client::BlsSigner;
 use vera_domain::{TermCertificate, TermChange, TermCut, TermError};
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{DeviceKey, EmbeddedNode, TermRefusal};
+use vera_node::{DeviceKey, EmbedError, EmbeddedNode, TermRefusal};
 use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
 
 const WINDOW: Duration = Duration::from_secs(30);
@@ -115,6 +114,15 @@ fn the_active_device_approves_only_the_handover_it_announced() {
         },
     )
     .unwrap();
+
+    // A device that resumed names the term after the one it approved a
+    // change for.
+    block_on(laptop.resume()).unwrap();
+    let written = finalize_a_write(&laptop, &BlsSigner::new(222u64.into(), chain_id).unwrap());
+    support::await_certified_receipt(&phone, written);
+    let next = hand_over(&laptop, &second.key.public_key());
+    assert_eq!(next.term, change.term + 1);
+    assert_ne!(next.cut, change.cut);
     block_on(phone.stop()).unwrap();
     block_on(laptop.stop()).unwrap();
 }
@@ -180,12 +188,68 @@ fn a_backup_approves_a_listed_holder_at_a_cut_that_voids_none_of_its_blocks() {
         TermRefusal::Diverged { height } if height == change.cut.height
     ));
 
+    let approval = block_on(phone.approve_term(&change)).unwrap();
+    assert_eq!(approval.device.0, listed_key(&second.key.public_key()));
     // A cut it has not reached yet voids nothing it holds.
     let mut ahead = change;
+    ahead.term += 1;
     ahead.cut.height += 5;
     ahead.cut.block = B256::repeat_byte(9);
     block_on(phone.approve_term(&ahead)).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
+#[test]
+fn a_device_approves_one_change_per_term() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_724;
+    let dealt = short_epochs::deployment(chain_id, 324);
+    let [first, second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        WINDOW,
+    );
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    finalize_a_write(&laptop, &BlsSigner::new(124u64.into(), chain_id).unwrap());
+    stop_followed(laptop, &[&phone]);
+    let change = takeover_change(&phone);
     let approval = block_on(phone.approve_term(&change)).unwrap();
-    assert_eq!(approval.device.0, listed_key(&second.key.public_key()));
+    // Asked again, the device gives the approval it gave.
+    assert_eq!(block_on(phone.approve_term(&change)).unwrap(), approval);
+    assert_eq!(takeover_change(&phone), change);
+
+    // Another holder, or another cut, in the same term would be a second
+    // certificate of that term.
+    let mut other = change;
+    other.holder = B256::from(listed_key(&first.key.public_key()));
+    let mut ahead = change;
+    ahead.cut.height += 5;
+    ahead.cut.block = B256::repeat_byte(9);
+    for second in [other, ahead] {
+        assert!(matches!(
+            block_on(phone.approve_term(&second)),
+            Err(TermRefusal::Approved(approved)) if *approved == change
+        ));
+    }
+
+    // A later term replaces the approval, and the earlier term is closed.
+    let mut later = other;
+    later.term += 1;
+    block_on(phone.approve_term(&later)).unwrap();
+    assert!(matches!(
+        block_on(phone.approve_term(&change)),
+        Err(TermRefusal::Approved(approved)) if *approved == later
+    ));
+    // Neither does the device become the holder under the change it left.
+    assert!(matches!(
+        block_on(phone.take_over(dealt.keys().clone(), devices::certify(change))),
+        Err(EmbedError::Term(TermRefusal::Approved(approved))) if *approved == later
+    ));
+    // Its own takeover names the term after the one it approved a change for.
+    let own = takeover_change(&phone);
+    assert_eq!((own.term, own.cut), (later.term + 1, change.cut));
+    block_on(phone.take_over(dealt.keys().clone(), devices::certify(own))).unwrap();
+    assert_eq!(phone.term(), own.term);
     block_on(phone.stop()).unwrap();
 }

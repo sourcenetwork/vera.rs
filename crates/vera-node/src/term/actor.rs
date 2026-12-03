@@ -415,12 +415,9 @@ where
         if !renewal && !self.confirmed(&successor, &cut, wait).await {
             return Err(TermRefusal::SuccessorNotCurrent { height: cut.height });
         }
-        let change = TermChange {
-            genesis_id: self.genesis_id,
-            term: self.seen() + 1,
-            holder: device_id(&successor),
-            cut,
-        };
+        let change =
+            self.record
+                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut);
         let mut record = self.record.clone();
         record.handed_over = Some(change);
         record.store(&self.data_dir)?;
@@ -478,12 +475,9 @@ where
             return Err(TermRefusal::Active);
         }
         let cut = self.executed(self.switching()?.answer_timeout).await?;
-        Ok(TermChange {
-            genesis_id: self.genesis_id,
-            term: self.seen() + 1,
-            holder,
-            cut,
-        })
+        Ok(self
+            .record
+            .next_change(self.genesis_id, self.seen(), holder, cut))
     }
 
     /// The newest block, once execution has reached every finalized block
@@ -538,10 +532,16 @@ where
                         held,
                     });
                 }
+                // A device that approved another change for this term, or one
+                // for a later term, does not become the holder under this one.
+                if let Some(refusal) = self.record.contradicts(&change) {
+                    return Err(refusal);
+                }
                 self.reach(&change.cut, wait).await?;
                 // The policy is read at the cut: a block on the way to it may have rotated the operators.
                 self.verify(&certificate)?;
                 let mut record = self.record.clone();
+                record.approved = record.approved_above(change.term);
                 record.taking_over = Some(certificate);
                 record.store(&self.data_dir)?;
                 #[cfg(feature = "fault-injection")]
@@ -615,6 +615,7 @@ where
             resync: self.record.resync,
             followed: self.record.followed,
             common: None,
+            approved: self.record.approved_above(certificate.change.term),
         };
         record.store(&self.data_dir)?;
         self.record = record;

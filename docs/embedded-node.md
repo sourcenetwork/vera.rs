@@ -730,6 +730,7 @@ points and what the next start was shown to do:
 | a backup during snapshot catch-up, after the first imported history record (the daemon's `snapshot-import-crash`) | completes the catch-up |
 | a backup importing older history in the background, after it lowered its floor by an epoch (`backfill-lowered`) | starts at that floor and imports the rest |
 | after a handover is announced (`handover-announced`) | refuses to validate with `TermRefusal::HandedOver`, and the change is certified and taken over |
+| a backup after it stored the change it approves and before the host has the approval (`term-approved`) | refuses another change for that term with `TermRefusal::Approved` and gives the stored approval again |
 | after a takeover is accepted (`takeover-accepted`) and after the start under it decided to clear consensus storage (`seating-decided`) | starts as the validator in the new term |
 | a rewind after the discarded submissions are reported (`rewind-reported`) and after history is cut back (`rewind-cut`) | completes the rewind and reports each submission once |
 
@@ -737,9 +738,8 @@ After each restart the test checks that every request the killed process saw
 finalized has a receipt that verifies, that its signer's sequence moved past
 it once, and that sending the signed request again is refused. A kill while
 Commonware destroys or refills an archive, or inside a journal write, is not
-among the points. `approve_term` and the node's admission by the device list
-have no point: an approval is not persisted, and admission is worked out
-again from state at every start.
+among the points. The node's admission by the device list has no point:
+admission is worked out again from state at every start.
 
 Once the node has stopped, by `stop` or by itself, its directory is free and
 another node can start on it. That holds while clones of its `LocalRpc` are

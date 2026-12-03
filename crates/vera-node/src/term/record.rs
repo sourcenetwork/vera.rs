@@ -46,6 +46,10 @@ pub(crate) struct TermRecord {
     /// when its history left the holder's below the cut. A rewind cuts the
     /// history back to it instead of to the cut.
     pub common: Option<TermCut>,
+    /// The one change this device approved for its term. It approves no
+    /// other change for that term and none for a lower one, until it accepts
+    /// a certificate of that term or a later one.
+    pub approved: Option<TermChange>,
 }
 
 impl TermRecord {
@@ -84,6 +88,50 @@ impl TermRecord {
     /// one it is taking over under, or else the newest it holds.
     pub(crate) fn deciding(&self) -> Option<&TermCertificate> {
         self.taking_over.as_ref().or(self.certificate.as_ref())
+    }
+
+    /// The approval that still binds this device once it has accepted a
+    /// certificate of `term`: one for a later term.
+    pub(crate) fn approved_above(&self, term: u64) -> Option<TermChange> {
+        self.approved.filter(|approved| approved.term > term)
+    }
+
+    /// The change this device names next for `holder` at `cut`, where
+    /// `seen` is the newest term it holds or has seen in a block.
+    ///
+    /// It is in the next term, unless the device approved a change for that
+    /// term or a later one: the same change is named again, and any other
+    /// takes the term after the approved one.
+    pub(crate) fn next_change(
+        &self,
+        genesis_id: alloy_primitives::B256,
+        seen: u64,
+        holder: alloy_primitives::B256,
+        cut: TermCut,
+    ) -> TermChange {
+        let mut change = TermChange {
+            genesis_id,
+            term: seen + 1,
+            holder,
+            cut,
+        };
+        if let Some(approved) = self.approved
+            && approved.term >= change.term
+        {
+            change.term = approved.term;
+            if approved != change {
+                change.term += 1;
+            }
+        }
+        change
+    }
+
+    /// Why this device does not stand behind `change`, if it approved
+    /// another change for that term or one for a later term.
+    pub(crate) fn contradicts(&self, change: &TermChange) -> Option<TermRefusal> {
+        self.approved
+            .filter(|approved| approved.term >= change.term && approved != change)
+            .map(|approved| TermRefusal::Approved(Box::new(approved)))
     }
 }
 
@@ -137,6 +185,7 @@ mod tests {
                 height: 4,
                 block: B256::repeat_byte(5),
             }),
+            approved: Some(change(4)),
         };
         record.store(directory.path()).unwrap();
         assert_eq!(TermRecord::load(directory.path()).unwrap(), record);
@@ -147,6 +196,50 @@ mod tests {
             TermRecord::load(directory.path()).unwrap(),
             TermRecord::default()
         );
+    }
+
+    #[test]
+    fn a_device_names_one_change_per_term_it_approved() {
+        let genesis = B256::repeat_byte(1);
+        let cut = |height| TermCut {
+            height,
+            block: B256::repeat_byte(3),
+        };
+        let mut record = TermRecord::default();
+        let first = record.next_change(genesis, 0, B256::repeat_byte(2), cut(10));
+        assert_eq!(first.term, 1);
+        assert!(record.contradicts(&first).is_none());
+        record.approved = Some(first);
+        // The approved change is named again; any other takes the next term.
+        assert_eq!(
+            record.next_change(genesis, 0, B256::repeat_byte(2), cut(10)),
+            first
+        );
+        assert!(record.contradicts(&first).is_none());
+        for other in [
+            record.next_change(genesis, 0, B256::repeat_byte(4), cut(10)),
+            record.next_change(genesis, 0, B256::repeat_byte(2), cut(11)),
+        ] {
+            assert_eq!(other.term, 2);
+            assert!(record.contradicts(&other).is_none());
+            let same_term = TermChange { term: 1, ..other };
+            assert!(matches!(
+                record.contradicts(&same_term),
+                Some(TermRefusal::Approved(approved)) if *approved == first
+            ));
+        }
+        // A change for a lower term than the approved one is refused too.
+        record.approved = Some(TermChange { term: 3, ..first });
+        assert!(record.contradicts(&first).is_some());
+        // Past the approved term the approval decides nothing.
+        assert_eq!(
+            record
+                .next_change(genesis, 3, B256::repeat_byte(4), cut(12))
+                .term,
+            4
+        );
+        assert_eq!(record.approved_above(2), record.approved);
+        assert_eq!(record.approved_above(3), None);
     }
 
     #[test]
