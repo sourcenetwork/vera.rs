@@ -547,8 +547,9 @@ dropped, and the device starts as a backup again with
 ### What a device stores
 
 `term.json` in the data directory holds the newest certificate the device
-verified, an announced handover, the change it approved, a takeover it
-accepted and has not started under, the role consensus last opened its
+verified, an announced handover, the change it approved, the backups that
+followed it in the term it holds, a takeover it accepted and has not started
+under, the role consensus last opened its
 storage in, consensus storage a
 start decided to clear and has not finished clearing, whether the device last
 ran as a backup, and whether its stores must be taken again.
@@ -702,16 +703,21 @@ certificate itself, as [Verifying one](#verifying-one) describes.
 ## Finding the active device
 
 A backup dials one address for the active device, and the active device's
-network dials no backup. After a switch, and after the active device starts
-on another address, the device that holds the term makes itself known to
-the backups its host has addresses for
+network dials no backup. An active device that starts on another address
+makes itself known to the backups that followed it
 ([An active device that moved](embedded-node.md#an-active-device-that-moved)):
 
 - It announces its address on channel 14, signed with its transport key, to
-  every device of its address book, and dials the ones that do not answer
-  under the validator key. A backup takes the address a connection under
-  the validator key announces, so the backup then dials the device's
-  listener.
+  every device of its address book. A backup that answers is a follower of
+  the term the device holds when, in a term a certificate started, it holds
+  that certificate or a block above its cut; in term 0 every backup that
+  answers is. The device keeps its followers in `term.json`.
+- It dials a follower that does not answer, under the validator key. A
+  backup takes the address a connection under the validator key announces,
+  so the backup then dials the device's listener. A device that has not
+  followed the term is not dialed: it takes the term through `follow`,
+  which clears what the term voids before the device receives a block of
+  it.
 - A device announces itself only while it may propose: not after it
   announced a handover, learned of a later term held by another device, or
   was answered by another device as the validator.
@@ -729,14 +735,13 @@ the backups its host has addresses for
   `EmbeddedNode::active_address` and `active_moved` report the address; the
   certificate itself still reaches the backup through `follow`.
 
-A backup whose state lists the device and that holds no later certificate
-follows the device that reaches it. So after a takeover the new holder's
-backups receive its blocks before their hosts call `follow`, as a
-re-executing node accepts any term at or above its parent's. A replaced
-device that reaches no other device still proposes, and now also takes the
-backups that are connected to nobody and hold neither a later certificate
-nor a block it does not have: they follow its side of the fork until their
-hosts call `follow` with the certificate, which rewinds them.
+A new holder has no followers until a backup has followed it and answered
+it once, so after a switch a backup still reaches the holder through
+`follow`. A replaced device that reaches no other device still proposes,
+and it dials the backups that followed it: one that is connected to nobody
+and holds neither a later certificate nor a block the device does not have
+follows its side of the fork until its host calls `follow` with the
+certificate, which rewinds it.
 
 ## The wake check
 
@@ -1066,20 +1071,21 @@ Also:
   account-key request to the new active device.
 - The address book and the pre-admissions are not stored: the host passes
   them again at every `start`, and each device's are its own.
-- A backup dials one address. After a switch the new holder dials the
-  backups its host has addresses for, and a backup's host still calls
-  `follow` with the certificate, which the backup verifies and stores and
-  which restarts it with the holder's address from its own address book.
-- An active device finds a backup only at the address its host has for it.
-  When both changed address, one host supplies the other's. A backup that
-  is connected to no device is pointed at whichever device holding the
+- A backup dials one address. After a switch its host restarts it with the
+  new holder's address (`follow`, `EmbeddedConfig::following`). Once it has
+  followed and answered the holder, the holder finds it again after the
+  holder moves.
+- An active device finds a backup only if the backup followed it in the
+  term it holds, and only at the address its host has for it. When both
+  changed address, one host supplies the other's. A backup that is
+  connected to no device is pointed at whichever device holding the
   validator key dials it first; devices that keep to the rules dial only
-  while they may propose and turn away a backup their blocks do not extend
+  their followers, only while they may propose, and turn away a backup
+  their blocks do not extend
   ([Finding the active device](#finding-the-active-device)).
 - The announcement was exercised between two devices in one process on
   loopback (`embedded_active_moves.rs`). A backup turned away, a backup
-  reached by a replaced device, a new holder reaching a third device and
-  devices behind forwarders were not.
+  reached by a replaced device and devices behind forwarders were not.
 - Announced handover and takeover were exercised between two nodes in one
   process on loopback, and a takeover past an unreceived certificate between
   three. Partitions were made with a TCP relay between two nodes in one

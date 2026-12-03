@@ -126,6 +126,15 @@ where
                 self.unreached.remove(&device.key);
                 continue;
             }
+            // Only a backup that followed this device in its term is dialed.
+            // One that has not may hold what the term voids, which `follow`
+            // clears before the backup takes a block of the term.
+            if !self
+                .record
+                .followed(self.view.guard.term(), &device_id(&device.key))
+            {
+                continue;
+            }
             // The announcement just sent is given one interval to be answered.
             let unreached = self
                 .unreached
@@ -244,8 +253,33 @@ where
         if self.herald.is_none() || self.backup || self.away.contains_key(device) {
             return;
         }
-        if matches!(self.history_of(status), History::Other) {
-            self.turn_away(device, None);
+        match self.history_of(status) {
+            History::Other => self.turn_away(device, None),
+            History::Extended => self.note_follower(device, status),
+            History::Ahead(_) => {}
+        }
+    }
+
+    /// Remember a connected backup as a follower of this device's term, so
+    /// it is dialed when it no longer finds this device. In a term a
+    /// certificate started, a follower holds that certificate or a block
+    /// above its cut.
+    fn note_follower(&mut self, device: &PublicKey, status: &Status) {
+        let follows = self.record.certificate.as_ref().is_none_or(|mine| {
+            status.certificate.as_ref() == Some(mine) || status.height > mine.change.cut.height
+        });
+        if !follows || self.view.demoted.borrow().is_some() {
+            return;
+        }
+        let Some(record) = self
+            .record
+            .following(self.view.guard.term(), device_id(device))
+        else {
+            return;
+        };
+        match record.store(&self.data_dir) {
+            Ok(()) => self.record = record,
+            Err(error) => tracing::warn!(%error, "a follower could not be stored"),
         }
     }
 

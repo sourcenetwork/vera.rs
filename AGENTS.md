@@ -728,10 +728,14 @@ docs/active-term.md#consensus-storage-across-a-switch. A lone
 validator signs an epoch whose ceremony it only observed with the share its
 host holds, once the epoch's sharing confirms it. An active device
 announces its listener's address on channel 14 every five seconds, signed
-with its transport key, and dials a device of its address book that does
-not answer, under the validator key: Commonware dials no secondary peer, and
+with its transport key, and keeps the backups that answer as followers of
+its term in `term.json` (in a certified term, those holding its certificate
+or a block above the cut). It dials a follower that does not
+answer, under the validator key: Commonware dials no secondary peer, and
 a backup takes the address a validator connection announces, so a backup
-that dials an address the active device left finds it. Over that connection
+that dials an address the active device left finds it. A backup that has
+not followed the term is not dialed: `follow` clears what the term voids
+first. Over that connection
 the device first asks the backup where it stands, and stops admitting one
 that knows of a later term or holds a block it does not; it judges a backup
 that dialed in by its answers. A device that may not propose announces

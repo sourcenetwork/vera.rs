@@ -50,7 +50,25 @@ pub(crate) struct TermRecord {
     /// other change for that term and none for a lower one, until it accepts
     /// a certificate of that term or a later one.
     pub approved: Option<TermChange>,
+    /// The devices that followed this device while it was active.
+    pub followers: Followers,
 }
+
+/// The devices that followed a device as its backups while it was active in
+/// one term. The device dials only these when they do not find it: a backup
+/// that has not followed its term may hold what the term voids, and takes
+/// the term through `follow`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Followers {
+    /// The term the device held when they followed it.
+    pub term: u64,
+    /// Their transport keys.
+    pub devices: Vec<alloy_primitives::B256>,
+}
+
+/// Most followers a device keeps: the records the device list holds.
+const MAX_FOLLOWERS: usize = 64;
 
 impl TermRecord {
     /// The record in `directory`, or an empty one when none was stored.
@@ -88,6 +106,31 @@ impl TermRecord {
     /// one it is taking over under, or else the newest it holds.
     pub(crate) fn deciding(&self) -> Option<&TermCertificate> {
         self.taking_over.as_ref().or(self.certificate.as_ref())
+    }
+
+    /// Whether `device` followed this device while it was active in `term`.
+    pub(crate) fn followed(&self, term: u64, device: &alloy_primitives::B256) -> bool {
+        self.followers.term == term && self.followers.devices.contains(device)
+    }
+
+    /// This record with `device` among the followers of `term`, if it is
+    /// not there yet. Followers of another term are forgotten.
+    pub(crate) fn following(&self, term: u64, device: alloy_primitives::B256) -> Option<Self> {
+        if self.followed(term, &device) {
+            return None;
+        }
+        let mut record = self.clone();
+        if record.followers.term != term {
+            record.followers = Followers {
+                term,
+                devices: Vec::new(),
+            };
+        }
+        if record.followers.devices.len() >= MAX_FOLLOWERS {
+            record.followers.devices.remove(0);
+        }
+        record.followers.devices.push(device);
+        Some(record)
     }
 
     /// The approval that still binds this device once it has accepted a
@@ -186,6 +229,10 @@ mod tests {
                 block: B256::repeat_byte(5),
             }),
             approved: Some(change(4)),
+            followers: Followers {
+                term: 2,
+                devices: vec![B256::repeat_byte(6)],
+            },
         };
         record.store(directory.path()).unwrap();
         assert_eq!(TermRecord::load(directory.path()).unwrap(), record);
@@ -240,6 +287,28 @@ mod tests {
         );
         assert_eq!(record.approved_above(2), record.approved);
         assert_eq!(record.approved_above(3), None);
+    }
+
+    #[test]
+    fn followers_are_kept_for_one_term() {
+        let (first, second) = (B256::repeat_byte(1), B256::repeat_byte(2));
+        let record = TermRecord::default().following(0, first).unwrap();
+        assert!(record.followed(0, &first));
+        assert!(!record.followed(0, &second) && !record.followed(1, &first));
+        assert!(record.following(0, first).is_none());
+        let record = record.following(0, second).unwrap();
+        assert_eq!(record.followers.devices, [first, second]);
+        // A follower of the next term replaces those of the term before.
+        let record = record.following(1, second).unwrap();
+        assert!(record.followed(1, &second) && !record.followed(1, &first));
+        assert!(!record.followed(0, &second));
+        let mut full = record;
+        for device in 0..=MAX_FOLLOWERS as u8 {
+            if let Some(next) = full.following(1, B256::repeat_byte(100 + device)) {
+                full = next;
+            }
+        }
+        assert_eq!(full.followers.devices.len(), MAX_FOLLOWERS);
     }
 
     #[test]

@@ -393,13 +393,19 @@ let address = backup.active_moved(configured).await;
   book is `Switching::devices` less the devices state holds as removed, so
   only a node started with `switching` announces itself; a backup named in
   `EmbeddedConfig::backups` alone has no address there.
-- A connected backup answers every announcement. A device that has not
-  answered for one interval is dialed: the active device opens a connection
-  of its own to the address its host gave for that device, apart from its
-  network and under the validator key. It dials again after 10, 20 and 40
-  seconds and then once a minute, each attempt lasting at most
-  `Switching::answer_timeout`, until the device answers on the node's
-  network.
+- A connected backup answers every announcement, and the active device
+  remembers it in `term.json` as a follower of the term it holds: in term 0
+  any backup that answers, and in a term a certificate started one that
+  holds that certificate or a block above its cut.
+- A follower that has not answered for one interval is dialed: the active
+  device opens a connection of its own to the address its host gave for
+  that device, apart from its network and under the validator key. It dials
+  again after 10, 20 and 40 seconds and then once a minute, each attempt
+  lasting at most `Switching::answer_timeout`, until the device answers on
+  the node's network. A device that has not followed the term is not
+  dialed. It may hold what the term voids, such as the certificate of a
+  block it never received, and `follow` clears that before the device takes
+  a block of the term; dialed first, it would keep both.
 - The backup accepts that connection because it comes from the deployment's
   validator, its only peer. Commonware takes the address the connection's
   greeting announces under the validator key as the validator's address,
@@ -448,7 +454,9 @@ taking a backup from the device that replaced it.
 
 When both devices moved, neither finds the other: the backup dials an
 address the active device left, and the active device dials one the backup
-left. One host then supplies one address. `set_devices` on the active device
+left. The same holds for a backup that has not followed the term the active
+device holds, and for one that last answered a device that has since lost
+its directory. One host then supplies one address. `set_devices` on the active device
 with the backup's new address takes effect at its next attempt, without a
 restart; or the backup is started with the active device's new address.
 
@@ -460,10 +468,13 @@ run the backup took the announcement 1.5 seconds after it was dialed and
 then received the active device's next block. The same test then restarts
 the backup with the old address in its configuration, and it is found the
 same way. Without the dialing the backup received nothing within the
-test's 60 seconds. Devices behind forwarders, a third device, a backup
-turned away and a backup judged on the node's network were not exercised
-on a node; the rules that take an announcement and that stop admitting a
-device are covered by unit tests.
+test's 60 seconds. A backup that holds the certificate of a block it never
+received and has not followed the new term is not dialed by the new holder
+(`embedded_term_faults.rs`): dialed, it served a certificate of the old
+term for the new term's block. Devices behind forwarders, a backup turned
+away and a backup judged on the node's network were not exercised on a
+node; the rules that take an announcement, remember a follower and stop
+admitting a device are covered by unit tests.
 
 ### Devices behind a forwarder
 
@@ -662,10 +673,11 @@ on any node, against its own state.
   that address with `p2p_dialable`, and every other device must reach it
   there. Changing it takes a restart of the device; see
   [Devices behind a forwarder](#devices-behind-a-forwarder).
-- An active device that moved finds only the backups whose current address
-  its host has, and only while it runs with `switching`. A backup that is
-  not connected follows whichever device holding the validator key reaches
-  it first; see [An active device that moved](#an-active-device-that-moved).
+- An active device that moved finds only the backups that followed it in
+  the term it holds and whose current address its host has, and only while
+  it runs with `switching`. A backup that is not connected follows
+  whichever device holding the validator key reaches it first; see
+  [An active device that moved](#an-active-device-that-moved).
 
 ## Calling the node
 

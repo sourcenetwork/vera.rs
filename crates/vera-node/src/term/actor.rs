@@ -664,6 +664,7 @@ where
             followed: self.record.followed,
             common: None,
             approved: self.record.approved_above(certificate.change.term),
+            followers: self.record.followers.clone(),
         };
         record.store(&self.data_dir)?;
         self.record = record;

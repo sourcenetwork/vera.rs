@@ -20,6 +20,8 @@ use vera_client::BlsSigner;
 use vera_node::EmbeddedNode;
 
 const FRESHNESS: Duration = Duration::from_secs(30);
+/// Longer than the active device's announcement interval.
+const ANSWERED: Duration = Duration::from_secs(7);
 /// Longest a backup takes to hear of the active device's new address.
 const HEARD: Duration = Duration::from_secs(60);
 
@@ -60,6 +62,9 @@ fn a_backup_finds_an_active_device_that_restarted_on_another_port() {
     assert_eq!(moved(&phone, free_address()), before);
     assert_eq!(phone.active_address(), Some(before));
     assert_eq!(laptop.active_address(), None);
+    // The laptop remembers a backup once the backup has answered it, and
+    // dials only the backups it remembers.
+    std::thread::sleep(ANSWERED);
 
     // The laptop comes back on a port its host did not choose before. The
     // phone's host is told nothing: its node still dials the old port.
