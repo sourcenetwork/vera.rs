@@ -43,6 +43,7 @@ const ACCOUNT_SECRET: [u8; 32] = {
 fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id,
         operators: operators(),
         timestamp: std::time::SystemTime::now()
@@ -180,6 +181,7 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
                 consensus_key: hex::encode(owner_key.encode()),
                 genesis_id: genesis_id(&d, &owner_key).await.0,
+                devices: Vec::new(),
                 operators: operators(),
             }),
             AdministrativeCommand::SetAnchorSubmitter(AnchorSubmitterGrant {

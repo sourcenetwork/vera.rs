@@ -178,11 +178,14 @@ certificate, runs in the executor's shim before the module call.
 Commonware's runtime, glue, consensus, p2p or storage crates, or `vera-domain`.
 
 Operator policies list secp256k1 keys in hexadecimal and Ed25519 or P-256 keys
-as `did:key`; every operator signs the same administrative digest. See
+as `did:key`; every operator signs the same administrative digest. The
+operator policy is the administrative policy (on a personal deployment the
+account key: a passkey's P-256 key, or a configured P-256 or Ed25519 key);
+a device key carries no weight in an administrative request. See
 docs/consensus-membership.md#operator-keys.
-Any P-256 key may approve an administrative request or a term change, or
-issue a delegation, with a passkey (WebAuthn) assertion whose challenge is the
-digest: `vera_crypto::webauthn` checks 37-byte authenticator data with user
+Any P-256 operator may approve an administrative request or a term change,
+and any P-256 actor issue a delegation, with a passkey (WebAuthn) assertion
+whose challenge is the digest: `vera_crypto::webauthn` checks 37-byte authenticator data with user
 presence and verification, parses client data strictly (no duplicate member,
 no trailing data, scalar extras, challenge compared as a string) and verifies
 the raw low-S signature over the WebAuthn message. Approvals carry it in a
@@ -311,6 +314,19 @@ record's admission and sequence and the new address, any native signer submits
 it, and it applies once; a member removed and admitted again signs under a new
 admission
 (`vera_client::ValidatorAddressUpdate`). See docs/consensus-membership.md#validator-records.
+The same store lists the account's devices (`vera_modules::vera::devices`,
+`device/member/<transport key>`: admission, admitting height, removing
+height), seeded from genesis `devices` and changed by the administrative
+commands `AddDevice` and `RemoveDevice` (`DeviceError`). Admissions are
+numbered from 0. At most 16 are listed and 64 records kept; a removed record
+stays so a term certificate is judged against the list at its cut, and a
+65th record evicts the oldest removed one. A device record that does not
+read back fails the block (`VeraError::Corrupt`). `getDevices` and
+`VeraClient::devices` read it as a `DeviceSet` (`entries`, `listed`, `get`,
+`counts`, `decode_records`) without authentication, and
+`VeraClient::read_devices(minimum, trusted)` with proof, as a `DeviceList`
+(revision, timestamp, term, devices). The state layout version is 2. See
+docs/consensus-membership.md#device-records.
 
 Four authenticated peer resolvers (channels 9 to 12) serve bounded operation-log ranges. Fetches
 allow up to 64 operations, with eight-operation inspection batches and responses
@@ -507,7 +523,11 @@ run mock nodes and need no `verad`. See `crates/vera-light-client/README.md`.
 `vera_node::EmbeddedNode` hosts a single-validator deployment inside another
 program on a dedicated thread and Commonware runtime. Hosts call the node's
 method table in-process through `vera_jsonrpc::LocalRpc`; an RPC listener is
-optional. The deployment's authority is the account's operator policy, its
+optional. The deployment's administrator is the account's operator policy
+(`SoloGenesis::operators`), `SoloGenesis::devices` seeds the device list
+with the keys the host gives, its own transport key among them (compared in
+order at every start; a duplicate or more than 16 is `SoloError::Genesis`),
+its
 consensus share comes from operating-system randomness, and a tripped watchdog
 stops the node without exiting the host. `stop` holds back new proposals and
 waits up to two seconds for proposed blocks to finalize, so the next start
@@ -559,13 +579,25 @@ validator fork the deployment while they cannot reach each other; without
 it follows the active device at a given address under its own `DeviceKey`,
 catches up by snapshot from an empty directory (importing older history
 after it has started), re-executes blocks, serves
-reads and proofs, and holds no validator key or share. The active device lists
-its backups' keys in `EmbeddedConfig::backups`, which is configuration, not
-state. `EmbeddedNode::set_devices` replaces `backups` and `Switching::devices`
-on a running node without storing them: an active device admits an added key
-and disconnects a removed one at once, a backup only takes the list for its
-switches, and the set outlives `take_over` and `follow`, which keep
-`p2p_addr`, so an added backup dials the address the node reports. It
+reads and proofs, and holds no validator key or share. The account's devices
+are the device list in state (`EmbeddedNode::devices`). The host adds
+pre-admissions (`EmbeddedConfig::backups` and the keys of
+`Switching::devices`) and addresses, which are configuration, not state:
+the active device admits listed and pre-admitted keys, and a node asks the
+`Switching::devices` entries state does not hold as removed. The active
+device admits nobody until its state has been read at start, and works
+admission out again after every finalized block that carries requests and on
+`set_devices`, registering no peer set when nobody's admission changed; a
+set beyond a tracked set's capacity leaves only the devices that were and
+remain admitted, and a node started with neither a backup nor `switching`
+admits no listed device. A device removed in state is dropped whatever the
+host lists, and readmitted only by `AddDevice`; a backup keeps receiving
+blocks from an active device that state removes, since they come under the
+validator key. A pre-admission lets a
+newcomer catch up before the block that lists it, is not time-bounded and
+gives no say in a term change. `EmbeddedNode::set_devices` replaces the
+pre-admissions and the address book on a running node without storing them;
+the set outlives `take_over` and `follow`, which keep `p2p_addr`. It
 refuses with `DeviceRefusal` (thiserror) dropping the stored term's holder or
 an announced handover's successor, a node sized for no peer (started without
 backups or switching), and a set beyond a tracked set's capacity
@@ -575,15 +607,17 @@ node at a point named in its directory's `crash-at` (`crate::crash`), and
 `embedded_crash.rs` and `embedded_crash_term.rs` kill a child process at each
 persisted first-boot, adoption, proposal, history, catch-up, backfill, handover,
 takeover and rewind step and check the restart keeps every finalized request
-once.
+once. Device approvals and admission by the device list add no crash point:
+the node persists nothing for either.
 
 ### Anchored deployments
 
 The anchor module keeps an ordered record of other deployments in the identity
 partition. The anchoring deployment's operators register a deployment
-(consensus key, genesis block, operator policy; identifier: SHA-256 of the
-key) and grant native signers a daily quota of submissions for it, with the
-administrative commands `RegisterDeployment`, `SetAnchorSubmitter` and
+(consensus key, genesis block, operator policy, device keys; identifier:
+SHA-256 of the key; record under `anchor-deployment/v2/`; registering again
+replaces operators and devices) and grant native signers a daily quota of
+submissions for it, with the administrative commands `RegisterDeployment`, `SetAnchorSubmitter` and
 `RevokeAnchorSubmitter`; a request from a signer without a grant is refused at
 admission and at execution. `anchorRevision` records a finalized revision
 when its certificate verifies against the registered key (verified in
@@ -591,8 +625,9 @@ when its certificate verifies against the registered key (verified in
 of the deployment's anchors, it carries the term certified last, and it
 proves, against the ancestry its block carries, that it descends from the
 tip. `changeTerm` records a `TermCertificate` verified against the registered
-operator policy: the tip moves to its cut and anchors above the cut are
-superseded (`TermRecord::supersedes`). A certified block of another history is
+operator policy and devices (`TermDevices::Registered`: every registered
+device counts at any cut): the tip moves to its cut and anchors above the
+cut are superseded (`TermRecord::supersedes`). A certified block of another history is
 refused and recordable as a fork (`reportFork`). Every anchor stays in an
 append-only history (`anchor/v2/<deployment>/<sequence>`), read in bounded
 pages. Each recorded anchor also takes the next `order` of one count across
@@ -619,17 +654,47 @@ whatever the span, without storing the range. See
 
 A block carries a `term` that never decreases along a chain, and `GossipHeader`
 repeats it. A `TermCertificate` (deployment, term, holder device, cut) moves
-the active role between an account's devices; the operator policy approves it,
-raw or by passkey, and it changes no key. The node signs none: the host
-collects approvals. A certificate verifies only when its JSON encoding is at
-most `MAX_TERM_CERTIFICATE_BYTES` (32 KiB): 128 raw approvals, or at least 13
-passkey approvals. Messages between devices are limited to that plus 256
-bytes. `vera-domain` holds the type and digest,
-`vera_permission::verify_term_certificate` checks it against an
-`OperatorPolicy` for the node, the executor and the client, and `VeraClient`
-checks it against certified state.
+the active role between an account's devices and changes no key. It is
+approved in exactly one way (`TermError::Mixed` otherwise): by the operator
+policy (`approvals`, raw or by passkey: the account key), or by devices
+(`devices`: 2 to 16 `DeviceApproval`s in ascending key order, each a strict
+Ed25519 signature by a transport key over `TermChange::device_digest`,
+namespace `vera/term/device/v1`), where every approver and the holder must
+count. A device counts under a device list read in term `T` when its record
+was admitted at or below the cut and is not removed, or was removed above
+the cut and `T` is at or above the certificate's term
+(`DeviceSet::counts`): the list at the cut judges, and a verifier behind the
+cut judges with the list it has. A certificate verifies only when its JSON
+encoding is at most `MAX_TERM_CERTIFICATE_BYTES` (32 KiB): 128 raw
+approvals, or at least 13 passkey approvals. Messages between devices are
+limited to that plus 256 bytes. `vera-domain` holds the types and digests,
+`vera_permission::verify_term_certificate` checks a certificate against a
+`TermPolicy` (operator policy and `TermDevices`) for the node, the executor
+and the client. `VeraClient::verify_term_certificate` and the light client
+read the operator policy at the caller's minimum and then the device list at
+the policy's revision or later: two certified reads that need not share a
+revision, since a certificate is judged under exactly one of them. A
+deployment without an operator policy verifies no certificate, a
+device-approved one included. The host collects
+approvals: the async `EmbeddedNode::approve_term` signs this device's
+(`vera_client::term::device_term_approval` signs from a seed), refusing
+another deployment's change, a stale term, a change other than its own
+announced handover on the active device, on a backup an unlisted holder or
+a cut that voids a block it holds, and any change after an interrupted
+switch (`TermRefusal::Certificate(TermError::Deployment)`, `Stale`,
+`Active`, `UnknownDevice` or `Certificate(TermError::Holder)` for 32 bytes
+that are no key, `NotAtCut`, `Diverged`, `Stopped`). A backup approves a cut
+above its newest block. An approval is not persisted, so a device may
+approve two changes for one term number. Two devices approve a handover or a
+takeover; a home with one device left, and a contest, need the account key.
 
-`EmbeddedConfig::switching` names the account's devices. `hand_over` holds
+`EmbeddedConfig::switching` gives the device's transport key and the other
+devices' addresses. `hand_over` names a successor the host gave an address
+for and state lists (`TermRefusal::UnknownDevice` otherwise, also when the
+account key approves; a pre-admitted device is listed with `AddDevice`
+first), and `follow` a holder in the address book that state does not hold
+as removed at or below the certificate's cut (`TermRefusal::Holder`).
+`hand_over` holds
 proposals, including blocks built ahead of their turn, so nothing finalizes
 above the cut, confirms the successor holds the final block and returns the
 change to certify; `take_over` and `follow` restart the node in place in its new
@@ -705,7 +770,7 @@ vera.rs/
         vera-domain/            # Block, tx, light block, proof, and DKG payload types
         vera-e2e/               # End-to-end test harness (see crates/vera-e2e/README.md)
         vera-executor/          # Block execution: native requests, module call shims, VeraExecutor
-        vera-genesis/           # Genesis configuration (operators, policies, validators, consensus)
+        vera-genesis/           # Genesis configuration (operators, devices, policies, validators, consensus)
         vera-harness/           # Node manager, cluster builder, observability (test-only)
         vera-indexer/           # Block/tx/light-block indexes backing RPC queries
         vera-jsonrpc/           # Native vera_* RPC and header subscriptions

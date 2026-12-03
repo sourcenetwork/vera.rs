@@ -38,7 +38,7 @@ pub enum AnchoringError {
         /// Sequence of the newer anchor.
         latest: u64,
     },
-    /// A term the deployment's operators certified voided the snapshot's anchor.
+    /// A term certified by the deployment's operators or devices voided the snapshot's anchor.
     #[error("snapshot anchor {held} is above the cut of term {term}")]
     Superseded {
         /// Sequence of the snapshot's anchor.

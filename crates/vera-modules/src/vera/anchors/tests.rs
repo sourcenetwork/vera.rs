@@ -35,6 +35,7 @@ fn registration(key: &[u8]) -> DeploymentRegistration {
             threshold: 1,
             keys: vec![OPERATOR.into()],
         },
+        devices: Vec::new(),
     }
 }
 

@@ -99,6 +99,7 @@ pub(super) async fn load_or_create(
         modules.vera.initialize_administration(policy.clone())?;
     }
     modules.vera.seed_validators(genesis.registry_members()?)?;
+    modules.vera.seed_devices(genesis.device_keys()?)?;
     if !genesis.policies.is_empty() {
         // Attribution and the policy ids: nothing else checks this DID; the
         // live `ring_policy` object/`creator` relation a ring actually needs
@@ -175,3 +176,7 @@ fn marker_exists(path: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 #[path = "node/genesis_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "node/genesis_device_tests.rs"]
+mod device_tests;

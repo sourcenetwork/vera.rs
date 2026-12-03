@@ -31,12 +31,9 @@ fn passkey(signer: u16, client_data: usize) -> TermApproval {
 }
 
 fn encoded(approvals: Vec<TermApproval>) -> usize {
-    serde_json::to_vec(&TermCertificate {
-        change: change(),
-        approvals,
-    })
-    .unwrap()
-    .len()
+    serde_json::to_vec(&TermCertificate::by_operators(change(), approvals))
+        .unwrap()
+        .len()
 }
 
 #[test]
@@ -54,6 +51,24 @@ fn thirteen_passkey_approvals_with_the_longest_client_data_fit() {
     };
     assert!(encoded(approvals(13)) <= MAX_TERM_CERTIFICATE_BYTES);
     assert!(encoded(approvals(14)) > MAX_TERM_CERTIFICATE_BYTES);
+}
+
+#[test]
+fn the_most_device_approvals_fit() {
+    let devices = (0..crate::MAX_TERM_DEVICE_APPROVALS)
+        .map(|_| DeviceApproval {
+            device: B256::repeat_byte(0xff),
+            signature: FixedBytes::repeat_byte(0xff),
+        })
+        .collect();
+    let certificate = TermCertificate {
+        change: change(),
+        approvals: Vec::new(),
+        devices,
+    };
+    let encoded = serde_json::to_vec(&certificate).unwrap().len();
+    assert!(encoded <= 4 << 10, "{encoded}");
+    assert!(encoded <= MAX_TERM_CERTIFICATE_BYTES);
 }
 
 #[test]

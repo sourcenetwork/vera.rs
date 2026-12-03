@@ -5,9 +5,11 @@ use k256_native::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner
 
 pub use crate::passkey_approval::webauthn_term_approval;
 pub use vera_domain::{
-    TermApproval, TermCertificate, TermChange, TermCut, TermError, TermPasskeyAssertion,
+    DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS, TermApproval,
+    TermCertificate, TermChange, TermCut, TermError, TermPasskeyAssertion,
 };
-pub use vera_permission::verify_term_certificate;
+pub use vera_modules::vera::devices::DeviceSet;
+pub use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
 
 use crate::{ClientError, VeraClient, administration::OperatorPolicy};
 
@@ -25,6 +27,17 @@ pub fn approve_term(
         signature: FixedBytes::from_slice(&signature.to_bytes()),
         webauthn: None,
     })
+}
+
+/// Approve `change` as a device, with the transport key whose 32-byte seed
+/// is `seed`.
+///
+/// Two devices the deployment lists approve a change that names a listed
+/// device as holder ([`TermCertificate::by_devices`]). The device signs
+/// [`TermChange::device_digest`], so its approval is never an operator's.
+#[must_use]
+pub fn device_term_approval(seed: &[u8; 32], change: &TermChange) -> DeviceApproval {
+    DeviceApproval::sign(seed, change)
 }
 
 /// Build an approval of `change` from a signature made outside this library.
@@ -94,13 +107,18 @@ impl VeraClient {
             .await
     }
 
-    /// Verify `certificate` against the operator policy in certified state
-    /// and return the revision the policy was read at.
+    /// Verify `certificate` against certified state and return the revision
+    /// the operator policy was read at.
     ///
-    /// The policy is read at `minimum` or later and authenticated against
-    /// `trusted`, as [`Self::read_administration`] does. `genesis_id` is the
-    /// identifier of the deployment's genesis block, which the caller holds
-    /// independently of the node it asks.
+    /// The operators approve it under the operator policy, or two devices
+    /// under the device list. The policy is read at `minimum` or later and the
+    /// device list at the policy's revision or later, both authenticated
+    /// against `trusted`, as [`Self::read_administration`] and
+    /// [`Self::read_devices`] do. A certificate is judged under one of the
+    /// two, so they need not share a revision; devices are judged against the
+    /// certificate's cut, with the term of the block the list was read at.
+    /// `genesis_id` is the identifier of the deployment's genesis block,
+    /// which the caller holds independently of the node it asks.
     pub async fn verify_term_certificate(
         &self,
         certificate: &TermCertificate,
@@ -112,10 +130,22 @@ impl VeraClient {
         let state = administration.value.ok_or(ClientError::InvalidResponse(
             "operator authority is not configured",
         ))?;
-        verify_term_certificate(certificate, genesis_id, &state.policy)?;
+        let devices = self.read_devices(administration.revision, trusted).await?;
+        verify_term_certificate(
+            certificate,
+            genesis_id,
+            &TermPolicy {
+                operators: &state.policy,
+                devices: devices.term_devices(),
+            },
+        )?;
         Ok(administration.revision)
     }
 }
+
+#[cfg(test)]
+#[path = "term_device_tests.rs"]
+mod device_tests;
 
 #[cfg(test)]
 mod tests {
@@ -162,6 +192,13 @@ mod tests {
     }
 
     impl Operators {
+        fn term_policy(&self) -> TermPolicy<'_> {
+            TermPolicy {
+                operators: &self.policy,
+                devices: TermDevices::Registered(&[]),
+            }
+        }
+
         fn index(&self, did: bool) -> u16 {
             let found = self
                 .policy
@@ -186,11 +223,8 @@ mod tests {
         let operators = operators(1);
         let change = change();
         for approval in [operators.account(&change), operators.device(&change)] {
-            let certificate = TermCertificate {
-                change,
-                approvals: vec![approval],
-            };
-            verify_term_certificate(&certificate, &GENESIS, &operators.policy).unwrap();
+            let certificate = TermCertificate::by_operators(change, vec![approval]);
+            verify_term_certificate(&certificate, &GENESIS, &operators.term_policy()).unwrap();
         }
     }
 
@@ -198,18 +232,15 @@ mod tests {
     fn a_threshold_of_two_needs_both_operators() {
         let operators = operators(2);
         let change = change();
-        let alone = TermCertificate {
-            change,
-            approvals: vec![operators.device(&change)],
-        };
+        let alone = TermCertificate::by_operators(change, vec![operators.device(&change)]);
         assert_eq!(
-            verify_term_certificate(&alone, &GENESIS, &operators.policy),
+            verify_term_certificate(&alone, &GENESIS, &operators.term_policy()),
             Err(TermError::Approvals { threshold: 2 })
         );
         let mut approvals = vec![operators.account(&change), operators.device(&change)];
         approvals.sort_by_key(|approval| approval.signer);
-        let both = TermCertificate { change, approvals };
-        verify_term_certificate(&both, &GENESIS, &operators.policy).unwrap();
+        let both = TermCertificate::by_operators(change, approvals);
+        verify_term_certificate(&both, &GENESIS, &operators.term_policy()).unwrap();
     }
 
     #[test]
@@ -218,21 +249,15 @@ mod tests {
         let mut other = change();
         other.holder = B256::repeat_byte(9);
         let approval = operators.device(&other);
-        let certificate = TermCertificate {
-            change: change(),
-            approvals: vec![approval.clone()],
-        };
+        let certificate = TermCertificate::by_operators(change(), vec![approval.clone()]);
         assert_eq!(
-            verify_term_certificate(&certificate, &GENESIS, &operators.policy),
+            verify_term_certificate(&certificate, &GENESIS, &operators.term_policy()),
             Err(TermError::Signature(approval.signer))
         );
-        let moved = TermCertificate {
-            change: other,
-            approvals: vec![approval],
-        };
-        verify_term_certificate(&moved, &GENESIS, &operators.policy).unwrap();
+        let moved = TermCertificate::by_operators(other, vec![approval]);
+        verify_term_certificate(&moved, &GENESIS, &operators.term_policy()).unwrap();
         assert_eq!(
-            verify_term_certificate(&moved, &B256::ZERO, &operators.policy),
+            verify_term_certificate(&moved, &B256::ZERO, &operators.term_policy()),
             Err(TermError::Deployment)
         );
     }

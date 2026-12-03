@@ -18,6 +18,7 @@ fn solo(directory: &Path) -> EmbeddedConfig {
         },
         timestamp: 1_800_000_000,
         policies: Vec::new(),
+        devices: Vec::new(),
     };
     EmbeddedConfig::new(directory, genesis, "127.0.0.1:0".parse().unwrap())
 }

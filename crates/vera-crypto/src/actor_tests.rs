@@ -83,6 +83,10 @@ fn each_key_type_verifies_a_digest_signature_in_one_encoding() {
     verify_digest(&did, &digest, &signature).unwrap();
     assert!(verify_digest(&did, &[0; 32], &signature).is_err());
     assert!(verify_digest(&did, &digest, &ed25519.sign(INPUT).to_bytes()).is_err());
+    assert_eq!(
+        ed25519_sign_digest(&[42; 32], &digest),
+        (ed25519.verifying_key().to_bytes(), signature)
+    );
 
     let p256 = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let did = p256_did(p256.verifying_key().to_encoded_point(true).as_bytes()).unwrap();

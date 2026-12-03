@@ -2,7 +2,8 @@
 //!
 //! Every device of a deployment holds its consensus key, so the blocks of a
 //! device that was replaced verify like those of the device that replaced it.
-//! A term certificate, approved under the deployment's operator policy, says
+//! A term certificate, approved under the deployment's operator policy or by
+//! two of its listed devices, says
 //! which device proposes from a term on and names the last block of the term
 //! before as its cut. A client accepts a revision of a term above 0 only under
 //! that certificate, and drops a revision it accepted that the term voided.
@@ -189,6 +190,7 @@ mod tests {
                 },
             },
             approvals: vec![],
+            devices: Vec::new(),
         }
     }
 

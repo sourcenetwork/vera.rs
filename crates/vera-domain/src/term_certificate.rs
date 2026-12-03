@@ -5,14 +5,16 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use serde::{Deserialize, Serialize};
 use vera_crypto::webauthn::{AUTHENTICATOR_DATA_BYTES, MAX_CLIENT_DATA_BYTES};
 
+use crate::term_device::DeviceApproval;
+
 const SIGNING_NAMESPACE: &[u8] = b"vera/term/v1\0";
 
 /// Longest JSON encoding of a term certificate, in bytes. A certificate a
 /// chain records and one a device holds or sends are both bounded by it.
 ///
 /// It holds an approval from each of the 128 operators a policy may list
-/// when they sign raw, and at least 13 passkey approvals with the longest
-/// client data an assertion may carry.
+/// when they sign raw, at least 13 passkey approvals with the longest
+/// client data an assertion may carry, and the most device approvals.
 pub const MAX_TERM_CERTIFICATE_BYTES: usize = 32 << 10;
 
 /// The last block of the term before: the block a new term builds on.
@@ -124,17 +126,24 @@ impl TryFrom<PasskeyFields> for TermPasskeyAssertion {
     }
 }
 
-/// A term change approved under the deployment's operator policy.
+/// A term change approved in one of two ways: under the deployment's
+/// operator policy, or by [`crate::TERM_DEVICE_APPROVALS`] of its devices.
 ///
-/// The policy is not part of the certificate. A verifier reads it from state
-/// it has verified and passes its threshold and size to [`Self::verify`].
+/// Neither the policy nor the device list is part of the certificate. A
+/// verifier reads them from state it has verified and passes them to
+/// [`Self::verify`]. A certificate carrying both kinds of approval does not
+/// verify.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TermCertificate {
     /// The switch every approval signs.
     pub change: TermChange,
     /// Approvals in ascending signer order, one for each operator that signed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<TermApproval>,
+    /// Approvals in ascending device order, one for each device that signed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceApproval>,
 }
 
 /// Why a term certificate does not verify.
@@ -158,28 +167,81 @@ pub enum TermError {
     /// The certificate's JSON encoding is longer than [`MAX_TERM_CERTIFICATE_BYTES`].
     #[error("term certificate exceeds {MAX_TERM_CERTIFICATE_BYTES} bytes")]
     TooLarge,
+    /// The certificate carries operator approvals and device approvals.
+    #[error("term certificate is approved by operators and by devices")]
+    Mixed,
+    /// Too few device approvals, more than [`crate::MAX_TERM_DEVICE_APPROVALS`], or
+    /// a device listed twice or out of order.
+    #[error("term certificate needs {required} device approvals in ascending device order")]
+    Devices {
+        /// Device approvals a certificate requires.
+        required: usize,
+    },
+    /// A device approval is by a device that does not count for the
+    /// certificate, or is not that device's signature of the change.
+    #[error("term approval by device {0} does not count")]
+    Device(B256),
+    /// Devices approved a holder that is not a device that counts.
+    #[error("devices approved the holder {0}, which is not a device that counts")]
+    Holder(B256),
 }
 
 impl TermCertificate {
-    /// Verify the certificate for the deployment `genesis_id` under an
-    /// operator policy of `operators` keys that requires `threshold` of them.
+    /// A change approved under the operator policy.
+    #[must_use]
+    pub const fn by_operators(change: TermChange, approvals: Vec<TermApproval>) -> Self {
+        Self {
+            change,
+            approvals,
+            devices: Vec::new(),
+        }
+    }
+
+    /// A change approved by devices, whose approvals are put in device order.
+    #[must_use]
+    pub fn by_devices(change: TermChange, mut devices: Vec<DeviceApproval>) -> Self {
+        devices.sort_by_key(|approval| approval.device);
+        Self {
+            change,
+            approvals: Vec::new(),
+            devices,
+        }
+    }
+
+    /// Verify the certificate for the deployment `genesis_id`.
     ///
+    /// A certificate without device approvals verifies under an operator
+    /// policy of `operators` keys that requires `threshold` of them:
     /// `approved` checks one approval of the 32-byte digest, its signature
     /// and any passkey assertion, against the policy's key at the approval's
-    /// signer index. Every listed approval must verify, not only the first
-    /// `threshold`.
+    /// signer index.
+    ///
+    /// A certificate with device approvals verifies when at least
+    /// [`crate::TERM_DEVICE_APPROVALS`] devices signed
+    /// [`TermChange::device_digest`] and `device` says that each of them and
+    /// the holder count for the certificate.
+    ///
+    /// Either way every listed approval must verify, not only as many as are
+    /// required.
     pub fn verify(
         &self,
         genesis_id: &B256,
         threshold: u16,
         operators: usize,
         mut approved: impl FnMut(&TermApproval, &[u8; 32]) -> bool,
+        device: impl FnMut(&B256) -> bool,
     ) -> Result<(), TermError> {
         if self.change.genesis_id != *genesis_id {
             return Err(TermError::Deployment);
         }
         if self.change.term == 0 {
             return Err(TermError::Term);
+        }
+        if !self.devices.is_empty() {
+            if !self.approvals.is_empty() {
+                return Err(TermError::Mixed);
+            }
+            return self.verify_devices(device);
         }
         if threshold == 0
             || self.approvals.len() < usize::from(threshold)
@@ -221,194 +283,8 @@ impl TermCertificate {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn certificate(signers: &[u16]) -> TermCertificate {
-        TermCertificate {
-            change: TermChange {
-                genesis_id: B256::repeat_byte(1),
-                term: 2,
-                holder: B256::repeat_byte(2),
-                cut: TermCut {
-                    height: 40,
-                    block: B256::repeat_byte(3),
-                },
-            },
-            approvals: signers
-                .iter()
-                .map(|&signer| TermApproval {
-                    signer,
-                    signature: FixedBytes::repeat_byte(signer as u8),
-                    webauthn: None,
-                })
-                .collect(),
-        }
-    }
-
-    /// Accepts the signature `certificate` gives the operator at each index.
-    fn matching(approval: &TermApproval, _: &[u8; 32]) -> bool {
-        approval.signature.0 == [approval.signer as u8; 64]
-    }
-
-    #[test]
-    fn the_digest_covers_every_field() {
-        let change = certificate(&[]).change;
-        let digest = change.signing_digest();
-        assert_eq!(
-            hex::encode(digest),
-            "5cf1b99be00fbad5b194bee6e0dd32f523f43a7ff0babea6803c742fbc7687ef",
-            "the signing digest is a fixed format"
-        );
-        let mut other = change;
-        other.genesis_id.0[0] ^= 1;
-        assert_ne!(other.signing_digest(), digest);
-        other = change;
-        other.term += 1;
-        assert_ne!(other.signing_digest(), digest);
-        other = change;
-        other.holder.0[31] ^= 1;
-        assert_ne!(other.signing_digest(), digest);
-        other = change;
-        other.cut.height += 1;
-        assert_ne!(other.signing_digest(), digest);
-        other = change;
-        other.cut.block.0[0] ^= 1;
-        assert_ne!(other.signing_digest(), digest);
-    }
-
-    #[test]
-    fn a_certificate_verifies_at_any_threshold_the_policy_sets() {
-        let genesis = B256::repeat_byte(1);
-        assert_eq!(certificate(&[0]).verify(&genesis, 1, 1, matching), Ok(()));
-        assert_eq!(
-            certificate(&[0, 2]).verify(&genesis, 2, 3, matching),
-            Ok(())
-        );
-        assert_eq!(
-            certificate(&[0]).verify(&genesis, 2, 3, matching),
-            Err(TermError::Approvals { threshold: 2 })
-        );
-        assert_eq!(
-            certificate(&[]).verify(&genesis, 0, 3, matching),
-            Err(TermError::Approvals { threshold: 0 })
-        );
-    }
-
-    #[test]
-    fn an_operator_counts_once_and_every_approval_must_verify() {
-        let genesis = B256::repeat_byte(1);
-        for signers in [&[1, 1][..], &[2, 1], &[0, 1, 2, 3]] {
-            assert_eq!(
-                certificate(signers).verify(&genesis, 2, 3, matching),
-                Err(TermError::Approvals { threshold: 2 }),
-                "{signers:?}"
-            );
-        }
-        assert_eq!(
-            certificate(&[0, 3]).verify(&genesis, 1, 3, matching),
-            Err(TermError::Signature(3))
-        );
-        let mut forged = certificate(&[0, 1]);
-        forged.approvals[1].signature = FixedBytes::repeat_byte(9);
-        assert_eq!(
-            forged.verify(&genesis, 1, 3, matching),
-            Err(TermError::Signature(1))
-        );
-    }
-
-    #[test]
-    fn another_deployment_and_term_zero_are_refused() {
-        let certificate = certificate(&[0]);
-        assert_eq!(
-            certificate.verify(&B256::repeat_byte(9), 1, 1, matching),
-            Err(TermError::Deployment)
-        );
-        let mut initial = certificate;
-        initial.change.term = 0;
-        assert_eq!(
-            initial.verify(&B256::repeat_byte(1), 1, 1, matching),
-            Err(TermError::Term)
-        );
-    }
-
-    #[test]
-    fn blocks_above_the_cut_need_the_term_and_earlier_ones_are_kept() {
-        let certificate = certificate(&[0]);
-        assert!(certificate.admits(40, 1));
-        assert!(!certificate.admits(41, 1));
-        assert!(certificate.admits(41, 2));
-        assert!(certificate.keeps(39, &B256::ZERO));
-        assert!(certificate.keeps(40, &B256::repeat_byte(3)));
-        assert!(!certificate.keeps(40, &B256::repeat_byte(4)));
-        assert!(!certificate.keeps(41, &B256::repeat_byte(3)));
-    }
-
-    #[test]
-    fn the_json_form_is_stable() {
-        let certificate = certificate(&[1]);
-        let json = serde_json::to_value(&certificate).unwrap();
-        assert_eq!(json["change"]["term"], 2);
-        assert_eq!(json["change"]["cut"]["height"], 40);
-        assert_eq!(json["approvals"][0]["signer"], 1);
-        assert_eq!(
-            json["approvals"][0]["signature"],
-            format!("0x{}", "01".repeat(64))
-        );
-        assert!(json["approvals"][0].get("webauthn").is_none());
-        assert_eq!(
-            serde_json::from_value::<TermCertificate>(json).unwrap(),
-            certificate
-        );
-    }
-
-    #[test]
-    fn a_passkey_approval_carries_its_assertion_in_hex() {
-        let mut certificate = certificate(&[0]);
-        certificate.approvals[0].webauthn = Some(TermPasskeyAssertion {
-            authenticator_data: Bytes::from(vec![0xab; 37]),
-            client_data_json: Bytes::from_static(b"{}"),
-        });
-        let json = serde_json::to_value(&certificate).unwrap();
-        assert_eq!(
-            json["approvals"][0]["webauthn"],
-            serde_json::json!({
-                "authenticator_data": format!("0x{}", "ab".repeat(37)),
-                "client_data_json": "0x7b7d",
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<TermCertificate>(json.clone()).unwrap(),
-            certificate
-        );
-        let mut unknown = json.clone();
-        unknown["approvals"][0]["webauthn"]["credential_id"] = "0x00".into();
-        assert!(serde_json::from_value::<TermCertificate>(unknown).is_err());
-        let mut null = json;
-        null["approvals"][0]["webauthn"] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<TermCertificate>(null).is_err());
-    }
-
-    /// Hexadecimal fields decode as `alloy_primitives` decodes them, with or
-    /// without `0x` and in either case; verification compares the bytes.
-    #[test]
-    fn hex_fields_compare_as_decoded_bytes() {
-        let mut certificate = certificate(&[0]);
-        certificate.approvals[0].webauthn = Some(TermPasskeyAssertion {
-            authenticator_data: Bytes::from(vec![0xab; 37]),
-            client_data_json: Bytes::from_static(b"{}"),
-        });
-        let mut json = serde_json::to_value(&certificate).unwrap();
-        json["change"]["holder"] = "02".repeat(32).into();
-        json["approvals"][0]["signature"] = format!("0X{}", "00".repeat(64)).into();
-        json["approvals"][0]["webauthn"]["authenticator_data"] = "AB".repeat(37).into();
-        json["approvals"][0]["webauthn"]["client_data_json"] = "0x7B7D".into();
-        assert_eq!(
-            serde_json::from_value::<TermCertificate>(json).unwrap(),
-            certificate
-        );
-    }
-}
+#[path = "term_certificate_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "term_certificate_limits.rs"]

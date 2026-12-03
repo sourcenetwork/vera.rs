@@ -10,7 +10,8 @@ pub enum TermRefusal {
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,
-    /// The key is not one of the devices the node was configured with.
+    /// The key is not a device this one may switch with: the host gave no
+    /// address for it, or the device list in state does not list it.
     #[error("device {0} is not one of the account's devices")]
     UnknownDevice(Box<PublicKey>),
     /// Only the active device hands the deployment over.
@@ -31,7 +32,8 @@ pub enum TermRefusal {
     /// Blocks this device proposed did not finalize before the handover.
     #[error("proposed blocks did not finalize in time")]
     Unsettled,
-    /// The certificate is not approved under the operator policy in this device's state.
+    /// The certificate is approved neither under the operator policy nor by
+    /// two devices of the list in this device's state.
     #[error("term certificate does not verify: {0}")]
     Certificate(#[from] TermError),
     /// The certificate names another device where this one was expected, or the reverse.

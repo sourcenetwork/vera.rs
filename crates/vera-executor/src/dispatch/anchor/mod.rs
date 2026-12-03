@@ -13,7 +13,7 @@ use vera_modules::vera::VeraModule;
 use vera_modules::vera::anchors::{
     AnchorError, DeploymentRecord, MAX_ANCHOR_ARTIFACT_BYTES, VerifiedTerm, abi::IAnchor,
 };
-use vera_permission::verify_term_certificate;
+use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
 
 use submission::{AnchorRefusal, AnchorSubmission, VerifiedSubmission};
 
@@ -208,7 +208,14 @@ fn change_term(
     }
     let certificate: TermCertificate =
         serde_json::from_slice(certificate).map_err(|_| AnchorRefusal::Certificate)?;
-    verify_term_certificate(&certificate, &registered.genesis_id, &registered.operators)?;
+    verify_term_certificate(
+        &certificate,
+        &registered.genesis_id,
+        &TermPolicy {
+            operators: &registered.operators,
+            devices: TermDevices::Registered(&registered.devices),
+        },
+    )?;
     let change = certificate.change;
     let record = module.record_term(
         block_ctx,

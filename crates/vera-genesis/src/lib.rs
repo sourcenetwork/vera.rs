@@ -5,6 +5,7 @@
 #![cfg_attr(test, allow(unused_crate_dependencies))]
 
 mod config;
+mod devices;
 mod error;
 mod validators;
 pub use config::{ValidatorConfig, VeraGenesis};

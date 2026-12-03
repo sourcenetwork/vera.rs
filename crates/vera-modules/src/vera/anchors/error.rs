@@ -69,8 +69,9 @@ pub enum AnchorError {
     /// The deployment is not registered for anchoring.
     #[error("the deployment is not registered")]
     NotRegistered,
-    /// A registration names no genesis block, an invalid operator policy, or
-    /// another genesis block than the deployment is registered with.
+    /// A registration names no genesis block, an invalid operator policy,
+    /// devices that are not valid keys in ascending order, or another genesis
+    /// block than the deployment is registered with.
     #[error("the registration is invalid or names another genesis block")]
     InvalidRegistration,
     /// A grant names an invalid signer or a quota of zero.

@@ -382,6 +382,10 @@ mod anchors {
     use crate::dispatch::ANCHOR_ADDRESS;
 
     const GENESIS: [u8; 32] = [7; 32];
+    const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+        seconds: 100,
+        block_height: 0,
+    };
 
     fn anchor_tx(
         sk: &ark_bls12_381::Fr,
@@ -445,7 +449,7 @@ mod anchors {
             };
             modules
                 .vera
-                .apply_administrative_request(&mut modules.acp, GENESIS, 100, &signed)
+                .apply_administrative_request(&mut modules.acp, GENESIS, &NOW, &signed)
                 .unwrap();
         }
         std::sync::Arc::new(std::sync::RwLock::new(modules))
@@ -460,6 +464,7 @@ mod anchors {
         let registration = AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
             consensus_key: hex::encode(&key),
             genesis_id: [9; 32],
+            devices: Vec::new(),
             operators: OperatorPolicy {
                 threshold: 1,
                 keys: vec![
@@ -540,6 +545,7 @@ mod anchors {
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
                 consensus_key: hex::encode(&key),
                 genesis_id: [9; 32],
+                devices: Vec::new(),
                 operators: OperatorPolicy {
                     threshold: 1,
                     keys: vec![

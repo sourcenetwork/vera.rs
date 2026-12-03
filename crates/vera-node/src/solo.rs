@@ -51,6 +51,10 @@ pub struct SoloGenesis {
     pub timestamp: u64,
     /// ACP policies the deployment starts with, under the owners and nonces given.
     pub policies: Vec<vera_modules::acp::PlacedPolicy>,
+    /// Transport keys of the account's first devices, normally this device's
+    /// [`DeviceKey`] alone. Two listed devices approve a switch of the active
+    /// device; the operators admit and remove devices afterwards.
+    pub devices: Vec<PublicKey>,
 }
 
 /// Failure to create or reopen a single-validator deployment.
@@ -153,6 +157,9 @@ fn check_identity(
     if genesis.placed_policies != identity.policies {
         return Err(SoloError::Mismatch("seeded policies"));
     }
+    if genesis.devices != record::device_keys(&identity.devices) {
+        return Err(SoloError::Mismatch("devices"));
+    }
     let same_validator = matches!(genesis.validators.as_slice(), [only]
         if only.consensus_pubkey == consensus_pubkey(local)
             && only.address == address(local));
@@ -222,6 +229,7 @@ fn deal(
         chain_id: identity.chain_id,
         operators: Some(identity.operators.clone()),
         timestamp: identity.timestamp,
+        devices: record::device_keys(&identity.devices),
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),
@@ -236,6 +244,9 @@ fn deal(
         // an idle or paused device must not fall behind it.
         timestamp_step_secs: Some(u64::MAX),
     };
+    genesis
+        .device_keys()
+        .map_err(|error| SoloError::Genesis(error.to_string()))?;
     Ok((genesis, share))
 }
 
@@ -271,3 +282,7 @@ fn io(path: &Path, source: std::io::Error) -> SoloError {
 #[cfg(test)]
 #[path = "solo_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "solo/device_tests.rs"]
+mod device_tests;

@@ -123,10 +123,7 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
-            certificate: Some(TermCertificate {
-                change: change(2),
-                approvals: Vec::new(),
-            }),
+            certificate: Some(TermCertificate::by_operators(change(2), Vec::new())),
             handed_over: Some(change(3)),
             taking_over: None,
             ran: Some(Role::Validator),

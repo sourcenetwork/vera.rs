@@ -4,6 +4,7 @@
 //! particular async runtime. Stopping drops that runtime; durability relies on
 //! the same recovery path as an interrupted daemon.
 
+mod approval;
 mod config;
 mod device_set;
 mod directory;
@@ -164,19 +165,22 @@ impl EmbeddedNode {
     }
 
     /// The certificate of the newest term this device holds, verified
-    /// against the operator policy in its own state. `None` in term 0.
+    /// against the operator policy and the device list in its own state.
+    /// `None` in term 0.
     #[must_use]
     pub fn term_certificate(&self) -> Option<TermCertificate> {
         self.node.term.certificate()
     }
 
-    /// Announce that `successor`, one of [`crate::Switching::devices`],
-    /// takes the deployment over, and return the term change to certify.
+    /// Announce that `successor`, one of [`crate::Switching::devices`] that
+    /// the device list in state lists, takes the deployment over, and return
+    /// the term change to certify.
     ///
     /// The node holds back new proposals, waits for the blocks it proposed
     /// to finalize, and asks the successor to confirm it holds the last of
     /// them. That block is the change's cut, so the switch loses nothing. The
-    /// host has the operator policy approve the change and gives the
+    /// host has the operator policy approve the change, or this device and
+    /// another listed one ([`Self::approve_term`]), and gives the
     /// certificate to the successor, which calls [`Self::take_over`], and to
     /// this node, which follows with [`Self::follow`].
     ///
@@ -215,8 +219,8 @@ impl EmbeddedNode {
 
     /// Become the active device in the term `certificate` starts.
     ///
-    /// The backup checks the certificate against the operator policy in its
-    /// own state, that it names this device, that its term is above every
+    /// The backup checks the certificate against the operator policy and the
+    /// device list in its own state, that it names this device, that its term is above every
     /// term the device has seen, and that the device's newest block is the
     /// cut. It then stops and starts again in place as the deployment's
     /// validator with `keys`. A refusal leaves the backup running. Clones of
@@ -243,8 +247,10 @@ impl EmbeddedNode {
 
     /// Follow the device that holds the term `certificate` starts.
     ///
-    /// The node checks the certificate against the operator policy in its
-    /// own state and that it names another of the account's devices. It then
+    /// The node checks the certificate against the operator policy and the
+    /// device list in its own state, and that it names another of the
+    /// account's devices that its state does not hold as removed at or below
+    /// the certificate's cut. It then
     /// stops and starts again in place as a backup of that device. A refusal
     /// leaves the node running.
     ///
@@ -261,16 +267,13 @@ impl EmbeddedNode {
         certificate: TermCertificate,
     ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
         self.running()?;
-        let switching = self
+        if self.node.config.switching.is_none() {
+            return Err(TermRefusal::NotConfigured.into());
+        }
+        let holder = self
             .node
-            .config
-            .switching
-            .as_ref()
-            .ok_or(TermRefusal::NotConfigured)?;
-        let holder = switching
-            .devices
-            .iter()
-            .find(|device| device_id(&device.key) == certificate.change.holder)
+            .roster
+            .holder(&certificate.change)
             .ok_or(TermRefusal::Holder)?;
         let config = self.node.config.following(&holder.key)?;
         self.node.term.accept(certificate, Accept::Follow).await?;
@@ -444,6 +447,7 @@ mod tests {
             },
             timestamp: 1_800_000_000,
             policies: Vec::new(),
+            devices: Vec::new(),
         };
         let listen = "127.0.0.1:0".parse().unwrap();
         let deployment = SoloDeployment::create(&genesis, listen).unwrap();
@@ -466,6 +470,7 @@ mod tests {
                 },
             },
             approvals: Vec::new(),
+            devices: Vec::new(),
         }
     }
 

@@ -50,6 +50,7 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
 pub(crate) fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id,
         operators: OperatorPolicy {
             threshold: 1,

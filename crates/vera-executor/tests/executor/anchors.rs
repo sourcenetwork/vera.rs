@@ -16,6 +16,10 @@ use vera_modules::vera::anchors::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 100,
+    block_height: 0,
+};
 /// Submissions the granted signer may make in one day.
 const QUOTA: u32 = 12;
 
@@ -60,6 +64,15 @@ fn registered_under(
     deployments: &[&TestDeployment],
     operators: Option<&OperatorPolicy>,
 ) -> ModuleState {
+    registered_with(deployments, operators, &[])
+}
+
+/// [`registered_under`], with `devices` registered for every deployment.
+fn registered_with(
+    deployments: &[&TestDeployment],
+    operators: Option<&OperatorPolicy>,
+    devices: &[[u8; 32]],
+) -> ModuleState {
     use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
     let operator = SigningKey::from_bytes(&[1; 32].into()).unwrap();
     let policy = OperatorPolicy {
@@ -79,6 +92,7 @@ fn registered_under(
                 consensus_key: hex::encode(&key),
                 genesis_id: [9; 32],
                 operators: operators.unwrap_or(&policy).clone(),
+                devices: devices.to_vec(),
             }),
             AdministrativeCommand::SetAnchorSubmitter(AnchorSubmitterGrant {
                 deployment: deployment_id(&key).0,
@@ -107,7 +121,7 @@ fn registered_under(
         };
         modules
             .vera
-            .apply_administrative_request(&mut modules.acp, GENESIS, 100, &signed)
+            .apply_administrative_request(&mut modules.acp, GENESIS, &NOW, &signed)
             .unwrap();
     }
     modules
@@ -416,14 +430,14 @@ fn term_call(
     };
     let operator = SigningKey::from_bytes(&[secret; 32].into()).unwrap();
     let signature: Signature = operator.sign_prehash(&change.signing_digest()).unwrap();
-    let certificate = TermCertificate {
+    let certificate = TermCertificate::by_operators(
         change,
-        approvals: vec![TermApproval {
+        vec![TermApproval {
             signer: 0,
             signature: FixedBytes::from_slice(&signature.to_bytes()),
             webauthn: None,
         }],
-    };
+    );
     IAnchor::changeTermCall {
         deployment: deployment_id(&deployment.key().encode()),
         certificate: serde_json::to_vec(&certificate).unwrap().into(),
@@ -516,9 +530,9 @@ fn a_passkey_operator_approves_a_term_change() {
         },
     };
     let call = |signed: Signed| {
-        let certificate = TermCertificate {
+        let certificate = TermCertificate::by_operators(
             change,
-            approvals: vec![TermApproval {
+            vec![TermApproval {
                 signer: 0,
                 signature: FixedBytes::from(signed.signature),
                 webauthn: Some(TermPasskeyAssertion {
@@ -526,7 +540,7 @@ fn a_passkey_operator_approves_a_term_change() {
                     client_data_json: signed.client_data_json.into(),
                 }),
             }],
-        };
+        );
         IAnchor::changeTermCall {
             deployment: deployment_id(&deployment.key().encode()),
             certificate: serde_json::to_vec(&certificate).unwrap().into(),
@@ -560,3 +574,6 @@ fn a_passkey_operator_approves_a_term_change() {
     let event = IAnchor::TermChanged::decode_log_data(&receipts[2].logs()[0].data).unwrap();
     assert_eq!((event.term, event.cutHeight), (1, 10));
 }
+
+#[path = "anchor_device_terms.rs"]
+mod device_terms;

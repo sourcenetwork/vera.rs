@@ -35,8 +35,8 @@ const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 pub(super) struct Launched {
     pub(super) rpc_socket: Option<RpcSocket>,
     pub(super) p2p_addr: SocketAddr,
-    /// The devices the node admits; empty on a backup.
-    pub(super) devices: crate::devices::DeviceList,
+    /// The account's devices as the node follows them.
+    pub(super) roster: crate::DeviceRoster,
     pub(super) genesis: VeraGenesis,
     pub(super) consensus_key: ConsensusPublicKey,
     pub(super) identity: PublicKey,
@@ -175,13 +175,23 @@ pub(super) fn launch(
     let (exit_tx, exit_rx) = oneshot::channel();
     let hold = crate::ProposalHold::default();
     let (term, seat) = TermControl::new();
-    // Backups do not connect to each other, and a peer that never connects
-    // would still be asked for blocks and state.
-    let devices = crate::devices::DeviceList::new(if is_backup {
-        Vec::new()
-    } else {
-        admitted(&config.backups, config.switching.as_ref())
-    });
+    // The list stays empty until the node has read its state, which may
+    // hold a device the host names as removed. Backups do not connect to
+    // each other, and a peer that never connects would still be asked for
+    // blocks and state, so a backup admits none.
+    let devices = crate::devices::DeviceList::new(Vec::new());
+    let roster = crate::DeviceRoster::new(
+        config
+            .switching
+            .as_ref()
+            .map(|switching| switching.device_key.public_key()),
+        config.backups.clone(),
+        config
+            .switching
+            .as_ref()
+            .map_or_else(Vec::new, |switching| switching.devices.clone()),
+        (!is_backup).then(|| devices.clone()),
+    );
     let options = NodeOptions {
         rpc,
         watchdog: WatchdogMode::Report,
@@ -195,7 +205,8 @@ pub(super) fn launch(
             .deployment
             .as_ref()
             .map(|deployment| deployment.keys().clone()),
-        devices: devices.clone(),
+        devices,
+        roster: Some(roster.clone()),
         backup,
         switching: config.switching,
         term: Some(seat),
@@ -284,7 +295,7 @@ pub(super) fn launch(
     let launched = Launched {
         rpc_socket,
         p2p_addr: configured.p2p_listen,
-        devices,
+        roster,
         genesis,
         consensus_key,
         identity,
@@ -296,19 +307,6 @@ pub(super) fn launch(
         thread: NodeThread::new(stop_tx, exit_rx, handle),
     };
     Ok((launched, ready_rx))
-}
-
-/// The transport keys an active device admits: its backups and the
-/// account's other devices.
-pub(super) fn admitted(
-    backups: &[vera_domain::PublicKey],
-    switching: Option<&crate::Switching>,
-) -> Vec<vera_domain::PublicKey> {
-    let mut devices = backups.to_vec();
-    if let Some(switching) = switching {
-        devices.extend(switching.devices.iter().map(|device| device.key.clone()));
-    }
-    devices
 }
 
 /// How a node ended, from whether its runtime unwound and the result its root

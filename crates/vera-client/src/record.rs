@@ -1,6 +1,7 @@
 use vera_domain::{ConsensusPublicKey, ModuleId};
 use vera_permission::{
-    PermissionError, RECORD_PROOF_BYTES, RecordResponse, current::MAX_KEY_BYTES,
+    PermissionError, RECORD_PROOF_BYTES, RecordResponse,
+    current::{MAX_KEY_BYTES, PrefixEvidence},
 };
 
 use crate::{ClientError, VeraClient};
@@ -53,6 +54,21 @@ impl VeraClient {
         trusted: &ConsensusPublicKey,
         maximum_bytes: usize,
     ) -> Result<vera_permission::PrefixResponse, ClientError> {
+        let (response, _) = self
+            .verified_prefix(module, prefix, minimum_height, trusted, maximum_bytes)
+            .await?;
+        Ok(response)
+    }
+
+    /// Fetch a complete prefix and keep the entries its single verification produced.
+    pub(crate) async fn verified_prefix(
+        &self,
+        module: ModuleId,
+        prefix: &[u8],
+        minimum_height: u64,
+        trusted: &ConsensusPublicKey,
+        maximum_bytes: usize,
+    ) -> Result<(vera_permission::PrefixResponse, PrefixEvidence), ClientError> {
         if prefix.len() > MAX_KEY_BYTES {
             return Err(PermissionError::Limit.into());
         }
@@ -68,14 +84,14 @@ impl VeraClient {
                 vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + maximum_bytes + 1024,
             )
             .await?;
-        response.verify(
+        let evidence = response.verify(
             module,
             prefix,
             minimum_height,
             &self.established(trusted),
             maximum_bytes,
         )?;
-        Ok(response)
+        Ok((response, evidence))
     }
 }
 

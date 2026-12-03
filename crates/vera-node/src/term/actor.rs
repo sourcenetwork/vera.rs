@@ -1,6 +1,8 @@
 //! The node's side of a switch: it answers the host and the other devices.
 
 mod ancestry;
+mod approve;
+mod devices;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -19,7 +21,7 @@ use super::{
     probe::Probe,
     wire::{Message, Status},
 };
-use crate::{DeviceRefusal, ProposalHold};
+use crate::ProposalHold;
 
 /// Longest a handover waits for the blocks already proposed to finalize.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -54,6 +56,8 @@ pub(crate) struct Parts<S, R> {
     pub record: TermRecord,
     pub data_dir: PathBuf,
     pub switching: Option<Switching>,
+    /// The account's other devices, by the list in state and the host's addresses.
+    pub devices: crate::DeviceRoster,
     /// Whether this node follows the deployment instead of validating it.
     pub backup: bool,
     pub genesis_id: B256,
@@ -77,6 +81,7 @@ struct Actor<S, R> {
     record: TermRecord,
     data_dir: PathBuf,
     switching: Option<Switching>,
+    devices: crate::DeviceRoster,
     backup: bool,
     genesis_id: B256,
     hold: ProposalHold,
@@ -115,6 +120,7 @@ where
         record: parts.record,
         data_dir: parts.data_dir,
         switching: parts.switching,
+        devices: parts.devices,
         backup: parts.backup,
         genesis_id: parts.genesis_id,
         hold: parts.hold,
@@ -193,8 +199,11 @@ where
             Command::Probe { reply } => {
                 let _ = reply.send(self.probe(true).await);
             }
+            Command::Approve { change, reply } => {
+                let _ = reply.send(self.approve(&change));
+            }
             Command::Devices { devices, reply } => {
-                let _ = reply.send(self.set_devices(devices));
+                let _ = reply.send(self.keeps(&devices));
             }
         }
     }
@@ -250,7 +259,7 @@ where
         let Some(switching) = &self.switching else {
             return;
         };
-        let listed = switching.devices.iter().any(|device| device.key == peer);
+        let listed = self.devices.device(&peer).is_some();
         if self.backup || !answer.waiting || !listed || self.view.demoted.borrow().is_some() {
             return;
         }
@@ -367,34 +376,6 @@ where
             .map(|change| TermRefusal::HandedOver(Box::new(change)))
     }
 
-    /// Replace the other devices, keeping the ones the stored term needs:
-    /// the holder of the newest term, and the successor of an announced
-    /// handover.
-    fn set_devices(&mut self, devices: Vec<Device>) -> Result<(), DeviceRefusal> {
-        let Some(switching) = &mut self.switching else {
-            return if devices.is_empty() {
-                Ok(())
-            } else {
-                Err(DeviceRefusal::NotSwitching)
-            };
-        };
-        let this = device_id(&switching.device_key.public_key());
-        let kept =
-            |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
-        if let Some(certificate) = self.record.deciding()
-            && !kept(&certificate.change.holder)
-        {
-            return Err(DeviceRefusal::Holder(certificate.change.holder));
-        }
-        if let Some(change) = &self.record.handed_over
-            && !kept(&change.holder)
-        {
-            return Err(DeviceRefusal::Successor(change.holder));
-        }
-        switching.devices = devices;
-        Ok(())
-    }
-
     async fn hand_over(&mut self, successor: PublicKey) -> Result<TermChange, TermRefusal> {
         let this = self.this_device()?;
         let switching = self.switching()?;
@@ -404,8 +385,8 @@ where
         // A device that names itself renews its term: it settles a contest
         // in its favour, and needs no other device to confirm the cut.
         let renewal = successor == switching.device_key.public_key();
-        if !renewal && switching.device(&successor).is_none() {
-            return Err(TermRefusal::UnknownDevice(Box::new(successor)));
+        if !renewal {
+            self.admits_successor(&successor)?;
         }
         // A device that already gave the deployment up, or was replaced,
         // has no term to hand over, and a failure below must not let it propose.
@@ -531,20 +512,6 @@ where
                 Archived::Certificate | Archived::Block => tokio::time::sleep(POLL).await,
             }
         }
-    }
-
-    fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
-        let policy = self
-            .modules
-            .read()
-            .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
-            .vera
-            .administration()
-            .map_err(|error| TermRefusal::Policy(error.to_string()))?
-            .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
-            .policy;
-        vera_permission::verify_term_certificate(certificate, &self.genesis_id, &policy)?;
-        Ok(())
     }
 
     async fn accept(
@@ -677,7 +644,7 @@ where
             return Asked::Clear;
         };
         let this = device_id(&switching.device_key.public_key());
-        let (devices, probe) = (switching.devices.clone(), probe.clone());
+        let (devices, probe) = (self.devices.devices(), probe.clone());
         self.asking = held;
         self.yielded = None;
         let asking = self.standing();

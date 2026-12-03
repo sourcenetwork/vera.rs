@@ -42,7 +42,8 @@ pub(crate) enum AnchorRefusal {
     /// The revision is not finalized under the consensus key.
     #[error("revision is not finalized under the deployment's key: {0}")]
     Finality(#[from] LightBlockError),
-    /// The term certificate is not approved under the deployment's operator policy.
+    /// The term certificate is approved neither under the deployment's operator
+    /// policy nor by its registered devices.
     #[error("term certificate does not verify: {0}")]
     Term(#[from] TermError),
     /// The term certificate does not decode.

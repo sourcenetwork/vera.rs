@@ -44,7 +44,8 @@ pub(crate) fn devices<const N: usize>(
     devices_with(directories, deployment, freshness, keys, addresses)
 }
 
-/// [`devices`] under the transport `keys`, listening on `addresses`.
+/// [`devices`] under the transport `keys`, listening on `addresses`. The
+/// deployment's genesis lists every one of them.
 pub(crate) fn devices_with<const N: usize>(
     directories: [&Path; N],
     deployment: &SoloDeployment,
@@ -52,6 +53,20 @@ pub(crate) fn devices_with<const N: usize>(
     keys: [DeviceKey; N],
     addresses: [std::net::SocketAddr; N],
 ) -> [Paired; N] {
+    let listed: Vec<_> = keys.iter().map(DeviceKey::public_key).collect();
+    devices_listing(directories, deployment, freshness, keys, addresses, &listed)
+}
+
+/// [`devices_with`] for a deployment whose genesis lists `listed` alone.
+pub(crate) fn devices_listing<const N: usize>(
+    directories: [&Path; N],
+    deployment: &SoloDeployment,
+    freshness: Duration,
+    keys: [DeviceKey; N],
+    addresses: [std::net::SocketAddr; N],
+    listed: &[vera_domain::PublicKey],
+) -> [Paired; N] {
+    let deployment = &short_epochs::listing(deployment, listed);
     std::array::from_fn(|this| {
         let others = (0..N)
             .filter(|other| *other != this)
@@ -93,10 +108,7 @@ pub(crate) fn certify(change: TermChange) -> TermCertificate {
     let mut secret = [0u8; 32];
     secret[31] = 1;
     let key = Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-    TermCertificate {
-        change,
-        approvals: vec![approve_term(&change, 0, &key).unwrap()],
-    }
+    TermCertificate::by_operators(change, vec![approve_term(&change, 0, &key).unwrap()])
 }
 
 /// The finalized block at `height`, verified against the deployment's consensus key.

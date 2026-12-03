@@ -69,6 +69,7 @@ fn held(cut: u64, holder: B256) -> TermCertificate {
             },
         },
         approvals: Vec::new(),
+        devices: Vec::new(),
     }
 }
 

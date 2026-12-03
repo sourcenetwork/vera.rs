@@ -17,6 +17,10 @@ use vera_modules::{
 };
 
 const GENESIS: [u8; 32] = [7; 32];
+const NOW: vera_modules::types::Timestamp = vera_modules::types::Timestamp {
+    seconds: 100,
+    block_height: 0,
+};
 const LIMITS: MembershipLimits = MembershipLimits {
     members: 4,
     active: 3,
@@ -93,7 +97,7 @@ fn managed() -> (VeraModule, AcpModule) {
     vera.apply_administrative_request(
         &mut acp,
         GENESIS,
-        100,
+        &NOW,
         &SignedAdministrativeRequest {
             request,
             approvals: vec![OperatorApproval {

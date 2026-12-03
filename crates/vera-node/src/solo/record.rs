@@ -1,5 +1,7 @@
 //! A deployment's genesis record, read without its key material.
 
+use commonware_codec::{DecodeExt as _, Encode as _};
+use commonware_cryptography::ed25519::PublicKey;
 use vera_genesis::VeraGenesis;
 
 use super::{SoloError, SoloGenesis};
@@ -9,9 +11,30 @@ pub(super) fn decode(record: &[u8]) -> Result<VeraGenesis, SoloError> {
     serde_json::from_slice(record).map_err(|error| SoloError::Genesis(error.to_string()))
 }
 
+/// Device keys as a genesis record lists them.
+pub(super) fn device_keys(devices: &[PublicKey]) -> Vec<String> {
+    devices
+        .iter()
+        .map(|device| hex::encode(device.encode()))
+        .collect()
+}
+
+fn devices(genesis: &VeraGenesis) -> Result<Vec<PublicKey>, SoloError> {
+    genesis
+        .device_keys()
+        .map_err(|error| SoloError::Genesis(error.to_string()))?
+        .iter()
+        .map(|device| {
+            PublicKey::decode(commonware_codec::Copying(device.as_slice()))
+                .map_err(|_| SoloError::Genesis("device key does not decode".into()))
+        })
+        .collect()
+}
+
 /// The identity a genesis describes.
 pub(super) fn identity(genesis: VeraGenesis) -> Result<SoloGenesis, SoloError> {
     Ok(SoloGenesis {
+        devices: devices(&genesis)?,
         chain_id: genesis.chain_id,
         operators: genesis
             .operators

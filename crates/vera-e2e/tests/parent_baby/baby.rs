@@ -38,10 +38,10 @@ pub(crate) fn certify(change: TermChange, secret: u8) -> TermCertificate {
     let mut bytes = [0u8; 32];
     bytes[31] = secret;
     let key = vera_client::Secp256k1SigningKey::from_bytes((&bytes).into()).unwrap();
-    TermCertificate {
+    TermCertificate::by_operators(
         change,
-        approvals: vec![vera_client::term::approve_term(&change, 0, &key).unwrap()],
-    }
+        vec![vera_client::term::approve_term(&change, 0, &key).unwrap()],
+    )
 }
 
 /// The operator policy of every baby: its owner's account key.
@@ -56,6 +56,7 @@ pub(crate) fn operators() -> OperatorPolicy {
 pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
     let identity = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id,
         operators: operators(),
         timestamp: std::time::SystemTime::now()

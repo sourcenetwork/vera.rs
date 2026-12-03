@@ -37,13 +37,7 @@ pub async fn get_current_prefix_proof(
     prefix: &[u8],
     minimum_height: u64,
 ) -> eyre::Result<vera_permission::PrefixResponse> {
-    fetch(
-        &http(client, rpc_url),
-        "vera_getCurrentPrefixProof",
-        serde_json::json!([module, format!("0x{}", hex::encode(prefix)), minimum_height]),
-        RECORD_RESPONSE_BYTES,
-    )
-    .await
+    prefix_proof(&http(client, rpc_url), module, prefix, minimum_height).await
 }
 
 /// Fetch policy liveness and complete relationship evidence at the same finalized revision.
@@ -124,6 +118,21 @@ pub(crate) async fn record_proof(
         transport,
         "vera_getCurrentRecordProof",
         serde_json::json!([module, format!("0x{}", hex::encode(key)), minimum_height]),
+        RECORD_RESPONSE_BYTES,
+    )
+    .await
+}
+
+pub(crate) async fn prefix_proof(
+    transport: &dyn AcpTransport,
+    module: ModuleId,
+    prefix: &[u8],
+    minimum_height: u64,
+) -> eyre::Result<vera_permission::PrefixResponse> {
+    fetch(
+        transport,
+        "vera_getCurrentPrefixProof",
+        serde_json::json!([module, format!("0x{}", hex::encode(prefix)), minimum_height]),
         RECORD_RESPONSE_BYTES,
     )
     .await

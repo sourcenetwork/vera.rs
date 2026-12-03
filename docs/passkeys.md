@@ -8,7 +8,7 @@ assertion wherever a P-256 key approves a digest:
 | Use | Digest (the challenge) | Where the assertion travels |
 |---|---|---|
 | Administrative approval | `AdministrativeRequest::signing_digest` | `OperatorApproval.webauthn` |
-| Term approval | `TermChange::signing_digest` | `TermApproval.webauthn` |
+| Term approval by an operator | `TermChange::signing_digest` | `TermApproval.webauthn` |
 | Delegation token | SHA-256 of the token's signing input | the token's third segment |
 
 A passkey is named by its existing P-256 `did:key` (multicodec `0x1200`,
@@ -18,6 +18,12 @@ COSE key to SEC1 and calls `vera_crypto::actor::p256_did`; Vera parses no COSE
 or CBOR. Only ES256 (COSE `-7`) credentials are supported. Every P-256 key
 may sign in either form; a raw signature never verifies as an assertion, nor
 an assertion's signature as a raw one, without a SHA-256 preimage.
+
+A passkey approval of a term change is the account-key path: an operator
+approval in the certificate's `approvals`. The other path, two of the
+account's devices, carries Ed25519 signatures of
+`TermChange::device_digest` by the devices' transport keys in `devices`, and
+no assertion ([active-term.md](active-term.md#who-signs)).
 
 ## Wire format
 
@@ -113,8 +119,9 @@ Replay is bounded by the digests themselves: an administrative approval binds
 the never-decreasing `term`, `holder` and the cut; a token binds
 `aud = vera:<deployment>`, `sub`, `nbf` and `exp`, with token records and
 [operation identities](operation-identities.md). The namespaces
-`vera/admin/v1\0` and `vera/term/v1\0` keep the digests apart, and `type`
-excludes registration ceremonies.
+`vera/admin/v1\0` and `vera/term/v1\0` keep the digests apart, and apart
+from a device's approval of a term change under `vera/term/device/v1\0`;
+`type` excludes registration ceremonies.
 
 ## Building approvals
 
@@ -126,7 +133,8 @@ signature. The host passes the 32 digest bytes as the `challenge` of
 
 - `administration::webauthn_approval` builds an administrative approval and
   checks it against the policy entry.
-- `term::webauthn_term_approval` builds a term approval the same way.
+- `term::webauthn_term_approval` builds an operator's term approval the same
+  way.
 - `UnsignedToken::webauthn_challenge` returns the challenge of a P-256
   issuer's delegation under the passkey token type, and
   `UnsignedToken::finish_webauthn` completes and checks the token.

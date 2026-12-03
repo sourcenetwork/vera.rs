@@ -34,6 +34,9 @@ sol! {
 
         function getAdministration() external view returns (bytes);
 
+        /// Every device record, removed ones included, as JSON.
+        function getDevices() external view returns (bytes);
+
         // ── Read methods ────────────────────────────────────────────────
 
         function getJWSToken(

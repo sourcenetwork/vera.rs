@@ -223,7 +223,7 @@ version's rules, and none falls back to a default.
 | Format | Marker | Current | Refusal |
 |--------|--------|---------|---------|
 | Block encoding | First byte, `vera_domain::BLOCK_FORMAT_VERSION` | 2 | `UnsupportedVersion`, the source of the codec error |
-| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 1 | `UnsupportedVersion`; the marker and journals are left unchanged |
+| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 2 | `UnsupportedVersion`; the marker and journals are left unchanged |
 | Native request | First byte, `vera_domain::NATIVE_TX_TYPE` | `0x45` | `NativeTxDecodeError::UnsupportedType` |
 | Receipt commitment | Hash domain | `vera/receipts/v3` | Re-execution and history reject the block's commitment |
 | Genesis fingerprint | Hash domain | `vera/native-genesis/v3` | The genesis record does not match the node's configuration |
@@ -234,11 +234,16 @@ Light blocks, history records, block backfill and snapshot handoffs carry
 encoded blocks and take the block's version with them. A finality certificate
 signs the block identifier, so it binds the version as well.
 
-State layout 1 is four ordered current-QMDB partitions, `acp`, `bulletin`,
-`vera` and `nonces`, sealed into each block in that order. The genesis
-fingerprint hashes the layout version between its domain and the serialized
-configuration; the genesis block names the fingerprint as its parent, so the
-layout is part of the deployment identity and of every block identifier.
+State layout 2 is four ordered current-QMDB partitions, `acp`, `bulletin`,
+`vera` and `nonces`, sealed into each block in that order. The `vera`
+partition holds the
+[device records](consensus-membership.md#device-records), which
+administrative commands change, and an anchored deployment's registration
+under `anchor-deployment/v2/`. The block format is independent of it: a block
+carries no term certificate. The genesis fingerprint hashes the layout
+version between its domain and the serialized configuration; the genesis
+block names the fingerprint as its parent, so the layout is part of the
+deployment identity and of every block identifier.
 
 The request type fixes a native request's signing scheme and field layout. The
 type byte leads both the wire encoding and the signed bytes, so a signature
@@ -256,6 +261,8 @@ is kept.
   `vera-native-<name>` and its own state-transfer channel, and its
   operation-log target joins the block's targets, which raises the block
   version too.
+- Records placed differently within the partitions raise
+  `STATE_LAYOUT_VERSION` alone.
 - A second signing scheme or request layout takes its own request type byte
   beside `0x45`.
 - Receipt fields that change take the next `vera/receipts/v<n>` domain.

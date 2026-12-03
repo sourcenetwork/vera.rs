@@ -139,7 +139,100 @@ the 32-byte secret in the validator's key file and the record's admission and
 sequence, which `getValidator` returns. An inactive member may still
 update its address.
 
+### Device records
+
+The devices of an account are listed in state, in the vera module's
+partition next to the validator records. Two devices that count approve a
+switch of the active device
+([active-term.md](active-term.md#who-signs)); a device key carries no weight
+in an administrative request or anywhere else.
+
+A record is stored under `device/member/<32-byte transport key>`, the
+device's Ed25519 transport key (`DeviceKey`), as Borsh:
+
+| Field | Meaning |
+|---|---|
+| `admission` | The admission that created the record |
+| `admitted` | Height of the block that admitted the device; 0 for a genesis device |
+| `removed` | Height of the block that removed it; absent while it is listed |
+
+Every admission, a genesis device or an `AddDevice`, takes the next number
+from a count under `device/admissions` (eight big-endian bytes) that removal
+never lowers. The first admission is number 0. A removed record stays, so a
+term certificate can be judged against the list at its cut
+([the rule](active-term.md#the-device-list-that-judges-a-certificate)). A
+record that does not decode, a key that is not an Ed25519 key, a record
+removed below its admission, more than 64 records or a count that is not
+eight bytes is a fault of the node (`DeviceError::Corrupt`): an
+administrative command that reads it fails its block with
+`VeraError::Corrupt` instead of refusing the request, and `getDevices` fails
+the same way.
+
+At most 16 devices are listed at once (`MAX_DEVICES`), and at most 64 records
+are kept, removed ones included (`MAX_DEVICE_RECORDS`). An admission that
+would create a 65th record first deletes the removed record with the lowest
+admission. That fails closed: a certificate the deleted device approved does
+not verify.
+
+Genesis lists the first devices in `devices`: Ed25519 keys in 64 lowercase
+hexadecimal characters, distinct, at most 16. The member is omitted when
+empty and is part of the genesis fingerprint. The records are seeded in the
+order listed with `admitted` 0.
+
+```json
+"devices": ["<64 hex characters>"]
+```
+
+The operator policy changes the list with two
+[administrative commands](#operator-keys), approved like every other:
+
+| Command | Effect | Refused with |
+|---|---|---|
+| `AddDevice(key)` | Lists the device from this block on. A removed key is admitted again: its record is replaced under a new admission and the block's height | `DeviceError::InvalidKey` for a key that is not an Ed25519 key, `DeviceError::AlreadyListed`, `DeviceError::Full` for a 17th listed device |
+| `RemoveDevice(key)` | Records the block's height as `removed` and keeps the record | `DeviceError::NotListed` for a key that is not listed, a removed one included |
+
+A refusal is the invalid-administrative-request refusal (`invalid_argument`)
+with the `DeviceError` as its reason. `DeviceError` has three more variants:
+`Seeded` for genesis devices seeded into a list that holds records,
+`Exhausted` for an admission count at its last number, and `Corrupt` above.
+The last device may be removed: the account key then approves every term
+change. The active device may be removed too: its approvals stop counting.
+It keeps validating, and its backups keep receiving its blocks, until
+another device takes over.
+
+`getDevices()` on the vera module returns every record, removed ones
+included, in key order as a JSON array of `DeviceEntry` (`device`,
+`admission`, `admitted`, and `removed` when set), as `getAdministration`
+returns the operator configuration; `VeraClient::devices` calls it through
+`vera_call`, decodes a `DeviceSet` and does not authenticate the answer.
+`VeraClient::read_devices(minimum, trusted)` is the certified read: a
+complete-prefix proof of `device/member/` against independently configured
+consensus trust, decoded with `DeviceSet::decode_records`. It returns a
+`DeviceList { revision, timestamp, term, devices }` with the revision's
+height and timestamp and its block's term; `DeviceList::term_devices` is the
+`TermDevices::Listed` a certificate is verified against.
+
+| `DeviceSet` | Returns |
+|---|---|
+| `entries()` | Every record, removed ones included, in key order |
+| `listed()` | The transport keys of the devices listed at that revision |
+| `get(key)` | The record of one key, listed or removed |
+| `counts(key, cut_height, certificate_term, read_term)` | Whether the device counts for a certificate |
+| `decode_records(records)` | The set from stored keys and values in key order |
+
+A change of the list is a block, so it needs an active device, and after a
+switch it follows the takeover: once a backup has taken over from a lost
+device, removing that device is one account-key request to the new active
+device. An embedded node follows the list as blocks finalize; see
+[embedded-node.md](embedded-node.md#how-devices-are-listed).
+
 ### Operator keys
+
+The operator policy is the deployment's administrative policy. It approves
+every administrative request, and it may approve a term change in place of
+the devices. On a personal deployment it is the account key: a passkey's
+P-256 key, or a P-256 or Ed25519 key the installation is configured with
+when it runs headless. Device keys are not operator keys.
 
 An operator policy is a threshold and a list of keys in ascending string order
 without duplicates. Each key has exactly one entry form:

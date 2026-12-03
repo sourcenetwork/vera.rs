@@ -62,6 +62,7 @@ impl Parent {
         let registration = DeploymentRegistration {
             consensus_key: hex::encode(baby.key.encode()),
             genesis_id: administration::genesis_id(&baby.client).await.0,
+            devices: Vec::new(),
             operators: super::baby::operators(),
         };
         self.administer(AdministrativeCommand::RegisterDeployment(registration))

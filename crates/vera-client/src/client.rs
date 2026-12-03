@@ -347,6 +347,6 @@ mod pruned_receipt_tests;
 #[cfg(test)]
 mod readiness_tests;
 #[cfg(test)]
-mod stub;
+pub(crate) mod stub;
 #[cfg(test)]
 mod submission_tests;

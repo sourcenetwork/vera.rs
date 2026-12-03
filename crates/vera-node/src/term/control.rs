@@ -36,9 +36,14 @@ pub(crate) enum Command {
         role: Accept,
         reply: Reply<()>,
     },
+    /// Sign a change with this device's transport key.
+    Approve {
+        change: TermChange,
+        reply: Reply<vera_domain::DeviceApproval>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
-    /// Replace the account's other devices.
+    /// Check that the account's other devices may be replaced by these.
     Devices {
         devices: Vec<super::Device>,
         reply: oneshot::Sender<Result<(), crate::DeviceRefusal>>,
@@ -88,6 +93,7 @@ impl std::fmt::Debug for Command {
             Self::Resume { .. } => "Resume",
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
+            Self::Approve { .. } => "Approve",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -166,7 +172,14 @@ impl TermControl {
         .await
     }
 
-    /// Replace the devices the node asks, hands over to and follows.
+    pub(crate) async fn approve(
+        &self,
+        change: TermChange,
+    ) -> Result<vera_domain::DeviceApproval, TermRefusal> {
+        self.ask(|reply| Command::Approve { change, reply }).await
+    }
+
+    /// Whether the stored term lets `devices` replace the host's address book.
     pub(crate) async fn set_devices(
         &self,
         devices: Vec<super::Device>,

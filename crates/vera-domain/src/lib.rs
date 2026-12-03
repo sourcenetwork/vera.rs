@@ -39,6 +39,9 @@ pub use term_certificate::{
     TermPasskeyAssertion,
 };
 
+mod term_device;
+pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};
+
 mod idents;
 pub use idents::{BlockId, Idents, TxId};
 

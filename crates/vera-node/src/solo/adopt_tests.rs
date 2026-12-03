@@ -30,6 +30,7 @@ fn identity() -> SoloGenesis {
         },
         timestamp: 1_800_000_000,
         policies: Vec::new(),
+        devices: Vec::new(),
     }
 }
 
