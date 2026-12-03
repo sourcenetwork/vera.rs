@@ -33,6 +33,24 @@ fn secret(n: u8) -> SigningKey {
 fn public(key: &SigningKey) -> String {
     hex::encode(key.verifying_key().to_sec1_bytes())
 }
+/// A real committee key, distinct from [`committee_key_b`] -- placeholder
+/// hex like "aabb" no longer passes [`RingPublicKeys::validate`].
+fn committee_key_a() -> String {
+    hex::encode(
+        blst::min_pk::SecretKey::key_gen(&[0xaa; 32], &[])
+            .unwrap()
+            .sk_to_pk()
+            .to_bytes(),
+    )
+}
+fn committee_key_b() -> String {
+    hex::encode(
+        blst::min_pk::SecretKey::key_gen(&[0xcc; 32], &[])
+            .unwrap()
+            .sk_to_pk()
+            .to_bytes(),
+    )
+}
 fn actor() -> Did {
     Did::new(
         vera_crypto::secp256k1::did_from_secp256k1_pubkey(
@@ -266,25 +284,28 @@ fn ring_creation_is_atomic_and_confirmations_require_unanimity() {
     );
     assert_eq!(apply(&mut vera, &mut acp, &create, 1).unwrap(), record);
     assert!(apply(&mut vera, &mut acp, &create, 2).is_err());
-    let first = confirm(&record.id, 2, "aabb");
+    let first = confirm(&record.id, 2, &committee_key_a());
     let pending = vera
         .apply_ring_participant_request(&context(), &first)
         .unwrap();
     assert!(matches!(pending.state, RingState::Pending { .. }));
     let before = vera.store().serialize();
     assert!(
-        vera.apply_ring_participant_request(&context(), &confirm(&record.id, 2, "ccdd"))
-            .is_err()
+        vera.apply_ring_participant_request(
+            &context(),
+            &confirm(&record.id, 2, &committee_key_b())
+        )
+        .is_err()
     );
     assert_eq!(vera.store().serialize(), before);
     let mut restored = VeraModule::from_store(vera.store().clone());
     let active = restored
-        .apply_ring_participant_request(&context(), &confirm(&record.id, 3, "aabb"))
+        .apply_ring_participant_request(&context(), &confirm(&record.id, 3, &committee_key_a()))
         .unwrap();
     assert_eq!(
         active.state,
         RingState::Active {
-            keys: ring_keys("aabb")
+            keys: ring_keys(&committee_key_a())
         }
     );
     assert!(
@@ -325,33 +346,39 @@ fn cancellation_conflict_revocation_and_bad_signatures_cannot_reuse_a_ring() {
     let create = RingCommand::Create(config.clone());
     let record = apply(&mut vera, &mut acp, &create, 1).unwrap();
     let before = vera.store().serialize();
-    let mut altered = confirm(&record.id, 2, "aabb");
+    let mut altered = confirm(&record.id, 2, &committee_key_a());
     altered.request.deployment_id += 1;
     assert!(
         vera.apply_ring_participant_request(&context(), &altered)
             .is_err()
     );
-    let mut altered = confirm(&record.id, 2, "aabb");
-    altered.request.command = RingParticipantCommand::Confirm(ring_keys("ccdd"));
+    let mut altered = confirm(&record.id, 2, &committee_key_a());
+    altered.request.command = RingParticipantCommand::Confirm(ring_keys(&committee_key_b()));
     assert!(
         vera.apply_ring_participant_request(&context(), &altered)
             .is_err()
     );
     assert!(
-        vera.apply_ring_participant_request(&context(), &confirm(&record.id, 4, "aabb"))
-            .is_err()
+        vera.apply_ring_participant_request(
+            &context(),
+            &confirm(&record.id, 4, &committee_key_a())
+        )
+        .is_err()
     );
     assert_eq!(vera.store().serialize(), before);
-    vera.apply_ring_participant_request(&context(), &confirm(&record.id, 2, "aabb"))
+    vera.apply_ring_participant_request(&context(), &confirm(&record.id, 2, &committee_key_a()))
         .unwrap();
     let conflict = vera
-        .apply_ring_participant_request(&context(), &confirm(&record.id, 3, "ccdd"))
+        .apply_ring_participant_request(&context(), &confirm(&record.id, 3, &committee_key_b()))
         .unwrap();
     assert!(matches!(conflict.state, RingState::Conflict { .. }));
     assert!(apply(&mut vera, &mut acp, &create, 2).is_err());
     assert!(
-        vera.apply_ring_participant_request(&context(), &confirm(&record.id, 3, "aabb"))
-            .is_err()
+        vera.apply_ring_participant_request(
+            &context(),
+            &confirm(&record.id, 3, &committee_key_a())
+        )
+        .is_err()
     );
 
     config.nonce = [10; 32];
@@ -501,10 +528,10 @@ fn ring_updates_require_acp_authority_and_reject_stale_commands_within_one_revis
     let policy = POLICY.replace("  - name: ring\n", "  - name: ring\n    relations:\n      - name: operator\n    permissions:\n      - name: update_ring\n        expr: operator\n");
     let (mut vera, mut acp, config) = fixture(&policy);
     let initial = apply(&mut vera, &mut acp, &RingCommand::Create(config), 1).unwrap();
-    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, "aabb"))
+    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, &committee_key_a()))
         .unwrap();
     let active = vera
-        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, "aabb"))
+        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, &committee_key_a()))
         .unwrap();
     let update = |sequence, update| RingCommand::Update {
         ring_id: initial.id.clone(),
@@ -596,10 +623,10 @@ fn ring_pre_share_endpoints_are_mutable_via_acp_update() {
     let policy = POLICY.replace("  - name: ring\n", "  - name: ring\n    relations:\n      - name: operator\n    permissions:\n      - name: update_ring\n        expr: operator\n");
     let (mut vera, mut acp, config) = fixture(&policy);
     let initial = apply(&mut vera, &mut acp, &RingCommand::Create(config), 1).unwrap();
-    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, "aabb"))
+    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, &committee_key_a()))
         .unwrap();
     let active = vera
-        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, "aabb"))
+        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, &committee_key_a()))
         .unwrap();
     assert!(active.current_settings().pre_share_endpoints.is_empty());
     acp.direct_policy_cmd(
@@ -718,10 +745,10 @@ fn ring_reporting_relays_and_reshare_targets_preserve_controller_constraints() {
         )
         .is_err()
     );
-    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, "aabb"))
+    vera.apply_ring_participant_request(&context(), &confirm(&initial.id, 2, &committee_key_a()))
         .unwrap();
     let active = vera
-        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, "aabb"))
+        .apply_ring_participant_request(&context(), &confirm(&initial.id, 3, &committee_key_a()))
         .unwrap();
     let before = (vera.store().serialize(), acp.store().serialize());
     let bad = [
@@ -1273,7 +1300,7 @@ fn threshold_objects_require_active_ring_and_scoped_actor_and_rollback_on_failed
     );
     assert_eq!((vera.store().serialize(), acp.store().serialize()), before);
     for n in [2, 3] {
-        vera.apply_ring_participant_request(&context(), &confirm(&ring.id, n, "aabb"))
+        vera.apply_ring_participant_request(&context(), &confirm(&ring.id, n, &committee_key_a()))
             .unwrap();
     }
     let stored = vera
