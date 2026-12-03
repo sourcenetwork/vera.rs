@@ -401,8 +401,10 @@ let address = backup.active_moved(configured).await;
   device opens a connection of its own to the address its host gave for
   that device, apart from its network and under the validator key. It dials
   again after 10, 20 and 40 seconds and then once a minute, each attempt
-  lasting at most `Switching::answer_timeout`, until the device answers on
-  the node's network. A device that has not followed the term is not
+  lasting at most ten seconds, until the device answers on the node's
+  network. A backup that returns after a long absence with an address that
+  no longer reaches the active device is therefore found within about a
+  minute. A device that has not followed the term is not
   dialed. It may hold what the term voids, such as the certificate of a
   block it never received, and `follow` clears that before the device takes
   a block of the term; dialed first, it would keep both.

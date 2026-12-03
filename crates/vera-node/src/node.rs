@@ -1361,11 +1361,7 @@ pub async fn run_node_with_options(
             dialable: dial,
             max_peers: max_peers_per_set,
             rate: channel_rate,
-            timeout: switching
-                .as_ref()
-                .map_or(crate::Switching::ANSWER_TIMEOUT, |switching| {
-                    switching.answer_timeout
-                }),
+            timeout: crate::term::Herald::TIMEOUT,
         });
         let parts = crate::term::Parts {
             seat,

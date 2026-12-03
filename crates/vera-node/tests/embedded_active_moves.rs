@@ -22,8 +22,9 @@ use vera_node::EmbeddedNode;
 const FRESHNESS: Duration = Duration::from_secs(30);
 /// Longer than the active device's announcement interval.
 const ANSWERED: Duration = Duration::from_secs(7);
-/// Longest a backup takes to hear of the active device's new address.
-const HEARD: Duration = Duration::from_secs(60);
+/// Longest a backup takes to hear of the active device's new address: the
+/// active device dials a backup that does not answer at least once a minute.
+const HEARD: Duration = Duration::from_secs(150);
 
 fn free_address() -> SocketAddr {
     TcpListener::bind("127.0.0.1:0")
@@ -79,11 +80,13 @@ fn a_backup_finds_an_active_device_that_restarted_on_another_port() {
     assert_eq!(moved(&phone, before), after);
     assert_eq!(phone.active_address(), Some(after));
 
-    // A backup restarted with the old address is found the same way.
+    // A backup restarted with the old address is found the same way. The
+    // laptop dials a backup that stays away less and less often, so this
+    // can take longer than the first time.
     block_on(phone.stop()).unwrap();
     let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
-    await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     assert_eq!(moved(&phone, before), after);
+    await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     block_on(phone.stop()).unwrap();
     block_on(laptop.stop()).unwrap();
 }

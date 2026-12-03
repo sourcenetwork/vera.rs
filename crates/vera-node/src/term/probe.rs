@@ -119,6 +119,11 @@ impl Probe {
 }
 
 impl Herald {
+    /// How long one connection to a backup lasts at most. It covers dialing
+    /// a device that is starting, which answers only once it has recovered
+    /// its state; a wake check's answer timeout would be too short for it.
+    pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Connect to `device` at `address` as the deployment's validator. The
     /// session lasts for the timeout.
     pub(crate) fn reach(
