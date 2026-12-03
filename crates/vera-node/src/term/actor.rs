@@ -1,6 +1,7 @@
 //! The node's side of a switch: it answers the host and the other devices.
 
 mod ancestry;
+mod announce;
 mod approve;
 mod devices;
 
@@ -18,7 +19,7 @@ use super::{
     Accept, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
     control::{Asked, Command, View},
     device_id,
-    probe::Probe,
+    probe::{Herald, Probe},
     wire::{Message, Status},
 };
 use crate::ProposalHold;
@@ -71,6 +72,8 @@ pub(crate) struct Parts<S, R> {
     pub network: (S, R),
     /// What a wake check dials the other devices with.
     pub probe: Option<Probe>,
+    /// What an active device makes itself known to its backups with.
+    pub herald: Option<Herald>,
     /// The check proposals pass; a contest makes the next one ask again.
     pub gate: WakeGate,
 }
@@ -94,6 +97,22 @@ struct Actor<S, R> {
     sender: S,
     receiver: R,
     probe: Option<Probe>,
+    herald: Option<Herald>,
+    /// This device's announcement of where it is reached, once made.
+    announcement: Option<Message>,
+    /// Where the attempts to reach a backup report the backup's standing.
+    reached: tokio::sync::mpsc::UnboundedSender<announce::Reached>,
+    /// The devices this one does not announce itself to: their blocks are
+    /// not on its history. One that was ahead names the block it stood on.
+    away: HashMap<PublicKey, Option<TermCut>>,
+    /// When each peer last sent this device a message on the term channel.
+    connected: HashMap<PublicKey, tokio::time::Instant>,
+    /// The devices of the address book that have not answered this
+    /// device's announcement.
+    unreached: HashMap<PublicKey, announce::Unreached>,
+    /// When the device whose announcement this backup took last started
+    /// listening where it announced.
+    announced: u64,
     gate: WakeGate,
     /// The newest answer of each device.
     heard: HashMap<PublicKey, Status>,
@@ -114,6 +133,7 @@ where
     let TermSeat {
         mut commands, view, ..
     } = parts.seat;
+    let (reached, mut reaching) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = Actor {
         context,
         view,
@@ -133,6 +153,13 @@ where
         sender: parts.network.0,
         receiver: parts.network.1,
         probe: parts.probe,
+        herald: parts.herald,
+        announcement: None,
+        reached,
+        away: HashMap::new(),
+        connected: HashMap::new(),
+        unreached: HashMap::new(),
+        announced: 0,
         gate: parts.gate,
         heard: HashMap::new(),
         asking: false,
@@ -147,6 +174,14 @@ where
     };
     let mut recheck = period.map(|period| {
         let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval
+    });
+    // An active device tells its backups where it is reached: one that
+    // dials an address this device no longer has does not find it.
+    let mut announce = (actor.herald.is_some() && !actor.backup).then(|| {
+        let first = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut interval = tokio::time::interval_at(first, announce::ANNOUNCE);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval
     });
@@ -166,6 +201,13 @@ where
                     None => std::future::pending().await,
                 }
             } => actor.recheck().await,
+            _ = async {
+                match &mut announce {
+                    Some(interval) => interval.tick().await,
+                    None => std::future::pending().await,
+                }
+            } => actor.make_known(),
+            Some(reached) = reaching.recv() => actor.receive(reached),
         }
     }
 }
@@ -209,6 +251,10 @@ where
     }
 
     fn hear(&mut self, peer: PublicKey, bytes: &[u8]) {
+        if self.herald.is_some() {
+            self.connected
+                .insert(peer.clone(), tokio::time::Instant::now());
+        }
         match Message::decode(bytes) {
             Some(Message::Query(asking)) => {
                 let answer = self.standing();
@@ -228,6 +274,7 @@ where
                 self.yield_to(peer, asking, &answer);
             }
             Some(Message::Status(status)) => {
+                self.judge(&peer, &status);
                 self.heard.insert(peer, status);
             }
             // A partial answer would read as a fork to the asking device;
@@ -245,6 +292,7 @@ where
                     "ancestry request left unanswered"
                 ),
             },
+            Some(Message::Active(announcement)) => self.heed(peer, &announcement),
             Some(Message::Blocks { .. }) | None => {}
         }
     }

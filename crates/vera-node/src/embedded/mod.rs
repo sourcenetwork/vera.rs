@@ -4,6 +4,7 @@
 //! particular async runtime. Stopping drops that runtime; durability relies on
 //! the same recovery path as an interrupted daemon.
 
+mod active_address;
 mod approval;
 mod config;
 mod device_set;

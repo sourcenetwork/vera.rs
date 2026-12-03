@@ -34,6 +34,10 @@ struct Roster {
     state: Option<DeviceSet>,
     /// Where an active device admits peers. A backup admits none.
     peers: Option<DeviceList>,
+    /// Devices this node found holding another history than its own. It
+    /// admits none of them, whatever state and the host say: its blocks
+    /// would not extend theirs.
+    turned_away: HashSet<PublicKey>,
 }
 
 impl Roster {
@@ -64,7 +68,11 @@ impl Roster {
         let mut seen = HashSet::new();
         listed
             .chain(named)
-            .filter(|key| self.this.as_ref() != Some(key) && seen.insert(key.clone()))
+            .filter(|key| {
+                self.this.as_ref() != Some(key)
+                    && !self.turned_away.contains(key)
+                    && seen.insert(key.clone())
+            })
             .collect()
     }
 
@@ -130,6 +138,7 @@ impl DeviceRoster {
             book,
             state: None,
             peers,
+            turned_away: HashSet::new(),
         })))
     }
 
@@ -169,6 +178,20 @@ impl DeviceRoster {
             return Err(refusal);
         }
         roster.apply()
+    }
+
+    /// Stop admitting `device`, or admit it again by the rule, and
+    /// disconnect or accept it at once.
+    pub(crate) fn turn_away(&self, device: &PublicKey, away: bool) {
+        let mut roster = self.lock();
+        let changed = if away {
+            roster.turned_away.insert(device.clone())
+        } else {
+            roster.turned_away.remove(device)
+        };
+        if changed && let Err(refusal) = roster.apply() {
+            tracing::warn!(%refusal, %device, "admission of a device could not be changed");
+        }
     }
 
     /// Read the device list from `modules` and admit by it.

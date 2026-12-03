@@ -69,6 +69,9 @@ pub(crate) struct View {
     pub(crate) certificate: RwLock<Option<TermCertificate>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
+    /// Where the active device last announced its consensus listener to
+    /// this backup.
+    pub(crate) active: watch::Sender<Option<std::net::SocketAddr>>,
 }
 
 /// The host's side: reads the term and asks the node to change it.
@@ -142,6 +145,25 @@ impl TermControl {
         let mut contested = self.view.contested.subscribe();
         match contested.wait_for(Option::is_some).await {
             Ok(contest) => contest.clone().expect("a contest carries its answer"),
+            Err(_) => std::future::pending().await,
+        }
+    }
+
+    pub(crate) fn active_address(&self) -> Option<std::net::SocketAddr> {
+        *self.view.active.borrow()
+    }
+
+    /// Resolves once the active device has announced an address other than `known`.
+    pub(crate) async fn active_moved(
+        &self,
+        known: Option<std::net::SocketAddr>,
+    ) -> std::net::SocketAddr {
+        let mut active = self.view.active.subscribe();
+        let moved = active
+            .wait_for(|address| address.is_some() && *address != known)
+            .await;
+        match moved {
+            Ok(address) => address.expect("an announced address"),
             Err(_) => std::future::pending().await,
         }
     }

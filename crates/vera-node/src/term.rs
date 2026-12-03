@@ -5,6 +5,7 @@
 //! and raises the term its blocks carry. See `docs/active-term.md`.
 
 mod actor;
+mod announcement;
 mod archive;
 mod contest;
 mod control;
@@ -33,7 +34,7 @@ pub(crate) use control::{Asked, Command};
 pub(crate) use floor::seat;
 pub(crate) use gate::WakeGate;
 pub(crate) use journal::settle_role;
-pub(crate) use probe::Probe;
+pub(crate) use probe::{Herald, Probe};
 pub(crate) use record::TermRecord;
 pub use refusal::TermRefusal;
 pub(crate) use reporter::{Applied, TermReporter};

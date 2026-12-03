@@ -1354,6 +1354,19 @@ pub async fn run_node_with_options(
             rate: channel_rate,
             timeout: switching.answer_timeout,
         });
+        // Only a device that may switch has the transport key an
+        // announcement is signed with and the addresses of its backups.
+        let herald = (switching.is_some() && !is_backup).then(|| crate::term::Herald {
+            signer: signing_key.clone(),
+            dialable: dial,
+            max_peers: max_peers_per_set,
+            rate: channel_rate,
+            timeout: switching
+                .as_ref()
+                .map_or(crate::Switching::ANSWER_TIMEOUT, |switching| {
+                    switching.answer_timeout
+                }),
+        });
         let parts = crate::term::Parts {
             seat,
             record: term_record,
@@ -1383,6 +1396,7 @@ pub async fn run_node_with_options(
             status: node_state.clone(),
             network: term_network,
             probe,
+            herald,
             gate: wake.clone(),
         };
         state_resolver_handles.push(

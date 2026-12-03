@@ -281,13 +281,15 @@ start, after every finalized block that carries requests, and on
 A backup reads the list the same way and applies it to the devices it asks
 and follows.
 
-The active device is given no backup's address, so a backup needs no
-reachable address; once a backup has connected, the active device also
-learns the address the backup announces and can reach it there after the
-backup restarts, which a test that cut the two apart with a relay observed.
-A backup dials the active device at the address it was given and retries
-while that device is away. Backups do not connect to each other, and a
-backup admits no device. A backup that follows an active device keeps
+A backup needs no reachable address to follow: it dials the active device
+at the address it was given and retries while that device is away. Once a
+backup has connected, the active device also learns the address the backup
+announces and can reach it there after the backup restarts, which a test
+that cut the two apart with a relay observed. An active device whose host
+gives it a backup's address (`Switching::devices`) reaches that backup when
+the backup does not find it; see
+[An active device that moved](#an-active-device-that-moved). Backups do not
+connect to each other, and a backup admits no device. A backup that follows an active device keeps
 receiving its blocks after state removes that device: blocks are delivered
 under the validator key, and the device list names transport keys.
 
@@ -369,6 +371,99 @@ addresses. A host that lets the system choose the port, with port 0, reads it
 from `EmbeddedNode::p2p_addr` and gives that address to the backups; see
 [The consensus listener's address](#the-consensus-listeners-address).
 
+### An active device that moved
+
+A backup dials the address its host configured for the active device, and
+the active device's own network dials no backup: Commonware dials an epoch's
+committee and its bootstrappers, and a backup is neither. An active device
+that starts on another address, as one that binds port 0 does at every
+`start`, is therefore not found by its backups. It makes itself known to
+them, without a call from either host.
+
+```rust
+// On the backup: the host keeps the address for its next start.
+let address = backup.active_moved(configured).await;
+```
+
+- Every five seconds the active device sends each device of its address
+  book an announcement on the term channel: its transport key, the address
+  its consensus listener is reached at (`p2p_dialable`, or the address it
+  bound) and the time it started, signed with its transport key. The address
+  book is `Switching::devices` less the devices state holds as removed, so
+  only a node started with `switching` announces itself; a backup named in
+  `EmbeddedConfig::backups` alone has no address there.
+- A connected backup answers every announcement. A device that has not
+  answered for one interval is dialed: the active device opens a connection
+  of its own to the address its host gave for that device, apart from its
+  network and under the validator key. It dials again after 10, 20 and 40
+  seconds and then once a minute, each attempt lasting at most
+  `Switching::answer_timeout`, until the device answers on the node's
+  network.
+- The backup accepts that connection because it comes from the deployment's
+  validator, its only peer. Commonware takes the address the connection's
+  greeting announces under the validator key as the validator's address,
+  and the backup dials it when the connection closes. From there it follows
+  as it did before.
+- Over that connection the active device first asks the backup where it
+  stands, and announces itself only to a backup its own blocks extend: one
+  that knows of no later term held by another device, and whose newest
+  block the active device holds. A backup that fails this would stop on the
+  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::Diverged`),
+  so the active device stops admitting it as a peer for as long as the node
+  runs, before it closes the connection. Such a backup finds nothing at the
+  address it was pointed to, and finalizes nothing, until the device it
+  follows dials it. A backup that is ahead of the active device is admitted
+  again once the active device holds the block the backup stood on. A later
+  term the active device can verify also demotes it, as an answer to its
+  wake check does.
+- A backup that was reached and did not answer in time, as one that is
+  still starting, connects without having been asked, like a backup that
+  dialed in by itself. The active device judges both by their answers to
+  its announcements on its own network, the first at most one interval
+  after they connect, and disconnects one that knows of a later term or
+  holds another block than the active device at its height. Until that
+  answer such a backup can receive a block it stops on.
+- A device that may not propose announces nothing and dials nobody: one
+  that announced a handover, one that another device replaced, and one
+  that another device answered as the validator.
+
+The backup takes an announcement that is signed by a device the device list
+in its state lists and, once it holds a term certificate, by the holder that
+certificate names. In term 0 no certificate names a holder, and any listed
+device is taken. `EmbeddedNode::active_address()` returns the address of the
+newest announcement taken, `None` before one and on the active device, and
+`active_moved(known)` resolves with it once it differs from `known`. Nothing
+is stored: the host keeps the address and passes it at the next start, in
+`EmbeddedConfig::backup` and `Switching::devices`. A host that does not is
+found again after each start, as above.
+
+What decides which address a backup dials is Commonware's rule, not the
+announcement: the newest address signed by the validator key. Every device
+that holds the validator key can therefore point a backup that is not
+connected at itself, as it could already finalize blocks; the announcement's
+signature decides only what `active_address` reports. Among devices that
+keep to the rules, the checks above are what keeps a replaced device from
+taking a backup from the device that replaced it.
+
+When both devices moved, neither finds the other: the backup dials an
+address the active device left, and the active device dials one the backup
+left. One host then supplies one address. `set_devices` on the active device
+with the backup's new address takes effect at its next attempt, without a
+restart; or the backup is started with the active device's new address.
+
+`crates/vera-node/tests/embedded_active_moves.rs` runs an active device and
+a backup in one process on loopback, stops the active device and starts it
+on another port. The active device announces itself one second after it
+starts and dials a device that has not answered five seconds later; in one
+run the backup took the announcement 1.5 seconds after it was dialed and
+then received the active device's next block. The same test then restarts
+the backup with the old address in its configuration, and it is found the
+same way. Without the dialing the backup received nothing within the
+test's 60 seconds. Devices behind forwarders, a third device, a backup
+turned away and a backup judged on the node's network were not exercised
+on a node; the rules that take an announcement and that stop admitting a
+device are covered by unit tests.
+
 ### Devices behind a forwarder
 
 A device that the others reach at an address other than its listener's,
@@ -396,8 +491,11 @@ A forwarded address that changes takes a restart. A device learns another
 device's address from that device once they connect and keeps it until it
 restarts, and Commonware 2026.10's discovery network has no call that
 replaces a known peer's address while it runs. A new address therefore needs
-a restart of the device that announces it, with the new `p2p_dialable`, and
-of every device that dials it, with the new address in its configuration. In
+a restart of the device that announces it, with the new `p2p_dialable`. A
+backup whose address the active device's host names is then
+[found by it](#an-active-device-that-moved), which was not exercised
+through forwarders; any other device that dials the old address is
+restarted with the new one in its configuration. In
 the test, a backup restarted alone with the new address connected once and
 then, after its forwarder was dropped and opened again, did not reconnect
 within ten seconds, which agrees with Commonware's tracker: it replaces the
@@ -561,8 +659,12 @@ on any node, against its own state.
   own.
 - A device reached through a forwarder or address translation announces
   that address with `p2p_dialable`, and every other device must reach it
-  there. Changing it takes a restart of the device and of the devices that
-  dial it; see [Devices behind a forwarder](#devices-behind-a-forwarder).
+  there. Changing it takes a restart of the device; see
+  [Devices behind a forwarder](#devices-behind-a-forwarder).
+- An active device that moved finds only the backups whose current address
+  its host has, and only while it runs with `switching`. A backup that is
+  not connected follows whichever device holding the validator key reaches
+  it first; see [An active device that moved](#an-active-device-that-moved).
 
 ## Calling the node
 
@@ -816,8 +918,11 @@ listener, or reports the one it bound, closes that window.
 bound, so `p2p_addr` does not change across a switch and the other devices
 keep dialing it. The port is free while the node restarts in place, the
 moment any explicit address is. A new `start` with port 0 chooses a port
-again: a host that restarts a device gives the other devices its new address,
-or configures an explicit port.
+again. A restarted active device makes itself known to the backups its host
+has addresses for ([An active device that moved](#an-active-device-that-moved)),
+and a restarted backup dials the active device itself. When both restarted
+on new ports, one host gives the other device's new address, or both
+configure explicit ports.
 
 ## Disk
 

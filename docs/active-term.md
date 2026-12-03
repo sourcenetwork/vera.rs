@@ -671,7 +671,9 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
   fetches it.
 - Devices ask each other where they stand on p2p channel 14: a question, and
   an answer with the newest block and the newest certificate. The active
-  device uses it to confirm a successor is current. A message is at most
+  device uses it to confirm a successor is current. The active device also
+  announces on it where its consensus listener is reached; see
+  [Finding the active device](#finding-the-active-device). A message is at most
   `MAX_TERM_CERTIFICATE_BYTES` plus 256 bytes for the rest of a status, and
   a longer one is dropped before it is parsed; a device holds and sends only
   certificates that verify.
@@ -695,6 +697,45 @@ accepts any term at or above its parent's; it requires a certificate only to
 change its own role and to refuse lower terms. A client that must not follow
 a device holding the validator key without an approved term checks the
 certificate itself, as [Verifying one](#verifying-one) describes.
+
+## Finding the active device
+
+A backup dials one address for the active device, and the active device's
+network dials no backup. After a switch, and after the active device starts
+on another address, the device that holds the term makes itself known to
+the backups its host has addresses for
+([An active device that moved](embedded-node.md#an-active-device-that-moved)):
+
+- It announces its address on channel 14, signed with its transport key, to
+  every device of its address book, and dials the ones that do not answer
+  under the validator key. A backup takes the address a connection under
+  the validator key announces, so the backup then dials the device's
+  listener.
+- A device announces itself only while it may propose: not after it
+  announced a handover, learned of a later term held by another device, or
+  was answered by another device as the validator.
+- Before it announces itself over a connection it opened, it asks the backup
+  where it stands. A backup that answers with a certificate of a later term
+  held by another device, valid under the term policy in this device's
+  state, demotes this device as an answer to its wake check does. This
+  device does not admit as a peer a backup that knows of such a term,
+  whether or not the certificate verifies, nor one whose newest block is not
+  a block of this device's history: its blocks would stop that backup. It
+  judges a backup that connected without being asked the same way, by the
+  backup's answers to its announcements.
+- A backup takes an announcement signed by a device its state lists, and
+  once it holds a certificate, by that certificate's holder.
+  `EmbeddedNode::active_address` and `active_moved` report the address; the
+  certificate itself still reaches the backup through `follow`.
+
+A backup whose state lists the device and that holds no later certificate
+follows the device that reaches it. So after a takeover the new holder's
+backups receive its blocks before their hosts call `follow`, as a
+re-executing node accepts any term at or above its parent's. A replaced
+device that reaches no other device still proposes, and now also takes the
+backups that are connected to nobody and hold neither a later certificate
+nor a block it does not have: they follow its side of the fork until their
+hosts call `follow` with the certificate, which rewinds them.
 
 ## The wake check
 
@@ -1024,8 +1065,20 @@ Also:
   account-key request to the new active device.
 - The address book and the pre-admissions are not stored: the host passes
   them again at every `start`, and each device's are its own.
-- A backup dials one address. After a switch its host restarts it with the
-  new holder's address (`follow`, `EmbeddedConfig::following`).
+- A backup dials one address. After a switch the new holder dials the
+  backups its host has addresses for, and a backup's host still calls
+  `follow` with the certificate, which the backup verifies and stores and
+  which restarts it with the holder's address from its own address book.
+- An active device finds a backup only at the address its host has for it.
+  When both changed address, one host supplies the other's. A backup that
+  is connected to no device is pointed at whichever device holding the
+  validator key dials it first; devices that keep to the rules dial only
+  while they may propose and turn away a backup their blocks do not extend
+  ([Finding the active device](#finding-the-active-device)).
+- The announcement was exercised between two devices in one process on
+  loopback (`embedded_active_moves.rs`). A backup turned away, a backup
+  reached by a replaced device, a new holder reaching a third device and
+  devices behind forwarders were not.
 - Announced handover and takeover were exercised between two nodes in one
   process on loopback, and a takeover past an unreceived certificate between
   three. Partitions were made with a TCP relay between two nodes in one

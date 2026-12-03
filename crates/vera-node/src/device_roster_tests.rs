@@ -134,6 +134,25 @@ fn state_decides_for_every_key_it_holds_a_record_of() {
 }
 
 #[test]
+fn a_device_turned_away_is_not_admitted_whatever_state_and_the_host_say() {
+    let (roster, list, _) = roster(&[2], &[3], 8);
+    roster.lock().observe(state(&[(1, None), (3, None)]));
+    assert_eq!(admitted(&list), keys(&[2, 3]));
+    roster.turn_away(&key(3), true);
+    assert_eq!(admitted(&list), keys(&[2]));
+    // It is still asked where it stands and may be handed over to.
+    assert_eq!(roster.devices(), [device(3)]);
+    // Neither a new list from the host nor a new state admits it.
+    roster.name(vec![key(2), key(3)], vec![device(3)]).unwrap();
+    roster
+        .lock()
+        .observe(state(&[(1, None), (3, None), (5, None)]));
+    assert_eq!(admitted(&list), keys(&[2, 5]));
+    roster.turn_away(&key(3), false);
+    assert_eq!(admitted(&list), keys(&[2, 3, 5]));
+}
+
+#[test]
 fn an_unchanged_list_registers_nothing() {
     let (roster, _, registered) = roster(&[], &[2], 8);
     roster.lock().observe(state(&[(1, None), (2, None)]));
