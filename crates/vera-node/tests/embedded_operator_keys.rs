@@ -61,7 +61,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
     let account = p256::ecdsa::SigningKey::from_slice(&[11; 32]).unwrap();
     let device = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
     let mut keys = vec![
-        vera_crypto::actor::p256_did(account.verifying_key().to_encoded_point(true).as_bytes())
+        vera_crypto::actor::p256_did(account.verifying_key().to_sec1_point(true).as_bytes())
             .unwrap(),
         vera_crypto::actor::ed25519_did(&device.verifying_key().to_bytes()).unwrap(),
     ];

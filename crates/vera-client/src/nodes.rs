@@ -2,7 +2,7 @@
 
 use alloy_primitives::B256;
 use alloy_sol_types::SolCall as _;
-use k256_native::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
+use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_domain::ConsensusPublicKey;
 use vera_modules::vera::abi::IVera;
 pub use vera_modules::vera::nodes::{
@@ -110,13 +110,11 @@ impl VeraClient {
 #[cfg(test)]
 mod signing_tests {
     use super::*;
-    use k256::ecdsa::signature::hazmat::PrehashSigner as _;
 
     #[test]
     fn native_node_and_ring_signatures_match_previous_version() {
         let secret = [31; 32];
         let key = crate::Secp256k1SigningKey::from_slice(&secret).unwrap();
-        let legacy = k256::ecdsa::SigningKey::from_slice(&secret).unwrap();
         let node_key = hex::encode(key.verifying_key().to_sec1_bytes());
         let node = NodeRequest {
             deployment_root: [1; 32],
@@ -127,9 +125,11 @@ mod signing_tests {
             command: NodeCommand::SetPeer("peer".into()),
         };
         let digest = node.signing_digest().unwrap();
-        let old: k256::ecdsa::Signature = legacy.sign_prehash(&digest).unwrap();
         let signed = sign_node_request(node, &key).unwrap();
-        assert_eq!(signed.signature, hex::encode(old.to_bytes()));
+        assert_eq!(
+            signed.signature,
+            "457f2f9dba8cacdf053748eec85d88b6d7b2da54649ba82950e033fc2d2305b9651f9e594c59aeb0e5e4ff940272159401e071103e56b31011c9727fe4c65877"
+        );
         vera_crypto::secp256k1::verify_digest(
             &hex::decode(&signed.signer_key).unwrap(),
             &digest,
@@ -146,9 +146,11 @@ mod signing_tests {
             expires_at: 100,
         };
         let digest = ring.signing_digest().unwrap();
-        let old: k256::ecdsa::Signature = legacy.sign_prehash(&digest).unwrap();
         let signed = crate::rings::sign_ring_participant_request(ring, &key).unwrap();
-        assert_eq!(signed.signature, hex::encode(old.to_bytes()));
+        assert_eq!(
+            signed.signature,
+            "201d87bb547352e797fd9d90002f07d813a38f565bf86079c6e7c92506c4254e2f433dda6a1ab36ce51d1a7e7181288a034b67316cde3292695f3444604124a5"
+        );
         vera_crypto::secp256k1::verify_digest(
             &hex::decode(&signed.request.node_key).unwrap(),
             &digest,

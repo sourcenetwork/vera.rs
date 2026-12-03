@@ -118,7 +118,7 @@ impl Authenticator {
     /// Never: the key is a valid P-256 point.
     #[must_use]
     pub fn did(&self) -> String {
-        crate::actor::p256_did(self.key.verifying_key().to_encoded_point(true).as_bytes())
+        crate::actor::p256_did(self.key.verifying_key().to_sec1_point(true).as_bytes())
             .expect("valid P-256 key")
     }
 
@@ -156,7 +156,7 @@ impl Authenticator {
             .key
             .sign_prehash(&message.finalize())
             .expect("prehash signing succeeds");
-        let signature = signature.normalize_s().unwrap_or(signature);
+        let signature = signature.normalize_s();
         Signed {
             authenticator_data: authenticator_data.to_vec(),
             client_data_json: client_data_json.to_vec(),

@@ -146,7 +146,7 @@ fn workers_recover_the_original_outcome_after_edit_and_reopen() {
     let mut alternate = vera_crypto::jwt::verify_bearer_token(&retry_token).unwrap();
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let mut raw_key = vec![0xe7, 0x01];
-    raw_key.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+    raw_key.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
     alternate.iss = format!("did:key:u{}", URL_SAFE_NO_PAD.encode(raw_key));
     assert_eq!(
         operation_key(&alternate.iss, operation_id).unwrap(),

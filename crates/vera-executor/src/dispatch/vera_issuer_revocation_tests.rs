@@ -46,7 +46,7 @@ fn operation(seed: u8, deployment: u64, entropy: u8, token_hash: &str) -> String
     let signature: Signature = SigningKey::from_slice(&[seed; 32])
         .unwrap()
         .sign(input.as_bytes());
-    let signature = signature.normalize_s().unwrap_or(signature);
+    let signature = signature.normalize_s();
     format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
 }
 

@@ -39,7 +39,7 @@ mod tests {
         let key = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
         let bytes = |compressed| {
             let mut bytes = vec![0xe7, 0x01];
-            bytes.extend_from_slice(key.verifying_key().to_encoded_point(compressed).as_bytes());
+            bytes.extend_from_slice(key.verifying_key().to_sec1_point(compressed).as_bytes());
             bytes
         };
         [

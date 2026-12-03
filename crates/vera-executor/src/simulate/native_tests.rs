@@ -206,10 +206,10 @@ fn a_key_named_in_another_spelling_acts_as_its_canonical_did() {
     let key = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let key = key.verifying_key();
     let canonical =
-        vera_crypto::secp256k1::did_from_secp256k1_pubkey(key.to_encoded_point(true).as_bytes())
+        vera_crypto::secp256k1::did_from_secp256k1_pubkey(key.to_sec1_point(true).as_bytes())
             .unwrap();
     let mut multicodec = vec![0xe7, 0x01];
-    multicodec.extend_from_slice(key.to_encoded_point(false).as_bytes());
+    multicodec.extend_from_slice(key.to_sec1_point(false).as_bytes());
     let uncompressed = format!("did:key:u{}", URL_SAFE_NO_PAD.encode(multicodec));
     assert_ne!(uncompressed, canonical);
     let request = NativeSimulateRequest::new(&uncompressed, ACP_ADDRESS, Bytes::new()).unwrap();

@@ -1,5 +1,4 @@
 use ed25519_dalek::Signer as _;
-use p256::ecdsa::signature::Signer as _;
 use vera_crypto::{
     actor::{ed25519_did, p256_did},
     jwt::verify_bearer_token,
@@ -16,7 +15,7 @@ fn ed25519() -> (ed25519_dalek::SigningKey, String) {
 
 fn p256() -> (p256::ecdsa::SigningKey, String) {
     let key = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
-    let did = p256_did(key.verifying_key().to_encoded_point(true).as_bytes()).unwrap();
+    let did = p256_did(key.verifying_key().to_sec1_point(true).as_bytes()).unwrap();
     (key, did)
 }
 
@@ -47,7 +46,7 @@ fn an_ed25519_key_signs_the_input_itself() {
 fn a_p256_key_signs_the_digest_in_raw_or_der_form() {
     let (key, did) = p256();
     let signature: p256::ecdsa::Signature = key.sign(delegation(&did).signing_input());
-    let low = signature.normalize_s().unwrap_or(signature);
+    let low = signature.normalize_s();
     let high = p256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
     let raw = delegation(&did).finish(&low.to_vec()).unwrap();
     assert_eq!(verify_bearer_token(&raw).unwrap().iss, did);

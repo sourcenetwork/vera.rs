@@ -1,7 +1,7 @@
 //! Term certificates: approving a switch of the active device and checking one.
 
 use alloy_primitives::{B256, FixedBytes};
-use k256_native::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
+use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 
 pub use crate::passkey_approval::webauthn_term_approval;
 pub use vera_domain::{
@@ -273,7 +273,7 @@ mod tests {
                 &change.signing_digest(),
             )
             .unwrap();
-        let low = signature.normalize_s().unwrap_or(signature);
+        let low = signature.normalize_s();
         let high = k256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
         for raw in [low.to_vec(), high.to_vec()] {
             assert_eq!(

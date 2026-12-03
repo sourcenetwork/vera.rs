@@ -15,17 +15,14 @@ fn derived_dids_name_the_key_and_its_algorithm() {
 
     let p256 = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let key = p256.verifying_key();
-    let did = p256_did(key.to_encoded_point(true).as_bytes()).unwrap();
+    let did = p256_did(key.to_sec1_point(true).as_bytes()).unwrap();
     assert!(did.starts_with("did:key:zDn"));
-    assert_eq!(
-        did,
-        p256_did(key.to_encoded_point(false).as_bytes()).unwrap()
-    );
+    assert_eq!(did, p256_did(key.to_sec1_point(false).as_bytes()).unwrap());
     assert_eq!(algorithm(&did).unwrap(), "ES256");
 
     let secp256k1 = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let did = crate::secp256k1::did_from_secp256k1_pubkey(
-        secp256k1.verifying_key().to_encoded_point(true).as_bytes(),
+        secp256k1.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     assert_eq!(algorithm(&did).unwrap(), "ES256K");
@@ -43,10 +40,10 @@ fn invalid_keys_have_no_did() {
 #[test]
 fn either_ecdsa_s_and_der_reduce_to_the_accepted_signature() {
     let signer = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
-    let did = p256_did(signer.verifying_key().to_encoded_point(true).as_bytes()).unwrap();
+    let did = p256_did(signer.verifying_key().to_sec1_point(true).as_bytes()).unwrap();
     let key = ActorKey::from_did(&did).unwrap();
     let signature: p256::ecdsa::Signature = signer.sign_prehash(&Sha256::digest(INPUT)).unwrap();
-    let low = signature.normalize_s().unwrap_or(signature);
+    let low = signature.normalize_s();
     let high = p256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
     assert!(key.verify(INPUT, &high.to_vec()).is_err());
     for accepted in [
@@ -89,21 +86,21 @@ fn each_key_type_verifies_a_digest_signature_in_one_encoding() {
     );
 
     let p256 = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
-    let did = p256_did(p256.verifying_key().to_encoded_point(true).as_bytes()).unwrap();
+    let did = p256_did(p256.verifying_key().to_sec1_point(true).as_bytes()).unwrap();
     assert_eq!(key_type(&did).unwrap(), ActorKeyType::P256);
     let signature: p256::ecdsa::Signature = p256.sign_prehash(&digest).unwrap();
-    let low = signature.normalize_s().unwrap_or(signature);
+    let low = signature.normalize_s();
     let high = p256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
     verify_digest(&did, &digest, &low.to_vec()).unwrap();
     assert!(verify_digest(&did, &digest, &high.to_vec()).is_err());
     assert!(verify_digest(&did, &[0; 32], &low.to_vec()).is_err());
 
     let secp256k1 = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
-    let public = secp256k1.verifying_key().to_encoded_point(true);
+    let public = secp256k1.verifying_key().to_sec1_point(true);
     let did = crate::secp256k1::did_from_secp256k1_pubkey(public.as_bytes()).unwrap();
     assert_eq!(key_type(&did).unwrap(), ActorKeyType::Secp256k1);
     let signature: k256::ecdsa::Signature = secp256k1.sign_prehash(&digest).unwrap();
-    let low = signature.normalize_s().unwrap_or(signature);
+    let low = signature.normalize_s();
     verify_digest(&did, &digest, &low.to_vec()).unwrap();
     crate::secp256k1::verify_digest(public.as_bytes(), &digest, &low.to_vec()).unwrap();
     assert!(verify_digest(&did, &digest, &low.to_vec()[..63]).is_err());
@@ -113,7 +110,7 @@ fn secp256k1_spellings(key: &k256::ecdsa::SigningKey) -> [String; 4] {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     let bytes = |compressed| {
         let mut bytes = vec![0xe7, 0x01];
-        bytes.extend_from_slice(key.verifying_key().to_encoded_point(compressed).as_bytes());
+        bytes.extend_from_slice(key.verifying_key().to_sec1_point(compressed).as_bytes());
         bytes
     };
     [
@@ -129,7 +126,7 @@ fn every_secp256k1_spelling_is_recorded_as_the_compressed_base58_did() {
     let key = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let spellings = secp256k1_spellings(&key);
     let canonical = crate::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     assert_eq!(spellings[0], canonical);
@@ -169,13 +166,13 @@ fn identifiers_with_one_spelling_are_recorded_as_written() {
     let mut ed25519_base64 = vec![0xed, 0x01];
     ed25519_base64.extend_from_slice(&ed25519_key);
     let mut p256_uncompressed = vec![0x80, 0x24];
-    p256_uncompressed.extend_from_slice(p256_key.to_encoded_point(false).as_bytes());
+    p256_uncompressed.extend_from_slice(p256_key.to_sec1_point(false).as_bytes());
     let mut off_curve = vec![0xe7, 0x01, 0x04];
     off_curve.extend_from_slice(&[0x11; 64]);
 
     for unchanged in [
         ed25519_did(&ed25519_key).unwrap(),
-        p256_did(p256_key.to_encoded_point(true).as_bytes()).unwrap(),
+        p256_did(p256_key.to_sec1_point(true).as_bytes()).unwrap(),
         format!("did:key:u{}", URL_SAFE_NO_PAD.encode(&ed25519_base64)),
         format!("did:key:{}", crate::did_key::encode(&p256_uncompressed)),
         format!("did:key:{}", crate::did_key::encode(&off_curve)),
@@ -205,7 +202,7 @@ fn an_over_long_identifier_is_compared_as_written_and_every_spelling_fits() {
 
     let key = k256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let mut bytes = vec![0xe7, 0x01];
-    bytes.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+    bytes.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
     let uncompressed = crate::did_key::encode(&bytes);
     assert!(uncompressed.len() <= crate::did_key::MAX_MULTIBASE_LEN);
     let did = format!("did:key:{uncompressed}");

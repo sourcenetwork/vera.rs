@@ -32,7 +32,7 @@ fn p256_point(compressed: bool) -> Vec<u8> {
     uncompressed.extend(b64(P256_Y));
     p256::ecdsa::VerifyingKey::from_sec1_bytes(&uncompressed)
         .unwrap()
-        .to_encoded_point(compressed)
+        .to_sec1_point(compressed)
         .as_bytes()
         .to_vec()
 }
@@ -61,7 +61,8 @@ fn p256_rfc7515_signature_verifies_only_in_low_s_form() {
     assert_eq!(actor.algorithm(), "ES256");
     let published = p256::ecdsa::Signature::from_slice(&b64(P256_SIGNATURE)).unwrap();
     // The published example is high-S. Both forms are valid ECDSA; only one may be a token.
-    let low = published.normalize_s().expect("published vector is high-S");
+    let low = published.normalize_s();
+    assert_ne!(low, published, "published vector is high-S");
     actor
         .verify(P256_INPUT.as_bytes(), &low.to_bytes())
         .unwrap();
@@ -135,7 +136,7 @@ fn secp256k1_keeps_its_spellings_and_one_canonical_did() {
     let compressed =
         hex_point("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
     let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(&compressed).unwrap();
-    let uncompressed = key.to_encoded_point(false).as_bytes().to_vec();
+    let uncompressed = key.to_sec1_point(false).as_bytes().to_vec();
     let canonical = did(SECP256K1_MULTICODEC, &compressed);
     for spelling in [canonical.clone(), did(SECP256K1_MULTICODEC, &uncompressed)] {
         let actor = ActorKey::from_did(&spelling).unwrap();
@@ -149,7 +150,7 @@ fn secp256k1_is_refused_in_any_other_point_encoding() {
     let compressed =
         hex_point("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
     let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(&compressed).unwrap();
-    let uncompressed = key.to_encoded_point(false).as_bytes().to_vec();
+    let uncompressed = key.to_sec1_point(false).as_bytes().to_vec();
     let retagged = |point: &[u8], tag: u8| [&[tag][..], &point[1..]].concat();
     // 0x05 is the SEC1 compact form of an even-y point; 0x06 and 0x07 are hybrid forms.
     let others = [

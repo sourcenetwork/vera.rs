@@ -357,7 +357,7 @@ fn a_registration_names_its_derived_actors_canonically() {
     let (mut module, policy) = library();
     let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
     let mut bytes = vec![0xe7, 0x01];
-    bytes.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+    bytes.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
     let uncompressed = format!("did:key:z{}", bs58::encode(bytes).into_string());
     let fan = actor_relationship("artist", "a1", "fan", &Did::new(uncompressed).unwrap()).unwrap();
     let PolicyCmdResult::RegisterObjectWithRelationships { relationships, .. } = module

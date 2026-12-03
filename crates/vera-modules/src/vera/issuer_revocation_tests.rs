@@ -1,6 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::Signer as _;
-use p256::ecdsa::signature::Signer as _;
 use vera_crypto::{
     jwt::{DelegationScope, JwtClaims},
     operation::{OperationClaim, OperationId},
@@ -40,7 +39,7 @@ impl Actor {
             }
             Self::Ed25519(key) => vera_crypto::actor::ed25519_did(&key.verifying_key().to_bytes()),
             Self::P256(key) => {
-                vera_crypto::actor::p256_did(key.verifying_key().to_encoded_point(true).as_bytes())
+                vera_crypto::actor::p256_did(key.verifying_key().to_sec1_point(true).as_bytes())
             }
         }
         .unwrap()
@@ -61,12 +60,12 @@ impl Actor {
         let signature = match self {
             Self::Secp256k1(key) => {
                 let signature: k256::ecdsa::Signature = key.sign(input.as_bytes());
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
             Self::Ed25519(key) => key.sign(input.as_bytes()).to_bytes().to_vec(),
             Self::P256(key) => {
                 let signature: p256::ecdsa::Signature = key.sign(input.as_bytes());
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
         };
         format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))

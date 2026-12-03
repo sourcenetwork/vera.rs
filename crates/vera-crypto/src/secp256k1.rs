@@ -2,6 +2,7 @@
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier as _;
 use k256::ecdsa::{Signature as K256Sig, VerifyingKey};
+use k256::elliptic_curve::scalar::IsHigh as _;
 
 /// Decode and validate a compressed secp256k1 public key.
 pub fn decode_pubkey(public_key: &[u8]) -> Result<VerifyingKey, Secp256k1Error> {
@@ -25,7 +26,7 @@ pub fn verify_digest(
     let key = decode_pubkey(public_key)?;
     let signature = K256Sig::from_slice(signature)
         .map_err(|error| Secp256k1Error::Recovery(error.to_string()))?;
-    if signature.normalize_s().is_some() {
+    if bool::from(signature.s().is_high()) {
         return Err(Secp256k1Error::Recovery("noncanonical signature".into()));
     }
     key.verify_prehash(digest, &signature)
@@ -70,7 +71,7 @@ mod tests {
         let signing_key = SigningKey::from_bytes((&secret).into()).unwrap();
         let compressed = signing_key
             .verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .to_vec();
         (signing_key, compressed)
@@ -90,7 +91,7 @@ mod tests {
         let (r, s) = signature.split_scalars();
         let high_s = K256Sig::from_scalars(r.to_bytes(), (-s).to_bytes()).unwrap();
         assert!(verify_digest(&public, &digest, &high_s.to_bytes()).is_err());
-        assert!(decode_pubkey(key.verifying_key().to_encoded_point(false).as_bytes()).is_err());
+        assert!(decode_pubkey(key.verifying_key().to_sec1_point(false).as_bytes()).is_err());
         assert!(decode_pubkey(&[0; 33]).is_err());
     }
 

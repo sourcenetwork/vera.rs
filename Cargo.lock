@@ -1233,7 +1233,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "once_cell",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.2",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
@@ -3223,7 +3223,6 @@ dependencies = [
  "elliptic-curve 0.13.8",
  "once_cell",
  "sha2 0.10.9",
- "signature 2.2.0",
 ]
 
 [[package]]
@@ -3235,7 +3234,7 @@ dependencies = [
  "cpubits",
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.1",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.0",
  "signature 3.0.0",
  "wnaf",
@@ -3739,18 +3738,6 @@ dependencies = [
 
 [[package]]
 name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "primeorder 0.13.6",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
@@ -3758,7 +3745,7 @@ dependencies = [
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.1",
  "primefield",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.0",
 ]
 
@@ -3994,15 +3981,6 @@ dependencies = [
  "rand_core 0.10.1",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve 0.13.8",
 ]
 
 [[package]]
@@ -5987,7 +5965,7 @@ dependencies = [
  "commonware-stream",
  "commonware-utils",
  "futures",
- "k256 0.13.4",
+ "k256 0.14.0",
  "parking_lot",
  "serde_json",
  "tempfile",
@@ -6060,9 +6038,8 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
- "k256 0.13.4",
  "k256 0.14.0",
- "p256 0.13.2",
+ "p256",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
@@ -6125,8 +6102,8 @@ dependencies = [
  "group 0.14.0",
  "hex",
  "jubjub",
- "k256 0.13.4",
- "p256 0.13.2",
+ "k256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6172,9 +6149,9 @@ dependencies = [
  "hex",
  "jsonrpsee",
  "jsonrpsee-server",
- "k256 0.13.4",
+ "k256 0.14.0",
  "orbis-reporting",
- "p256 0.13.2",
+ "p256",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6208,7 +6185,7 @@ dependencies = [
  "commonware-parallel",
  "ed25519-dalek",
  "hex",
- "k256 0.13.4",
+ "k256 0.14.0",
  "rstest",
  "serde",
  "serde_json",
@@ -6337,7 +6314,7 @@ dependencies = [
  "eyre",
  "futures",
  "hex",
- "k256 0.13.4",
+ "k256 0.14.0",
  "parking_lot",
  "reqwest 0.12.28",
  "serde",
@@ -6370,9 +6347,9 @@ dependencies = [
  "hex",
  "imbl",
  "jubjub",
- "k256 0.13.4",
+ "k256 0.14.0",
  "orbis-reporting",
- "p256 0.13.2",
+ "p256",
  "prost",
  "serde",
  "serde_json",
@@ -6411,7 +6388,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
- "p256 0.13.2",
+ "p256",
  "parking_lot",
  "rand 0.8.8",
  "regolith",
@@ -6450,7 +6427,7 @@ dependencies = [
  "commonware-cryptography",
  "commonware-storage",
  "hex",
- "k256 0.13.4",
+ "k256 0.14.0",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

@@ -35,8 +35,8 @@ pub(crate) fn record(device: u8, admitted: u64, removed: Option<u64>) -> (Vec<u8
 }
 
 /// The secp256k1 key of the fixture's only operator.
-pub(crate) fn operator() -> k256_native::ecdsa::SigningKey {
-    k256_native::ecdsa::SigningKey::from_bytes((&[11u8; 32]).into()).unwrap()
+pub(crate) fn operator() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_bytes((&[11u8; 32]).into()).unwrap()
 }
 
 /// A deployment whose identity state holds an operator policy and `records`.

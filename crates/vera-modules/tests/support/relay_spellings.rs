@@ -6,12 +6,7 @@ use super::*;
 fn a_relay_is_one_issuer_in_every_spelling_of_its_key() {
     let spelled = |compressed, base64: bool| {
         let mut bytes = vec![0xe7, 0x01];
-        bytes.extend_from_slice(
-            key()
-                .verifying_key()
-                .to_encoded_point(compressed)
-                .as_bytes(),
-        );
+        bytes.extend_from_slice(key().verifying_key().to_sec1_point(compressed).as_bytes());
         if base64 {
             format!("did:key:u{}", URL_SAFE_NO_PAD.encode(bytes))
         } else {

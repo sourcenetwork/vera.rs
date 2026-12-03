@@ -41,12 +41,7 @@ impl Key {
 
     fn bytes(&self, compressed: bool) -> Vec<u8> {
         let mut bytes = vec![0xe7, 0x01];
-        bytes.extend_from_slice(
-            self.0
-                .verifying_key()
-                .to_encoded_point(compressed)
-                .as_bytes(),
-        );
+        bytes.extend_from_slice(self.0.verifying_key().to_sec1_point(compressed).as_bytes());
         bytes
     }
 

@@ -10,7 +10,7 @@ fn spellings() -> [String; 4] {
         bytes.extend_from_slice(
             secret(1)
                 .verifying_key()
-                .to_encoded_point(compressed)
+                .to_sec1_point(compressed)
                 .as_bytes(),
         );
         bytes

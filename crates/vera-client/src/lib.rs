@@ -97,7 +97,7 @@ pub use client::{
 };
 pub use error::ClientError;
 /// Signing key for native service and authorization requests.
-pub use k256_native::ecdsa::SigningKey as Secp256k1SigningKey;
+pub use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 pub use readiness::{ReadinessError, VerifiedReadiness};
 pub use subject::RelationshipSubject;
 pub use types::{Log, NodeStatus, TransactionReceipt};
