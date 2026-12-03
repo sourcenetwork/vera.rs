@@ -237,9 +237,6 @@ pub struct RingSettings {
     pub pre_share_endpoints: Vec<String>,
     /// Once set, administrative updates require the ring's own threshold
     /// signature instead of ACP -- see `RingUpdate::EnableSelfGovernance`.
-    /// `serde(default)` so records written before this field existed still
-    /// deserialize (as not self-governed).
-    #[serde(default)]
     pub self_governed: bool,
 }
 
