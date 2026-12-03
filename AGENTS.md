@@ -606,9 +606,9 @@ backups or switching), and a set beyond a tracked set's capacity
 node at a point named in its directory's `crash-at` (`crate::crash`), and
 `embedded_crash.rs` and `embedded_crash_term.rs` kill a child process at each
 persisted first-boot, adoption, proposal, history, catch-up, backfill, handover,
-takeover and rewind step and check the restart keeps every finalized request
-once. Device approvals and admission by the device list add no crash point:
-the node persists nothing for either.
+approval, takeover and rewind step and check the restart keeps every
+finalized request once and a stored approval binding. Admission by the device
+list adds no crash point: the node persists nothing for it.
 
 ### Anchored deployments
 
@@ -680,12 +680,17 @@ approvals: the async `EmbeddedNode::approve_term` signs this device's
 (`vera_client::term::device_term_approval` signs from a seed), refusing
 another deployment's change, a stale term, a change other than its own
 announced handover on the active device, on a backup an unlisted holder or
-a cut that voids a block it holds, and any change after an interrupted
-switch (`TermRefusal::Certificate(TermError::Deployment)`, `Stale`,
+a cut that voids a block it holds (`TermRefusal::Certificate(TermError::Deployment)`, `Stale`,
 `Active`, `UnknownDevice` or `Certificate(TermError::Holder)` for 32 bytes
-that are no key, `NotAtCut`, `Diverged`, `Stopped`). A backup approves a cut
-above its newest block. An approval is not persisted, so a device may
-approve two changes for one term number. Two devices approve a handover or a
+that are no key, `NotAtCut`, `Diverged`), and any change after an interrupted
+switch (`EmbedError::Interrupted`). A backup approves a cut
+above its newest block. A device approves one change per term: it stores the
+change in `term.json` before it signs, returns the same approval for that
+change again, and refuses another change for the term and any change for a
+lower term (`TermRefusal::Approved`) until it accepts a certificate of that
+term or a later one. `hand_over` and `takeover_change` name the term after
+one the device approved another change for, and `take_over` refuses a
+certificate the rule rules out. Two devices approve a handover or a
 takeover; a home with one device left, and a contest, need the account key.
 
 `EmbeddedConfig::switching` gives the device's transport key and the other
@@ -693,7 +698,8 @@ devices' addresses. `hand_over` names a successor the host gave an address
 for and state lists (`TermRefusal::UnknownDevice` otherwise, also when the
 account key approves; a pre-admitted device is listed with `AddDevice`
 first), and `follow` a holder in the address book that state does not hold
-as removed at or below the certificate's cut (`TermRefusal::Holder`).
+as removed at or below the certificate's cut (`TermRefusal::UnknownDevice`
+too; `Holder` for a certificate naming the device itself).
 `hand_over` holds
 proposals, including blocks built ahead of their turn, so nothing finalizes
 above the cut, confirms the successor holds the final block and returns the
@@ -720,7 +726,18 @@ hands Simplex the finalization of the node's newest block as its floor, so a
 voter with an empty journal starts on that block. See
 docs/active-term.md#consensus-storage-across-a-switch. A lone
 validator signs an epoch whose ceremony it only observed with the share its
-host holds, once the epoch's sharing confirms it. Devices ask each other where
+host holds, once the epoch's sharing confirms it. An active device
+announces its listener's address on channel 14 every five seconds, signed
+with its transport key, and dials a device of its address book that does
+not answer, under the validator key: Commonware dials no secondary peer, and
+a backup takes the address a validator connection announces, so a backup
+that dials an address the active device left finds it. Over that connection
+the device first asks the backup where it stands, and stops admitting one
+that knows of a later term or holds a block it does not; it judges a backup
+that dialed in by its answers. A device that may not propose announces
+nothing. A backup takes an announcement from a listed device that holds the
+term it follows (`EmbeddedNode::active_address`, `active_moved`); nothing is
+stored. See docs/embedded-node.md#an-active-device-that-moved. Devices ask each other where
 they stand on channel 14. An active device whose newest block is older than
 `Switching::freshness` asks the others under its transport key before it
 builds and again before a built block reaches consensus, and an active device
