@@ -211,8 +211,9 @@ verify certificates and cannot sign, and `EmbeddedNode::export()` fails on it.
 
 The transport key (`DeviceKey`) authenticates the device to the active device
 and signs the device's approvals of term changes
-(`EmbeddedNode::approve_term`), under a namespace of their own; it signs
-nothing else. It is the key the device list names the device by. With
+(`EmbeddedNode::approve_term`) and, while the device is active, the
+[announcement of its address](#an-active-device-that-moved), each under a
+namespace of its own; it signs nothing else. It is the key the device list names the device by. With
 `Backup::transport_key` unset it is kept in `transport.key` in the
 directory, created on first use and readable only by
 its owner; `DeviceKey::load_or_create` returns it before the node starts so

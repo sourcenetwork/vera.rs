@@ -96,8 +96,9 @@ A device signs with its transport key because it has exactly one, and the
 device's record in state is then the key alone. A separate approval key would
 protect nothing: a device that can be made to sign with it also holds the
 validator key and share, which finalize blocks in any term. The transport key
-otherwise signs only Commonware's namespaced p2p handshake, which is not a
-bare 32-byte message.
+otherwise signs Commonware's p2p handshake and the device's
+[announcement of its address](#finding-the-active-device), each under a
+namespace, so neither is a bare 32-byte message.
 
 **Operators.** The deployment's operator policy, which is the account's
 administrative policy (the account key), approves the change as it approves
