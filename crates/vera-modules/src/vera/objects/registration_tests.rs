@@ -11,7 +11,7 @@ fn document_registration_enforces_immutable_pet_mode_and_preserves_atomicity() {
         config.requires_pet = requires_pet;
         let ring = apply(&mut vera, &mut acp, &RingCommand::Create(config.clone()), 1).unwrap();
         let keys = RingPublicKeys {
-            public_key: "aabb".into(),
+            public_key: committee_key_a(),
             pet_public_key: requires_pet.then(|| "ccdd".into()),
         };
         for node in [2, 3] {

@@ -1,9 +1,11 @@
 //! ACP-authorized ring lifecycle and participant-authenticated fresh-DKG outcomes.
 
 mod administration;
+mod governance;
 pub mod reports;
 mod reshare;
 mod types;
+pub use governance::RingGovernanceUpdateRequest;
 pub use reshare::{RingReshareRequest, ring_deployment_label};
 pub use types::*;
 pub use vera_crypto::threshold::ThresholdScheme;

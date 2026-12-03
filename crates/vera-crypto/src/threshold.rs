@@ -76,6 +76,19 @@ pub fn verify(
     }
 }
 
+/// Whether `bytes` is a canonically encoded group element under some
+/// supported [`ThresholdScheme`] -- i.e. a key [`verify`] could ever
+/// succeed against, as opposed to one merely spelled as hex. The two
+/// schemes' encodings are disjoint lengths (32 vs. 48 bytes), so this
+/// never needs to know which scheme a caller intends to use.
+pub fn is_valid_public_key(bytes: &[u8]) -> bool {
+    match bytes.len() {
+        32 => decode_jubjub_point(bytes).is_ok(),
+        48 => blst::min_pk::PublicKey::from_bytes(bytes).is_ok(),
+        _ => false,
+    }
+}
+
 fn decode_jubjub_point(bytes: &[u8]) -> Result<SubgroupPoint, InvalidThresholdSignature> {
     let encoded = bytes.try_into().map_err(|_| InvalidThresholdSignature)?;
     // Checked decoding rejects noncanonical encodings and points with torsion;

@@ -9,10 +9,10 @@ pub use vera_modules::vera::rings::reports::{
     CommitteeScope, NodeDemerits, NodeOffline, ReportEnvelope, ReportOutcome, SignedReport,
 };
 pub use vera_modules::vera::rings::{
-    ReportingConfig, ReshareTarget, RingCommand, RingConfig, RingParticipantCommand,
-    RingParticipantRequest, RingPublicKeys, RingRecord, RingReshareRequest, RingSettings,
-    RingState, RingUpdate, ScheduledUpgrade, SignedRingParticipantRequest, ThresholdScheme,
-    ring_deployment_label,
+    ReportingConfig, ReshareTarget, RingCommand, RingConfig, RingGovernanceUpdateRequest,
+    RingParticipantCommand, RingParticipantRequest, RingPublicKeys, RingRecord, RingReshareRequest,
+    RingSettings, RingState, RingUpdate, ScheduledUpgrade, SignedRingParticipantRequest,
+    ThresholdScheme, ring_deployment_label,
 };
 
 use crate::{ClientError, ModuleId, RECORD_PROOF_BYTES, VeraClient};
@@ -67,6 +67,17 @@ pub fn encode_ring_reshare(request: &RingReshareRequest) -> Result<Bytes, Client
     .into())
 }
 
+/// Encode a threshold-signed administrative ring update for durable worker preparation.
+pub fn encode_ring_governance_update(
+    request: &RingGovernanceUpdateRequest,
+) -> Result<Bytes, ClientError> {
+    Ok(IVera::applyRingGovernanceUpdateCall {
+        request: request_bytes(request)?,
+    }
+    .abi_encode()
+    .into())
+}
+
 /// Recover reshare parameters from a journaled command without consulting newer ring state.
 pub fn decode_ring_reshare(calldata: &[u8]) -> Result<Option<RingReshareRequest>, ClientError> {
     if !calldata.starts_with(&IVera::finalizeRingReshareCall::SELECTOR) {
@@ -82,6 +93,29 @@ pub fn decode_ring_reshare(calldata: &[u8]) -> Result<Option<RingReshareRequest>
     let request = serde_json::from_slice(&call.request)?;
     if encode_ring_reshare(&request)?.as_ref() != calldata {
         return Err(ClientError::InvalidResponse("noncanonical reshare call"));
+    }
+    Ok(Some(request))
+}
+
+/// Recover governance-update parameters from a journaled command without consulting newer ring state.
+pub fn decode_ring_governance_update(
+    calldata: &[u8],
+) -> Result<Option<RingGovernanceUpdateRequest>, ClientError> {
+    if !calldata.starts_with(&IVera::applyRingGovernanceUpdateCall::SELECTOR) {
+        return Ok(None);
+    }
+    if calldata.len() > vera_modules::vera::rings::MAX_RING_REQUEST_BYTES + 100 {
+        return Err(ClientError::InvalidResponse(
+            "governance update call exceeds byte limit",
+        ));
+    }
+    let call = IVera::applyRingGovernanceUpdateCall::abi_decode(calldata)
+        .map_err(|_| ClientError::InvalidResponse("invalid governance update call"))?;
+    let request = serde_json::from_slice(&call.request)?;
+    if encode_ring_governance_update(&request)?.as_ref() != calldata {
+        return Err(ClientError::InvalidResponse(
+            "noncanonical governance update call",
+        ));
     }
     Ok(Some(request))
 }

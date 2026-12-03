@@ -29,6 +29,9 @@ sol! {
         function applyRingParticipantRequest(bytes request) external returns (bytes);
         /// Finalize an announced committee change with the existing ring key.
         function finalizeRingReshare(bytes request) external returns (bytes);
+        /// Apply an administrative ring update authorized by the ring's own
+        /// threshold signature, once the ring governs itself.
+        function applyRingGovernanceUpdate(bytes request) external returns (bytes);
         /// Apply a threshold-authorized fault report.
         function submitRingReport(bytes request) external returns (bytes);
 

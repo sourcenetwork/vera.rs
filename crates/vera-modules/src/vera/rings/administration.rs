@@ -22,6 +22,12 @@ impl VeraModule {
         {
             return Err(invalid("ring is not active"));
         }
+        let mut settings = record.current_settings();
+        if settings.self_governed {
+            return Err(invalid(
+                "ring governs itself; administrative updates require a threshold signature",
+            ));
+        }
         let access = AccessRequest {
             actor: Actor(actor.clone()),
             operations: vec![Operation {
@@ -38,10 +44,27 @@ impl VeraModule {
         {
             return Err(invalid("actor cannot update this ring"));
         }
-        let mut settings = record.current_settings();
         if !matches!(update, RingUpdate::CancelUpgrade) && !relay_update {
             settings.normalize_upgrade(context.timestamp.seconds);
         }
+        self.apply_ring_update(context, &mut settings, update, &record)?;
+        record.settings = Some(settings);
+        Ok(record)
+    }
+
+    /// Mutates `settings` for every `RingUpdate` kind. Shared by `update_ring`
+    /// (ACP path -- including the one-time `EnableSelfGovernance` handover)
+    /// and `apply_ring_governance_update` (threshold path, once the ring
+    /// governs itself, which explicitly refuses to reach the
+    /// `EnableSelfGovernance` arm here) so every invariant check below lives
+    /// once.
+    pub(super) fn apply_ring_update(
+        &self,
+        context: &BlockExecCtx,
+        settings: &mut RingSettings,
+        update: &RingUpdate,
+        record: &RingRecord,
+    ) -> Result<()> {
         match update {
             RingUpdate::SetPssInterval(interval) => {
                 if *interval < 86400 || *interval == settings.pss_interval {
@@ -77,7 +100,7 @@ impl VeraModule {
                 if *reporting == settings.reporting {
                     return Err(invalid("reporting settings unchanged"));
                 }
-                self.require_ring_nodes(&reporting.backup_node_keys, &record)?;
+                self.require_ring_nodes(&reporting.backup_node_keys, record)?;
                 settings.reporting.clone_from(reporting);
             }
             RingUpdate::AddRelay(relay) | RingUpdate::RemoveRelay(relay) => {
@@ -109,7 +132,7 @@ impl VeraModule {
                 {
                     return Err(invalid("reshare target is invalid or unchanged"));
                 }
-                self.require_ring_nodes(peers, &record)?;
+                self.require_ring_nodes(peers, record)?;
                 settings.pending_reshare = Some(ReshareTarget {
                     peer_node_keys: peers.clone(),
                     threshold,
@@ -128,9 +151,11 @@ impl VeraModule {
                 types::validate_pre_share_endpoints(endpoints)?;
                 settings.pre_share_endpoints = endpoints.clone();
             }
+            RingUpdate::EnableSelfGovernance => {
+                settings.self_governed = true;
+            }
         }
-        record.settings = Some(settings);
-        Ok(record)
+        Ok(())
     }
 
     pub(super) fn require_ring_nodes(&self, keys: &[String], record: &RingRecord) -> Result<()> {

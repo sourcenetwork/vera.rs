@@ -131,6 +131,30 @@ pub(super) fn dispatch(
                 Err(error) => Ok(err_dispatch(error)),
             }
         }
+        IVera::applyRingGovernanceUpdateCall::SELECTOR => {
+            if gas_limit < 500_000 {
+                return Ok(oog_dispatch());
+            }
+            let call =
+                IVera::applyRingGovernanceUpdateCall::abi_decode(input).map_err(decode_error)?;
+            if call.request.len() > vera_modules::vera::rings::MAX_RING_REQUEST_BYTES {
+                return Err(crate::dispatch::refusal::refused(
+                    vera_domain::RefusalKind::ArgumentOutOfBounds,
+                    "governance request is too large",
+                ));
+            }
+            let request = serde_json::from_slice(&call.request).map_err(|error| {
+                crate::dispatch::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
+            })?;
+            match module.apply_ring_governance_update(block_ctx, &request) {
+                Ok(record) => Ok(ok_dispatch(
+                    500_000,
+                    IVera::applyRingGovernanceUpdateCall::abi_encode_returns(&json_bytes(&record)),
+                    vec![],
+                )),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
         IVera::submitRingReportCall::SELECTOR => {
             if gas_limit < 500_000 {
                 return Ok(oog_dispatch());

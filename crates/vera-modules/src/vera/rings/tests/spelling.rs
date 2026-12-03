@@ -105,8 +105,11 @@ fn a_ring_and_its_objects_have_one_creator_for_every_issuer_spelling() {
         );
 
         for node in [2, 3] {
-            vera.apply_ring_participant_request(&context(), &confirm(&ring.id, node, "aabb"))
-                .unwrap();
+            vera.apply_ring_participant_request(
+                &context(),
+                &confirm(&ring.id, node, &committee_key_a()),
+            )
+            .unwrap();
         }
         let object = document(&ring.id, &config.policy_id);
         let stored = vera
@@ -154,8 +157,11 @@ fn stored_records_must_name_their_creator_canonically() {
         assert!(respelled.validate(&ring.id).is_err());
     }
     for node in [2, 3] {
-        vera.apply_ring_participant_request(&context(), &confirm(&ring.id, node, "aabb"))
-            .unwrap();
+        vera.apply_ring_participant_request(
+            &context(),
+            &confirm(&ring.id, node, &committee_key_a()),
+        )
+        .unwrap();
     }
     let object = document(&ring.id, &config.policy_id);
     let token = delegated_token(

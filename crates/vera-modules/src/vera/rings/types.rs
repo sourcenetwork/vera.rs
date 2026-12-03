@@ -117,6 +117,16 @@ pub struct RingPublicKeys {
 impl RingPublicKeys {
     pub fn validate(&self, requires_pet: bool) -> Result<()> {
         public_key_value(&self.public_key)?;
+        // Beyond hex spelling: this is the key `apply_ring_governance_update`
+        // and `finalize_ring_reshare` verify threshold signatures against, so
+        // an encoding no scheme can ever produce (e.g. a two-byte "key")
+        // would otherwise let a ring reach `Active` -- or self-governance --
+        // with no administrative path that can ever succeed again.
+        if !vera_crypto::threshold::is_valid_public_key(
+            &hex::decode(&self.public_key).expect("public_key_value already checked hex"),
+        ) {
+            return Err(invalid("public key is not a valid threshold group element"));
+        }
         if self.pet_public_key.is_some() != requires_pet {
             return Err(invalid("public key agreement does not match ring PET mode"));
         }
@@ -235,6 +245,9 @@ pub struct RingSettings {
     pub trusted_auth_relay_dids: Option<Vec<String>>,
     pub pending_reshare: Option<ReshareTarget>,
     pub pre_share_endpoints: Vec<String>,
+    /// Once set, administrative updates require the ring's own threshold
+    /// signature instead of ACP -- see `RingUpdate::EnableSelfGovernance`.
+    pub self_governed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +279,11 @@ pub enum RingUpdate {
     },
     CancelReshare,
     SetPreShareEndpoints(Vec<String>),
+    /// One-time handover, ACP-authorized the same way as every other
+    ///  After this applies,
+    /// `update_ring`'s ACP path refuses every subsequent update for this
+    /// ring -- only `apply_ring_governance_update` can mutate it further.
+    EnableSelfGovernance,
 }
 
 impl RingRecord {
@@ -280,6 +298,7 @@ impl RingRecord {
             trusted_auth_relay_dids: self.config.trusted_auth_relay_dids.clone(),
             pending_reshare: None,
             pre_share_endpoints: self.config.pre_share_endpoints.clone(),
+            self_governed: false,
         })
     }
 }

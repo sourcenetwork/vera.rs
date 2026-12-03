@@ -3,7 +3,7 @@ use sha2::{Digest as _, Sha256};
 
 fn pet_keys() -> RingPublicKeys {
     RingPublicKeys {
-        public_key: "aabb".into(),
+        public_key: committee_key_a(),
         pet_public_key: Some("ccdd".into()),
     }
 }
@@ -17,10 +17,10 @@ fn paired_confirmations_reject_missing_unexpected_and_noncanonical_keys_without_
         let valid = if requires_pet {
             pet_keys()
         } else {
-            ring_keys("aabb")
+            ring_keys(&committee_key_a())
         };
         let wrong_mode = if requires_pet {
-            ring_keys("aabb")
+            ring_keys(&committee_key_a())
         } else {
             pet_keys()
         };
@@ -65,7 +65,7 @@ fn paired_confirmations_reject_missing_unexpected_and_noncanonical_keys_without_
             .unwrap();
     }
     let maximum = RingPublicKeys {
-        public_key: "ab".repeat(4096),
+        public_key: committee_key_a(),
         pet_public_key: Some("cd".repeat(4096)),
     };
     maximum.validate(true).unwrap();
@@ -257,15 +257,15 @@ fn paired_state_readback_rejects_invalid_mode_and_legacy_shapes() {
     );
     for state in [
         RingState::Pending {
-            keys: Some(ring_keys("aabb")),
+            keys: Some(ring_keys(&committee_key_a())),
             confirmations: vec![public(&secret(2))],
         },
         RingState::Active {
-            keys: ring_keys("aabb"),
+            keys: ring_keys(&committee_key_a()),
         },
         RingState::Conflict {
             first_keys: pet_keys(),
-            conflicting_keys: ring_keys("aabb"),
+            conflicting_keys: ring_keys(&committee_key_a()),
             by: public(&secret(3)),
         },
         RingState::Conflict {
@@ -326,6 +326,6 @@ fn v2_ring_and_participant_digests_bind_the_paired_protocol() {
     };
     assert_eq!(
         hex::encode(request.signing_digest().unwrap()),
-        "d46c645aeaa4fe3bea26bebb91253d40417e38c7330cd4dffabd70b8bdebf7ea"
+        "fb8f8481dbebe06a70383a7ef65d302ae18434e03b35f46000cc93b7b2f23324"
     );
 }
