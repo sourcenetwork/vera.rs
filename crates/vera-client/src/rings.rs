@@ -10,9 +10,9 @@ pub use vera_modules::vera::rings::reports::{
 };
 pub use vera_modules::vera::rings::{
     ReportingConfig, ReshareTarget, RingCommand, RingConfig, RingGovernanceUpdateRequest,
-    RingParticipantCommand, RingParticipantRequest, RingPublicKeys, RingRecord,
-    RingReshareRequest, RingSettings, RingState, RingUpdate, ScheduledUpgrade,
-    SignedRingParticipantRequest, ThresholdScheme, ring_deployment_label,
+    RingParticipantCommand, RingParticipantRequest, RingPublicKeys, RingRecord, RingReshareRequest,
+    RingSettings, RingState, RingUpdate, ScheduledUpgrade, SignedRingParticipantRequest,
+    ThresholdScheme, ring_deployment_label,
 };
 
 use crate::{ClientError, ModuleId, RECORD_PROOF_BYTES, VeraClient};

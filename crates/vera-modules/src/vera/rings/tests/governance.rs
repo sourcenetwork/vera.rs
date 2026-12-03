@@ -15,7 +15,10 @@ fn grant_operator(acp: &mut AcpModule, policy_id: &str, ring_id: &str) {
         policy_id,
         PolicyCmd::SetRelationship(
             crate::acp::relationship_values::actor_relationship(
-                "ring", ring_id, "operator", &actor(),
+                "ring",
+                ring_id,
+                "operator",
+                &actor(),
             )
             .unwrap(),
         ),
@@ -170,7 +173,10 @@ fn governance_update_applies_with_valid_threshold_signature_and_advances_sequenc
 
     // Same request again -- the sequence already moved on.
     let before = vera.store().serialize();
-    assert!(vera.apply_ring_governance_update(&context(), &request).is_err());
+    assert!(
+        vera.apply_ring_governance_update(&context(), &request)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 }
 
@@ -180,7 +186,12 @@ fn governance_update_requires_self_governance_to_already_be_enabled() {
     let update = RingUpdate::SetPssInterval(90000);
     let expires_at = 1_000;
     let message = active
-        .governance_update_signing_bytes(context().deployment_id, &update, active.sequence, expires_at)
+        .governance_update_signing_bytes(
+            context().deployment_id,
+            &update,
+            active.sequence,
+            expires_at,
+        )
         .unwrap();
     let request = RingGovernanceUpdateRequest {
         deployment_root: context().genesis_id,
@@ -193,7 +204,10 @@ fn governance_update_requires_self_governance_to_already_be_enabled() {
         update,
     };
     let before = vera.store().serialize();
-    assert!(vera.apply_ring_governance_update(&context(), &request).is_err());
+    assert!(
+        vera.apply_ring_governance_update(&context(), &request)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 }
 
@@ -232,21 +246,42 @@ fn governance_update_rejects_expired_stale_tampered_or_substituted_requests() {
 
     // `context().timestamp.seconds == 100` -- `expires_at` must be strictly greater.
     let expired = make(handed_over.sequence, 100, RingUpdate::SetPssInterval(90000));
-    assert!(vera.apply_ring_governance_update(&context(), &expired).is_err());
+    assert!(
+        vera.apply_ring_governance_update(&context(), &expired)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 
-    let stale = make(handed_over.sequence + 1, 1_000, RingUpdate::SetPssInterval(90000));
-    assert!(vera.apply_ring_governance_update(&context(), &stale).is_err());
+    let stale = make(
+        handed_over.sequence + 1,
+        1_000,
+        RingUpdate::SetPssInterval(90000),
+    );
+    assert!(
+        vera.apply_ring_governance_update(&context(), &stale)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 
-    let mut tampered = make(handed_over.sequence, 1_000, RingUpdate::SetPssInterval(90000));
+    let mut tampered = make(
+        handed_over.sequence,
+        1_000,
+        RingUpdate::SetPssInterval(90000),
+    );
     tampered.signature = "00".repeat(96);
-    assert!(vera.apply_ring_governance_update(&context(), &tampered).is_err());
+    assert!(
+        vera.apply_ring_governance_update(&context(), &tampered)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 
     // The signature was released over a 90000 update; swapping in a
     // different one after the fact must not verify.
-    let mut substituted = make(handed_over.sequence, 1_000, RingUpdate::SetPssInterval(90000));
+    let mut substituted = make(
+        handed_over.sequence,
+        1_000,
+        RingUpdate::SetPssInterval(90000),
+    );
     substituted.update = RingUpdate::SetPssInterval(90001);
     assert!(
         vera.apply_ring_governance_update(&context(), &substituted)
@@ -255,7 +290,11 @@ fn governance_update_rejects_expired_stale_tampered_or_substituted_requests() {
     assert_eq!(vera.store().serialize(), before);
 
     for variant in 0..2 {
-        let mut bad = make(handed_over.sequence, 1_000, RingUpdate::SetPssInterval(90000));
+        let mut bad = make(
+            handed_over.sequence,
+            1_000,
+            RingUpdate::SetPssInterval(90000),
+        );
         match variant {
             0 => bad.deployment_root[0] ^= 1,
             _ => bad.deployment_id += 1,
@@ -305,6 +344,9 @@ fn governance_update_cannot_apply_a_handover_update() {
         update,
     };
     let before = vera.store().serialize();
-    assert!(vera.apply_ring_governance_update(&context(), &request).is_err());
+    assert!(
+        vera.apply_ring_governance_update(&context(), &request)
+            .is_err()
+    );
     assert_eq!(vera.store().serialize(), before);
 }
