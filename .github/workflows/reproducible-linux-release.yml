@@ -51,9 +51,58 @@ jobs:
           git -C candidate merge-base --is-ancestor "$SOURCE_REF" origin/main
           python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF" --tag "$RELEASE_TAG" --root candidate validate
 
+  prepare-build-environment:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    container:
+      image: buildpack-deps:noble-curl@sha256:4b426bbaa943d4562f2a9652a71194876a48ada25766e03e02bb4bfa45317a06
+    env:
+      APT_SNAPSHOT: '20261020T163000Z'
+      PROTOBUF_VERSION: '3.21.12-8.2ubuntu0.4'
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Stage signed snapshot indexes and packages
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/apt-inputs"
+          install -d -m 755 "$bundle/lists" "$bundle/archives"
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          sed -E -e '/^Suites:/ s/[[:space:]]+noble-backports\b//g' \
+            -e '/^Components:/ c\Components: main universe' "$sources" > "$bundle/ubuntu.sources"
+          grep -Eq '^Suites:.*\bnoble-security\b' "$bundle/ubuntu.sources"
+          install -m 644 "$bundle/ubuntu.sources" "$sources"
+          apt=(apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30
+               -o Dir::State::lists="$bundle/lists" -o Dir::Cache::archives="$bundle/archives")
+          for attempt in 1 2 3; do
+            if "${apt[@]}" -o APT::Update::Error-Mode=any update; then
+              break
+            fi
+            test "$attempt" -lt 3
+            sleep "$((attempt * 5))"
+          done
+          packages=(ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev
+                    "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION"
+                    "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION")
+          "${apt[@]}" --download-only install --no-install-recommends -y "${packages[@]}"
+          compgen -G "$bundle/archives/protobuf-compiler_*.deb" >/dev/null
+          printf '%s\n' "${packages[@]}" > "$bundle/packages.txt"
+          rm -rf "$bundle/lists/partial" "$bundle/archives/partial" "$bundle/lists/lock" "$bundle/archives/lock"
+          cd "$RUNNER_TEMP"
+          tar -czf apt-inputs.tar.gz apt-inputs
+          sha256sum apt-inputs.tar.gz > apt-inputs.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pinned-apt-inputs
+          path: |
+            ${{ runner.temp }}/apt-inputs.tar.gz
+            ${{ runner.temp }}/apt-inputs.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   clean-build:
     name: clean-build (${{ matrix.member }})
-    needs: validate
+    needs: prepare-build-environment
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -67,22 +116,26 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       PROTOC: /usr/bin/protoc
       APT_SNAPSHOT: '20261020T163000Z'
-      PROTOBUF_VERSION: '3.21.12-8.2ubuntu0.4'
       RELEASE_BUILD_IMAGE: ${{ matrix.image }}
       DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install pinned build environment
-        timeout-minutes: 15
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pinned-apt-inputs
+          path: ${{ runner.temp }}/pinned-apt
+      - name: Install staged build environment without network fetches
+        shell: bash
+        timeout-minutes: 10
         run: |
-          sed -i -E '/^Suites:/ s/[[:space:]]+noble-backports\b//g' /etc/apt/sources.list.d/ubuntu.sources
-          grep -Eq '^Suites:.*\bnoble-security\b' /etc/apt/sources.list.d/ubuntu.sources
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
-            -o APT::Update::Error-Mode=any update
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
-            install --no-install-recommends -y \
-            ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev \
-            "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION" \
-            "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION"
+          cd "$RUNNER_TEMP/pinned-apt"
+          sha256sum -c apt-inputs.sha256
+          tar -xzf apt-inputs.tar.gz
+          bundle="$PWD/apt-inputs"
+          install -m 644 "$bundle/ubuntu.sources" /etc/apt/sources.list.d/ubuntu.sources
+          mapfile -t packages < "$bundle/packages.txt"
+          apt-get --snapshot "$APT_SNAPSHOT" -o Dir::State::lists="$bundle/lists" \
+            -o Dir::Cache::archives="$bundle/archives" --no-download \
+            install --no-install-recommends -y "${packages[@]}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
