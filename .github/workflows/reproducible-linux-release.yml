@@ -1,180 +1,108 @@
-name: Reproducible Linux release
-
+name: Qualify reproduced Vera daemon
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       source:
-        description: Immutable Vera commit to compile twice
+        description: Immutable candidate commit
         required: true
         type: string
-      release_tag:
-        description: Existing version tag for a draft daemon release (empty builds evidence only)
-        required: false
-        default: ''
+      build_run:
+        description: Reproducible Linux release workflow run ID
+        required: true
         type: string
 
 permissions:
+  actions: read
   contents: read
 
-concurrency:
-  group: reproducible-linux-release-${{ inputs.source || github.sha }}
-  cancel-in-progress: false
-
-env:
-  SOURCE_REF: ${{ inputs.source || github.sha }}
-  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
-
 jobs:
-  validate:
+  qualify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Validate immutable source
-        run: python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" validate
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          path: candidate
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
-        with:
-          toolchain: 1.99.1
-      - name: Check tag, version and merged source before release builds
-        if: env.RELEASE_TAG != ''
-        run: |
-          git -C candidate merge-base --is-ancestor "$SOURCE_REF" origin/main
-          python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF" --tag "$RELEASE_TAG" --root candidate validate
-
-  clean-build:
-    name: clean-build (${{ matrix.member }})
-    needs: validate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        member: ['1', '2']
-        image: ['buildpack-deps:noble-curl@sha256:4b426bbaa943d4562f2a9652a71194876a48ada25766e03e02bb4bfa45317a06']
-    container:
-      image: ${{ matrix.image }}
+    timeout-minutes: 45
     env:
+      SOURCE_REF: ${{ inputs.source }}
       CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
       PROTOC: /usr/bin/protoc
-      APT_SNAPSHOT: '20261020T163000Z'
-      PROTOBUF_VERSION: '3.21.12-8.2ubuntu0.4'
-      RELEASE_BUILD_IMAGE: ${{ matrix.image }}
-      DEBIAN_FRONTEND: noninteractive
+      VERA_E2E_DEADLINE_SCALE: '8'
     steps:
-      - name: Install pinned build environment
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Check immutable source
         run: |
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 update
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 install --no-install-recommends -y \
-            ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev \
-            "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION" \
-            "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" validate
+          test "$(git rev-parse HEAD)" = "$SOURCE_REF"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          persist-credentials: false
-      - name: Validate immutable source
-        run: python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" validate
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          path: candidate
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
-        with:
-          toolchain: 1.99.1
-      - name: Fetch locked source dependencies
-        working-directory: candidate
-        run: cargo fetch --locked
-      - name: Compile from a clean target and record provenance
-        env:
-          BUILD_MEMBER: ${{ matrix.member }}
-        run: >-
-          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" build
-          --root "$GITHUB_WORKSPACE/candidate" --member "$BUILD_MEMBER"
-          --output "$RUNNER_TEMP/clean-release"
-      - name: Smoke-test the compiled daemon
-        run: candidate/target/release/verad --help
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: clean-release-${{ matrix.member }}
-          path: ${{ runner.temp }}/clean-release/
-          if-no-files-found: error
-          retention-days: 14
-
-  compare:
-    needs: clean-build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: clean-release-*
-          path: ${{ runner.temp }}/clean-releases
-      - name: Verify checksums, source, environment and binary equality
-        run: >-
-          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" compare
-          --first "$RUNNER_TEMP/clean-releases/clean-release-1"
-          --second "$RUNNER_TEMP/clean-releases/clean-release-2"
-          --output "$RUNNER_TEMP/reproducible-release.json"
-      - name: Check independent-build evidence regressions
-        run: python3 -m unittest discover -s .github/scripts -p test_reproducible_linux_release.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          name: clean-release-1
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reproduced-daemon
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: reproducible-release-evidence
-          path: ${{ runner.temp }}/reproducible-release.json
-          if-no-files-found: error
-          retention-days: 30
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reproduced-daemon
+      - name: Verify and unpack the compared daemon
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import runpy
+          import shutil
+          import subprocess
 
-  draft-release:
-    if: github.ref_type == 'tag' || inputs.release_tag != ''
-    needs: compare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          path: candidate
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+          release = runpy.run_path('.github/scripts/reproducible-linux-release.py')
+          root = Path(os.environ['RUNNER_TEMP']) / 'reproduced-daemon'
+          source = os.environ['SOURCE_REF']
+          metadata, _, archive_sha = release['bundle'](root, source)
+          evidence = json.loads((root / 'reproducible-release.json').read_text())
+          for key in ('source_commit', 'source_tree', 'binary_sha256'):
+              if evidence[key] != metadata[key]:
+                  raise SystemExit(f'Reproducibility evidence differs in {key}')
+          if evidence['archive_sha256'] != archive_sha or evidence['builders'] != ['1', '2']:
+              raise SystemExit('Archive did not match the two-build comparison')
+          if metadata['source_tree'] != subprocess.check_output(
+                  ['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip():
+              raise SystemExit('Archive source tree differs from the qualification checkout')
+          binary = root / 'verad'
+          with binary.open('xb') as output:
+              subprocess.run(['tar', '-xOzf', root / release['ARCHIVE'], 'verad'],
+                             check=True, stdout=output)
+          with binary.open('rb') as executable:
+              if release['digest'](executable) != evidence['binary_sha256']:
+                  raise SystemExit('Extracted daemon differs from the compared binary')
+          binary.chmod(0o500)
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f'VERAD_BINARY={binary}\n')
+          shutil.copyfile(root / 'reproducible-release.json', root / 'qualified-build.json')
+          PY
+          ldd "$RUNNER_TEMP/reproduced-daemon/verad" | tee "$RUNNER_TEMP/reproduced-daemon/ldd.log"
+          ! grep -F 'not found' "$RUNNER_TEMP/reproduced-daemon/ldd.log"
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8
         with:
           toolchain: 1.99.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: clean-release-*
-          path: ${{ runner.temp }}/clean-releases
-      - name: Bind reproduced assets to the existing tag and checkout
-        run: >-
-          python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF"
-          --tag "$RELEASE_TAG" --root candidate prepare
-          --first "$RUNNER_TEMP/clean-releases/clean-release-1"
-          --second "$RUNNER_TEMP/clean-releases/clean-release-2"
-          --output "$RUNNER_TEMP/daemon-release"
-      - name: Create draft daemon release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Install test build dependencies
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Vera $RELEASE_TAG" \
-            --notes-file "$RUNNER_TEMP/daemon-release/release-notes.md" \
-            "$RUNNER_TEMP/daemon-release/verad-x86_64-unknown-linux-gnu-regolith.tar.gz" \
-            "$RUNNER_TEMP/daemon-release/SHA256SUMS" \
-            "$RUNNER_TEMP/daemon-release/release.json"
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          shared-key: hosted-linux-checks
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Verify node authorization and restart
+        run: cargo test --frozen -p vera-e2e --test native_nodes native_service_node_authority_survives_worker_changes_and_restart -- --exact --test-threads=1
+      - name: Verify native policy revocation
+        run: cargo test --frozen -p vera-e2e --test delegated_policy native_workers_preserve_policy_ownership_results_and_revocation -- --exact --test-threads=1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualified-daemon
+          path: |
+            ${{ runner.temp }}/reproduced-daemon/qualified-build.json
+            ${{ runner.temp }}/reproduced-daemon/ldd.log
+          if-no-files-found: error
