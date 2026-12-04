@@ -9,6 +9,10 @@ on:
         description: Immutable Vera commit to compile twice
         required: true
         type: string
+      apt_inputs_run:
+        description: Existing run that staged this builder's pinned APT inputs
+        required: false
+        type: string
       release_tag:
         description: Existing version tag for a draft daemon release (empty builds evidence only)
         required: false
@@ -52,6 +56,7 @@ jobs:
           python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF" --tag "$RELEASE_TAG" --root candidate validate
 
   prepare-build-environment:
+    if: ${{ inputs.apt_inputs_run == '' }}
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -118,7 +123,11 @@ jobs:
 
   clean-build:
     name: clean-build (${{ matrix.member }})
-    needs: prepare-build-environment
+    needs: [validate, prepare-build-environment]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.prepare-build-environment.result == 'success' || (inputs.apt_inputs_run != '' && needs.prepare-build-environment.result == 'skipped')) }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -138,12 +147,16 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pinned-apt-inputs
-          path: ${{ runner.temp }}/pinned-apt
+          path: pinned-apt-inputs
+          run-id: ${{ inputs.apt_inputs_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install staged build environment without network fetches
         shell: bash
         timeout-minutes: 10
         run: |
-          cd "$RUNNER_TEMP/pinned-apt"
+          mapfile -t manifests < <(find "$GITHUB_WORKSPACE/pinned-apt-inputs" -type f -name apt-inputs.sha256)
+          test "${#manifests[@]}" -eq 1
+          cd "$(dirname "${manifests[0]}")"
           sha256sum -c apt-inputs.sha256
           tar -xzf apt-inputs.tar.gz
           bundle="$PWD/apt-inputs"
