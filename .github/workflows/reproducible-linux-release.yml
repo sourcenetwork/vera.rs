@@ -72,9 +72,12 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Install pinned build environment
+        timeout-minutes: 15
         run: |
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 update
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 install --no-install-recommends -y \
+          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
+            -o APT::Update::Error-Mode=any update
+          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
+            install --no-install-recommends -y \
             ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev \
             "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION" \
             "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION"
