@@ -54,7 +54,7 @@ jobs:
   prepare-build-environment:
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 35
     container:
       image: buildpack-deps:noble-curl@sha256:4b426bbaa943d4562f2a9652a71194876a48ada25766e03e02bb4bfa45317a06
     env:
@@ -69,22 +69,38 @@ jobs:
           install -d -m 755 "$bundle/lists" "$bundle/archives"
           sources=/etc/apt/sources.list.d/ubuntu.sources
           sed -E -e '/^Suites:/ s/[[:space:]]+noble-backports\b//g' \
-            -e '/^Components:/ c\Components: main universe' "$sources" > "$bundle/ubuntu.sources"
+            -e 's/^Components:.*/Components: main universe/' "$sources" > "$bundle/ubuntu.sources"
           grep -Eq '^Suites:.*\bnoble-security\b' "$bundle/ubuntu.sources"
           install -m 644 "$bundle/ubuntu.sources" "$sources"
           apt=(apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30
                -o Dir::State::lists="$bundle/lists" -o Dir::Cache::archives="$bundle/archives")
-          for attempt in 1 2 3; do
-            if "${apt[@]}" -o APT::Update::Error-Mode=any update; then
-              break
+          retry() {
+            local attempt
+            for attempt in 1 2 3 4; do
+              if "$@"; then
+                return 0
+              fi
+              if [[ "$attempt" != 4 ]]; then
+                sleep "$((attempt * 5))"
+              fi
+            done
+            return 1
+          }
+          for suite in noble noble-updates noble-security; do
+            uri=http://archive.ubuntu.com/ubuntu
+            if [[ "$suite" == noble-security ]]; then
+              uri=http://security.ubuntu.com/ubuntu
             fi
-            test "$attempt" -lt 3
-            sleep "$((attempt * 5))"
+            pocket="$RUNNER_TEMP/$suite.sources"
+            printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$uri" "$suite" > "$pocket"
+            retry "${apt[@]}" -o Dir::Etc::sourcelist="$pocket" -o Dir::Etc::sourceparts=- \
+              -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any update
           done
           packages=(ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev
                     "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION"
                     "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION")
-          "${apt[@]}" --download-only install --no-install-recommends -y "${packages[@]}"
+          retry "${apt[@]}" --download-only install --no-install-recommends -y "${packages[@]}"
           compgen -G "$bundle/archives/protobuf-compiler_*.deb" >/dev/null
           printf '%s\n' "${packages[@]}" > "$bundle/packages.txt"
           rm -rf "$bundle/lists/partial" "$bundle/archives/partial" "$bundle/lists/lock" "$bundle/archives/lock"
