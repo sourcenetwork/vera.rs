@@ -74,6 +74,8 @@ jobs:
       - name: Install pinned build environment
         timeout-minutes: 15
         run: |
+          sed -i -E '/^Suites:/ s/[[:space:]]+noble-backports\b//g' /etc/apt/sources.list.d/ubuntu.sources
+          grep -Eq '^Suites:.*\bnoble-security\b' /etc/apt/sources.list.d/ubuntu.sources
           apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
             -o APT::Update::Error-Mode=any update
           apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 -o Acquire::https::Timeout=30 \
