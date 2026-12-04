@@ -13,6 +13,10 @@ on:
         description: Existing run that staged this builder's pinned APT inputs
         required: false
         type: string
+      apt_inputs_sha256:
+        description: SHA-256 of the staged APT archive when reusing a run
+        required: false
+        type: string
       release_tag:
         description: Existing version tag for a draft daemon release (empty builds evidence only)
         required: false
@@ -60,6 +64,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    outputs:
+      apt_inputs_sha256: ${{ steps.stage.outputs.sha256 }}
     container:
       image: buildpack-deps:noble-curl@sha256:4b426bbaa943d4562f2a9652a71194876a48ada25766e03e02bb4bfa45317a06
     env:
@@ -68,6 +74,7 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Stage signed snapshot indexes and packages
+        id: stage
         shell: bash
         run: |
           bundle="$RUNNER_TEMP/apt-inputs"
@@ -111,13 +118,12 @@ jobs:
           rm -rf "$bundle/lists/partial" "$bundle/archives/partial" "$bundle/lists/lock" "$bundle/archives/lock"
           cd "$RUNNER_TEMP"
           tar -czf apt-inputs.tar.gz apt-inputs
-          sha256sum apt-inputs.tar.gz > apt-inputs.sha256
+          digest=$(sha256sum apt-inputs.tar.gz)
+          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pinned-apt-inputs
-          path: |
-            ${{ runner.temp }}/apt-inputs.tar.gz
-            ${{ runner.temp }}/apt-inputs.sha256
+          path: ${{ runner.temp }}/apt-inputs.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -153,11 +159,14 @@ jobs:
       - name: Install staged build environment without network fetches
         shell: bash
         timeout-minutes: 10
+        env:
+          APT_INPUTS_SHA256: ${{ inputs.apt_inputs_sha256 || needs.prepare-build-environment.outputs.apt_inputs_sha256 }}
         run: |
-          mapfile -t manifests < <(find "$GITHUB_WORKSPACE/pinned-apt-inputs" -type f -name apt-inputs.sha256)
-          test "${#manifests[@]}" -eq 1
-          cd "$(dirname "${manifests[0]}")"
-          sha256sum -c apt-inputs.sha256
+          mapfile -t archives < <(find "$GITHUB_WORKSPACE/pinned-apt-inputs" -type f -name apt-inputs.tar.gz)
+          test "${#archives[@]}" -eq 1
+          [[ "$APT_INPUTS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          cd "$(dirname "${archives[0]}")"
+          printf '%s  apt-inputs.tar.gz\n' "$APT_INPUTS_SHA256" | sha256sum -c -
           tar -xzf apt-inputs.tar.gz
           bundle="$PWD/apt-inputs"
           install -m 644 "$bundle/ubuntu.sources" /etc/apt/sources.list.d/ubuntu.sources
