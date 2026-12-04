@@ -39,13 +39,19 @@ jobs:
           name: clean-release-1
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reproduced-daemon
+          path: ${{ runner.temp }}/reproduced-daemon/member-1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: reproducible-release-evidence
+          name: clean-release-2
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reproduced-daemon
+          path: ${{ runner.temp }}/reproduced-daemon/member-2
+      - name: Compare the independent release artifacts
+        run: >-
+          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" compare
+          --first "$RUNNER_TEMP/reproduced-daemon/member-1"
+          --second "$RUNNER_TEMP/reproduced-daemon/member-2"
+          --output "$RUNNER_TEMP/reproduced-daemon/reproducible-release.json"
       - name: Verify and unpack the compared daemon
         run: |
           python3 - <<'PY'
@@ -59,7 +65,7 @@ jobs:
           release = runpy.run_path('.github/scripts/reproducible-linux-release.py')
           root = Path(os.environ['RUNNER_TEMP']) / 'reproduced-daemon'
           source = os.environ['SOURCE_REF']
-          metadata, _, archive_sha = release['bundle'](root, source)
+          metadata, _, archive_sha = release['bundle'](root / 'member-1', source)
           evidence = json.loads((root / 'reproducible-release.json').read_text())
           for key in ('source_commit', 'source_tree', 'binary_sha256'):
               if evidence[key] != metadata[key]:
@@ -71,7 +77,7 @@ jobs:
               raise SystemExit('Archive source tree differs from the qualification checkout')
           binary = root / 'verad'
           with binary.open('xb') as output:
-              subprocess.run(['tar', '-xOzf', root / release['ARCHIVE'], 'verad'],
+              subprocess.run(['tar', '-xOzf', root / 'member-1' / release['ARCHIVE'], 'verad'],
                              check=True, stdout=output)
           with binary.open('rb') as executable:
               if release['digest'](executable) != evidence['binary_sha256']:
