@@ -225,7 +225,7 @@ fn a_raw_signature_of_the_digest_is_not_an_assertion_and_back() {
     use p256::ecdsa::signature::hazmat::PrehashSigner as _;
     let key = p256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
     let raw: p256::ecdsa::Signature = key.sign_prehash(&DIGEST).unwrap();
-    let raw = raw.normalize_s().unwrap_or(raw);
+    let raw = raw.normalize_s();
     let signed = authenticator().assert(&DIGEST);
     assert_eq!(
         verify(

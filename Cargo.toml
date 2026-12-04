@@ -127,8 +127,8 @@ eyre = "0.6"
 anyhow = "1"
 
 # Cryptography
-k256 = "0.13"
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+k256 = "0.14"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 sha3 = "0.10"
 

@@ -269,14 +269,14 @@ mod tests {
         let key = SigningKey::from_slice(&[42; 32]).unwrap();
         let did = |compressed| {
             let mut bytes = vec![0xe7, 0x01];
-            bytes.extend_from_slice(key.verifying_key().to_encoded_point(compressed).as_bytes());
+            bytes.extend_from_slice(key.verifying_key().to_sec1_point(compressed).as_bytes());
             format!("did:key:{}", crate::did_key::encode(&bytes))
         };
         assert!(matches_issuer(&did(true), &did(false)));
         assert!(matches_issuer(&did(false), &did(true)));
         let other = SigningKey::from_slice(&[43; 32]).unwrap();
         let other = crate::secp256k1::did_from_secp256k1_pubkey(
-            other.verifying_key().to_encoded_point(true).as_bytes(),
+            other.verifying_key().to_sec1_point(true).as_bytes(),
         )
         .unwrap();
         assert!(!matches_issuer(&did(false), &other));
@@ -287,7 +287,7 @@ mod tests {
     fn issuer_matches_base58_and_base64url_key_forms() {
         let key = SigningKey::from_slice(&[42; 32]).unwrap();
         let mut bytes = vec![0xe7, 0x01];
-        bytes.extend_from_slice(key.verifying_key().to_encoded_point(true).as_bytes());
+        bytes.extend_from_slice(key.verifying_key().to_sec1_point(true).as_bytes());
         let base58 = format!("did:key:{}", crate::did_key::encode(&bytes));
         let base64 = format!("did:key:u{}", URL_SAFE_NO_PAD.encode(&bytes));
         assert!(matches_issuer(&base58, &base64));
@@ -305,7 +305,7 @@ mod tests {
         let submitter = SigningKey::from_slice(&[7; 32]).unwrap();
         let did = |key: &SigningKey, compressed| {
             let mut bytes = vec![0xe7, 0x01];
-            bytes.extend_from_slice(key.verifying_key().to_encoded_point(compressed).as_bytes());
+            bytes.extend_from_slice(key.verifying_key().to_sec1_point(compressed).as_bytes());
             format!("did:key:{}", crate::did_key::encode(&bytes))
         };
         for written in [true, false] {
@@ -343,9 +343,7 @@ mod tests {
         let signing_input = format!("{header_b64}.{payload_b64}");
         let digest = Sha256::digest(signing_input.as_bytes());
 
-        let (sig, _): (Signature, _) = signing_key
-            .sign_prehash_recoverable(digest.as_ref())
-            .expect("signing should succeed");
+        let (sig, _): (Signature, _) = signing_key.sign_prehash_recoverable(digest.as_ref());
         let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
 
         format!("{header_b64}.{payload_b64}.{sig_b64}")
@@ -356,7 +354,7 @@ mod tests {
         let signing_key = SigningKey::from_bytes((&secret).into()).unwrap();
         let compressed = signing_key
             .verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .to_vec();
         let did = crate::secp256k1::did_from_secp256k1_pubkey(&compressed).unwrap();
@@ -380,7 +378,7 @@ mod tests {
         let (sk, _) = test_key_and_did();
         for compressed in [true, false] {
             let mut key = vec![0xe7, 0x01];
-            key.extend_from_slice(sk.verifying_key().to_encoded_point(compressed).as_bytes());
+            key.extend_from_slice(sk.verifying_key().to_sec1_point(compressed).as_bytes());
             let did = format!("did:key:u{}", URL_SAFE_NO_PAD.encode(key));
             let claims = format!(r#"{{"iss":"{did}","sub":"policy-ctx","exp":9999999999}}"#);
             let token = create_jwt(&sk, &claims);
@@ -432,7 +430,7 @@ mod tests {
         let payload_b64 = URL_SAFE_NO_PAD.encode(claims.as_bytes());
         let signing_input = format!("{header_b64}.{payload_b64}");
         let digest = Sha256::digest(signing_input.as_bytes());
-        let (sig, _): (Signature, _) = sk.sign_prehash_recoverable(digest.as_ref()).unwrap();
+        let (sig, _): (Signature, _) = sk.sign_prehash_recoverable(digest.as_ref());
         let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
         let token = format!("{header_b64}.{payload_b64}.{sig_b64}");
 
@@ -478,7 +476,7 @@ mod tests {
             URL_SAFE_NO_PAD.encode(payload)
         );
         let digest = Sha256::digest(message.as_bytes());
-        let (signature, _) = key.sign_prehash_recoverable(&digest).unwrap();
+        let (signature, _) = key.sign_prehash_recoverable(&digest);
         format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
     }
 

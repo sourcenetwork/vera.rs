@@ -22,7 +22,7 @@ vera-modules.workspace = true
 
 alloy-primitives = { workspace = true, features = ["serde"] }
 alloy-sol-types.workspace = true
-k256-native = { package = "k256", version = "0.14", features = ["ecdsa"] }
+k256.workspace = true
 
 ark-bls12-381.workspace = true
 ark-ec.workspace = true
@@ -52,7 +52,6 @@ futures.workspace = true
 sourcenetwork-acp.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 vera-crypto = { workspace = true, features = ["testing"] }
-k256.workspace = true
 p256.workspace = true
 ark-std.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

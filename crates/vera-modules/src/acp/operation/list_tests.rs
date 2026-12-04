@@ -104,7 +104,7 @@ fn a_signed_list_applies_in_order_once_for_every_worker_and_spelling() {
     let mut alternate = vera_crypto::jwt::verify_bearer_token(&first_token).unwrap();
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let mut raw_key = vec![0xe7, 0x01];
-    raw_key.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+    raw_key.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
     alternate.iss = format!("did:key:u{}", URL_SAFE_NO_PAD.encode(raw_key));
     let aliased = acp
         .bearer_policy_cmds(

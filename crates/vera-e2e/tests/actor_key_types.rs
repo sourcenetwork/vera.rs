@@ -4,7 +4,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloy_sol_types::SolCall;
 use ed25519_dalek::Signer as _;
-use p256::ecdsa::signature::Signer as _;
 use vera_client::{
     ACP_ADDRESS, BlsSigner, ClientError, RECORD_PROOF_BYTES, UnsignedToken, VeraClient,
 };
@@ -32,7 +31,7 @@ impl Actor {
         match self {
             Self::Ed25519(key) => vera_crypto::actor::ed25519_did(&key.verifying_key().to_bytes()),
             Self::P256(key) => {
-                vera_crypto::actor::p256_did(key.verifying_key().to_encoded_point(true).as_bytes())
+                vera_crypto::actor::p256_did(key.verifying_key().to_sec1_point(true).as_bytes())
             }
             Self::Passkey(authenticator) => Ok(authenticator.did()),
         }

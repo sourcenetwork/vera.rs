@@ -57,9 +57,7 @@ fn certificate(passkey: &Authenticator, signed: &Signed) -> TermCertificate {
         passkey_approval(index(&policy, &passkey.did()), signed),
         TermApproval {
             signer: index(&policy, &account_entry),
-            signature: FixedBytes::from_slice(
-                &signature.normalize_s().unwrap_or(signature).to_bytes(),
-            ),
+            signature: FixedBytes::from_slice(&signature.normalize_s().to_bytes()),
             webauthn: None,
         },
     ];

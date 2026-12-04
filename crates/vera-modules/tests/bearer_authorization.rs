@@ -24,7 +24,7 @@ fn signed_token(key: &SigningKey, claims: serde_json::Value) -> String {
 fn bearer_expiration_uses_execution_time_before_mutating_state() {
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let issuer = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let actor = Did::new(&issuer).unwrap();
@@ -95,7 +95,7 @@ fn bearer_expiration_uses_execution_time_before_mutating_state() {
 fn delegated_scopes_authorize_only_their_operations() {
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let issuer = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let actor = Did::new(&issuer).unwrap();
@@ -236,7 +236,7 @@ fn delegation_binds_caller_deployment_and_revocation() {
 
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let issuer = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let owner = Did::new(&issuer).unwrap();
@@ -410,7 +410,7 @@ fn delegated_policy_lifecycle_preserves_ownership_and_revocation() {
 
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let issuer = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let owner = Did::new(&issuer).unwrap();
@@ -508,10 +508,7 @@ fn delegated_policy_lifecycle_preserves_ownership_and_revocation() {
     let before = module.store().serialize();
     let intruder_key = SigningKey::from_slice(&[43; 32]).unwrap();
     let intruder = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        intruder_key
-            .verifying_key()
-            .to_encoded_point(true)
-            .as_bytes(),
+        intruder_key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let mut intruder_claims = claims.clone();
@@ -624,7 +621,7 @@ fn delegated_policy_creation_rolls_back_when_usage_cannot_be_recorded() {
 
     let key = SigningKey::from_slice(&[42; 32]).unwrap();
     let issuer = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-        key.verifying_key().to_encoded_point(true).as_bytes(),
+        key.verifying_key().to_sec1_point(true).as_bytes(),
     )
     .unwrap();
     let worker = Did::new("did:key:worker").unwrap();

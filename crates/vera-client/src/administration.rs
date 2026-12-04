@@ -1,7 +1,7 @@
 //! Operator approvals and administrative submission.
 
 use alloy_sol_types::SolCall;
-use k256_native::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
+use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_modules::vera::abi::IVera;
 
 pub use crate::passkey_approval::webauthn_approval;
@@ -210,13 +210,11 @@ impl VeraClient {
 #[cfg(test)]
 mod certified_tests {
     use super::*;
-    use k256::ecdsa::signature::hazmat::PrehashSigner as _;
 
     #[test]
     fn operator_signature_matches_previous_version() {
         let secret = [3u8; 32];
         let key = SigningKey::from_slice(&secret).unwrap();
-        let legacy = k256::ecdsa::SigningKey::from_slice(&secret).unwrap();
         let request = AdministrativeRequest {
             genesis_id: [1; 32],
             sequence: 7,
@@ -224,9 +222,11 @@ mod certified_tests {
             command: AdministrativeCommand::SetOperationBudget(1024),
         };
         let digest = request.signing_digest().unwrap();
-        let old: k256::ecdsa::Signature = legacy.sign_prehash(&digest).unwrap();
         let approval = approve_administration(&request, 0, &key).unwrap();
-        assert_eq!(approval.signature, hex::encode(old.to_bytes()));
+        assert_eq!(
+            approval.signature,
+            "15ffed569f99ef4bcf76a0fa435cf9254a2336f7262cfda2b4135a548079410355d141436ee024325b2849b553e711ce9d2e2b27b20e59b21a8944a1bf6e414a"
+        );
         vera_crypto::secp256k1::verify_digest(
             &key.verifying_key().to_sec1_bytes(),
             &digest,
@@ -238,7 +238,6 @@ mod certified_tests {
     #[test]
     fn an_external_secp256k1_signature_becomes_the_same_approval() {
         let key = SigningKey::from_slice(&[3; 32]).unwrap();
-        let legacy = k256::ecdsa::SigningKey::from_slice(&[3; 32]).unwrap();
         let policy = OperatorPolicy {
             threshold: 1,
             keys: vec![hex::encode(key.verifying_key().to_sec1_bytes())],
@@ -250,10 +249,10 @@ mod certified_tests {
             command: AdministrativeCommand::SetOperationBudget(1024),
         };
         let own = approve_administration(&request, 0, &key).unwrap();
-        let signature: k256::ecdsa::Signature = legacy
+        let signature: k256::ecdsa::Signature = key
             .sign_prehash(&request.signing_digest().unwrap())
             .unwrap();
-        let low = signature.normalize_s().unwrap_or(signature);
+        let low = signature.normalize_s();
         let high = k256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
         for raw in [low.to_vec(), high.to_vec()] {
             assert_eq!(external_approval(&request, &policy, 0, &raw).unwrap(), own);

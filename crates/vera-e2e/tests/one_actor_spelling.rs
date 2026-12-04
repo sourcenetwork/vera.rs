@@ -52,7 +52,7 @@ async fn workers_under_different_spellings_act_for_one_owner() {
     for (spellings, seed) in [(OWNER, 42), (READER, 43)] {
         let key = SigningKey::from_slice(&[seed; 32]).unwrap();
         let canonical = vera_crypto::secp256k1::did_from_secp256k1_pubkey(
-            key.verifying_key().to_encoded_point(true).as_bytes(),
+            key.verifying_key().to_sec1_point(true).as_bytes(),
         )
         .unwrap();
         assert_eq!(spellings[0], canonical);

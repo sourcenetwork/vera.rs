@@ -20,9 +20,9 @@ fn spellings(seed: u8) -> (String, String) {
     let key = SigningKey::from_slice(&[seed; 32]).unwrap();
     let key = key.verifying_key();
     let mut bytes = vec![0xe7, 0x01];
-    bytes.extend_from_slice(key.to_encoded_point(false).as_bytes());
+    bytes.extend_from_slice(key.to_sec1_point(false).as_bytes());
     (
-        vera_crypto::secp256k1::did_from_secp256k1_pubkey(key.to_encoded_point(true).as_bytes())
+        vera_crypto::secp256k1::did_from_secp256k1_pubkey(key.to_sec1_point(true).as_bytes())
             .unwrap(),
         format!("did:key:u{}", URL_SAFE_NO_PAD.encode(bytes)),
     )

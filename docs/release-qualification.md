@@ -205,16 +205,8 @@ which fixes RUSTSEC-2026-0346, 0347, 0348 and 0349. The newly listed `kuva` and
 `derivative`, `paste`, `pin-utils` and `unsafe-libyaml` remain disclosed; parser
 limits do not establish the memory safety of an unmaintained parser.
 
-The current runtime dependency check still reports RUSTSEC-2026-0387 for
-`crypto-bigint 0.5.5`, reached through the `elliptic-curve 0.13` dependency
-family. Its affected constant-time operations require a security fix; `deny.toml`
-records the same exception used by Defra and Orbis until compatible upstream
-versions are available. This exception does not remediate the vulnerability.
-Native node, operator, ring and bearer signing in the client use
-`k256 0.14`. `vera-crypto` verifies secp256k1 and P-256 actor keys with
-`k256 0.13` and `p256 0.13`, which is how the affected family is reached.
-Resolving the finding requires moving those verifiers to the 0.14 family,
-followed by renewed security and compatibility checks. The
+The secp256k1 and P-256 actor keys use RustCrypto 0.14, and the daemon resolves
+`crypto-bigint 0.7.10`, which fixes RUSTSEC-2026-0387. The
 compatible zstd dependencies are updated to `zstd 0.13.4` and `zstd-safe 7.4.0`
 to address RUSTSEC-2026-0391, 0398 and 0403. The check also continues to report
 unmaintained `derivative`, `paste` and `unsafe-libyaml` dependencies.

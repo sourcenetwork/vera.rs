@@ -2,7 +2,7 @@
 
 use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
-use k256_native::ecdsa::SigningKey;
+use k256::ecdsa::SigningKey;
 use vera_crypto::jwt::JwtClaims;
 use vera_crypto::operation::{OperationClaim, OperationId};
 use vera_modules::acp::delegated_operation::DelegatedOperation;

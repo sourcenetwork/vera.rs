@@ -28,7 +28,7 @@ impl Operator {
                 vera_crypto::actor::ed25519_did(&key.verifying_key().to_bytes()).unwrap()
             }
             Self::P256(key) => {
-                vera_crypto::actor::p256_did(key.verifying_key().to_encoded_point(true).as_bytes())
+                vera_crypto::actor::p256_did(key.verifying_key().to_sec1_point(true).as_bytes())
                     .unwrap()
             }
         }
@@ -38,12 +38,12 @@ impl Operator {
         match self {
             Self::Secp256k1(key) => {
                 let signature: k256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
             Self::Ed25519(key) => key.sign(digest).to_bytes().to_vec(),
             Self::P256(key) => {
                 let signature: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
         }
     }
@@ -151,7 +151,7 @@ fn a_signature_by_another_key_or_in_another_encoding_is_rejected() {
         );
         if let Operator::P256(key) = operator {
             let signature: p256::ecdsa::Signature = key.sign_prehash(&digest).unwrap();
-            let low = signature.normalize_s().unwrap_or(signature);
+            let low = signature.normalize_s();
             let high = p256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
             assert!(
                 policy

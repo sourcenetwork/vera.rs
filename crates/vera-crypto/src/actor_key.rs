@@ -9,6 +9,7 @@
 //! its own; neither form verifies as the other.
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier as _;
+use k256::elliptic_curve::scalar::IsHigh as _;
 use sha2::{Digest as _, Sha256};
 
 use crate::jwt::JwtError;
@@ -103,13 +104,10 @@ impl ActorKey {
         let (codec, key) = match self {
             Self::Secp256k1(key) => (
                 SECP256K1_MULTICODEC,
-                key.to_encoded_point(true).as_bytes().to_vec(),
+                key.to_sec1_point(true).as_bytes().to_vec(),
             ),
             Self::Ed25519(key) => (ED25519_MULTICODEC, key.to_bytes().to_vec()),
-            Self::P256(key) => (
-                P256_MULTICODEC,
-                key.to_encoded_point(true).as_bytes().to_vec(),
-            ),
+            Self::P256(key) => (P256_MULTICODEC, key.to_sec1_point(true).as_bytes().to_vec()),
         };
         crate::did_key::did(codec, &key)
     }
@@ -124,7 +122,7 @@ impl ActorKey {
             Self::Secp256k1(key) => {
                 let signature = k256::ecdsa::Signature::from_slice(signature)
                     .map_err(|_| JwtError::InvalidSignature)?;
-                if signature.normalize_s().is_some() {
+                if bool::from(signature.s().is_high()) {
                     return Err(JwtError::InvalidSignature);
                 }
                 key.verify_prehash(&Sha256::digest(signing_input), &signature)
@@ -133,7 +131,7 @@ impl ActorKey {
             Self::P256(key) => {
                 let signature = p256::ecdsa::Signature::from_slice(signature)
                     .map_err(|_| JwtError::InvalidSignature)?;
-                if signature.normalize_s().is_some() {
+                if bool::from(signature.s().is_high()) {
                     return Err(JwtError::InvalidSignature);
                 }
                 key.verify_prehash(&Sha256::digest(signing_input), &signature)
@@ -160,11 +158,11 @@ impl ActorKey {
         let verified = match self {
             Self::Secp256k1(key) => k256::ecdsa::Signature::from_slice(signature)
                 .ok()
-                .filter(|signature| signature.normalize_s().is_none())
+                .filter(|signature| !bool::from(signature.s().is_high()))
                 .is_some_and(|signature| key.verify_prehash(digest, &signature).is_ok()),
             Self::P256(key) => p256::ecdsa::Signature::from_slice(signature)
                 .ok()
-                .filter(|signature| signature.normalize_s().is_none())
+                .filter(|signature| !bool::from(signature.s().is_high()))
                 .is_some_and(|signature| key.verify_prehash(digest, &signature).is_ok()),
             Self::Ed25519(key) => ed25519_dalek::Signature::from_slice(signature)
                 .is_ok_and(|signature| key.verify_strict(digest, &signature).is_ok()),
@@ -187,7 +185,7 @@ impl ActorKey {
         let message = assertion.signed_hash(digest)?;
         p256::ecdsa::Signature::from_slice(signature)
             .ok()
-            .filter(|signature| signature.normalize_s().is_none())
+            .filter(|signature| !bool::from(signature.s().is_high()))
             .filter(|signature| key.verify_prehash(&message, signature).is_ok())
             .map(|_| ())
             .ok_or(WebauthnError::Signature)
@@ -200,10 +198,10 @@ impl ActorKey {
         let canonical = match self {
             Self::Secp256k1(_) => k256::ecdsa::Signature::from_slice(signature)
                 .ok()
-                .map(|signature| signature.normalize_s().unwrap_or(signature).to_vec()),
+                .map(|signature| signature.normalize_s().to_vec()),
             Self::P256(_) => p256::ecdsa::Signature::from_slice(signature)
                 .ok()
-                .map(|signature| signature.normalize_s().unwrap_or(signature).to_vec()),
+                .map(|signature| signature.normalize_s().to_vec()),
             Self::Ed25519(_) => ed25519_dalek::Signature::from_slice(signature)
                 .ok()
                 .map(|_| signature.to_vec()),
@@ -216,10 +214,10 @@ impl ActorKey {
         let canonical = match self {
             Self::Secp256k1(_) => k256::ecdsa::Signature::from_der(signature)
                 .ok()
-                .map(|signature| signature.normalize_s().unwrap_or(signature).to_vec()),
+                .map(|signature| signature.normalize_s().to_vec()),
             Self::P256(_) => p256::ecdsa::Signature::from_der(signature)
                 .ok()
-                .map(|signature| signature.normalize_s().unwrap_or(signature).to_vec()),
+                .map(|signature| signature.normalize_s().to_vec()),
             Self::Ed25519(_) => None,
         };
         canonical.ok_or(JwtError::InvalidSignature)

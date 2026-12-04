@@ -252,7 +252,7 @@ fn every_spelling_of_a_key_gives_one_id() {
     let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
     let spellings = [true, false].map(|compressed| {
         let mut bytes = vec![0xe7, 0x01];
-        bytes.extend_from_slice(key.verifying_key().to_encoded_point(compressed).as_bytes());
+        bytes.extend_from_slice(key.verifying_key().to_sec1_point(compressed).as_bytes());
         format!("did:key:z{}", bs58::encode(bytes).into_string())
     });
     let yaml = PolicyMarshalingType::ShortYaml;

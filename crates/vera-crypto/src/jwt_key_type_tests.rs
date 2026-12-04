@@ -40,13 +40,13 @@ impl Issuer {
             Self::Secp256k1(key) => {
                 let signature: k256::ecdsa::Signature =
                     key.sign_prehash(&Sha256::digest(input)).unwrap();
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
             Self::Ed25519(key) => key.sign(input).to_bytes().to_vec(),
             Self::P256(key) => {
                 let signature: p256::ecdsa::Signature =
                     key.sign_prehash(&Sha256::digest(input)).unwrap();
-                signature.normalize_s().unwrap_or(signature).to_vec()
+                signature.normalize_s().to_vec()
             }
         }
     }
@@ -129,7 +129,7 @@ fn a_high_s_p256_signature_is_not_a_second_valid_token() {
     let low =
         p256::ecdsa::Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap()).unwrap();
     let high = p256::ecdsa::Signature::from_scalars(low.r(), -*low.s()).unwrap();
-    assert!(high.normalize_s().is_some());
+    assert_ne!(high, high.normalize_s());
     let malleated = format!("{input}.{}", URL_SAFE_NO_PAD.encode(high.to_bytes()));
     assert_ne!(malleated, valid);
     assert!(matches!(

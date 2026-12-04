@@ -1,6 +1,6 @@
 //! Bearer tokens signed with a secp256k1 key held by the caller.
 
-use k256_native::ecdsa::SigningKey;
+use k256::ecdsa::SigningKey;
 use sha2::{Digest, Sha256};
 use vera_crypto::jwt::DelegationScope;
 

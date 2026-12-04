@@ -104,7 +104,7 @@ fn the_same_p256_key_still_approves_with_a_raw_signature() {
         .unwrap();
     let raw = OperatorApproval {
         signer: signer(&policy, &passkey),
-        signature: hex::encode(signature.normalize_s().unwrap_or(signature).to_bytes()),
+        signature: hex::encode(signature.normalize_s().to_bytes()),
         webauthn: None,
     };
     apply(&mut vera, &mut acp, request(0), raw).unwrap();
@@ -135,7 +135,7 @@ fn an_assertion_on_a_secp256k1_entry_is_refused() {
     let signature: k256::ecdsa::Signature = recovery().sign_prehash(&digest).unwrap();
     let signed = passkey.assert(&digest);
     let mut approval = approval(1 - signer(&policy, &passkey), &signed);
-    approval.signature = hex::encode(signature.normalize_s().unwrap_or(signature).to_bytes());
+    approval.signature = hex::encode(signature.normalize_s().to_bytes());
     let error = apply(&mut vera, &mut acp, request(0), approval).unwrap_err();
     assert!(error.to_string().contains("P-256"), "{error}");
 }
