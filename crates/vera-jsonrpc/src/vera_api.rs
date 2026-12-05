@@ -40,6 +40,10 @@ use crate::{
 /// `Ok(None)` means the revision has no finalization certificate yet.
 pub type LightBlockLookup = Arc<dyn Fn(u64) -> Result<Option<LightBlock>, RpcError> + Send + Sync>;
 
+/// Lookup of authenticated committee proof records retained by this node.
+pub type Mldsa65EvidenceLookup =
+    Arc<dyn Fn(u64) -> Result<Option<RecordResponse>, RpcError> + Send + Sync>;
+
 /// Proof that the revision at the first height is an ancestor of the revision
 /// at the second, built from durable history on a bounded blocking worker.
 pub type AncestryProofLookup =
@@ -164,6 +168,11 @@ pub trait VeraApi {
         minimum_height: U64,
     ) -> RpcResult<RecordResponse>;
 
+    /// Return a retained ML-DSA proof for an exact committee epoch.
+    #[method(name = "getMldsa65CommitteeEvidence")]
+    async fn get_mldsa65_committee_evidence(&self, epoch: U64)
+    -> RpcResult<Option<RecordResponse>>;
+
     /// Capture every native record under a prefix with its finalized revision.
     #[method(name = "getCurrentPrefixProof")]
     async fn get_current_prefix_proof(
@@ -237,6 +246,7 @@ pub struct VeraApiImpl {
     native_modules: Option<vera_backend::native::NativeStateSet>,
     light_block_index: Option<Arc<LightBlockIndex>>,
     light_block_lookup: Option<LightBlockLookup>,
+    mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     ancestry_proof_lookup: Option<AncestryProofLookup>,
     receipt_proof_lookup: Option<ReceiptProofLookup>,
     archive: Option<crate::ArchiveReader>,
@@ -269,6 +279,7 @@ impl VeraApiImpl {
             native_modules: None,
             light_block_index: None,
             light_block_lookup: None,
+            mldsa65_evidence_lookup: None,
             ancestry_proof_lookup: None,
             receipt_proof_lookup: None,
             archive: None,
@@ -319,6 +330,13 @@ impl VeraApiImpl {
     #[must_use]
     pub fn with_light_block_lookup(mut self, lookup: LightBlockLookup) -> Self {
         self.light_block_lookup = Some(lookup);
+        self
+    }
+
+    /// Serve retained ML-DSA activation and successor proofs.
+    #[must_use]
+    pub fn with_mldsa65_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.mldsa65_evidence_lookup = Some(lookup);
         self
     }
 
@@ -507,6 +525,28 @@ impl VeraApiServer for VeraApiImpl {
         let _request = self.state.permission_read_permit()?;
         self.current_record_proof(module, &key, minimum_height.to())
             .await
+    }
+
+    async fn get_mldsa65_committee_evidence(
+        &self,
+        epoch: U64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        let Some(lookup) = self.mldsa65_evidence_lookup.clone() else {
+            return Ok(None);
+        };
+        let permit = self.state.light_lookup_permit()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let evidence = lookup(epoch.to())?;
+            if let Some(evidence) = &evidence {
+                vera_permission::encoded_size(evidence, vera_permission::RECORD_RESPONSE_BYTES)
+                    .map_err(|error| RpcError::Internal(error.to_string()))?;
+            }
+            Ok::<_, RpcError>(evidence)
+        })
+        .await
+        .map_err(|error| RpcError::Internal(format!("committee evidence lookup failed: {error}")))?
+        .map_err(Into::into)
     }
 
     async fn get_current_prefix_proof(

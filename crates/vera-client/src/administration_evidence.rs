@@ -8,10 +8,10 @@ use std::{
 
 use alloy_primitives::B256;
 use vera_domain::{Mldsa65EpochTrust, Mldsa65TransitionTrust};
-use vera_permission::RECORD_RESPONSE_BYTES;
+use vera_permission::{RECORD_RESPONSE_BYTES, RecordResponse};
 
 use crate::{
-    ClientError,
+    ClientError, VeraClient,
     administration::{Mldsa65ScheduleAnchor, verify_mldsa65_activation, verify_mldsa65_successor},
 };
 
@@ -36,6 +36,15 @@ impl Mldsa65EvidenceStore {
         anchor: &Mldsa65ScheduleAnchor,
         evidence: &[u8],
     ) -> Result<(), Mldsa65EvidenceError> {
+        self.install_activation(anchor, evidence, None).map(|_| ())
+    }
+
+    fn install_activation(
+        &self,
+        anchor: &Mldsa65ScheduleAnchor,
+        evidence: &[u8],
+        expected_epoch: Option<u64>,
+    ) -> Result<Mldsa65EpochTrust, Mldsa65EvidenceError> {
         let verify = |bytes: &[u8]| {
             verify_mldsa65_activation(
                 bytes,
@@ -46,12 +55,22 @@ impl Mldsa65EvidenceStore {
             )
         };
         let committee = verify(evidence)?;
+        let certified = committee.checkpoint().epoch;
+        if let Some(configured) = expected_epoch
+            && configured != certified
+        {
+            return Err(Mldsa65EvidenceError::ActivationEpoch {
+                configured,
+                certified,
+            });
+        }
         self.persist(
             &self.activation_path(),
             evidence,
             committee.checkpoint().commitment(),
             verify,
-        )
+        )?;
+        Ok(committee)
     }
 
     /// Authenticate and durably install a successor under its stored predecessor.
@@ -66,14 +85,24 @@ impl Mldsa65EvidenceStore {
             .ok_or(vera_domain::LightBlockError::UntrustedFinalityEpoch(epoch))
             .map_err(ClientError::from)?;
         let policy = self.restore(anchor, predecessor)?;
-        let verify = |bytes: &[u8]| verify_mldsa65_successor(bytes, &policy, epoch);
+        self.install_successor(&policy, epoch, evidence).map(|_| ())
+    }
+
+    fn install_successor(
+        &self,
+        policy: &Mldsa65TransitionTrust,
+        epoch: u64,
+        evidence: &[u8],
+    ) -> Result<Mldsa65EpochTrust, Mldsa65EvidenceError> {
+        let verify = |bytes: &[u8]| verify_mldsa65_successor(bytes, policy, epoch);
         let committee = verify(evidence)?;
         self.persist(
             &self.successor_path(epoch),
             evidence,
             committee.checkpoint().commitment(),
             verify,
-        )
+        )?;
+        Ok(committee)
     }
 
     /// Restore every authenticated committee through `required_through`.
@@ -153,6 +182,28 @@ impl Mldsa65EvidenceStore {
         )?)
     }
 
+    /// Read an archived proof for transport to another verifier.
+    ///
+    /// The recipient must authenticate it under its own deployment trust.
+    pub fn archived_evidence(
+        &self,
+        activation_epoch: u64,
+        epoch: u64,
+    ) -> Result<Option<RecordResponse>, Mldsa65EvidenceError> {
+        let path = match epoch.cmp(&activation_epoch) {
+            std::cmp::Ordering::Less => return Ok(None),
+            std::cmp::Ordering::Equal => self.activation_path(),
+            std::cmp::Ordering::Greater => self.successor_path(epoch),
+        };
+        match read_evidence(&path) {
+            Ok(bytes) => Ok(Some(
+                serde_json::from_slice(&bytes).map_err(ClientError::from)?,
+            )),
+            Err(error) if error.is_missing() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn activation_path(&self) -> PathBuf {
         self.directory.join("activation.json")
     }
@@ -189,6 +240,69 @@ impl Mldsa65EvidenceStore {
             .and_then(|dir| dir.sync_all())
             .map_err(write_error)?;
         Ok(())
+    }
+}
+
+impl VeraClient {
+    /// Install and restore the authenticated committee schedule from a proof archive.
+    ///
+    /// The anchor and activation epoch come from trusted deployment configuration.
+    /// The archive supplies evidence only. Each accepted prefix is durable before
+    /// the next request, so a retry can resume after a missing proof or connection
+    /// failure. Existing corrupt evidence stops recovery.
+    pub async fn restore_mldsa65_from_archive(
+        &self,
+        store: &Mldsa65EvidenceStore,
+        anchor: &Mldsa65ScheduleAnchor,
+        activation_epoch: u64,
+        required_through: u64,
+    ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
+        let (store, anchor) = (store.clone(), *anchor);
+        let local = store.clone();
+        let existing = tokio::task::spawn_blocking(move || {
+            local.restore_for_startup(&anchor, activation_epoch, 0)
+        })
+        .await??;
+        let mut policy = match existing {
+            Some(policy) => policy,
+            None => {
+                let bytes = self.archived_mldsa65_proof(activation_epoch).await?;
+                let local = store.clone();
+                let activation = tokio::task::spawn_blocking(move || {
+                    local.install_activation(&anchor, &bytes, Some(activation_epoch))
+                })
+                .await??;
+                Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length)
+            }
+        };
+        let restored = policy
+            .checkpoints()
+            .last()
+            .expect("policy has an activation")
+            .epoch;
+        for predecessor in restored..required_through {
+            let epoch = predecessor + 1;
+            let bytes = self.archived_mldsa65_proof(epoch).await?;
+            let local = store.clone();
+            policy = tokio::task::spawn_blocking(move || {
+                let successor = local.install_successor(&policy, epoch, &bytes)?;
+                Ok::<_, Mldsa65EvidenceError>(policy.with_successor(successor)?)
+            })
+            .await??;
+        }
+        Ok(policy)
+    }
+
+    async fn archived_mldsa65_proof(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {
+        let response: Option<RecordResponse> = self
+            .rpc_call_bounded(
+                "vera_getMldsa65CommitteeEvidence",
+                serde_json::json!([format!("{epoch:#x}")]),
+                RECORD_RESPONSE_BYTES + 1024,
+            )
+            .await?;
+        let response = response.ok_or(Mldsa65EvidenceError::MissingArchivedEpoch(epoch))?;
+        Ok(serde_json::to_vec(&response).map_err(ClientError::from)?)
     }
 }
 
@@ -237,6 +351,9 @@ pub enum Mldsa65EvidenceError {
         /// File-system error.
         source: io::Error,
     },
+    /// The archive holds no proof for a required epoch.
+    #[error("ML-DSA archive has no proof for epoch {0}")]
+    MissingArchivedEpoch(u64),
     /// A local file exceeds the native record proof budget.
     #[error("ML-DSA evidence exceeds the limit at {0}")]
     TooLarge(PathBuf),
