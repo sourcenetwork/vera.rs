@@ -167,15 +167,40 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let restored = restore(&[&bytes, &third_evidence], 3).unwrap();
             let evidence_dir = tempfile::tempdir().unwrap();
             let disk = Mldsa65EvidenceStore::new(evidence_dir.path());
+            assert!(disk.restore_for_startup(&anchor, 1, 0).unwrap().is_none());
+            assert!(matches!(
+                disk.restore_for_startup(&anchor, 1, 1),
+                Err(Mldsa65EvidenceError::Read { .. })
+            ));
             assert!(disk.store_successor(&anchor, 2, &bytes).is_err());
             disk.store_activation(&anchor, &first_evidence).unwrap();
             disk.store_activation(&anchor, &first_evidence).unwrap();
+            assert!(matches!(
+                disk.restore_for_startup(&anchor, 2, 0),
+                Err(Mldsa65EvidenceError::ActivationEpoch {
+                    configured: 2,
+                    certified: 1,
+                })
+            ));
             assert!(disk.store_successor(&anchor, 3, &third_evidence).is_err());
             disk.store_successor(&anchor, 2, &bytes).unwrap();
             assert!(disk.restore(&anchor, 3).is_err());
             disk.store_successor(&anchor, 3, &third_evidence).unwrap();
             disk.store_successor(&anchor, 3, &third_evidence).unwrap();
             let reopened = Mldsa65EvidenceStore::new(evidence_dir.path());
+            assert_eq!(
+                reopened
+                    .restore_for_startup(&anchor, 1, 1)
+                    .unwrap()
+                    .unwrap()
+                    .commitment(),
+                restored.commitment(),
+                "evidence can be durable before the corresponding execution cursor"
+            );
+            assert!(matches!(
+                reopened.restore_for_startup(&anchor, 1, 4),
+                Err(Mldsa65EvidenceError::Read { .. })
+            ));
             assert_eq!(
                 reopened.restore(&anchor, 3).unwrap().commitment(),
                 restored.commitment()
@@ -186,6 +211,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             );
             let successor_file = evidence_dir.path().join("epoch-00000000000000000003.json");
             std::fs::write(&successor_file, b"incomplete").unwrap();
+            assert!(reopened.restore_for_startup(&anchor, 1, 1).is_err());
             assert!(reopened.restore(&anchor, 3).is_err());
             assert!(
                 reopened

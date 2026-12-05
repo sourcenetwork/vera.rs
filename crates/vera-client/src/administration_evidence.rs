@@ -85,14 +85,7 @@ impl Mldsa65EvidenceStore {
         anchor: &Mldsa65ScheduleAnchor,
         required_through: u64,
     ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
-        let initial = read_evidence(&self.activation_path())?;
-        let activation = verify_mldsa65_activation(
-            &initial,
-            anchor.genesis,
-            anchor.epoch_length,
-            &anchor.historical_key,
-            anchor.activation_commitment,
-        )?;
+        let activation = self.read_activation(anchor)?;
         let starting_epoch = activation.checkpoint().epoch;
         let mut policy =
             Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length);
@@ -102,6 +95,62 @@ impl Mldsa65EvidenceStore {
             policy = policy.with_successor(successor)?;
         }
         Ok(policy)
+    }
+
+    /// Recover the contiguous schedule before opening consensus archives.
+    ///
+    /// A node that has yet to reach activation can start without an activation
+    /// proof. Once the proof exists, authenticate it and every contiguous
+    /// successor, including evidence durably saved ahead of the execution
+    /// cursor. A gap at or below the required epoch stops recovery.
+    pub fn restore_for_startup(
+        &self,
+        anchor: &Mldsa65ScheduleAnchor,
+        activation_epoch: u64,
+        required_through: u64,
+    ) -> Result<Option<Mldsa65TransitionTrust>, Mldsa65EvidenceError> {
+        let activation = match self.read_activation(anchor) {
+            Ok(activation) => activation,
+            Err(error) if required_through < activation_epoch && error.is_missing() => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let certified = activation.checkpoint().epoch;
+        if certified != activation_epoch {
+            return Err(Mldsa65EvidenceError::ActivationEpoch {
+                configured: activation_epoch,
+                certified,
+            });
+        }
+        let mut policy =
+            Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length);
+        let mut next = activation_epoch.checked_add(1);
+        while let Some(epoch) = next {
+            let bytes = match read_evidence(&self.successor_path(epoch)) {
+                Ok(bytes) => bytes,
+                Err(error) if epoch > required_through && error.is_missing() => break,
+                Err(error) => return Err(error),
+            };
+            let successor = verify_mldsa65_successor(&bytes, &policy, epoch)?;
+            policy = policy.with_successor(successor)?;
+            next = epoch.checked_add(1);
+        }
+        Ok(Some(policy))
+    }
+
+    fn read_activation(
+        &self,
+        anchor: &Mldsa65ScheduleAnchor,
+    ) -> Result<Mldsa65EpochTrust, Mldsa65EvidenceError> {
+        let initial = read_evidence(&self.activation_path())?;
+        Ok(verify_mldsa65_activation(
+            &initial,
+            anchor.genesis,
+            anchor.epoch_length,
+            &anchor.historical_key,
+            anchor.activation_commitment,
+        )?)
     }
 
     fn activation_path(&self) -> PathBuf {
@@ -191,6 +240,16 @@ pub enum Mldsa65EvidenceError {
     /// A local file exceeds the native record proof budget.
     #[error("ML-DSA evidence exceeds the limit at {0}")]
     TooLarge(PathBuf),
+    /// The certified activation epoch differs from the provisioned epoch.
+    #[error(
+        "configured ML-DSA activation epoch {configured} differs from certified epoch {certified}"
+    )]
+    ActivationEpoch {
+        /// Epoch from trusted deployment configuration.
+        configured: u64,
+        /// Epoch authenticated by the pinned proof.
+        certified: u64,
+    },
     /// An existing proof authorizes a different committee.
     #[error("conflicting authenticated ML-DSA evidence at {0}")]
     Conflict(PathBuf),
@@ -203,4 +262,10 @@ pub enum Mldsa65EvidenceError {
     /// The committee cannot extend the verified schedule.
     #[error(transparent)]
     Schedule(#[from] vera_domain::Mldsa65CheckpointError),
+}
+
+impl Mldsa65EvidenceError {
+    fn is_missing(&self) -> bool {
+        matches!(self, Self::Read { source, .. } if source.kind() == io::ErrorKind::NotFound)
+    }
 }
