@@ -362,14 +362,24 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     .identities(),
                 third_transport.identities(),
             );
-            let evidence_dir = tempfile::tempdir().unwrap();
-            let disk = Mldsa65EvidenceStore::new(evidence_dir.path());
+            let home = tempfile::tempdir().unwrap();
+            let evidence_dir = home.path().join("finality-evidence");
+            let disk = Mldsa65EvidenceStore::new(&evidence_dir);
             assert!(disk.restore_for_startup(&anchor, 1, 0).unwrap().is_none());
             assert!(matches!(
                 disk.restore_for_startup(&anchor, 1, 1),
                 Err(Mldsa65EvidenceError::Read { .. })
             ));
             assert!(disk.store_successor(&anchor, 2, &bytes).is_err());
+            let wrong_anchor = Mldsa65ScheduleAnchor {
+                activation_commitment: B256::ZERO,
+                ..anchor
+            };
+            assert!(
+                disk.store_activation(&wrong_anchor, &first_evidence)
+                    .is_err()
+            );
+            assert!(!evidence_dir.exists());
             disk.store_activation(&anchor, &first_evidence).unwrap();
             disk.store_activation(&anchor, &first_evidence).unwrap();
             assert!(matches!(
@@ -384,7 +394,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(disk.restore(&anchor, 3).is_err());
             disk.store_successor(&anchor, 3, &third_evidence).unwrap();
             disk.store_successor(&anchor, 3, &third_evidence).unwrap();
-            let reopened = Mldsa65EvidenceStore::new(evidence_dir.path());
+            let reopened = Mldsa65EvidenceStore::new(&evidence_dir);
             assert_eq!(
                 reopened
                     .restore_for_startup(&anchor, 1, 1)
@@ -406,7 +416,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 reopened.restore(&anchor, 2).unwrap().commitment(),
                 restore(&[&bytes], 2).unwrap().commitment()
             );
-            let successor_file = evidence_dir.path().join("epoch-00000000000000000003.json");
+            let successor_file = evidence_dir.join("epoch-00000000000000000003.json");
             std::fs::write(&successor_file, b"incomplete").unwrap();
             assert!(reopened.restore_for_startup(&anchor, 1, 1).is_err());
             assert!(reopened.restore(&anchor, 3).is_err());

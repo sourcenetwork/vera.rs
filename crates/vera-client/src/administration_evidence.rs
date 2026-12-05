@@ -22,7 +22,8 @@ pub struct Mldsa65EvidenceStore {
 }
 
 impl Mldsa65EvidenceStore {
-    /// Use an existing directory controlled by the deployment operator.
+    /// Use a directory whose parent is controlled by the deployment operator.
+    /// The first verified proof creates the directory if it is missing.
     #[must_use]
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -219,12 +220,32 @@ impl Mldsa65EvidenceStore {
         commitment: B256,
         verify: impl FnOnce(&[u8]) -> Result<Mldsa65EpochTrust, ClientError>,
     ) -> Result<(), Mldsa65EvidenceError> {
+        let write_error = |source| Mldsa65EvidenceError::Write {
+            path: self.directory.clone(),
+            source,
+        };
+        match fs::create_dir(&self.directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(write_error(error)),
+        }
         persist_evidence(&self.directory, path, evidence, |existing| {
             if verify(existing)?.checkpoint().commitment() != commitment {
                 return Err(Mldsa65EvidenceError::Conflict(path.to_owned()));
             }
             Ok(())
-        })
+        })?;
+        if let Some(parent) = self.directory.parent() {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(write_error)?;
+        }
+        Ok(())
     }
 }
 
