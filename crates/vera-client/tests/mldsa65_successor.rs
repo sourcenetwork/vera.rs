@@ -14,17 +14,23 @@ use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, 
 use commonware_utils::{NZU16, NZU64, NZUsize, Participant, union_unique};
 use rand10::{SeedableRng as _, rngs::StdRng};
 use vera_backend::native::{self, NativeStateSet};
-use vera_client::ClientError;
 use vera_client::administration::{
     Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
     ValidatorKey, restore_mldsa65_schedule, verify_mldsa65_successor,
+};
+use vera_client::{
+    ClientError,
+    validator_transport::{TransportAnchor, TransportDirectory},
 };
 use vera_crypto::mldsa65::SigningKey;
 use vera_domain::{
     Block, BlockId, FinalityTrust as _, LightBlock, LightBlockError, Mldsa65Checkpoint,
     Mldsa65EpochTrust, Mldsa65TransitionTrust, ModuleId,
 };
-use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
+use vera_modules::vera::mldsa65::{
+    CHECKPOINT_KEY, TRANSPORT_CHECKPOINT_KEY, successor_checkpoint_key,
+    successor_transport_checkpoint_key,
+};
 use vera_permission::RecordResponse;
 
 fn certify(block: &Block, namespace: &Namespace, key: &SigningKey) -> LightBlock {
@@ -70,6 +76,10 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     public_key: signing_key.public_key(),
                 }],
             };
+            let transport_initial = published(1, &SigningKey::from_seed(&[3; 32]));
+            let rotated_transport = SigningKey::from_seed(&[4; 32]);
+            let transport_second = successor_transport_checkpoint_key(2);
+            let transport_third = successor_transport_checkpoint_key(3);
             let second_key = successor_checkpoint_key(2);
             let third_key = successor_checkpoint_key(3);
             let wrong_key = successor_checkpoint_key(4);
@@ -101,6 +111,23 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                         ),
                     ),
                     (wrong_key.clone(), Some([0xff; 32].to_vec())),
+                    (
+                        TRANSPORT_CHECKPOINT_KEY.to_vec(),
+                        Some(borsh::to_vec(&transport_initial).unwrap()),
+                    ),
+                    (
+                        transport_second.clone(),
+                        Some(borsh::to_vec(&published(2, &rotated_transport)).unwrap()),
+                    ),
+                    (
+                        transport_third.clone(),
+                        Some(
+                            published(3, &rotated_transport)
+                                .transport_publication_digest()
+                                .unwrap()
+                                .to_vec(),
+                        ),
+                    ),
                 ],
                 vec![],
             ];
@@ -171,6 +198,82 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(restore(&[&third_evidence, &bytes], 3).is_err());
             assert!(restore(&[&bytes, &bytes, &third_evidence], 3).is_err());
             let restored = restore(&[&bytes, &third_evidence], 3).unwrap();
+            let transport_anchor = TransportAnchor {
+                genesis,
+                epoch_length: anchor.epoch_length,
+                activation_epoch: 1,
+                commitment: transport_initial
+                    .transport_publication_digest()
+                    .unwrap()
+                    .into(),
+            };
+            let transport_activation = serde_json::to_vec(&RecordResponse {
+                revision: deployment.light_block(&initial),
+                record: record(TRANSPORT_CHECKPOINT_KEY).await.unwrap(),
+            })
+            .unwrap();
+            let initial_transport = TransportDirectory::verify_activation(
+                &transport_activation,
+                &transport_anchor,
+                &restored,
+            )
+            .unwrap();
+            assert_eq!(
+                initial_transport.identities()[0].1,
+                transport_initial.validators[0].public_key
+            );
+            assert!(
+                TransportDirectory::verify_activation(
+                    &first_evidence,
+                    &transport_anchor,
+                    &restored
+                )
+                .is_err()
+            );
+            let wrong_anchor = TransportAnchor {
+                commitment: transport_initial.publication_digest().unwrap().into(),
+                ..transport_anchor
+            };
+            assert!(
+                TransportDirectory::verify_activation(
+                    &transport_activation,
+                    &wrong_anchor,
+                    &restored
+                )
+                .is_err()
+            );
+            let transport_rotation = serde_json::to_vec(&RecordResponse {
+                revision: certify(&block, &namespace, &first),
+                record: record(&transport_second).await.unwrap(),
+            })
+            .unwrap();
+            let second_transport = initial_transport
+                .verify_successor(&transport_rotation, &restored)
+                .unwrap();
+            assert_eq!(second_transport.epoch(), 2);
+            assert_eq!(
+                second_transport.identities()[0].1,
+                rotated_transport.public_key()
+            );
+            assert!(
+                initial_transport
+                    .verify_successor(&bytes, &restored)
+                    .is_err()
+            );
+            let transport_continuation = serde_json::to_vec(&RecordResponse {
+                revision: certify(&second, &namespace, &rotated),
+                record: record(&transport_third).await.unwrap(),
+            })
+            .unwrap();
+            assert!(
+                initial_transport
+                    .verify_successor(&transport_continuation, &restored)
+                    .is_err()
+            );
+            let third_transport = second_transport
+                .verify_successor(&transport_continuation, &restored)
+                .unwrap();
+            assert_eq!(third_transport.identities(), second_transport.identities());
             let evidence_dir = tempfile::tempdir().unwrap();
             let disk = Mldsa65EvidenceStore::new(evidence_dir.path());
             assert!(disk.restore_for_startup(&anchor, 1, 0).unwrap().is_none());

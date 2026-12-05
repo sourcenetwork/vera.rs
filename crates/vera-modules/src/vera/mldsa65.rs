@@ -1,4 +1,4 @@
-//! Operator-approved ML-DSA-65 validator directories.
+//! Operator-approved ML-DSA-65 finality and transport directories.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,12 +23,89 @@ const ADMISSIONS_DOMAIN: &[u8] = b"vera/mldsa65-committee-admissions/v1\0";
 const CHECKPOINT_HEAD_KEY: &[u8] = b"consensus-mldsa65-checkpoint-head/v1";
 const SUCCESSOR_PREFIX: &[u8] = b"consensus-mldsa65-successor/v1/";
 
+/// Native Vera record containing the immutable first ML-DSA-65 transport directory.
+pub const TRANSPORT_CHECKPOINT_KEY: &[u8] = b"transport-mldsa65-checkpoint/v1";
+
+const KEY_PURPOSE_PREFIX: &[u8] = b"mldsa65-validator-key-purpose/v1/";
+
+#[derive(Clone, Copy)]
+pub(super) enum KeyPurpose {
+    Finality,
+    Transport,
+}
+
+#[derive(Clone, Copy)]
+struct Directory {
+    staged: &'static [u8],
+    possession: &'static [u8],
+    publication: &'static [u8],
+    initial: &'static [u8],
+    authority: &'static [u8],
+    head: &'static [u8],
+    successors: &'static [u8],
+}
+
+impl KeyPurpose {
+    const fn directory(self) -> Directory {
+        match self {
+            Self::Finality => Directory {
+                staged: KEY_PREFIX,
+                possession: POSSESSION_DOMAIN,
+                publication: b"vera/publish-mldsa65-checkpoint/v1\0",
+                initial: CHECKPOINT_KEY,
+                authority: CHECKPOINT_AUTHORITY_KEY,
+                head: CHECKPOINT_HEAD_KEY,
+                successors: SUCCESSOR_PREFIX,
+            },
+            Self::Transport => Directory {
+                staged: b"transport-mldsa65-key/v1/",
+                possession: b"vera/transport-mldsa65-key-possession/v1\0",
+                publication: b"vera/publish-transport-mldsa65-checkpoint/v1\0",
+                initial: TRANSPORT_CHECKPOINT_KEY,
+                authority: b"transport-mldsa65-authority/v1",
+                head: b"transport-mldsa65-checkpoint-head/v1",
+                successors: b"transport-mldsa65-successor/v1/",
+            },
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Finality => 0,
+            Self::Transport => 1,
+        }
+    }
+}
+
+impl Directory {
+    fn successor_key(self, epoch: u64) -> Vec<u8> {
+        [self.successors, &epoch.to_be_bytes()].concat()
+    }
+
+    fn staged_key(self, address: Address) -> Vec<u8> {
+        [self.staged, address.as_slice()].concat()
+    }
+
+    fn digest(self, bytes: &[u8]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(self.publication);
+        hash.update(bytes);
+        hash.finalize().into()
+    }
+}
+
 /// Native record key for the immutable successor of `epoch`.
 /// A full directory records an approved change. A 32-byte publication digest
 /// records continuity with the previous directory.
 #[must_use]
 pub fn successor_checkpoint_key(epoch: u64) -> Vec<u8> {
-    [SUCCESSOR_PREFIX, &epoch.to_be_bytes()].concat()
+    KeyPurpose::Finality.directory().successor_key(epoch)
+}
+
+/// Native record key for the transport successor of `epoch`.
+#[must_use]
+pub fn successor_transport_checkpoint_key(epoch: u64) -> Vec<u8> {
+    KeyPurpose::Transport.directory().successor_key(epoch)
 }
 
 /// The registered identity and post-quantum signing key of one validator.
@@ -74,8 +151,17 @@ impl PublishedCheckpoint {
 
     /// Digest the exact record the operator approval should authorize.
     pub fn publication_digest(&self) -> Result<[u8; 32]> {
+        self.digest(KeyPurpose::Finality.directory())
+    }
+
+    /// Digest the transport directory to authorize or pin for this deployment.
+    pub fn transport_publication_digest(&self) -> Result<[u8; 32]> {
+        self.digest(KeyPurpose::Transport.directory())
+    }
+
+    fn digest(&self, directory: Directory) -> Result<[u8; 32]> {
         self.validate()?;
-        Ok(publication_digest(&borsh::to_vec(self).map_err(invalid)?))
+        Ok(directory.digest(&borsh::to_vec(self).map_err(invalid)?))
     }
 
     fn validate(&self) -> Result<()> {
@@ -128,6 +214,51 @@ impl ValidatorKeyEnrollment {
         key: &SigningKey,
         rng: &mut (impl TryCryptoRng + ?Sized),
     ) -> std::result::Result<Self, mldsa65::SignatureError> {
+        Self::sign_for(
+            genesis,
+            operator_sequence,
+            address,
+            identity,
+            admission,
+            key,
+            rng,
+            KeyPurpose::Finality,
+        )
+    }
+
+    /// Prove possession of a dedicated transport key for this admission and operator sequence.
+    pub fn sign_transport(
+        genesis: &[u8; 32],
+        operator_sequence: u64,
+        address: [u8; 20],
+        identity: [u8; 32],
+        admission: u64,
+        key: &SigningKey,
+        rng: &mut (impl TryCryptoRng + ?Sized),
+    ) -> std::result::Result<Self, mldsa65::SignatureError> {
+        Self::sign_for(
+            genesis,
+            operator_sequence,
+            address,
+            identity,
+            admission,
+            key,
+            rng,
+            KeyPurpose::Transport,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign_for(
+        genesis: &[u8; 32],
+        operator_sequence: u64,
+        address: [u8; 20],
+        identity: [u8; 32],
+        admission: u64,
+        key: &SigningKey,
+        rng: &mut (impl TryCryptoRng + ?Sized),
+        purpose: KeyPurpose,
+    ) -> std::result::Result<Self, mldsa65::SignatureError> {
         let mut enrollment = Self {
             address,
             identity,
@@ -135,7 +266,10 @@ impl ValidatorKeyEnrollment {
             public_key: key.public_key(),
             proof: [0; SIGNATURE_BYTES],
         };
-        enrollment.proof = key.sign(&enrollment.message(genesis, operator_sequence), rng)?;
+        enrollment.proof = key.sign(
+            &enrollment.message(genesis, operator_sequence, purpose),
+            rng,
+        )?;
         Ok(enrollment)
     }
 
@@ -155,9 +289,9 @@ impl ValidatorKeyEnrollment {
         borsh::from_slice(&bytes).map_err(invalid)
     }
 
-    fn message(&self, genesis: &[u8; 32], operator_sequence: u64) -> Vec<u8> {
+    fn message(&self, genesis: &[u8; 32], operator_sequence: u64, purpose: KeyPurpose) -> Vec<u8> {
         [
-            POSSESSION_DOMAIN,
+            purpose.directory().possession,
             genesis,
             &operator_sequence.to_be_bytes(),
             &self.address,
@@ -187,6 +321,7 @@ impl VeraModule {
         enrollment: &ValidatorKeyEnrollment,
         genesis: &[u8; 32],
         operator_sequence: u64,
+        purpose: KeyPurpose,
     ) -> Result<()> {
         let address = Address::from(enrollment.address);
         let member = self.registry_member(address).map_err(registry_error)?;
@@ -202,10 +337,24 @@ impl VeraModule {
         }
         mldsa65::verify(
             &enrollment.public_key,
-            &enrollment.message(genesis, operator_sequence),
+            &enrollment.message(genesis, operator_sequence, purpose),
             &enrollment.proof,
         )
         .map_err(invalid)?;
+
+        let digest = Sha256::digest(enrollment.public_key);
+        let purpose_key = [KEY_PURPOSE_PREFIX, digest.as_slice()].concat();
+        let mut binding = [0; 33];
+        binding[0] = purpose.tag();
+        binding[1..].copy_from_slice(&enrollment.identity);
+        if let Some(assigned) = self.store.get_ref(&purpose_key)
+            && assigned != binding
+        {
+            return Err(invalid(
+                "ML-DSA key is already assigned to another identity or purpose",
+            ));
+        }
+        self.store.put(&purpose_key, binding.to_vec());
 
         let record = StagedKey {
             admission: enrollment.admission,
@@ -215,14 +364,16 @@ impl VeraModule {
             },
         };
         self.store.put(
-            &staged_key(address),
+            &purpose.directory().staged_key(address),
             borsh::to_vec(&record).map_err(invalid)?,
         );
         Ok(())
     }
 
     pub(crate) fn remove_staged_mldsa65_key(&mut self, address: Address) {
-        self.store.delete(&staged_key(address));
+        for purpose in [KeyPurpose::Finality, KeyPurpose::Transport] {
+            self.store.delete(&purpose.directory().staged_key(address));
+        }
     }
 
     pub(super) fn publish_mldsa65_checkpoint(
@@ -230,17 +381,19 @@ impl VeraModule {
         genesis_id: [u8; 32],
         epoch: u64,
         checkpoint_digest: [u8; 32],
+        purpose: KeyPurpose,
     ) -> Result<()> {
-        if self.store.has(CHECKPOINT_KEY) {
+        let directory = purpose.directory();
+        if self.store.has(directory.initial) {
             return Err(invalid("an ML-DSA checkpoint is already published"));
         }
         let roster = self
             .next_checkpoint_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA checkpoint requires the newest frozen roster"))?;
         let (encoded, authority) =
-            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
-        self.store.put(CHECKPOINT_KEY, encoded);
-        self.record_authority(epoch, &authority)?;
+            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest, directory)?;
+        self.store.put(directory.initial, encoded);
+        self.record_authority(epoch, &authority, directory)?;
         Ok(())
     }
 
@@ -249,16 +402,18 @@ impl VeraModule {
         genesis_id: [u8; 32],
         epoch: u64,
         checkpoint_digest: [u8; 32],
+        purpose: KeyPurpose,
     ) -> Result<()> {
+        let directory = purpose.directory();
         let head = self
-            .checkpoint_head()?
+            .checkpoint_head(directory)?
             .ok_or_else(|| invalid("publish the initial ML-DSA checkpoint before a successor"))?;
         if head.checked_add(1) != Some(epoch) {
             return Err(invalid(
                 "an ML-DSA successor must extend the checkpoint history by one epoch",
             ));
         }
-        let key = successor_checkpoint_key(epoch);
+        let key = directory.successor_key(epoch);
         if self.store.has(&key) {
             return Err(VeraError::Corrupt(
                 "ML-DSA successor already exists beyond the checkpoint head".into(),
@@ -268,23 +423,30 @@ impl VeraModule {
             .consensus_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA successor requires its frozen roster"))?;
         let (encoded, authority) =
-            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
+            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest, directory)?;
         self.store.put(&key, encoded);
-        self.record_authority(epoch, &authority)?;
+        self.record_authority(epoch, &authority, directory)?;
         Ok(())
     }
 
-    /// Record continuity at the predecessor's last block when the approved
-    /// directory, frozen roster and current admissions still agree.
+    /// Record finality and transport continuity at the predecessor's last block
+    /// when each approved directory, frozen roster and current admissions agree.
     ///
     /// Staged keys take effect only through an operator-approved successor.
     /// Earlier checkpoints without admission evidence require an explicit
     /// approval before automatic continuity is enabled.
     pub fn carry_mldsa65_committee(&mut self, completed_epoch: u64) -> Result<()> {
-        if self.checkpoint_head()? != Some(completed_epoch) {
+        for purpose in [KeyPurpose::Finality, KeyPurpose::Transport] {
+            self.carry_directory(completed_epoch, purpose.directory())?;
+        }
+        Ok(())
+    }
+
+    fn carry_directory(&mut self, completed_epoch: u64, directory: Directory) -> Result<()> {
+        if self.checkpoint_head(directory)? != Some(completed_epoch) {
             return Ok(());
         }
-        let Some(bytes) = self.store.get_ref(CHECKPOINT_AUTHORITY_KEY) else {
+        let Some(bytes) = self.store.get_ref(directory.authority) else {
             return Ok(());
         };
         let authority: ApprovedAuthority =
@@ -297,30 +459,30 @@ impl VeraModule {
         };
         let initial = self
             .store
-            .get_ref(CHECKPOINT_KEY)
+            .get_ref(directory.initial)
             .ok_or_else(|| VeraError::Corrupt("missing ML-DSA activation checkpoint".into()))?;
         let initial = PublishedCheckpoint::decode(initial)?;
-        let mut directory = if initial.epoch == authority.directory_epoch {
+        let mut checkpoint = if initial.epoch == authority.directory_epoch {
             initial
         } else {
-            let key = successor_checkpoint_key(authority.directory_epoch);
+            let key = directory.successor_key(authority.directory_epoch);
             let bytes = self
                 .store
                 .get_ref(&key)
                 .ok_or_else(|| VeraError::Corrupt("missing approved ML-DSA directory".into()))?;
             PublishedCheckpoint::decode(bytes)?
         };
-        if directory.epoch != authority.directory_epoch || directory.epoch > completed_epoch {
+        if checkpoint.epoch != authority.directory_epoch || checkpoint.epoch > completed_epoch {
             return Err(VeraError::Corrupt(
                 "invalid approved ML-DSA directory epoch".into(),
             ));
         }
         let (identities, tail) = roster.as_chunks::<32>();
         if !tail.is_empty()
-            || identities.len() != directory.validators.len()
+            || identities.len() != checkpoint.validators.len()
             || identities
                 .iter()
-                .zip(&directory.validators)
+                .zip(&checkpoint.validators)
                 .any(|(identity, validator)| *identity != validator.identity)
         {
             return Ok(());
@@ -328,7 +490,7 @@ impl VeraModule {
         let active = self.active_admissions()?;
         let mut admissions = Sha256::new();
         admissions.update(ADMISSIONS_DOMAIN);
-        for validator in &directory.validators {
+        for validator in &checkpoint.validators {
             let Some((address, admission)) = active.get(&validator.identity) else {
                 return Ok(());
             };
@@ -338,23 +500,21 @@ impl VeraModule {
         if current != authority.admissions_digest {
             return Ok(());
         }
-        let key = successor_checkpoint_key(epoch);
+        let key = directory.successor_key(epoch);
         if self.store.has(&key) {
             return Err(VeraError::Corrupt(
                 "ML-DSA successor already exists beyond the checkpoint head".into(),
             ));
         }
-        directory.epoch = epoch;
-        self.store
-            .put(&key, directory.publication_digest()?.to_vec());
-        self.store
-            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        checkpoint.epoch = epoch;
+        self.store.put(&key, checkpoint.digest(directory)?.to_vec());
+        self.store.put(directory.head, epoch.to_be_bytes().to_vec());
         Ok(())
     }
 
-    fn checkpoint_head(&self) -> Result<Option<u64>> {
+    fn checkpoint_head(&self, directory: Directory) -> Result<Option<u64>> {
         self.store
-            .get_ref(CHECKPOINT_HEAD_KEY)
+            .get_ref(directory.head)
             .map(|head| {
                 head.try_into()
                     .map(u64::from_be_bytes)
@@ -363,13 +523,17 @@ impl VeraModule {
             .transpose()
     }
 
-    fn record_authority(&mut self, epoch: u64, authority: &ApprovedAuthority) -> Result<()> {
+    fn record_authority(
+        &mut self,
+        epoch: u64,
+        authority: &ApprovedAuthority,
+        directory: Directory,
+    ) -> Result<()> {
         self.store.put(
-            CHECKPOINT_AUTHORITY_KEY,
+            directory.authority,
             borsh::to_vec(authority).map_err(invalid)?,
         );
-        self.store
-            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        self.store.put(directory.head, epoch.to_be_bytes().to_vec());
         Ok(())
     }
 
@@ -389,6 +553,7 @@ impl VeraModule {
         epoch: u64,
         roster: &[u8],
         checkpoint_digest: [u8; 32],
+        directory: Directory,
     ) -> Result<(Vec<u8>, ApprovedAuthority)> {
         let (identities, tail) = roster.as_chunks::<32>();
         if !tail.is_empty() || identities.is_empty() || identities.len() > MAX_VALIDATORS {
@@ -405,7 +570,7 @@ impl VeraModule {
                 .ok_or_else(|| invalid("the frozen roster contains an inactive validator"))?;
             let bytes = self
                 .store
-                .get_ref(&staged_key(*address))
+                .get_ref(&directory.staged_key(*address))
                 .ok_or_else(|| invalid("a frozen validator is missing an ML-DSA key"))?;
             let staged: StagedKey =
                 borsh::from_slice(bytes).map_err(|error| VeraError::Corrupt(error.to_string()))?;
@@ -425,7 +590,7 @@ impl VeraModule {
         };
         checkpoint.validate()?;
         let encoded = borsh::to_vec(&checkpoint).map_err(invalid)?;
-        if publication_digest(&encoded) != checkpoint_digest {
+        if directory.digest(&encoded) != checkpoint_digest {
             return Err(invalid(
                 "ML-DSA checkpoint does not match the operator approval",
             ));
@@ -444,17 +609,6 @@ fn hash_admission(hash: &mut Sha256, identity: &[u8; 32], address: &Address, adm
     hash.update(identity);
     hash.update(address.as_slice());
     hash.update(admission.to_be_bytes());
-}
-
-fn publication_digest(bytes: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"vera/publish-mldsa65-checkpoint/v1\0");
-    hash.update(bytes);
-    hash.finalize().into()
-}
-
-fn staged_key(address: Address) -> Vec<u8> {
-    [KEY_PREFIX, address.as_slice()].concat()
 }
 
 fn invalid(reason: impl ToString) -> VeraError {

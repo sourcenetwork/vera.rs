@@ -173,6 +173,22 @@ pub enum AdministrativeCommand {
         /// Digest of the exact key directory the operators intend to publish.
         checkpoint_digest: [u8; 32],
     },
+    /// Stage a validator's dedicated ML-DSA-65 transport key with a possession proof.
+    EnrollMldsa65TransportKey(String),
+    /// Authorize the first hybrid handshake directory for a frozen roster.
+    PublishMldsa65TransportCheckpoint {
+        /// Frozen epoch in which this directory can be used.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Authorize a replacement transport directory for the next epoch.
+    PublishMldsa65TransportSuccessor {
+        /// Epoch of the replacement directory.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -354,21 +370,62 @@ impl VeraModule {
                 let change = borsh::from_slice(bytes).map_err(invalid)?;
                 self.enroll_command_key(&change, &genesis_id, block.block_height)?;
             }
-            AdministrativeCommand::EnrollMldsa65ValidatorKey(encoded) => {
-                let enrollment = super::mldsa65::ValidatorKeyEnrollment::decode(encoded)?;
-                self.enroll_mldsa65_validator_key(&enrollment, &genesis_id, request.sequence)?;
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(encoded)
+            | AdministrativeCommand::EnrollMldsa65TransportKey(encoded) => {
+                use super::mldsa65::{KeyPurpose, ValidatorKeyEnrollment};
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::EnrollMldsa65TransportKey(_)
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                let enrollment = ValidatorKeyEnrollment::decode(encoded)?;
+                self.enroll_mldsa65_validator_key(
+                    &enrollment,
+                    &genesis_id,
+                    request.sequence,
+                    purpose,
+                )?;
             }
             AdministrativeCommand::PublishMldsa65Checkpoint {
                 epoch,
                 checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+                epoch,
+                checkpoint_digest,
             } => {
-                self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest)?;
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportCheckpoint { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest, purpose)?;
             }
             AdministrativeCommand::PublishMldsa65Successor {
                 epoch,
                 checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportSuccessor {
+                epoch,
+                checkpoint_digest,
             } => {
-                self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest)?;
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportSuccessor { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest, purpose)?;
             }
             _ => {}
         }
