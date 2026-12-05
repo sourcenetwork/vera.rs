@@ -38,6 +38,11 @@ use std::{sync::Arc, time::Duration};
 use alloy_primitives::B256;
 use tracing::info;
 
+/// Failure to read authenticated state at the active revision.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot verify current Vera record: {0}")]
+pub struct CurrentRecordError(#[source] Box<dyn std::error::Error + Send + Sync>);
+
 /// Top-level ACP light client.
 ///
 /// Wires together header sync, proof fetching, and caching.
@@ -302,6 +307,27 @@ impl AcpLightClient {
     /// Read a policy record at the verified revision.
     pub async fn read_policy(&self, policy_id: &str) -> eyre::Result<VerifiedRecord> {
         self.read_key(cache::keys::policy_key(policy_id)).await
+    }
+
+    /// Read a record or prove its absence at a fresh, verified active revision.
+    pub async fn read_current_record(
+        &self,
+        module: ModuleId,
+        key: &[u8],
+    ) -> Result<RecordResponse, CurrentRecordError> {
+        let failure = |error: eyre::Report| CurrentRecordError(error.into());
+        let minimum = self.header_chain.fresh_state().map_err(failure)?.height;
+        let response = self
+            .proof_client
+            .fetch_and_verify_record(module, key, minimum)
+            .await
+            .map_err(failure)?;
+        let revision = proof_client::revision_state(&response.revision).map_err(failure)?;
+        self.header_chain
+            .accept_response(revision)
+            .await
+            .map_err(failure)?;
+        Ok(response)
     }
 
     async fn read_key(&self, key: Vec<u8>) -> eyre::Result<VerifiedRecord> {
