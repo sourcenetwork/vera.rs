@@ -16,8 +16,8 @@ use rand10::{SeedableRng as _, rngs::StdRng};
 use vera_backend::native::{self, NativeStateSet};
 use vera_client::ClientError;
 use vera_client::administration::{
-    Mldsa65ScheduleAnchor, PublishedCheckpoint, ValidatorKey, restore_mldsa65_schedule,
-    verify_mldsa65_successor,
+    Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
+    ValidatorKey, restore_mldsa65_schedule, verify_mldsa65_successor,
 };
 use vera_crypto::mldsa65::SigningKey;
 use vera_domain::{
@@ -165,6 +165,42 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(restore(&[&third_evidence, &bytes], 3).is_err());
             assert!(restore(&[&bytes, &bytes, &third_evidence], 3).is_err());
             let restored = restore(&[&bytes, &third_evidence], 3).unwrap();
+            let evidence_dir = tempfile::tempdir().unwrap();
+            let disk = Mldsa65EvidenceStore::new(evidence_dir.path());
+            assert!(disk.store_successor(&anchor, 2, &bytes).is_err());
+            disk.store_activation(&anchor, &first_evidence).unwrap();
+            disk.store_activation(&anchor, &first_evidence).unwrap();
+            assert!(disk.store_successor(&anchor, 3, &third_evidence).is_err());
+            disk.store_successor(&anchor, 2, &bytes).unwrap();
+            assert!(disk.restore(&anchor, 3).is_err());
+            disk.store_successor(&anchor, 3, &third_evidence).unwrap();
+            disk.store_successor(&anchor, 3, &third_evidence).unwrap();
+            let reopened = Mldsa65EvidenceStore::new(evidence_dir.path());
+            assert_eq!(
+                reopened.restore(&anchor, 3).unwrap().commitment(),
+                restored.commitment()
+            );
+            assert_eq!(
+                reopened.restore(&anchor, 2).unwrap().commitment(),
+                restore(&[&bytes], 2).unwrap().commitment()
+            );
+            let successor_file = evidence_dir.path().join("epoch-00000000000000000003.json");
+            std::fs::write(&successor_file, b"incomplete").unwrap();
+            assert!(reopened.restore(&anchor, 3).is_err());
+            assert!(
+                reopened
+                    .store_successor(&anchor, 3, &third_evidence)
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&successor_file).unwrap(), b"incomplete");
+            std::fs::File::create(&successor_file)
+                .unwrap()
+                .set_len(vera_permission::RECORD_RESPONSE_BYTES as u64 + 1)
+                .unwrap();
+            assert!(matches!(
+                reopened.restore(&anchor, 3),
+                Err(Mldsa65EvidenceError::TooLarge(_))
+            ));
             assert_eq!(
                 restored
                     .checkpoints()

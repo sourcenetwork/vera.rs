@@ -4,6 +4,8 @@ use alloy_sol_types::SolCall;
 use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_modules::vera::abi::IVera;
 
+#[cfg(feature = "post-quantum")]
+pub use crate::administration_evidence::{Mldsa65EvidenceError, Mldsa65EvidenceStore};
 pub use crate::passkey_approval::webauthn_approval;
 #[cfg(feature = "post-quantum")]
 pub use vera_domain::HybridSigningContext;

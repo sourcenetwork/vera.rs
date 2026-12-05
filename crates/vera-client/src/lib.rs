@@ -15,6 +15,8 @@
 
 /// Operator approval types, signing and submission.
 pub mod administration;
+#[cfg(feature = "post-quantum")]
+mod administration_evidence;
 /// Certified ownership-amendment history.
 pub mod amendments;
 /// Anchors in another deployment and policy snapshots verified against them.
