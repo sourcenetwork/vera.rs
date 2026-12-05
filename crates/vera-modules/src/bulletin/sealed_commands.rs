@@ -95,6 +95,7 @@ impl BulletinModule {
     }
 
     /// Replace the key of an admitted device, or revoke its reader relation.
+    /// Repeating the active binding keeps its epoch so in-flight wraps remain valid.
     pub fn set_sealed_reader(
         &mut self,
         acp: &mut AcpModule,
@@ -142,9 +143,18 @@ impl BulletinModule {
             .filter(|entry| entry.removed.is_none())
             .ok_or_else(|| unauthorized("recipient device is not admitted"))?
             .admission;
-        let key_epoch = epoch
-            .checked_add(1)
-            .ok_or_else(|| BulletinError::State("sealed reader key epoch exhausted".into()))?;
+        let same_key = previous.as_ref().is_some_and(|record| {
+            !record.revoked
+                && record.recipient.admission == admission
+                && record.public_key == public_key
+        });
+        let key_epoch = if same_key {
+            epoch
+        } else {
+            epoch
+                .checked_add(1)
+                .ok_or_else(|| BulletinError::State("sealed reader key epoch exhausted".into()))?
+        };
         let record = RegisteredKey {
             recipient: Recipient {
                 device: *device,
@@ -345,6 +355,19 @@ mod tests {
             ciphertext: vec![5; 20],
         };
         let accepted = envelope.encode().unwrap();
+        assert_eq!(
+            bulletin
+                .set_sealed_reader(
+                    &mut acp,
+                    &vera,
+                    &owner,
+                    &namespace.id,
+                    &first,
+                    Some([4; 1216])
+                )
+                .unwrap(),
+            1
+        );
         let id = bulletin
             .publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &accepted)
             .unwrap();

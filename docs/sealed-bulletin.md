@@ -14,8 +14,10 @@ validator. The genesis option defaults to disabled.
 2. Generate a 32-byte encryption seed using OS randomness and retain it in the
    device's key store. Derive its public key with `DeviceEncryptionKey::from_seed`.
    The namespace owner submits `encode_set_reader` with the public key and the
-   device's registered transport key. To withdraw the grant, call the same
-   operation without a public key.
+   device's registered transport key. Repeating the active key for the same
+   admission keeps its epoch. A different key, a new admission or granting
+   again after withdrawal creates a new epoch. To withdraw the grant, call
+   the same operation without a public key.
 3. Call `prepare_sealed_bulletin_post` with the authenticated deployment
    context, the publisher's canonical DID, the selected device keys and a
    minimum finalized revision. It verifies each recipient key record and
