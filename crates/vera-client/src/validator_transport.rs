@@ -149,12 +149,30 @@ fn verified_record(
         return Err(vera_permission::PermissionError::Limit.into());
     }
     let proof: RecordResponse = serde_json::from_slice(evidence)?;
-    if (proof.revision.height / epoch_length.get()).checked_add(1) != Some(epoch) {
+    let boundary = epoch
+        .checked_mul(epoch_length.get())
+        .and_then(|height| height.checked_sub(1))
+        .ok_or(ClientError::InvalidResponse(
+            "transport epoch boundary overflow",
+        ))?;
+    if proof.revision.height != boundary || !proof.revision.descendants.is_empty() {
         return Err(ClientError::InvalidResponse(
-            "transport proof must carry a revision from the predecessor epoch",
+            "transport directory requires direct finality at the predecessor boundary",
         ));
     }
-    proof.verify(ModuleId::Vera, key, 0, trust, RECORD_PROOF_BYTES)?;
+    vera_permission::encoded_size(&proof.revision, vera_domain::LIGHT_BLOCK_RESPONSE_BYTES)?;
+    let block = trust.finalized_block(&proof.revision)?;
+    if block.height != boundary || block.context.round.epoch().get().checked_add(1) != Some(epoch) {
+        return Err(ClientError::InvalidResponse(
+            "transport proof finalized in the wrong epoch",
+        ));
+    }
+    proof.record.verify(
+        block.module_state_root,
+        ModuleId::Vera,
+        key,
+        RECORD_PROOF_BYTES,
+    )?;
     proof.record.value.ok_or(ClientError::InvalidResponse(
         "missing validator transport record",
     ))
@@ -341,15 +359,27 @@ impl VeraClient {
     }
 
     async fn archived_transport_proof(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {
-        let proof: Option<RecordResponse> = self
-            .rpc_call_bounded(
-                "vera_getMldsa65TransportEvidence",
-                serde_json::json!([format!("{epoch:#x}")]),
-                RECORD_RESPONSE_BYTES + 1024,
-            )
-            .await?;
-        let proof = proof.ok_or(Mldsa65EvidenceError::MissingArchivedEpoch(epoch))?;
+        let proof = self
+            .fetch_archived_transport_evidence(epoch)
+            .await?
+            .ok_or(Mldsa65EvidenceError::MissingArchivedEpoch(epoch))?;
         Ok(serde_json::to_vec(&proof).map_err(ClientError::from)?)
+    }
+
+    /// Fetch the bounded transport publication for one epoch.
+    ///
+    /// Verify the returned evidence against a pinned activation or verified
+    /// predecessor before accepting the directory.
+    pub async fn fetch_archived_transport_evidence(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<RecordResponse>, ClientError> {
+        self.rpc_call_bounded(
+            "vera_getMldsa65TransportEvidence",
+            serde_json::json!([format!("{epoch:#x}")]),
+            RECORD_RESPONSE_BYTES + 1024,
+        )
+        .await
     }
 }
 

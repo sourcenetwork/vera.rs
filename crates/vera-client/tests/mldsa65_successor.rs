@@ -301,9 +301,24 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 )
                 .is_err()
             );
-            let transport_rotation = serde_json::to_vec(&RecordResponse {
+            let transport_record = record(&transport_second).await.unwrap();
+            let early_transport_rotation = serde_json::to_vec(&RecordResponse {
                 revision: certify(&block, &namespace, &first),
-                record: record(&transport_second).await.unwrap(),
+                record: transport_record.clone(),
+            })
+            .unwrap();
+            assert!(matches!(
+                initial_transport.verify_successor(&early_transport_rotation, &restored),
+                Err(ClientError::InvalidResponse(
+                    "transport directory requires direct finality at the predecessor boundary"
+                ))
+            ));
+            let mut boundary = deployment.block(3, genesis.0, 0, root);
+            boundary.context.leader = identity.clone();
+            boundary.context.round = Round::new(Epoch::new(1), View::new(3));
+            let transport_rotation = serde_json::to_vec(&RecordResponse {
+                revision: certify(&boundary, &namespace, &first),
+                record: transport_record,
             })
             .unwrap();
             let second_transport = initial_transport
@@ -319,8 +334,11 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     .verify_successor(&bytes, &restored)
                     .is_err()
             );
+            boundary = deployment.block(5, genesis.0, 0, root);
+            boundary.context.leader = identity.clone();
+            boundary.context.round = Round::new(Epoch::new(2), View::new(5));
             let transport_continuation = serde_json::to_vec(&RecordResponse {
-                revision: certify(&second, &namespace, &rotated),
+                revision: certify(&boundary, &namespace, &rotated),
                 record: record(&transport_third).await.unwrap(),
             })
             .unwrap();
