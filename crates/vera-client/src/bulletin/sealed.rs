@@ -299,6 +299,7 @@ impl DeviceEncryptionKey {
         let encapsulated = <XWing as Kem>::EncappedKey::from_bytes(&wrap.encapsulated)
             .map_err(|_| SealedPostError::Authentication)?;
         let aad = header.authenticated_bytes()?;
+        let ciphertext_digest = Sha256::digest(&post.ciphertext).into();
         let key = Zeroizing::new(
             hpke::single_shot_open::<HpkeAead, HkdfSha256, XWing>(
                 &OpModeR::Base,
@@ -306,7 +307,7 @@ impl DeviceEncryptionKey {
                 &encapsulated,
                 WRAP_DOMAIN,
                 &wrap.ciphertext,
-                &wrap_aad(&aad, &post.ciphertext, index),
+                &wrap_aad(&aad, &ciphertext_digest, index),
             )
             .map_err(|_| SealedPostError::Authentication)?,
         );
@@ -368,6 +369,7 @@ pub fn seal(
             },
         )
         .map_err(|_| SealedPostError::Authentication)?;
+    let ciphertext_digest = Sha256::digest(&ciphertext).into();
     let mut rng = rand10::rngs::StdRng::from_seed(*seed);
     let mut wraps = Vec::with_capacity(keys.len());
     for (index, recipient) in keys.iter().enumerate() {
@@ -379,7 +381,7 @@ pub fn seal(
                 &public,
                 WRAP_DOMAIN,
                 &*key,
-                &wrap_aad(&aad, &ciphertext, index),
+                &wrap_aad(&aad, &ciphertext_digest, index),
                 &mut rng,
             )
             .map_err(|_| SealedPostError::Authentication)?;
@@ -399,10 +401,10 @@ pub fn seal(
     Ok(post)
 }
 
-fn wrap_aad(header: &[u8], ciphertext: &[u8], index: usize) -> Vec<u8> {
+fn wrap_aad(header: &[u8], ciphertext_digest: &[u8; 32], index: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(header.len() + 36);
     bytes.extend_from_slice(header);
-    bytes.extend_from_slice(&Sha256::digest(ciphertext));
+    bytes.extend_from_slice(ciphertext_digest);
     bytes.extend_from_slice(&(index as u32).to_le_bytes());
     bytes
 }
