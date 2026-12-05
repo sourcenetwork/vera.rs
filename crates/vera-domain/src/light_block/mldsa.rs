@@ -202,11 +202,11 @@ impl FinalityTrust for Mldsa65EpochTrust {
 
 /// Verify historical BLS evidence and independently pinned ML-DSA-65 committees.
 ///
-/// The legacy key is trusted for historical signatures before activation. The
-/// committees each authorize one epoch. Unknown post-activation epochs fail closed.
+/// An optional legacy key authorizes historical signatures before activation.
+/// The committees each authorize one epoch. Unknown post-activation epochs fail closed.
 #[derive(Debug)]
 pub struct Mldsa65TransitionTrust {
-    historical_key: ConsensusPublicKey,
+    historical_key: Option<ConsensusPublicKey>,
     activation: Mldsa65EpochTrust,
     successors: BTreeMap<u64, Mldsa65EpochTrust>,
     epoch_length: NonZeroU64,
@@ -220,6 +220,26 @@ impl Mldsa65TransitionTrust {
     #[must_use]
     pub const fn new(
         historical_key: ConsensusPublicKey,
+        activation: Mldsa65EpochTrust,
+        epoch_length: NonZeroU64,
+    ) -> Self {
+        Self::from_policy(Some(historical_key), activation, epoch_length)
+    }
+
+    /// Bootstrap from an independently authenticated checkpoint and genesis epoch length.
+    ///
+    /// The certifying block must be in a pinned ML-DSA-65 epoch. A pre-activation
+    /// revision can still be read with cryptographically linked descendant evidence.
+    #[must_use]
+    pub const fn post_quantum_only(
+        activation: Mldsa65EpochTrust,
+        epoch_length: NonZeroU64,
+    ) -> Self {
+        Self::from_policy(None, activation, epoch_length)
+    }
+
+    const fn from_policy(
+        historical_key: Option<ConsensusPublicKey>,
         activation: Mldsa65EpochTrust,
         epoch_length: NonZeroU64,
     ) -> Self {
@@ -300,7 +320,11 @@ impl Mldsa65TransitionTrust {
         let epoch = target.proposal.round.epoch().get();
         match epoch.cmp(&self.activation.checkpoint.epoch) {
             std::cmp::Ordering::Less => {
-                verify_bls_certificate(&target, artifacts, &self.historical_key)
+                let key = self
+                    .historical_key
+                    .as_ref()
+                    .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?;
+                verify_bls_certificate(&target, artifacts, key)
             }
             std::cmp::Ordering::Equal => self.activation.verify_certificate(&target, artifacts),
             std::cmp::Ordering::Greater => self

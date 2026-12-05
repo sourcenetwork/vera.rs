@@ -772,6 +772,21 @@ mod mldsa {
             historical
         );
 
+        let checkpoint = epoch_committee().0;
+        let pinned = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        let pq_only =
+            Mldsa65TransitionTrust::post_quantum_only(pinned, commonware_utils::NZU64!(25));
+        assert_eq!(
+            pq_only.finalized_block(&historical_light),
+            Err(LightBlockError::UntrustedFinalityEpoch(3))
+        );
+        assert_eq!(pq_only.finalized_block(&light).unwrap(), descendant);
+        raw.epoch_material.clear();
+        assert_eq!(
+            pq_only.finalized_artifacts(&raw).unwrap(),
+            (historical.clone(), historical.id().0)
+        );
+
         let mixed = Mldsa65TransitionTrust::new(trusted_key(), trust, commonware_utils::NZU64!(25));
         assert_eq!(
             mixed.finalized_block(&historical_light).unwrap(),
