@@ -166,6 +166,13 @@ pub enum AdministrativeCommand {
         /// Digest of the exact key directory the operators intend to publish.
         checkpoint_digest: [u8; 32],
     },
+    /// Publish the frozen ML-DSA-65 committee for the next epoch after the last checkpoint.
+    PublishMldsa65Successor {
+        /// Epoch authorized by the successor directory.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -356,6 +363,12 @@ impl VeraModule {
                 checkpoint_digest,
             } => {
                 self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest)?;
+            }
+            AdministrativeCommand::PublishMldsa65Successor {
+                epoch,
+                checkpoint_digest,
+            } => {
+                self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest)?;
             }
             _ => {}
         }

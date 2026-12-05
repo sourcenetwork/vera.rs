@@ -1,4 +1,4 @@
-//! Operator-approved preparation of the first ML-DSA-65 validator committee.
+//! Operator-approved ML-DSA-65 validator directories.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +17,15 @@ const ENROLLMENT_BYTES: usize = 20 + 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES
 
 /// Native Vera record containing the immutable first ML-DSA-65 checkpoint.
 pub const CHECKPOINT_KEY: &[u8] = b"consensus-mldsa65-checkpoint/v1";
+
+const CHECKPOINT_HEAD_KEY: &[u8] = b"consensus-mldsa65-checkpoint-head/v1";
+const SUCCESSOR_PREFIX: &[u8] = b"consensus-mldsa65-successor/v1/";
+
+/// Native record key for the immutable successor directory of `epoch`.
+#[must_use]
+pub fn successor_checkpoint_key(epoch: u64) -> Vec<u8> {
+    [SUCCESSOR_PREFIX, &epoch.to_be_bytes()].concat()
+}
 
 /// The registered identity and post-quantum signing key of one validator.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -218,6 +227,55 @@ impl VeraModule {
         let roster = self
             .next_checkpoint_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA checkpoint requires the newest frozen roster"))?;
+        let encoded = self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
+        self.store.put(CHECKPOINT_KEY, encoded);
+        self.store
+            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        Ok(())
+    }
+
+    pub(super) fn publish_mldsa65_successor(
+        &mut self,
+        genesis_id: [u8; 32],
+        epoch: u64,
+        checkpoint_digest: [u8; 32],
+    ) -> Result<()> {
+        let head = self
+            .store
+            .get_ref(CHECKPOINT_HEAD_KEY)
+            .ok_or_else(|| invalid("publish the initial ML-DSA checkpoint before a successor"))?;
+        let head = u64::from_be_bytes(
+            head.try_into()
+                .map_err(|_| VeraError::Corrupt("invalid ML-DSA checkpoint head".into()))?,
+        );
+        if head.checked_add(1) != Some(epoch) {
+            return Err(invalid(
+                "an ML-DSA successor must extend the checkpoint history by one epoch",
+            ));
+        }
+        let key = successor_checkpoint_key(epoch);
+        if self.store.has(&key) {
+            return Err(VeraError::Corrupt(
+                "ML-DSA successor already exists beyond the checkpoint head".into(),
+            ));
+        }
+        let roster = self
+            .consensus_roster(epoch)
+            .ok_or_else(|| invalid("ML-DSA successor requires its frozen roster"))?;
+        let encoded = self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
+        self.store.put(&key, encoded);
+        self.store
+            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        Ok(())
+    }
+
+    fn authorized_checkpoint(
+        &self,
+        genesis_id: [u8; 32],
+        epoch: u64,
+        roster: &[u8],
+        checkpoint_digest: [u8; 32],
+    ) -> Result<Vec<u8>> {
         let (identities, tail) = roster.as_chunks::<32>();
         if !tail.is_empty() || identities.is_empty() || identities.len() > MAX_VALIDATORS {
             return Err(VeraError::Corrupt("invalid consensus roster size".into()));
@@ -261,8 +319,7 @@ impl VeraModule {
                 "ML-DSA checkpoint does not match the operator approval",
             ));
         }
-        self.store.put(CHECKPOINT_KEY, encoded);
-        Ok(())
+        Ok(encoded)
     }
 }
 

@@ -350,6 +350,35 @@ impl Mldsa65TransitionTrust {
         Ok((block, hash))
     }
 
+    /// Verify an epoch transition record under its immediate ML-DSA predecessor.
+    ///
+    /// The block containing the record may be older than its certifying block.
+    /// The certifying epoch must be exactly one before `successor_epoch`.
+    pub fn finalized_for_successor(
+        &self,
+        light: &LightBlock,
+        successor_epoch: u64,
+    ) -> Result<Block, LightBlockError> {
+        let (block, hash, artifacts) = decode_light_block(light)?;
+        let target = checked_epoch_target(&block, hash, &artifacts, self.epoch_length)?;
+        let epoch = target.proposal.round.epoch().get();
+        if epoch.checked_add(1) != Some(successor_epoch) || epoch < self.activation_epoch() {
+            return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
+        }
+        self.committee(epoch)?
+            .verify_certificate(&target, &artifacts)?;
+        Ok(block)
+    }
+
+    fn committee(&self, epoch: u64) -> Result<&Mldsa65EpochTrust, LightBlockError> {
+        if epoch == self.activation_epoch() {
+            return Ok(&self.activation);
+        }
+        self.successors
+            .get(&epoch)
+            .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))
+    }
+
     fn verify_certified(
         &self,
         block: &Block,
@@ -358,20 +387,15 @@ impl Mldsa65TransitionTrust {
     ) -> Result<(), LightBlockError> {
         let target = checked_epoch_target(block, hash, artifacts, self.epoch_length)?;
         let epoch = target.proposal.round.epoch().get();
-        match epoch.cmp(&self.activation.checkpoint.epoch) {
-            std::cmp::Ordering::Less => {
-                let key = self
-                    .historical_key
-                    .as_ref()
-                    .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?;
-                verify_bls_certificate(&target, artifacts, key)
-            }
-            std::cmp::Ordering::Equal => self.activation.verify_certificate(&target, artifacts),
-            std::cmp::Ordering::Greater => self
-                .successors
-                .get(&epoch)
-                .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?
-                .verify_certificate(&target, artifacts),
+        if epoch < self.activation_epoch() {
+            let key = self
+                .historical_key
+                .as_ref()
+                .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?;
+            verify_bls_certificate(&target, artifacts, key)
+        } else {
+            self.committee(epoch)?
+                .verify_certificate(&target, artifacts)
         }
     }
 }

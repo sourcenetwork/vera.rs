@@ -15,7 +15,10 @@ use vera_modules::{
             SignedAdministrativeRequest,
         },
         error::VeraError,
-        mldsa65::{CHECKPOINT_KEY, PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment},
+        mldsa65::{
+            CHECKPOINT_KEY, PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment,
+            successor_checkpoint_key,
+        },
     },
 };
 
@@ -84,7 +87,7 @@ fn enrollment(
 }
 
 #[test]
-fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
+fn operators_publish_immutable_directories_for_contiguous_frozen_epochs() {
     let operator = OperatorKey::from_slice(&[3; 32]).unwrap();
     let outsider = OperatorKey::from_slice(&[4; 32]).unwrap();
     let mut module = VeraModule::new();
@@ -130,6 +133,15 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
             checkpoint_digest: directory.publication_digest().unwrap(),
         }
     };
+    refused(
+        &mut module,
+        &operator,
+        0,
+        AdministrativeCommand::PublishMldsa65Successor {
+            epoch: 3,
+            checkpoint_digest: [0; 32],
+        },
+    );
     refused(&mut module, &operator, 0, publish(3));
     module.record_consensus_roster(3, &roster).unwrap();
 
@@ -183,12 +195,63 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
     apply(&mut module, &operator, 4, stage_first(0, 4, &replacement)).unwrap();
     module.record_consensus_roster(5, &roster).unwrap();
     refused(&mut module, &operator, 5, publish(5));
+    let mut successor = checkpoint;
+    successor.epoch = 5;
+    successor
+        .validators
+        .iter_mut()
+        .find(|key| key.identity == members[0].1)
+        .unwrap()
+        .public_key = replacement.public_key();
+    let digest = successor.publication_digest().unwrap();
+    let next = AdministrativeCommand::PublishMldsa65Successor {
+        epoch: 5,
+        checkpoint_digest: digest,
+    };
+    module.record_consensus_roster(6, &roster).unwrap();
+    refused(
+        &mut module,
+        &operator,
+        5,
+        AdministrativeCommand::PublishMldsa65Successor {
+            epoch: 6,
+            checkpoint_digest: digest,
+        },
+    );
+    refused(
+        &mut module,
+        &operator,
+        5,
+        AdministrativeCommand::PublishMldsa65Successor {
+            epoch: 5,
+            checkpoint_digest: [0; 32],
+        },
+    );
+    refused(&mut module, &outsider, 5, next.clone());
+    apply(&mut module, &operator, 5, next.clone()).unwrap();
+    refused(&mut module, &operator, 6, next);
     let restored =
         VeraModule::from_store(InMemoryKvStore::deserialize(&module.store().serialize()).unwrap());
     assert_eq!(
         restored.store().get_ref(CHECKPOINT_KEY),
         Some(bytes.as_slice())
     );
-    assert_eq!(restored.administration().unwrap().unwrap().sequence, 5);
+    assert_eq!(restored.administration().unwrap().unwrap().sequence, 6);
+    assert_eq!(
+        PublishedCheckpoint::decode(
+            restored
+                .store()
+                .get_ref(&successor_checkpoint_key(5))
+                .unwrap()
+        )
+        .unwrap(),
+        successor
+    );
+    assert!(
+        restored
+            .store()
+            .get_ref(&successor_checkpoint_key(6))
+            .is_none()
+    );
     assert!(PublishedCheckpoint::decode(&bytes[..bytes.len() - 1]).is_err());
 }

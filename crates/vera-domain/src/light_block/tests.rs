@@ -809,6 +809,19 @@ mod mldsa {
             historical
         );
         assert_eq!(mixed.finalized_block(&light).unwrap(), descendant);
+        assert_eq!(
+            mixed.finalized_for_successor(&light, 5).unwrap(),
+            descendant
+        );
+        assert_eq!(
+            mixed.finalized_for_successor(&historical_light, 4),
+            Err(LightBlockError::UntrustedFinalityEpoch(3))
+        );
+        assert_eq!(
+            mixed.finalized_for_successor(&light, 6),
+            Err(LightBlockError::UntrustedFinalityEpoch(4))
+        );
+        assert!(mixed.finalized_for_successor(&late_bls, 5).is_err());
 
         raw.epoch_material.clear();
         assert_eq!(

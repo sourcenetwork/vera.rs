@@ -53,6 +53,8 @@ ed25519-dalek.workspace = true
 [dev-dependencies]
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-backend = { path = "../vera-backend" }
+commonware-consensus.workspace = true
+commonware-cryptography.workspace = true
 commonware-glue.workspace = true
 commonware-runtime.workspace = true
 commonware-utils.workspace = true

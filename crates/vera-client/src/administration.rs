@@ -114,10 +114,7 @@ pub fn verify_mldsa65_activation(
     historical_key: &vera_domain::ConsensusPublicKey,
     pinned_commitment: alloy_primitives::B256,
 ) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
-    if evidence.len() > vera_permission::RECORD_RESPONSE_BYTES {
-        return Err(vera_permission::PermissionError::Limit.into());
-    }
-    let evidence: vera_permission::RecordResponse = serde_json::from_slice(evidence)?;
+    let evidence = decode_checkpoint_evidence(evidence)?;
     let bytes = evidence
         .record
         .value
@@ -144,6 +141,52 @@ pub fn verify_mldsa65_activation(
         vera_permission::RECORD_PROOF_BYTES,
     )?;
     Ok(trust)
+}
+
+/// Authenticate a successor directory under the immediately preceding ML-DSA committee.
+///
+/// `evidence` is a JSON-encoded native record response captured before the successor
+/// epoch starts. The caller supplies a trusted verification policy for its predecessor.
+#[cfg(feature = "post-quantum")]
+pub fn verify_mldsa65_successor(
+    evidence: &[u8],
+    policy: &vera_domain::Mldsa65TransitionTrust,
+    epoch: u64,
+) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
+    let evidence = decode_checkpoint_evidence(evidence)?;
+    let block = policy.finalized_for_successor(&evidence.revision, epoch)?;
+    let key = vera_modules::vera::mldsa65::successor_checkpoint_key(epoch);
+    evidence.record.verify(
+        block.module_state_root,
+        vera_domain::ModuleId::Vera,
+        &key,
+        vera_permission::RECORD_PROOF_BYTES,
+    )?;
+    let bytes = evidence
+        .record
+        .value
+        .as_deref()
+        .ok_or(ClientError::InvalidResponse(
+            "missing ML-DSA successor record",
+        ))?;
+    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
+    if checkpoint.genesis != policy.genesis() || checkpoint.epoch != epoch {
+        return Err(ClientError::InvalidResponse(
+            "ML-DSA successor deployment or epoch differs",
+        ));
+    }
+    vera_domain::Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
+        .map_err(|_| ClientError::InvalidResponse("invalid certified ML-DSA successor"))
+}
+
+#[cfg(feature = "post-quantum")]
+fn decode_checkpoint_evidence(
+    evidence: &[u8],
+) -> Result<vera_permission::RecordResponse, ClientError> {
+    if evidence.len() > vera_permission::RECORD_RESPONSE_BYTES {
+        return Err(vera_permission::PermissionError::Limit.into());
+    }
+    Ok(serde_json::from_slice(evidence)?)
 }
 
 /// Encode a co-signed rotation for submission by the currently enrolled signer.
