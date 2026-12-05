@@ -1,0 +1,176 @@
+//! Portable verification for an independently pinned ML-DSA-65 epoch.
+
+use std::collections::BTreeSet;
+
+use alloy_primitives::{B256, Keccak256, keccak256};
+use bytes::Buf as _;
+use commonware_codec::{Copying, Encode as _, Read as _, ReadExt as _, ReadRangeExt as _};
+use commonware_consensus::simplex::{scheme::Namespace, types::Proposal};
+use commonware_cryptography::certificate::Signers;
+use commonware_utils::{Faults as _, N3f1, union, union_unique};
+use vera_crypto::mldsa65::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES, verify};
+
+use super::{
+    CertificationTarget, FinalityTrust, FinalizedArtifacts, LIGHT_BLOCK_MAX_PARTICIPANTS,
+    LightBlock, LightBlockError, decode_block, decode_light_block,
+};
+use crate::{Block, BlockId, ConsensusDigest, PublicKey};
+
+/// One ML-DSA-65 committee, scoped to an epoch of a specific deployment.
+#[derive(Debug)]
+pub struct Mldsa65Checkpoint {
+    /// Genesis identifier of the deployment the committee may finalize.
+    pub genesis: BlockId,
+    /// Epoch the committee may finalize.
+    pub epoch: u64,
+    /// Validator identities and their signing keys in ascending identity order.
+    pub validators: Vec<(PublicKey, [u8; PUBLIC_KEY_BYTES])>,
+}
+
+impl Mldsa65Checkpoint {
+    /// Commitment to the deployment, epoch and ordered ML-DSA-65 committee.
+    ///
+    /// Distribute this commitment through an independent authenticated channel.
+    /// Computing it from a checkpoint supplied by an RPC peer cannot establish trust.
+    #[must_use]
+    pub fn commitment(&self) -> B256 {
+        let mut hasher = Keccak256::new();
+        hasher.update(b"vera/ml-dsa-65-finality-checkpoint/v1");
+        hasher.update(self.genesis.0);
+        hasher.update(self.epoch.to_be_bytes());
+        hasher.update((self.validators.len() as u64).to_be_bytes());
+        for (identity, signing_key) in &self.validators {
+            hasher.update(identity.as_ref());
+            hasher.update(signing_key);
+        }
+        hasher.finalize()
+    }
+
+    /// Simplex signing namespace for this deployment's ML-DSA-65 certificates.
+    #[must_use]
+    pub fn simplex_namespace(&self) -> Vec<u8> {
+        union(
+            b"_COMMONWARE_VERA_SIMPLEX_ML_DSA_65:",
+            self.genesis.0.as_slice(),
+        )
+    }
+}
+
+/// A checkpoint could not establish the specified epoch's finality authority.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Mldsa65CheckpointError {
+    /// The committee is empty or exceeds the supported validator limit.
+    #[error("invalid ML-DSA-65 finality committee size")]
+    CommitteeSize,
+    /// Validator identities are duplicated or out of canonical order.
+    #[error("validator identities must be distinct and sorted")]
+    ValidatorOrder,
+    /// Multiple validators have the same signing key.
+    #[error("validators must have distinct ML-DSA-65 signing keys")]
+    DuplicateSigningKey,
+    /// The claimed checkpoint has a different commitment.
+    #[error("ML-DSA-65 finality checkpoint does not match the trusted commitment")]
+    CommitmentMismatch,
+}
+
+/// Verify finality against a checkpoint that matches an independently trusted commitment.
+#[derive(Debug)]
+pub struct Mldsa65EpochTrust {
+    checkpoint: Mldsa65Checkpoint,
+    namespace: Namespace,
+}
+
+impl Mldsa65EpochTrust {
+    /// Validate the checkpoint and bind it to the independently trusted commitment.
+    pub fn new(
+        trusted_commitment: B256,
+        checkpoint: Mldsa65Checkpoint,
+    ) -> Result<Self, Mldsa65CheckpointError> {
+        let validators = &checkpoint.validators;
+        if validators.is_empty() || validators.len() > LIGHT_BLOCK_MAX_PARTICIPANTS as usize {
+            return Err(Mldsa65CheckpointError::CommitteeSize);
+        }
+        if !validators.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+            return Err(Mldsa65CheckpointError::ValidatorOrder);
+        }
+        if validators
+            .iter()
+            .map(|(_, key)| key)
+            .collect::<BTreeSet<_>>()
+            .len()
+            != validators.len()
+        {
+            return Err(Mldsa65CheckpointError::DuplicateSigningKey);
+        }
+        if checkpoint.commitment() != trusted_commitment {
+            return Err(Mldsa65CheckpointError::CommitmentMismatch);
+        }
+        let namespace = Namespace::new(&checkpoint.simplex_namespace());
+        Ok(Self {
+            checkpoint,
+            namespace,
+        })
+    }
+
+    /// Verify raw artifacts and return the requested revision and its identifier.
+    pub fn finalized_artifacts(
+        &self,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(Block, B256), LightBlockError> {
+        artifacts.check_limits()?;
+        let hash = keccak256(&artifacts.block);
+        let block = decode_block(&artifacts.block)?;
+        self.verify_certified(&block, hash, artifacts)?;
+        Ok((block, hash))
+    }
+
+    fn verify_certified(
+        &self,
+        block: &Block,
+        hash: B256,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(), LightBlockError> {
+        let target = CertificationTarget::from_ancestry(block, hash, &artifacts.descendants)?;
+        let epoch = target.proposal.round.epoch().get();
+        if epoch != self.checkpoint.epoch {
+            return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
+        }
+        if !artifacts.epoch_material.is_empty() {
+            return Err(LightBlockError::EpochMaterial(
+                "ML-DSA-65 finality uses the trusted checkpoint's committee".into(),
+            ));
+        }
+
+        let mut input = Copying(&artifacts.finalization);
+        let proposal = Proposal::<ConsensusDigest>::read(&mut input)?;
+        target.bind_proposal(&proposal)?;
+
+        let validators = &self.checkpoint.validators;
+        let signers = Signers::read_cfg(&mut input, &validators.len())?;
+        if signers.len() != validators.len()
+            || signers.count() < N3f1::quorum(validators.len()) as usize
+        {
+            return Err(LightBlockError::InvalidCertificate);
+        }
+        let signatures = Vec::<[u8; SIGNATURE_BYTES]>::read_range(&mut input, ..=validators.len())?;
+        if signatures.len() != signers.count() || input.has_remaining() {
+            return Err(LightBlockError::InvalidCertificate);
+        }
+
+        let message = union_unique(&self.namespace.finalize, &proposal.encode());
+        for (signer, signature) in signers.iter().zip(&signatures) {
+            let (_, signing_key) = &validators[signer.get() as usize];
+            verify(signing_key, &message, signature)
+                .map_err(|_| LightBlockError::InvalidCertificate)?;
+        }
+        Ok(())
+    }
+}
+
+impl FinalityTrust for Mldsa65EpochTrust {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        let (block, hash, artifacts) = decode_light_block(light)?;
+        self.verify_certified(&block, hash, &artifacts)?;
+        Ok(block)
+    }
+}
