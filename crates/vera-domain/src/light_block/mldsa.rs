@@ -1,6 +1,9 @@
 //! Portable verification for an independently pinned ML-DSA-65 epoch.
 
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    num::NonZeroU64,
+};
 
 use alloy_primitives::{B256, Keccak256, keccak256};
 use bytes::Buf as _;
@@ -56,7 +59,7 @@ impl Mldsa65Checkpoint {
     }
 }
 
-/// A checkpoint could not establish the specified epoch's finality authority.
+/// A checkpoint could not establish or extend the configured finality authority.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Mldsa65CheckpointError {
     /// The committee is empty or exceeds the supported validator limit.
@@ -71,6 +74,20 @@ pub enum Mldsa65CheckpointError {
     /// The claimed checkpoint has a different commitment.
     #[error("ML-DSA-65 finality checkpoint does not match the trusted commitment")]
     CommitmentMismatch,
+    /// A successor checkpoint belongs to a different deployment.
+    #[error("ML-DSA-65 successor checkpoint belongs to another deployment")]
+    WrongDeployment,
+    /// A successor checkpoint would authorize an epoch at or before activation.
+    #[error("ML-DSA-65 successor epoch {epoch} must follow activation epoch {activation}")]
+    BeforeSuccessorEpoch {
+        /// Epoch of the supplied checkpoint.
+        epoch: u64,
+        /// First epoch that uses ML-DSA-65 finality.
+        activation: u64,
+    },
+    /// An epoch already has a pinned committee.
+    #[error("ML-DSA-65 finality committee for epoch {0} is already pinned")]
+    DuplicateEpoch(u64),
 }
 
 /// Verify finality against a checkpoint that matches an independently trusted commitment.
@@ -183,15 +200,15 @@ impl FinalityTrust for Mldsa65EpochTrust {
     }
 }
 
-/// Verify historical BLS evidence and the independently pinned activation epoch.
+/// Verify historical BLS evidence and independently pinned ML-DSA-65 committees.
 ///
 /// The legacy key is trusted for historical signatures before activation. The
-/// checkpoint authorizes only its own epoch. Later committees need their own
-/// authenticated directory.
+/// committees each authorize one epoch. Unknown post-activation epochs fail closed.
 #[derive(Debug)]
 pub struct Mldsa65TransitionTrust {
     historical_key: ConsensusPublicKey,
     activation: Mldsa65EpochTrust,
+    successors: BTreeMap<u64, Mldsa65EpochTrust>,
     epoch_length: NonZeroU64,
 }
 
@@ -209,7 +226,33 @@ impl Mldsa65TransitionTrust {
         Self {
             historical_key,
             activation,
+            successors: BTreeMap::new(),
             epoch_length,
+        }
+    }
+
+    /// Add a later committee whose commitment was authenticated independently.
+    ///
+    /// Gaps remain untrusted. Build the complete policy before handing it to a
+    /// client so its caches and in-flight requests use one immutable authority.
+    pub fn with_successor(
+        mut self,
+        successor: Mldsa65EpochTrust,
+    ) -> Result<Self, Mldsa65CheckpointError> {
+        if successor.checkpoint.genesis != self.genesis() {
+            return Err(Mldsa65CheckpointError::WrongDeployment);
+        }
+        let epoch = successor.checkpoint.epoch;
+        let activation = self.activation.checkpoint.epoch;
+        if epoch <= activation {
+            return Err(Mldsa65CheckpointError::BeforeSuccessorEpoch { epoch, activation });
+        }
+        match self.successors.entry(epoch) {
+            Entry::Occupied(_) => Err(Mldsa65CheckpointError::DuplicateEpoch(epoch)),
+            Entry::Vacant(entry) => {
+                entry.insert(successor);
+                Ok(self)
+            }
         }
     }
 
@@ -254,10 +297,17 @@ impl Mldsa65TransitionTrust {
                 Ok(())
             },
         )?;
-        if target.proposal.round.epoch().get() < self.activation.checkpoint.epoch {
-            verify_bls_certificate(&target, artifacts, &self.historical_key)
-        } else {
-            self.activation.verify_certificate(&target, artifacts)
+        let epoch = target.proposal.round.epoch().get();
+        match epoch.cmp(&self.activation.checkpoint.epoch) {
+            std::cmp::Ordering::Less => {
+                verify_bls_certificate(&target, artifacts, &self.historical_key)
+            }
+            std::cmp::Ordering::Equal => self.activation.verify_certificate(&target, artifacts),
+            std::cmp::Ordering::Greater => self
+                .successors
+                .get(&epoch)
+                .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?
+                .verify_certificate(&target, artifacts),
         }
     }
 }
