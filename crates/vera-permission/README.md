@@ -14,6 +14,18 @@ vera-permission = "0.2.0"
 See the [API documentation](https://docs.rs/vera-permission) and
 [Vera repository](https://github.com/sourcenetwork/vera.rs) for details.
 
+## ML-DSA committee verification
+
+Enable the `post-quantum` feature to verify committee evidence from native code
+or a WebAssembly client. Start with independently trusted deployment settings,
+including the genesis ID, historical finality key, epoch length, and activation
+checkpoint commitment. Verify the activation with `mldsa65::verify_mldsa65_activation`,
+then authenticate each successive committee with `mldsa65::verify_mldsa65_successor`.
+
+The verifier accepts proof bytes supplied by the caller. For
+`wasm32-unknown-unknown`, the browser application also enables the compatible
+`getrandom` release's `wasm_js` feature through its own Cargo manifest.
+
 ## License
 
 Licensed under the MIT license. See the included license file.

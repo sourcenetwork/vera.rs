@@ -13,7 +13,7 @@ readme = "README.md"
 workspace = true
 
 [features]
-post-quantum = ["dep:parking_lot", "vera-crypto/post-quantum", "vera-domain/post-quantum"]
+post-quantum = ["dep:parking_lot", "vera-crypto/post-quantum", "vera-domain/post-quantum", "vera-permission/post-quantum"]
 sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke", "dep:rand10"]
 
 [dependencies]
