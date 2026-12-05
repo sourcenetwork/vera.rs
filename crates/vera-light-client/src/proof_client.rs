@@ -123,7 +123,12 @@ impl ProofClient {
                 Err(LightBlockError::UntrustedFinalityEpoch(epoch)),
                 ConfiguredFinality::Live(trust),
             ) => {
-                trust.refresh_one(epoch).await?;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    trust.refresh_through(epoch),
+                )
+                .await
+                .wrap_err("recovering the finality schedule timed out")??;
                 trust.finalized_block(&light)?
             }
             (result, _) => result?,

@@ -233,9 +233,10 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 .unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let server = ::tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+            let client = Arc::new(VeraClient::new(endpoint));
             let live = Mldsa65LiveFinality::new(
                 live_store.restore(&anchor, 1).unwrap(),
-                Arc::new(VeraClient::new(endpoint)),
+                client.clone(),
                 live_store.clone(),
             );
             let second_certificate = certify(&second, &namespace, &rotated);
@@ -253,6 +254,32 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert_ne!(a.unwrap(), b.unwrap());
             assert_eq!(
                 live_store.restore(&anchor, 3).unwrap().commitment(),
+                restored.commitment()
+            );
+            assert!(responses.lock().unwrap().is_empty());
+            let delayed_store = Mldsa65EvidenceStore::new(live_home.path().join("delayed"));
+            delayed_store
+                .store_activation(&anchor, &first_evidence)
+                .unwrap();
+            let delayed = Mldsa65LiveFinality::new(
+                delayed_store.restore(&anchor, 1).unwrap(),
+                client,
+                delayed_store.clone(),
+            );
+            responses.lock().unwrap().extend([
+                ("0x2", serde_json::from_slice(&bytes).unwrap()),
+                ("0x3", Value::Null),
+                ("0x3", serde_json::from_slice(&third_evidence).unwrap()),
+            ]);
+            assert!(matches!(
+                delayed.refresh_through(3).await,
+                Err(Mldsa65EvidenceError::MissingArchivedEpoch(3))
+            ));
+            assert!(delayed_store.archived_evidence(1, 2).unwrap().is_some());
+            assert!(delayed_store.archived_evidence(1, 3).unwrap().is_none());
+            assert!(delayed.refresh_through(3).await.unwrap());
+            assert_eq!(
+                delayed_store.restore(&anchor, 3).unwrap().commitment(),
                 restored.commitment()
             );
             assert!(responses.lock().unwrap().is_empty());

@@ -255,11 +255,12 @@ impl Mldsa65EvidenceStore {
     }
 }
 
+const MAX_LIVE_ARCHIVE_STEPS: usize = 64;
+
 /// A verification policy that can install archived successor committees online.
 ///
-/// Every successful update extends the same deployment's schedule by one epoch.
-/// A request for an unknown height can trigger one proof fetch. The claimed
-/// height supplies no authority for the update.
+/// Every update extends the same verified deployment schedule. A claimed height
+/// can trigger bounded proof recovery and supplies no authority for the update.
 pub struct Mldsa65LiveFinality {
     policy: Arc<RwLock<Mldsa65TransitionTrust>>,
     archive: Arc<VeraClient>,
@@ -298,6 +299,19 @@ impl Mldsa65LiveFinality {
     #[must_use]
     pub fn genesis(&self) -> BlockId {
         self.policy.read().genesis()
+    }
+
+    /// Fetch and verify a bounded sequence of committees through the target epoch.
+    ///
+    /// Returns whether the target is covered. Each admitted proof is durable,
+    /// so a caller can resume its verified prefix after a timeout or a missing proof.
+    pub async fn refresh_through(&self, epoch: u64) -> Result<bool, Mldsa65EvidenceError> {
+        for _ in 0..MAX_LIVE_ARCHIVE_STEPS {
+            if !self.refresh_one(epoch).await? {
+                return Ok(true);
+            }
+        }
+        Ok(self.policy.read().latest_epoch() >= epoch)
     }
 
     /// Fetch the next contiguous committee if it is needed through `epoch`.
