@@ -38,10 +38,13 @@ borsh.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+ml-dsa = { version = "0.1.2", optional = true, default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+
 # Error handling
 thiserror.workspace = true
 
 [features]
+post-quantum = ["dep:ml-dsa"]
 # A software authenticator that signs passkey assertions, for tests.
 testing = []
 
@@ -49,3 +52,6 @@ testing = []
 alloy-primitives.workspace = true
 ark-std.workspace = true
 hex.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aws-lc-rs = "1.19.0"

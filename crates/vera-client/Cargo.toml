@@ -13,6 +13,7 @@ readme = "README.md"
 workspace = true
 
 [features]
+post-quantum = ["vera-crypto/post-quantum", "vera-domain/post-quantum"]
 sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke", "dep:rand10"]
 
 [dependencies]
@@ -50,6 +51,7 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-backend = { path = "../vera-backend" }
 commonware-glue.workspace = true
 commonware-runtime.workspace = true

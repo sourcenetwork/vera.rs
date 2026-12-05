@@ -45,7 +45,11 @@ pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APP
 mod idents;
 pub use idents::{BlockId, Idents, TxId};
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_native;
 mod native_tx;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_native::{HYBRID_NATIVE_TX_TYPE, HybridNativeError, HybridNativeTx};
 pub use native_tx::{NATIVE_TX_TYPE, NativeTx, NativeTxDecodeError, NativeTxPayload};
 
 mod native_simulation;
