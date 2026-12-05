@@ -20,7 +20,7 @@ use vera_client::administration::{
 };
 use vera_client::{
     ClientError,
-    validator_transport::{TransportAnchor, TransportDirectory},
+    validator_transport::{TransportAnchor, TransportDirectory, TransportEvidenceStore},
 };
 use vera_crypto::mldsa65::SigningKey;
 use vera_domain::{
@@ -274,6 +274,47 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 .verify_successor(&transport_continuation, &restored)
                 .unwrap();
             assert_eq!(third_transport.identities(), second_transport.identities());
+            let transport_disk = tempfile::tempdir().unwrap();
+            let transport_store = TransportEvidenceStore::new(transport_disk.path());
+            assert!(
+                transport_store
+                    .store_activation(&wrong_anchor, &transport_activation, &restored)
+                    .is_err()
+            );
+            assert!(
+                transport_store
+                    .archived_evidence(&transport_anchor, 1)
+                    .unwrap()
+                    .is_none()
+            );
+            let first_transport = transport_store
+                .store_activation(&transport_anchor, &transport_activation, &restored)
+                .unwrap();
+            assert!(
+                transport_store
+                    .store_successor(&first_transport, &transport_continuation, &restored)
+                    .is_err()
+            );
+            assert!(
+                transport_store
+                    .archived_evidence(&transport_anchor, 2)
+                    .unwrap()
+                    .is_none()
+            );
+            let second_transport = transport_store
+                .store_successor(&first_transport, &transport_rotation, &restored)
+                .unwrap();
+            transport_store
+                .store_successor(&second_transport, &transport_continuation, &restored)
+                .unwrap();
+            let reopened = TransportEvidenceStore::new(transport_disk.path());
+            assert_eq!(
+                reopened
+                    .restore(&transport_anchor, 3, &restored)
+                    .unwrap()
+                    .identities(),
+                third_transport.identities(),
+            );
             let evidence_dir = tempfile::tempdir().unwrap();
             let disk = Mldsa65EvidenceStore::new(evidence_dir.path());
             assert!(disk.restore_for_startup(&anchor, 1, 0).unwrap().is_none());

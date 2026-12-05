@@ -1,6 +1,10 @@
 //! Certified ML-DSA validator identities for the hybrid handshake.
 
-use std::{num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
@@ -203,6 +207,52 @@ impl TransportEvidenceStore {
         Ok(directory)
     }
 
+    /// Verify and durably retain the activation record obtained at finalization.
+    pub fn store_activation(
+        &self,
+        anchor: &TransportAnchor,
+        evidence: &[u8],
+        trust: &impl FinalityTrust,
+    ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        self.install(
+            &self.path(anchor, anchor.activation_epoch),
+            evidence,
+            |bytes| TransportDirectory::verify_activation(bytes, anchor, trust),
+        )
+    }
+
+    /// Verify and durably retain the next record under its established predecessor.
+    pub fn store_successor(
+        &self,
+        predecessor: &TransportDirectory,
+        evidence: &[u8],
+        trust: &impl FinalityTrust,
+    ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        let epoch = predecessor
+            .epoch()
+            .checked_add(1)
+            .ok_or(ClientError::InvalidResponse("transport epoch overflow"))?;
+        self.install(&self.successor_path(epoch), evidence, |bytes| {
+            predecessor.verify_successor(bytes, trust)
+        })
+    }
+
+    fn install(
+        &self,
+        path: &Path,
+        evidence: &[u8],
+        verify: impl Fn(&[u8]) -> Result<TransportDirectory, ClientError>,
+    ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        let verified = verify(evidence)?;
+        persist_evidence(&self.directory, path, evidence, |existing| {
+            if verify(existing)?.record != verified.record {
+                return Err(Mldsa65EvidenceError::Conflict(path.to_owned()));
+            }
+            Ok(())
+        })?;
+        Ok(verified)
+    }
+
     /// Return a stored proof for the exact epoch. Archive consumers must verify it.
     pub fn archived_evidence(
         &self,
@@ -225,8 +275,12 @@ impl TransportEvidenceStore {
         if epoch == anchor.activation_epoch {
             self.directory.join("activation.json")
         } else {
-            self.directory.join(format!("epoch-{epoch:020}.json"))
+            self.successor_path(epoch)
         }
+    }
+
+    fn successor_path(&self, epoch: u64) -> PathBuf {
+        self.directory.join(format!("epoch-{epoch:020}.json"))
     }
 }
 
@@ -258,7 +312,7 @@ impl VeraClient {
                 };
             let trust = trust.clone();
             let anchor = *anchor;
-            let archive = store.directory.clone();
+            let store = store.clone();
             let previous = directory;
             directory = Some(
                 tokio::task::spawn_blocking(move || {
@@ -274,16 +328,11 @@ impl VeraClient {
                             |directory| directory.verify_successor(bytes, trust.as_ref()),
                         )
                     };
-                    let next = verify(&evidence)?;
                     if missing {
-                        persist_evidence(&archive, &path, &evidence, |existing| {
-                            if verify(existing)?.record != next.record {
-                                return Err(Mldsa65EvidenceError::Conflict(path.clone()));
-                            }
-                            Ok(())
-                        })?;
+                        store.install(&path, &evidence, verify)
+                    } else {
+                        Ok(verify(&evidence)?)
                     }
-                    Ok::<_, Mldsa65EvidenceError>(next)
                 })
                 .await??,
             );
