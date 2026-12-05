@@ -34,6 +34,21 @@ BLS signer, expected generation and replacement key. Enrollment starts at
 generation one. The command changes the policy for the block after its
 finalization.
 
+For an embedded DefraDB deployment, stage the worker key through
+`VeraDocumentACP::stage_hybrid_worker`. The private seed stays in the
+device's configured keyring. `HostedNode::hybrid_enrollment_request` combines
+the possession proof with the deployment's genesis, current administrative
+sequence and an expiry in Unix seconds. Have the configured operators sign
+the request digest and send the approved request to the active node using
+`HostedNode::administer`. If another administrative request takes the
+sequence first, prepare a fresh request for approval.
+
+Restart the worker after enrollment finalizes. On startup, it verifies the
+active revision's key binding before recovering its pending command. A
+private key that differs from the certified public key causes startup to
+fail. Until the worker restarts, Vera rejects BLS-only writes from that
+worker once enrollment takes effect.
+
 To rotate, prepare a new possession proof under the replacement key with
 the current generation. Submit `encode_hybrid_command_key_rotation` from
 the existing native signer, co-signed by its current ML-DSA-65 key. The new
