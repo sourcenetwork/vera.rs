@@ -68,4 +68,7 @@ pub enum BulletinError {
 
     #[error("state error: {0}")]
     State(String),
+
+    #[error("device state is unreadable: {0}")]
+    CorruptDeviceState(&'static str),
 }

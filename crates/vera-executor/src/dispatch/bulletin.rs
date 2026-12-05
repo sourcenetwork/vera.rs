@@ -5,6 +5,7 @@ use alloy_sol_types::SolCall;
 use vera_modules::acp::AcpModule;
 use vera_modules::bulletin::BulletinModule;
 use vera_modules::bulletin::abi::IBulletin;
+use vera_modules::bulletin::error::BulletinError;
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::vera::VeraModule;
 
@@ -81,7 +82,7 @@ pub(super) fn dispatch(
                     IBulletin::setSealedReaderCall::abi_encode_returns(&epoch),
                     vec![],
                 )),
-                Err(error) => Ok(err_dispatch(error)),
+                Err(error) => sealed_error(error),
             }
         }
         IBulletin::publishSealedPostCall::SELECTOR if module.sealed_bulletin_enabled() => {
@@ -99,7 +100,7 @@ pub(super) fn dispatch(
                 &call.payload,
             ) {
                 Ok(id) => id,
-                Err(error) => return Ok(err_dispatch(error)),
+                Err(error) => return sealed_error(error),
             };
             let post_id = match id.parse::<B256>() {
                 Ok(id) => id,
@@ -372,10 +373,91 @@ fn namespace_topic(namespace: &str) -> B256 {
     alloy_primitives::keccak256(vera_modules::bulletin::keys::namespace_id(namespace).as_bytes())
 }
 
+fn sealed_error(error: BulletinError) -> DispatchReturn {
+    match error {
+        BulletinError::CorruptDeviceState(_) => Err(super::internal_fault(error)),
+        other => Ok(err_dispatch(other)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloy_sol_types::SolEvent;
+
+    #[test]
+    fn sealed_calls_fault_on_unreadable_device_state() {
+        use vera_modules::bulletin::sealed::{Header, KeyWrap, Recipient, SealedPost};
+        use vera_modules::kv_store::ModuleKvStore as _;
+        use vera_modules::vera::devices::device_key;
+
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+        let creator = did_from_signer(owner).unwrap();
+        let block = BlockExecCtx {
+            deployment_id: 9,
+            genesis_id: [1; 32],
+            ..Default::default()
+        };
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.into(),
+        };
+        let namespace = bulletin
+            .register_namespace(&mut acp, &block, &tx, &creator, "sealed")
+            .unwrap();
+        bulletin
+            .enable_sealed_namespace(&mut acp, &creator, &namespace.id)
+            .unwrap();
+
+        let mut device = [0x66; 32];
+        device[0] = 0x58;
+        let mut store = VeraModule::new().store().clone();
+        store.put(&device_key(&device), vec![0]);
+        let vera = VeraModule::from_store(store);
+        let post = SealedPost {
+            header: Header {
+                deployment_id: block.deployment_id,
+                genesis_id: block.genesis_id,
+                namespace: namespace.id.clone(),
+                publisher: owner.into(),
+                envelope_id: [1; 32],
+                nonce: [2; 12],
+                recipients: vec![Recipient {
+                    device,
+                    admission: 1,
+                    key_epoch: 1,
+                    key_digest: [3; 32],
+                }],
+            },
+            wraps: vec![KeyWrap {
+                encapsulated: [4; 1120],
+                ciphertext: [5; 48],
+            }],
+            ciphertext: vec![6; 20],
+        };
+        for input in [
+            IBulletin::setSealedReaderCall {
+                namespace: namespace.id.clone(),
+                device: device.into(),
+                publicKey: vec![7; 1216].into(),
+            }
+            .abi_encode(),
+            IBulletin::publishSealedPostCall {
+                namespace: namespace.id.clone(),
+                payload: post.encode().unwrap().into(),
+            }
+            .abi_encode(),
+        ] {
+            assert!(matches!(
+                dispatch(&mut bulletin, &mut acp, &vera, &block, &tx, &input, WRITE_GAS),
+                Err(super::super::ModuleError::Fault(reason)) if reason.contains("device state is unreadable")
+            ));
+        }
+    }
 
     #[test]
     fn created_post_id_matches_storage_return_and_event() {

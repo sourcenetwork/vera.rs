@@ -3,9 +3,9 @@ use sha2::{Digest, Sha256};
 
 use super::sealed::{Recipient, RegisteredKey, SealedPost};
 use super::*;
-use crate::acp::AcpModule;
+use crate::acp::{AcpModule, types::PolicyRecord};
 use crate::vera::VeraModule;
-use crate::vera::devices::DeviceSet;
+use crate::vera::devices::{DeviceError, DeviceSet};
 
 const POLICY_KEY: &[u8] = b"sealed/policy_id";
 const FEATURE_KEY: &[u8] = b"sealed/genesis_enabled";
@@ -20,9 +20,15 @@ resources:
         expr: reader
 ";
 
+pub(crate) fn is_sealed_reader_policy(policy: &PolicyRecord) -> bool {
+    policy.metadata.owner_did == MODULE_DID && policy.policy.name == "bulletin-sealed-reader-policy"
+}
+
 fn device_set(vera: &VeraModule) -> Result<DeviceSet> {
-    vera.devices()
-        .map_err(|error| BulletinError::State(error.to_string()))
+    vera.devices().map_err(|error| match error {
+        DeviceError::Corrupt(reason) => BulletinError::CorruptDeviceState(reason),
+        other => BulletinError::State(other.to_string()),
+    })
 }
 
 fn unauthorized(reason: &str) -> BulletinError {
@@ -76,15 +82,8 @@ impl BulletinModule {
                 .to_string()
             }
         };
-        acp.direct_policy_cmd(
-            creator,
-            &policy,
-            PolicyCmd::RegisterObject(Object {
-                resource: "namespace".into(),
-                id: namespace,
-            }),
-        )
-        .map_err(|error| BulletinError::PolicyInitFailed(error.to_string()))?;
+        acp.register_sealed_namespace(&policy, namespace, creator)
+            .map_err(|error| BulletinError::PolicyInitFailed(error.to_string()))?;
         self.store.put(POLICY_KEY, policy.as_bytes().to_vec());
         self.store.put(&enabled, policy.as_bytes().to_vec());
         Ok(policy)
@@ -278,6 +277,69 @@ mod tests {
     use super::*;
     use crate::bulletin::sealed::{Header, KeyWrap};
     use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn only_bulletin_registers_objects_in_its_sealed_reader_policy() {
+        use crate::acp::{error::AcpError, types::RegistrationProof};
+
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let owner = Did::new("did:key:owner").unwrap();
+        let other = Did::new("did:key:other").unwrap();
+        let block = BlockExecCtx::default();
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.to_string(),
+        };
+        for namespace in ["first", "second"] {
+            bulletin
+                .register_namespace(&mut acp, &block, &tx, &owner, namespace)
+                .unwrap();
+        }
+        let policy = bulletin
+            .enable_sealed_namespace(&mut acp, &owner, "first")
+            .unwrap();
+        let object = Object {
+            resource: "namespace".into(),
+            id: keys::namespace_id("second"),
+        };
+        for command in [
+            PolicyCmd::RegisterObject(object.clone()),
+            PolicyCmd::RegisterObjectWithRelationships {
+                object: object.clone(),
+                relationships: Vec::new(),
+            },
+            PolicyCmd::RegisterUnderParent {
+                object: object.clone(),
+                parent: object.clone(),
+            },
+            PolicyCmd::CommitRegistrations {
+                commitment: vec![0; 32],
+            },
+            PolicyCmd::RevealRegistration {
+                registrations_commitment_id: 1,
+                proof: RegistrationProof {
+                    object,
+                    merkle_proof: Vec::new(),
+                    leaf_count: 1,
+                    leaf_index: 0,
+                },
+            },
+        ] {
+            assert!(matches!(
+                acp.direct_policy_cmd(&other, &policy, command),
+                Err(AcpError::Unauthorized { .. })
+            ));
+        }
+        assert_eq!(
+            bulletin
+                .enable_sealed_namespace(&mut acp, &owner, "second")
+                .unwrap(),
+            policy,
+        );
+    }
 
     #[test]
     fn sealed_publication_checks_recipient_state_and_marks_only_accepted_posts() {
