@@ -23,7 +23,7 @@ use crate::verify;
 pub struct ProofClient {
     transport: Arc<dyn AcpTransport>,
     finality: ConfiguredFinality,
-    legacy_genesis: Option<B256>,
+    genesis: Option<B256>,
 }
 
 impl std::fmt::Debug for ProofClient {
@@ -41,7 +41,7 @@ impl ProofClient {
         Ok(Self {
             transport: Arc::new(HttpWsTransport::calls_only(rpc_url)?),
             finality: ConfiguredFinality::Legacy(Arc::new(trusted_key)),
-            legacy_genesis: None,
+            genesis: None,
         })
     }
 
@@ -53,7 +53,7 @@ impl ProofClient {
         Ok(Self {
             transport,
             finality: ConfiguredFinality::Legacy(Arc::new(decode_trusted_key(trusted_key_hex)?)),
-            legacy_genesis: None,
+            genesis: None,
         })
     }
 
@@ -67,8 +67,8 @@ impl ProofClient {
     ) -> Self {
         Self {
             transport,
+            genesis: Some(trust.genesis().0),
             finality: ConfiguredFinality::Transition(Arc::new(trust)),
-            legacy_genesis: None,
         }
     }
 
@@ -80,8 +80,8 @@ impl ProofClient {
     ) -> Self {
         Self {
             transport,
+            genesis: Some(trust.genesis().0),
             finality: ConfiguredFinality::Live(trust),
-            legacy_genesis: None,
         }
     }
 
@@ -92,18 +92,14 @@ impl ProofClient {
     /// revision of any term above 0 is refused.
     #[must_use]
     pub const fn for_deployment(mut self, genesis_id: B256) -> Self {
-        self.legacy_genesis = Some(genesis_id);
+        if matches!(&self.finality, ConfiguredFinality::Legacy(_)) {
+            self.genesis = Some(genesis_id);
+        }
         self
     }
 
-    fn genesis(&self) -> Option<B256> {
-        match &self.finality {
-            ConfiguredFinality::Legacy(_) => self.legacy_genesis,
-            #[cfg(feature = "post-quantum")]
-            ConfiguredFinality::Transition(trust) => Some(trust.genesis().0),
-            #[cfg(feature = "post-quantum")]
-            ConfiguredFinality::Live(trust) => Some(trust.genesis().0),
-        }
+    const fn genesis(&self) -> Option<B256> {
+        self.genesis
     }
 
     /// Fetch a light block without verifying it.
