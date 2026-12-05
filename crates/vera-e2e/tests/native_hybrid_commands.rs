@@ -1,4 +1,4 @@
-//! Genesis-enrolled command cosigners are enforced through finalization and restart.
+//! Post-quantum key enrollment and checkpoint publication through finalization and restart.
 
 #[path = "support/administration.rs"]
 mod administration;
@@ -383,4 +383,165 @@ async fn refused(client: &VeraClient, bytes: &[u8], message: &str) {
         ),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn finalized_validator_checkpoint_survives_a_validator_restart() {
+    use alloy_primitives::{Address, B256, keccak256};
+    use vera_client::administration::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
+    use vera_domain::{BlockId, Mldsa65Checkpoint, Mldsa65EpochTrust, ModuleId};
+    use vera_e2e::cluster::GenesisBuilder;
+    use vera_modules::vera::administration::STATE_KEY;
+    use vera_permission::RECORD_PROOF_BYTES;
+
+    const DEPLOYMENT: u64 = 9118;
+    const EPOCH_LENGTH: u64 = 128;
+    let keys = KeySet::builder()
+        .nodes(VALIDATORS)
+        .seed(DEPLOYMENT)
+        .build()
+        .unwrap();
+    let trusted = *keys.epoch_info().output.public().public();
+    let builder = TestCluster::builder()
+        .nodes(VALIDATORS)
+        .chain_id(DEPLOYMENT)
+        .seed(DEPLOYMENT)
+        .genesis(
+            GenesisBuilder::new()
+                .operators(administration::operators())
+                .blocks_per_epoch(EPOCH_LENGTH),
+        );
+    #[cfg(unix)]
+    let builder = builder.inherit_rpc_listener(true);
+    let mut cluster = builder.build().await.unwrap();
+    let deadline = vera_e2e::readiness_deadline();
+    cluster.wait_ready(deadline).await.unwrap();
+    let client = VeraClient::new(cluster.node(0).rpc_url());
+    let genesis = administration::genesis_id(&client).await;
+    let first = client.read_finalized_revision(1, &trusted).await.unwrap();
+    assert_eq!(first.parent_hash.parse::<B256>().unwrap(), genesis);
+    assert!(
+        client
+            .read_mldsa65_checkpoint(1, &trusted)
+            .await
+            .unwrap()
+            .1
+            .is_none()
+    );
+
+    let mut validators = Vec::new();
+    let relayer = BlsSigner::new(19u64.into(), DEPLOYMENT).unwrap();
+    let mut rng = StdRng::from_seed([4; 32]);
+    for (index, identity) in keys.participants().iter().enumerate() {
+        let sequence = index as u64;
+        let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
+        let address = Address::from_slice(&keccak256(identity)[12..]);
+        let key = SigningKey::from_seed(&[(index + 1) as u8; 32]);
+        let enrollment = ValidatorKeyEnrollment::sign(
+            &genesis.0,
+            sequence,
+            address.into(),
+            identity,
+            sequence,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+            sequence,
+        )
+        .await;
+        let submitted = client
+            .native_apply_administration(&relayer, &signed)
+            .await
+            .unwrap();
+        let proof = receipt::wait_for_proof(&client, submitted.transaction_hash, &trusted).await;
+        assert!(
+            proof
+                .verify(submitted.transaction_hash, &trusted)
+                .unwrap()
+                .success()
+        );
+        validators.push(ValidatorKey {
+            identity,
+            public_key: key.public_key(),
+        });
+    }
+    cluster
+        .observe(Duration::from_millis(100))
+        .wait_for_height(EPOCH_LENGTH - 1, deadline)
+        .await
+        .unwrap();
+
+    let (submitted, published) = tokio::time::timeout(deadline, async {
+        loop {
+            let record = client
+                .read_current_record(
+                    ModuleId::Vera,
+                    STATE_KEY,
+                    EPOCH_LENGTH - 1,
+                    &trusted,
+                    RECORD_PROOF_BYTES,
+                )
+                .await
+                .unwrap();
+            // The last block of epoch E freezes the roster for E + 3.
+            let epoch = (record.revision.height + 1) / EPOCH_LENGTH + 2;
+            let published = PublishedCheckpoint {
+                genesis_id: genesis.0,
+                epoch,
+                validators: validators.clone(),
+            };
+            let request = administration::approve(
+                &client,
+                AdministrativeCommand::PublishMldsa65Checkpoint {
+                    epoch,
+                    checkpoint_digest: published.publication_digest().unwrap(),
+                },
+                VALIDATORS as u64,
+            )
+            .await;
+            match client.native_apply_administration(&relayer, &request).await {
+                Ok(receipt) => break (receipt, published),
+                Err(ClientError::Refused { refusal, .. })
+                    if refusal.message().contains("newest frozen roster") => {}
+                Err(error) => panic!("publishing checkpoint failed: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("publish within an epoch");
+    let proof = receipt::wait_for_proof(&client, submitted.transaction_hash, &trusted).await;
+    assert!(
+        proof
+            .verify(submitted.transaction_hash, &trusted)
+            .unwrap()
+            .success()
+    );
+
+    let pinned = Mldsa65Checkpoint {
+        genesis: BlockId(genesis),
+        epoch: published.epoch,
+        validators: keys
+            .participants()
+            .iter()
+            .cloned()
+            .zip(published.validators.iter().map(|key| key.public_key))
+            .collect(),
+    }
+    .commitment();
+    let node_index = VALIDATORS - 1;
+    cluster.kill_node(node_index);
+    cluster.restart_node(node_index).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let restarted = VeraClient::new(cluster.node(node_index).rpc_url());
+    let (_, checkpoint) = restarted
+        .read_mldsa65_checkpoint(submitted.block_number, &trusted)
+        .await
+        .unwrap();
+    let checkpoint = checkpoint.expect("recover the operator-approved directory");
+    assert_eq!(checkpoint.epoch, published.epoch);
+    assert!(Mldsa65EpochTrust::new(pinned, checkpoint).is_ok());
 }
