@@ -9,6 +9,7 @@ pub mod error;
 pub mod keys;
 pub mod sealed;
 mod sealed_commands;
+pub(crate) use sealed_commands::is_sealed_reader_policy;
 mod storage;
 /// Bulletin domain types.
 pub mod types;
