@@ -48,6 +48,9 @@ pub enum BulletinError {
     #[error("invalid post payload: payload must be non-empty")]
     InvalidPostPayload,
 
+    #[error("sealed bulletin payload requires the sealed publication operation")]
+    SealedPayloadRequiresSealedPublish,
+
     #[error("policy not initialized")]
     PolicyNotInitialized,
 
@@ -65,4 +68,7 @@ pub enum BulletinError {
 
     #[error("state error: {0}")]
     State(String),
+
+    #[error("device state is unreadable: {0}")]
+    CorruptDeviceState(&'static str),
 }

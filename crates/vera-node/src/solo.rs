@@ -230,6 +230,7 @@ fn deal(
         operators: Some(identity.operators.clone()),
         timestamp: identity.timestamp,
         devices: record::device_keys(&identity.devices),
+        sealed_bulletin: false,
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),

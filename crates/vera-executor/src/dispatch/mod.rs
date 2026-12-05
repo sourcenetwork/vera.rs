@@ -174,7 +174,7 @@ pub fn dispatch_to_module(
         ))
     } else if target == BULLETIN_ADDRESS {
         Some(bulletin::dispatch(
-            bulletin, acp, block_ctx, tx_ctx, calldata, gas_limit,
+            bulletin, acp, vera, block_ctx, tx_ctx, calldata, gas_limit,
         ))
     } else if target == VERA_ADDRESS {
         Some(vera::dispatch(

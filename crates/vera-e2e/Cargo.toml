@@ -8,6 +8,7 @@ description = "End-to-end test harness for vera"
 
 [features]
 fault-injection = []
+sealed-bulletin = ["vera-client/sealed-bulletin"]
 
 [[test]]
 name = "module_commit_crash"

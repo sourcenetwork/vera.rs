@@ -7,6 +7,36 @@ use super::evaluation::CreateError;
 use super::*;
 
 impl AcpModule {
+    /// Register an already verified Bulletin namespace under its sealed reader policy.
+    pub(crate) fn register_sealed_namespace(
+        &mut self,
+        policy_id: &str,
+        namespace: String,
+        owner: &Did,
+    ) -> Result<()> {
+        let policy = self.query_policy(policy_id)?;
+        if !crate::bulletin::is_sealed_reader_policy(&policy) {
+            return Err(AcpError::State(
+                "invalid sealed Bulletin policy owner".into(),
+            ));
+        }
+        let object = Object {
+            resource: "namespace".into(),
+            id: namespace,
+        };
+        let mut candidate = self.clone();
+        candidate.cmd_register_object(
+            &crate::actor::canonical(owner),
+            &policy,
+            object,
+            Vec::new(),
+            &CommandStamp::default(),
+            &CommandBudget::new(u64::MAX),
+        )?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Registers `obj` to `creator` with `derived`, after the collection
     /// `create` check. Returns the owner record and the derived records.
     ///

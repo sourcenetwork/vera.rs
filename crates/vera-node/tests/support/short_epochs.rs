@@ -48,6 +48,7 @@ pub(crate) fn deployment_under(
             .unwrap()
             .as_secs(),
         devices: Vec::new(),
+        sealed_bulletin: false,
         validators: vec![ValidatorConfig {
             address: format!("{:?}", vera_node::validator_address(&local)),
             consensus_pubkey: hex::encode(local.encode()),

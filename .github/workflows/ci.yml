@@ -505,7 +505,7 @@ jobs:
           - suite: lifecycle
             exact: ""
             binary-features: ""
-            test-features: ""
+            test-features: "--features sealed-bulletin"
             tests: >-
               --test native_permission
               --test native_signed_operation
@@ -594,6 +594,10 @@ jobs:
       - name: Lint persistence fault fixtures
         if: matrix.suite == 'sync-failure'
         run: cargo clippy --frozen -p vera-e2e --test sync_failure --test disk_full -- -D warnings
+
+      - name: Check sealed bulletin cryptography
+        if: matrix.suite == 'lifecycle'
+        run: cargo test --frozen -p vera-client --features sealed-bulletin --lib bulletin::sealed::tests
 
       - name: Run suite
         env:

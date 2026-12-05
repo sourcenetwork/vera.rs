@@ -12,6 +12,9 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[features]
+sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke", "dep:rand10"]
+
 [dependencies]
 borsh.workspace = true
 vera-crypto.workspace = true
@@ -29,6 +32,9 @@ ark-ec.workspace = true
 ark-ff.workspace = true
 ark-serialize.workspace = true
 rand.workspace = true
+rand10 = { package = "rand", version = "0.10", optional = true, default-features = false, features = ["std_rng"] }
+hpke = { version = "=0.15.2", optional = true, default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
+chacha20poly1305 = { version = "0.11", optional = true, features = ["zeroize"] }
 zeroize = "1.8"
 tempfile.workspace = true
 

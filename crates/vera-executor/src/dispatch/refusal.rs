@@ -72,9 +72,10 @@ impl Refuse for AcpError {
 impl Refuse for BulletinError {
     fn refusal_kind(&self) -> RefusalKind {
         match self {
-            Self::InvalidNamespace | Self::InvalidPostPayload | Self::InvalidGlob { .. } => {
-                RefusalKind::InvalidArgument
-            }
+            Self::InvalidNamespace
+            | Self::InvalidPostPayload
+            | Self::SealedPayloadRequiresSealedPublish
+            | Self::InvalidGlob { .. } => RefusalKind::InvalidArgument,
             Self::NamespaceTooLong(_)
             | Self::CollaboratorTooLong(_)
             | Self::PostPayloadTooLarge(_)
@@ -89,7 +90,9 @@ impl Refuse for BulletinError {
             | Self::CollaboratorAlreadyExists { .. } => RefusalKind::AlreadyExists,
             Self::NotCollaborator { .. } | Self::Unauthorized { .. } => RefusalKind::Unauthorized,
             Self::QueryLimit => RefusalKind::WorkLimitExceeded,
-            Self::PolicyInitFailed(_) | Self::State(_) => RefusalKind::StateError,
+            Self::PolicyInitFailed(_) | Self::State(_) | Self::CorruptDeviceState(_) => {
+                RefusalKind::StateError
+            }
         }
     }
 }
