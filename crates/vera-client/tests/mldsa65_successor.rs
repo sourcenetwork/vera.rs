@@ -439,6 +439,25 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     .identities(),
                 third_transport.identities(),
             );
+            let restored_activation = reopened.restore(&transport_anchor, 1, &restored).unwrap();
+            assert_eq!(restored_activation.epoch(), 1);
+            let latest = reopened
+                .restore_local_successors(restored_activation, &restored)
+                .unwrap();
+            assert_eq!(latest.epoch(), 3);
+            assert_eq!(latest.identities(), third_transport.identities());
+            std::fs::write(
+                transport_disk
+                    .path()
+                    .join("epoch-00000000000000000004.json"),
+                &transport_continuation,
+            )
+            .unwrap();
+            assert!(
+                reopened
+                    .restore_local_successors(latest, &restored)
+                    .is_err()
+            );
             let home = tempfile::tempdir().unwrap();
             let evidence_dir = home.path().join("finality-evidence");
             let disk = Mldsa65EvidenceStore::new(&evidence_dir);

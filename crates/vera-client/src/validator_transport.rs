@@ -225,6 +225,25 @@ impl TransportEvidenceStore {
         Ok(directory)
     }
 
+    /// Extend an authenticated directory through consecutive local proofs.
+    ///
+    /// A missing successor ends the durable prefix. An unreadable or invalid
+    /// successor prevents startup instead of silently restoring retired keys.
+    pub fn restore_local_successors(
+        &self,
+        mut directory: TransportDirectory,
+        trust: &impl FinalityTrust,
+    ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        while let Some(epoch) = directory.epoch().checked_add(1) {
+            match read_evidence(&self.successor_path(epoch)) {
+                Ok(evidence) => directory = directory.verify_successor(&evidence, trust)?,
+                Err(error) if error.is_missing() => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(directory)
+    }
+
     /// Verify and durably retain the activation record obtained at finalization.
     pub fn store_activation(
         &self,
