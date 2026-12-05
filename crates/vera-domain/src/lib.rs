@@ -70,7 +70,9 @@ pub use light_block::{
     verify_finalized_block_unless, verify_light_block,
 };
 #[cfg(feature = "post-quantum")]
-pub use light_block::{Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust};
+pub use light_block::{
+    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

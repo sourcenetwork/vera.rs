@@ -1,3 +1,4 @@
+use vera_domain::FinalityTrust as _;
 use vera_modules::acp::{keys, types::PolicyRecord};
 use vera_permission::{
     AssignmentSelector, ModuleId, PolicyPrefixResponse, RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES,
@@ -53,7 +54,7 @@ impl ProofClient {
             ModuleId::Acp,
             &key,
             minimum,
-            &self.trusted_key,
+            &self.finality,
             RECORD_PROOF_BYTES,
         )?;
         let bytes = policy_response
@@ -112,7 +113,9 @@ impl ProofClient {
             },
         };
         let evidence: PolicyPrefixResponse = serde_json::from_value(value)?;
-        let block = vera_domain::verify_finalized_block(&evidence.revision, &self.trusted_key)
+        let block = self
+            .finality
+            .finalized_block(&evidence.revision)
             .map_err(|error| AssignmentReadError::Revision(error.to_string()))?;
         if block.height < minimum {
             return Err(AssignmentReadError::Overtaken);
@@ -144,18 +147,12 @@ impl ProofClient {
         {
             return Err(AssignmentReadError::Overtaken);
         }
-        evidence.verify(
-            policy,
-            &prefix,
-            minimum,
-            &self.trusted_key,
-            RECORD_PROOF_BYTES,
-        )?;
+        evidence.verify(policy, &prefix, minimum, &self.finality, RECORD_PROOF_BYTES)?;
         evidence.verify_assignments(
             policy,
             selector,
             minimum,
-            &self.trusted_key,
+            &self.finality,
             RECORD_PROOF_BYTES,
         )?;
         Ok(evidence)

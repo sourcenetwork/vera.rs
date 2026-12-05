@@ -1,6 +1,6 @@
 //! Portable verification for an independently pinned ML-DSA-65 epoch.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use alloy_primitives::{B256, Keccak256, keccak256};
 use bytes::Buf as _;
@@ -12,9 +12,9 @@ use vera_crypto::mldsa65::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES, verify};
 
 use super::{
     CertificationTarget, FinalityTrust, FinalizedArtifacts, LIGHT_BLOCK_MAX_PARTICIPANTS,
-    LightBlock, LightBlockError, decode_block, decode_light_block,
+    LightBlock, LightBlockError, decode_block, decode_light_block, verify_bls_certificate,
 };
-use crate::{Block, BlockId, ConsensusDigest, PublicKey};
+use crate::{Block, BlockId, ConsensusDigest, ConsensusPublicKey, PublicKey};
 
 /// One ML-DSA-65 committee, scoped to an epoch of a specific deployment.
 #[derive(Debug)]
@@ -131,6 +131,14 @@ impl Mldsa65EpochTrust {
         artifacts: &FinalizedArtifacts,
     ) -> Result<(), LightBlockError> {
         let target = CertificationTarget::from_ancestry(block, hash, &artifacts.descendants)?;
+        self.verify_certificate(&target, artifacts)
+    }
+
+    fn verify_certificate(
+        &self,
+        target: &CertificationTarget,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(), LightBlockError> {
         let epoch = target.proposal.round.epoch().get();
         if epoch != self.checkpoint.epoch {
             return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
@@ -168,6 +176,93 @@ impl Mldsa65EpochTrust {
 }
 
 impl FinalityTrust for Mldsa65EpochTrust {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        let (block, hash, artifacts) = decode_light_block(light)?;
+        self.verify_certified(&block, hash, &artifacts)?;
+        Ok(block)
+    }
+}
+
+/// Verify historical BLS evidence and the independently pinned activation epoch.
+///
+/// The legacy key is trusted for historical signatures before activation. The
+/// checkpoint authorizes only its own epoch. Later committees need their own
+/// authenticated directory.
+#[derive(Debug)]
+pub struct Mldsa65TransitionTrust {
+    historical_key: ConsensusPublicKey,
+    activation: Mldsa65EpochTrust,
+    epoch_length: NonZeroU64,
+}
+
+impl Mldsa65TransitionTrust {
+    /// Trust the historical key before the epoch in the pinned checkpoint.
+    ///
+    /// Obtain the fixed epoch length from independently authenticated genesis
+    /// settings. An epoch claimed by the proof cannot change the activation height.
+    #[must_use]
+    pub const fn new(
+        historical_key: ConsensusPublicKey,
+        activation: Mldsa65EpochTrust,
+        epoch_length: NonZeroU64,
+    ) -> Self {
+        Self {
+            historical_key,
+            activation,
+            epoch_length,
+        }
+    }
+
+    /// Deployment identifier authenticated by the pinned checkpoint.
+    #[must_use]
+    pub const fn genesis(&self) -> BlockId {
+        self.activation.checkpoint.genesis
+    }
+
+    /// Verify raw artifacts and return the requested revision and its identifier.
+    pub fn finalized_artifacts(
+        &self,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(Block, B256), LightBlockError> {
+        artifacts.check_limits()?;
+        let hash = keccak256(&artifacts.block);
+        let block = decode_block(&artifacts.block)?;
+        self.verify_certified(&block, hash, artifacts)?;
+        Ok((block, hash))
+    }
+
+    fn verify_certified(
+        &self,
+        block: &Block,
+        hash: B256,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(), LightBlockError> {
+        let target = CertificationTarget::from_checked_ancestry(
+            block,
+            hash,
+            &artifacts.descendants,
+            |block| {
+                let expected = block.height / self.epoch_length.get();
+                let actual = block.context.round.epoch().get();
+                if actual != expected {
+                    return Err(LightBlockError::EpochAtHeight {
+                        height: block.height,
+                        expected,
+                        actual,
+                    });
+                }
+                Ok(())
+            },
+        )?;
+        if target.proposal.round.epoch().get() < self.activation.checkpoint.epoch {
+            verify_bls_certificate(&target, artifacts, &self.historical_key)
+        } else {
+            self.activation.verify_certificate(&target, artifacts)
+        }
+    }
+}
+
+impl FinalityTrust for Mldsa65TransitionTrust {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         let (block, hash, artifacts) = decode_light_block(light)?;
         self.verify_certified(&block, hash, &artifacts)?;

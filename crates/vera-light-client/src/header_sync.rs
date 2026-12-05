@@ -59,6 +59,17 @@ impl std::fmt::Debug for HeaderChain {
     }
 }
 
+/// A header chain could not start with the supplied local settings.
+#[derive(Debug, thiserror::Error)]
+pub enum HeaderStartError {
+    /// Revision freshness requires a positive maximum age.
+    #[error("maximum revision age must be positive")]
+    ZeroMaxAge,
+    /// Header synchronization needs a Tokio runtime.
+    #[error("header synchronization requires a Tokio runtime")]
+    MissingRuntime(#[from] tokio::runtime::TryCurrentError),
+}
+
 impl HeaderChain {
     /// Connect to a Vera node's WebSocket endpoint and start syncing headers.
     pub async fn connect(ws_url: &str, proof_client: ProofClient) -> eyre::Result<Self> {
@@ -84,10 +95,18 @@ impl HeaderChain {
         proof_client: ProofClient,
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
-        eyre::ensure!(
-            !freshness.max_age.is_zero(),
-            "maximum revision age must be positive"
-        );
+        Ok(Self::start_checked(transport, proof_client, freshness)?)
+    }
+
+    pub(crate) fn start_checked(
+        transport: Arc<dyn AcpTransport>,
+        proof_client: ProofClient,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        if freshness.max_age.is_zero() {
+            return Err(HeaderStartError::ZeroMaxAge);
+        }
+        let runtime = tokio::runtime::Handle::try_current()?;
         let state = Arc::new(RwLock::new(Tracked::default()));
         let notify = Arc::new(tokio::sync::Notify::new());
 
@@ -95,7 +114,7 @@ impl HeaderChain {
         let notify_clone = notify.clone();
         let header_client = proof_client.clone();
 
-        let handle = tokio::spawn(async move {
+        let handle = runtime.spawn(async move {
             loop {
                 if let Err(e) = run_header_loop(
                     transport.as_ref(),

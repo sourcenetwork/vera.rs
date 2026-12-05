@@ -1,4 +1,4 @@
-//! Fetch state proofs against finality authenticated by a configured consensus key.
+//! Fetch state proofs against independently configured finality.
 
 mod assignments;
 pub use assignments::AssignmentReadError;
@@ -9,6 +9,7 @@ use std::sync::Arc;
 use alloy_primitives::B256;
 use commonware_codec::DecodeExt as _;
 use eyre::{WrapErr, ensure};
+use vera_domain::{Block, FinalityTrust, LightBlockError};
 use vera_permission::ObjectRegistration;
 
 use crate::header_sync::SyncState;
@@ -21,14 +22,14 @@ use crate::verify;
 #[derive(Clone)]
 pub struct ProofClient {
     transport: Arc<dyn AcpTransport>,
-    trusted_key: ConsensusPublicKey,
-    genesis: Option<B256>,
+    finality: ConfiguredFinality,
+    legacy_genesis: Option<B256>,
 }
 
 impl std::fmt::Debug for ProofClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProofClient")
-            .field("genesis", &self.genesis)
+            .field("genesis", &self.genesis())
             .finish_non_exhaustive()
     }
 }
@@ -39,8 +40,8 @@ impl ProofClient {
         let trusted_key = decode_trusted_key(trusted_key_hex)?;
         Ok(Self {
             transport: Arc::new(HttpWsTransport::calls_only(rpc_url)?),
-            trusted_key,
-            genesis: None,
+            finality: ConfiguredFinality::Legacy(Arc::new(trusted_key)),
+            legacy_genesis: None,
         })
     }
 
@@ -51,20 +52,43 @@ impl ProofClient {
     ) -> eyre::Result<Self> {
         Ok(Self {
             transport,
-            trusted_key: decode_trusted_key(trusted_key_hex)?,
-            genesis: None,
+            finality: ConfiguredFinality::Legacy(Arc::new(decode_trusted_key(trusted_key_hex)?)),
+            legacy_genesis: None,
         })
     }
 
-    /// Name the deployment whose term certificates this client accepts.
+    /// Connect using a historical key and an independently pinned ML-DSA-65 transition.
+    ///
+    /// The transition also supplies the deployment identifier for term proofs.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_transition(
+        transport: Arc<dyn AcpTransport>,
+        trust: vera_domain::Mldsa65TransitionTrust,
+    ) -> Self {
+        Self {
+            transport,
+            finality: ConfiguredFinality::Transition(Arc::new(trust)),
+            legacy_genesis: None,
+        }
+    }
+
+    /// Name the deployment whose term certificates a legacy client accepts.
     ///
     /// `genesis_id` is the identifier of the deployment's genesis block and,
     /// like the consensus key, must not come from the node. Without it a
     /// revision of any term above 0 is refused.
     #[must_use]
     pub const fn for_deployment(mut self, genesis_id: B256) -> Self {
-        self.genesis = Some(genesis_id);
+        self.legacy_genesis = Some(genesis_id);
         self
+    }
+
+    fn genesis(&self) -> Option<B256> {
+        match &self.finality {
+            ConfiguredFinality::Legacy(_) => self.legacy_genesis,
+            #[cfg(feature = "post-quantum")]
+            ConfiguredFinality::Transition(trust) => Some(trust.genesis().0),
+        }
     }
 
     /// Fetch a light block without verifying it.
@@ -82,7 +106,7 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = verify::verify_finalized_block(&light, &self.trusted_key)?;
+        let block = self.finality.finalized_block(&light)?;
         Ok(SyncState {
             height,
             timestamp: block.timestamp,
@@ -106,7 +130,7 @@ impl ProofClient {
             policy,
             request,
             minimum_height,
-            &self.trusted_key,
+            &self.finality,
             vera_permission::PERMISSION_LIMITS,
         )?;
         Ok((revision_state(&response.revision)?, allowed))
@@ -145,12 +169,8 @@ impl ProofClient {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, &prefix, minimum_height)
                 .await?;
-        let registration = response.verify_object_registration(
-            policy,
-            object,
-            minimum_height,
-            &self.trusted_key,
-        )?;
+        let registration =
+            response.verify_object_registration(policy, object, minimum_height, &self.finality)?;
         Ok((revision_state(&response.revision)?, registration))
     }
 
@@ -168,7 +188,7 @@ impl ProofClient {
             policy,
             key,
             minimum_height,
-            &self.trusted_key,
+            &self.finality,
             vera_permission::RECORD_PROOF_BYTES,
         )?;
         let value = match evidence {
@@ -212,7 +232,9 @@ impl ProofClient {
         let Some(response) = rpc::receipt_proof(self.transport.as_ref(), submission).await? else {
             return Ok(None);
         };
-        let receipt = response.verify(submission, &self.trusted_key)?.clone();
+        let receipt = response
+            .verify_with_finality(submission, &self.finality)?
+            .clone();
         Ok(Some(VerifiedReceipt {
             receipt,
             revision: revision_state(&response.revision)?,
@@ -236,10 +258,27 @@ impl ProofClient {
             module,
             key,
             minimum_height,
-            &self.trusted_key,
+            &self.finality,
             vera_permission::RECORD_PROOF_BYTES,
         )?;
         Ok(response)
+    }
+}
+
+#[derive(Clone)]
+enum ConfiguredFinality {
+    Legacy(Arc<ConsensusPublicKey>),
+    #[cfg(feature = "post-quantum")]
+    Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
+}
+
+impl FinalityTrust for ConfiguredFinality {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        match self {
+            Self::Legacy(key) => key.finalized_block(light),
+            #[cfg(feature = "post-quantum")]
+            Self::Transition(trust) => trust.finalized_block(light),
+        }
     }
 }
 

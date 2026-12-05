@@ -1140,6 +1140,67 @@ impl AcpTransport for FixtureTransport {
     }
 }
 
+#[cfg(feature = "post-quantum")]
+#[tokio::test]
+async fn transition_client_rejects_legacy_proofs_at_the_activation_epoch() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_domain::{Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust};
+
+    let fixture = Arc::new(RwLock::new(fixture(42)));
+    let trusted: ConsensusPublicKey = {
+        let key = hex::decode(&fixture.read().key).unwrap();
+        ConsensusPublicKey::decode(Copying(&key)).unwrap()
+    };
+    let checkpoint = Mldsa65Checkpoint {
+        genesis: BlockId(B256::repeat_byte(0x55)),
+        epoch: 1,
+        validators: vec![(ed25519::PrivateKey::from_seed(42).public_key(), [1; 1952])],
+    };
+    let trust = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+    let client = ProofClient::with_transition(
+        Arc::new(FixtureTransport {
+            fixture: fixture.clone(),
+            headers: parking_lot::Mutex::new(None),
+            failure: parking_lot::Mutex::new(None),
+        }),
+        Mldsa65TransitionTrust::new(trusted, trust, commonware_utils::NZU64!(11)),
+    );
+    let record = client
+        .fetch_and_verify_record(ModuleId::Acp, KEY, HEIGHT)
+        .await
+        .unwrap();
+    let parent = vera_domain::verify_finalized_block(&record.revision, &trusted).unwrap();
+    let mut child = parent.clone();
+    child.parent = parent.id();
+    child.height += 1;
+    child.ancestry = ancestry(child.height);
+    child.context.round = Round::new(Epoch::new(1), View::new(HEIGHT + 1));
+    let (legacy_at_activation, _) = certify(42, &child);
+    assert!(vera_domain::verify_finalized_block(&legacy_at_activation, &trusted).is_ok());
+    {
+        let mut from_server = fixture.write();
+        from_server.light.descendants = vec![legacy_at_activation.block];
+        from_server.light.finalization = legacy_at_activation.finalization;
+        from_server.light.epoch_material = legacy_at_activation.epoch_material;
+    }
+
+    let error = client.verified_state(HEIGHT).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_domain::LightBlockError>(),
+        Some(vera_domain::LightBlockError::EpochMaterial(_))
+    ));
+    let error = client
+        .fetch_and_verify_record(ModuleId::Acp, KEY, HEIGHT)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_permission::PermissionError>(),
+        Some(vera_permission::PermissionError::Finalization(
+            vera_domain::LightBlockError::EpochMaterial(_)
+        ))
+    ));
+}
+
 #[tokio::test]
 async fn injected_transport_is_verified_like_a_network_endpoint() {
     let fixture = Arc::new(RwLock::new(fixture(42)));

@@ -32,7 +32,9 @@ pub use trust::FinalityTrust;
 #[cfg(feature = "post-quantum")]
 mod mldsa;
 #[cfg(feature = "post-quantum")]
-pub use mldsa::{Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust};
+pub use mldsa::{
+    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+};
 
 /// Simplex namespace shared with validator nodes.
 pub const LIGHT_BLOCK_NAMESPACE: &[u8] = b"_COMMONWARE_VERA_SIMPLEX";
@@ -301,6 +303,16 @@ pub enum LightBlockError {
     /// There is no trusted committee for the epoch of the certified block.
     #[error("no trusted finality committee for epoch {0}")]
     UntrustedFinalityEpoch(u64),
+    /// The block claims an epoch that disagrees with the trusted genesis schedule.
+    #[error("block {height} is in epoch {expected}, but claims epoch {actual}")]
+    EpochAtHeight {
+        /// Height of the inconsistent block.
+        height: u64,
+        /// Epoch selected by the deployment's fixed schedule.
+        expected: u64,
+        /// Epoch encoded by the block.
+        actual: u64,
+    },
 }
 
 impl From<CodecError> for LightBlockError {
@@ -446,6 +458,15 @@ fn verify_certified(
     artifacts: &FinalizedArtifacts,
     trusted_key: &ConsensusPublicKey,
 ) -> Result<(), LightBlockError> {
+    let target = CertificationTarget::from_ancestry(block, block_hash, &artifacts.descendants)?;
+    verify_bls_certificate(&target, artifacts, trusted_key)
+}
+
+fn verify_bls_certificate(
+    target: &CertificationTarget,
+    artifacts: &FinalizedArtifacts,
+    trusted_key: &ConsensusPublicKey,
+) -> Result<(), LightBlockError> {
     let material = EpochMaterial::decode_bounded(&artifacts.epoch_material)?;
     if material.participants.is_empty()
         || material.sharing.total().get() as usize != material.participants.len()
@@ -459,7 +480,6 @@ fn verify_certified(
         return Err(LightBlockError::UntrustedConsensusKey);
     }
 
-    let target = CertificationTarget::from_ancestry(block, block_hash, &artifacts.descendants)?;
     let finalization: Finalization<LightConsensusScheme, ConsensusDigest> =
         Finalization::decode(commonware_codec::Copying(artifacts.finalization.as_slice()))?;
     target.bind_proposal(&finalization.proposal)?;
@@ -488,6 +508,16 @@ impl CertificationTarget {
         block_hash: B256,
         descendants: &[Vec<u8>],
     ) -> Result<Self, LightBlockError> {
+        Self::from_checked_ancestry(block, block_hash, descendants, |_| Ok(()))
+    }
+
+    fn from_checked_ancestry(
+        block: &Block,
+        block_hash: B256,
+        descendants: &[Vec<u8>],
+        mut validate: impl FnMut(&Block) -> Result<(), LightBlockError>,
+    ) -> Result<Self, LightBlockError> {
+        validate(block)?;
         let mut certified_epoch_end = is_epoch_end(block);
         let mut certified_context = block.context.clone();
         let mut certified_height = block.height;
@@ -499,6 +529,7 @@ impl CertificationTarget {
             {
                 return Err(LightBlockError::AncestryMismatch);
             }
+            validate(&descendant)?;
             certified_hash = keccak256(bytes);
             certified_height = descendant.height;
             certified_epoch_end = is_epoch_end(&descendant);

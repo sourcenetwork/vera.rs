@@ -695,7 +695,11 @@ mod mldsa {
     #[test]
     fn pinned_epoch_verifies_the_certified_descendant_and_returns_the_requested_block() {
         let (checkpoint, signing_keys) = epoch_committee();
-        let (historical, historical_certificate, material) = artifacts(42, epoch_end);
+        let (historical, historical_certificate, material) = artifacts(42, |block| {
+            block.height = 99;
+            block.ancestry = crate::testing::ancestry(99);
+            epoch_end(block);
+        });
         let mut descendant = historical.clone();
         descendant.parent = historical.id();
         descendant.height += 1;
@@ -766,6 +770,57 @@ mod mldsa {
         assert_eq!(
             verify_finalized_block(&historical_light, &trusted_key()).unwrap(),
             historical
+        );
+
+        let mixed = Mldsa65TransitionTrust::new(trusted_key(), trust, commonware_utils::NZU64!(25));
+        assert_eq!(
+            mixed.finalized_block(&historical_light).unwrap(),
+            historical
+        );
+        assert_eq!(mixed.finalized_block(&light).unwrap(), descendant);
+
+        raw.epoch_material.clear();
+        assert_eq!(
+            mixed.finalized_artifacts(&raw).unwrap(),
+            (historical.clone(), historical.id().0)
+        );
+        let post_activation_bls = signed_finalization(&descendant, 42);
+        raw.finalization = decode_hex("finalization", &post_activation_bls).unwrap();
+        raw.epoch_material = material.clone();
+        assert_eq!(
+            verify_finalized_artifacts(&raw, &trusted_key()).unwrap().0,
+            historical
+        );
+        assert!(matches!(
+            mixed.finalized_artifacts(&raw),
+            Err(LightBlockError::EpochMaterial(_))
+        ));
+
+        let mut retrograde = descendant.clone();
+        retrograde.context.round = Round::new(Epoch::new(3), View::new(19));
+        let retrograde = LightBlock::from_parts(
+            &retrograde,
+            &decode_hex("finalization", &signed_finalization(&retrograde, 42)).unwrap(),
+            &material,
+        );
+        assert!(verify_finalized_block(&retrograde, &trusted_key()).is_ok());
+        assert_eq!(
+            mixed.finalized_block(&retrograde),
+            Err(LightBlockError::EpochAtHeight {
+                height: 100,
+                expected: 4,
+                actual: 3,
+            })
+        );
+
+        let mut later = descendant.clone();
+        later.height = 125;
+        later.ancestry = crate::testing::ancestry(125);
+        later.context.round = Round::new(Epoch::new(5), View::new(20));
+        let later = LightBlock::from_parts(&later, &raw.finalization, &[]);
+        assert_eq!(
+            mixed.finalized_block(&later),
+            Err(LightBlockError::UntrustedFinalityEpoch(5))
         );
     }
 }
