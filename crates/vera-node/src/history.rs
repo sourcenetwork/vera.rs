@@ -44,6 +44,9 @@ pub(crate) use ancestry::ancestry_rpc_error;
 mod cut;
 pub use cut::DiscardedSubmission;
 pub(crate) use cut::Standing;
+mod finality;
+#[cfg(feature = "post-quantum")]
+pub use finality::HistoryFinalityError;
 mod floor;
 pub use floor::HistoryPruned;
 mod format;
@@ -164,6 +167,8 @@ impl Record {
 pub struct FinalizedHistory {
     db: DB,
     head: Mutex<(u64, BlockId)>,
+    #[cfg(feature = "post-quantum")]
+    transition: Option<finality::Transition>,
     metrics: Option<std::sync::Arc<crate::finalization_metrics::FinalizationMetrics>>,
 }
 
@@ -247,6 +252,8 @@ impl FinalizedHistory {
         Ok(Self {
             db,
             head: Mutex::new((height, BlockId(hash.into()))),
+            #[cfg(feature = "post-quantum")]
+            transition: None,
             metrics: None,
         })
     }

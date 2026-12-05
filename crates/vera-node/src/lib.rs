@@ -41,6 +41,8 @@ mod finalize;
 pub use finalize::index_finalized_block;
 
 mod history;
+#[cfg(feature = "post-quantum")]
+pub use history::HistoryFinalityError;
 pub use history::{
     DiscardedSubmission, FinalizedHistory, HISTORY_CHUNK_BYTES, HISTORY_MAINTENANCE_INTERVAL,
     HistoricalExecution, HistoryChunk, HistoryLimits, HistoryMemory, HistoryPeer, HistoryPruned,

@@ -309,6 +309,35 @@ impl Mldsa65TransitionTrust {
         self.activation.checkpoint.genesis
     }
 
+    /// First epoch that requires ML-DSA-65 finality.
+    #[must_use]
+    pub const fn activation_epoch(&self) -> u64 {
+        self.activation.checkpoint.epoch
+    }
+
+    /// Stable identifier of the complete verification policy.
+    ///
+    /// Durable recovery cursors can bind to this value before reusing records
+    /// that were verified by a previous process.
+    #[must_use]
+    pub fn commitment(&self) -> B256 {
+        let mut hasher = Keccak256::new();
+        hasher.update(b"vera/ml-dsa-65-finality-policy/v1");
+        hasher.update(self.epoch_length.get().to_be_bytes());
+        match &self.historical_key {
+            Some(key) => {
+                hasher.update([1]);
+                hasher.update(key.encode());
+            }
+            None => hasher.update([0]),
+        }
+        hasher.update(self.activation.checkpoint.commitment());
+        for successor in self.successors.values() {
+            hasher.update(successor.checkpoint.commitment());
+        }
+        hasher.finalize()
+    }
+
     /// Verify raw artifacts and return the requested revision and its identifier.
     pub fn finalized_artifacts(
         &self,
