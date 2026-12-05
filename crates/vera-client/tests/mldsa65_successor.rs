@@ -400,6 +400,31 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
 
             let transport_disk = tempfile::tempdir().unwrap();
             let transport_store = TransportEvidenceStore::new(transport_disk.path());
+            let archive = VeraClient::new("http://127.0.0.1:1");
+            let unused_evidence_path = transport_disk.path().join("invalid-horizon");
+            let unused = Mldsa65EvidenceStore::new(&unused_evidence_path);
+            assert!(matches!(
+                archive
+                    .restore_mldsa65_from_archive(&unused, &anchor, 1, u64::MAX)
+                    .await,
+                Err(Mldsa65EvidenceError::Evidence(
+                    ClientError::InvalidResponse("required epoch exceeds the block height range")
+                ))
+            ));
+            assert!(matches!(
+                archive
+                    .restore_transport_from_archive(
+                        &TransportEvidenceStore::new(&unused_evidence_path),
+                        &transport_anchor,
+                        u64::MAX,
+                        Arc::new(anchor.historical_key),
+                    )
+                    .await,
+                Err(Mldsa65EvidenceError::Evidence(
+                    ClientError::InvalidResponse("required epoch exceeds the block height range")
+                ))
+            ));
+            assert!(!unused_evidence_path.exists());
             assert!(
                 transport_store
                     .store_activation(&wrong_anchor, &transport_activation, &restored)
