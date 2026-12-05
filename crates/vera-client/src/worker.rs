@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::{BlsSigner, ClientError};
 use alloy_primitives::{Address, Bytes};
 use serde::{Deserialize, Serialize};
-use vera_domain::{ConsensusPublicKey, ExecutionReceipt, NativeRequest, ReceiptResponse};
+use vera_domain::{ExecutionReceipt, FinalityTrust, NativeRequest, ReceiptResponse};
 use zeroize::Zeroizing;
 
 const MAX_WIRE_BYTES: usize = vera_domain::MAX_TX_BYTES;
@@ -212,7 +212,7 @@ impl NativeWorker {
     pub fn acknowledge(
         &mut self,
         response: &ReceiptResponse,
-        trusted: &ConsensusPublicKey,
+        trusted: &impl FinalityTrust,
     ) -> Result<ExecutionReceipt, ClientError> {
         let wire = self
             .pending()
@@ -222,7 +222,10 @@ impl NativeWorker {
             .native()
             .tx_id()
             .0;
-        let receipt = response.verify(hash, trusted).map_err(failure)?.clone();
+        let receipt = response
+            .verify_with_finality(hash, trusted)
+            .map_err(failure)?
+            .clone();
         let mut next = self.journal.clone();
         next.next_sequence = next
             .next_sequence

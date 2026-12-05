@@ -265,6 +265,12 @@ impl ProofClient {
     }
 }
 
+impl FinalityTrust for ProofClient {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finality.finalized_block(light)
+    }
+}
+
 #[derive(Clone)]
 enum ConfiguredFinality {
     Legacy(Arc<ConsensusPublicKey>),

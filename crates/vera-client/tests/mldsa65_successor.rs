@@ -274,6 +274,53 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 .verify_successor(&transport_continuation, &restored)
                 .unwrap();
             assert_eq!(third_transport.identities(), second_transport.identities());
+            let worker_home = tempfile::tempdir().unwrap();
+            let mut worker = vera_client::NativeWorker::open(
+                worker_home.path(),
+                71,
+                |_| Err::<zeroize::Zeroizing<Vec<u8>>, _>("worker key not yet created"),
+                |_, _| Ok::<_, &'static str>(()),
+            )
+            .unwrap();
+            let wire = worker
+                .prepare(
+                    alloy_primitives::Address::ZERO,
+                    alloy_primitives::Bytes::new(),
+                )
+                .unwrap()
+                .to_vec();
+            let tx = vera_domain::Tx::new(wire.clone().into());
+            let submission = vera_domain::NativeRequest::decode_wire(&wire)
+                .unwrap()
+                .native()
+                .tx_id()
+                .0;
+            let receipts = vec![vera_domain::ExecutionReceipt::new(
+                submission,
+                true,
+                0,
+                0,
+                Vec::new(),
+            )];
+            let mut execution = second.clone();
+            execution.txs = vec![tx];
+            execution.receipt_commitment = vera_domain::receipt_commitment(1, &receipts);
+            let executed = vera_domain::ReceiptResponse {
+                revision: certify(&execution, &namespace, &rotated),
+                gas_limit: 1,
+                receipts,
+            };
+            assert!(
+                worker
+                    .acknowledge(&executed, &anchor.historical_key)
+                    .is_err()
+            );
+            assert_eq!(worker.pending(), Some(wire.as_slice()));
+            assert_eq!(worker.next_sequence(), 0);
+            assert!(worker.acknowledge(&executed, &restored).unwrap().success());
+            assert!(worker.pending().is_none());
+            assert_eq!(worker.next_sequence(), 1);
+
             let transport_disk = tempfile::tempdir().unwrap();
             let transport_store = TransportEvidenceStore::new(transport_disk.path());
             assert!(
