@@ -82,6 +82,9 @@ pub(super) async fn load_or_create(
     }
     modules.vera.seed_validators(genesis.registry_members()?)?;
     modules.vera.seed_devices(genesis.device_keys()?)?;
+    if genesis.sealed_bulletin {
+        modules.bulletin.seed_sealed_bulletin();
+    }
     if !genesis.policies.is_empty() {
         // Attribution and the policy ids: nothing else checks this DID; the
         // live `ring_policy` object/`creator` relation a ring actually needs

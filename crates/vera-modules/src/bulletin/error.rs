@@ -48,6 +48,9 @@ pub enum BulletinError {
     #[error("invalid post payload: payload must be non-empty")]
     InvalidPostPayload,
 
+    #[error("sealed bulletin payload requires the sealed publication operation")]
+    SealedPayloadRequiresSealedPublish,
+
     #[error("policy not initialized")]
     PolicyNotInitialized,
 

@@ -20,6 +20,20 @@ pub const NAMESPACE_PREFIX: &[u8] = b"namespace/";
 /// Collaborator storage prefix.
 pub const COLLABORATOR_PREFIX: &[u8] = b"collaborator/";
 
+/// Certified recipient key record for a namespace and device.
+pub fn sealed_reader_key(namespace_id: &str, device: &[u8; 32]) -> Vec<u8> {
+    let mut key = format!("sealed/reader/{}/", sanitize_key_part(namespace_id)).into_bytes();
+    key.extend_from_slice(device);
+    key
+}
+
+/// Certified marker written only by sealed publication.
+pub fn sealed_post_key(namespace_id: &str, post_id: &str) -> Vec<u8> {
+    let mut key = b"sealed/".to_vec();
+    key.extend_from_slice(&post_key(namespace_id, post_id));
+    key
+}
+
 const NAMESPACE_ID_PREFIX: &str = "bulletin/";
 
 /// Accept a short namespace name or its stored identifier.

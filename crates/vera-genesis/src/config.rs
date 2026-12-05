@@ -49,6 +49,9 @@ pub struct VeraGenesis {
     /// devices approve a switch of the active device.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
+    /// Enable the sealed bulletin pilot at genesis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_bulletin: bool,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -169,6 +172,7 @@ impl VeraGenesis {
             timestamp: 0,
             validators: Vec::new(),
             devices: Vec::new(),
+            sealed_bulletin: false,
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -237,6 +241,7 @@ mod tests {
             timestamp: 0,
             validators,
             devices: Vec::new(),
+            sealed_bulletin: false,
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),

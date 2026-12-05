@@ -1,0 +1,414 @@
+use borsh::BorshDeserialize;
+use sha2::{Digest, Sha256};
+
+use super::sealed::{Recipient, RegisteredKey, SealedPost};
+use super::*;
+use crate::acp::AcpModule;
+use crate::vera::VeraModule;
+use crate::vera::devices::DeviceSet;
+
+const POLICY_KEY: &[u8] = b"sealed/policy_id";
+const FEATURE_KEY: &[u8] = b"sealed/genesis_enabled";
+const POLICY: &str = "\
+name: bulletin-sealed-reader-policy
+resources:
+  - name: namespace
+    relations:
+      - name: reader
+    permissions:
+      - name: receive_encrypted_post
+        expr: reader
+";
+
+fn enabled_key(namespace: &str) -> Vec<u8> {
+    [b"sealed/enabled/".as_slice(), namespace.as_bytes()].concat()
+}
+
+fn device_set(vera: &VeraModule) -> Result<DeviceSet> {
+    vera.devices()
+        .map_err(|error| BulletinError::State(error.to_string()))
+}
+
+fn unauthorized(reason: &str) -> BulletinError {
+    BulletinError::Unauthorized {
+        reason: reason.into(),
+    }
+}
+
+impl BulletinModule {
+    /// Seed the sealed bulletin extension from the authenticated genesis configuration.
+    pub fn seed_sealed_bulletin(&mut self) {
+        self.store.put(FEATURE_KEY, vec![1]);
+    }
+
+    /// Whether this deployment opted in at genesis.
+    pub fn sealed_bulletin_enabled(&self) -> bool {
+        self.store.get_ref(FEATURE_KEY) == Some(&[1][..])
+    }
+
+    /// Register a namespace under the dedicated sealed-reader ACP policy.
+    pub fn enable_sealed_namespace(
+        &mut self,
+        acp: &mut AcpModule,
+        creator: &Did,
+        namespace: &str,
+    ) -> Result<String> {
+        if !self.sealed_bulletin_enabled() {
+            return Err(unauthorized("sealed bulletin is disabled at genesis"));
+        }
+        let namespace = self.require_namespace_owner(creator, namespace)?;
+        let enabled = enabled_key(&namespace);
+        if let Some(policy) = self.sealed_policy(&namespace)? {
+            return Ok(policy);
+        }
+        let policy = match self.store.get_ref(POLICY_KEY) {
+            Some(bytes) => std::str::from_utf8(bytes)
+                .map_err(|error| BulletinError::State(error.to_string()))?
+                .to_owned(),
+            None => {
+                let module = Did::new(MODULE_DID)
+                    .map_err(|error| BulletinError::PolicyInitFailed(error.to_string()))?;
+                acp.create_policy(
+                    &module,
+                    POLICY,
+                    PolicyMarshalingType::ShortYaml,
+                    Default::default(),
+                )
+                .map_err(|error| BulletinError::PolicyInitFailed(error.to_string()))?
+                .policy
+                .id
+                .to_string()
+            }
+        };
+        acp.direct_policy_cmd(
+            creator,
+            &policy,
+            PolicyCmd::RegisterObject(Object {
+                resource: "namespace".into(),
+                id: namespace,
+            }),
+        )
+        .map_err(|error| BulletinError::PolicyInitFailed(error.to_string()))?;
+        self.store.put(POLICY_KEY, policy.as_bytes().to_vec());
+        self.store.put(&enabled, policy.as_bytes().to_vec());
+        Ok(policy)
+    }
+
+    /// Replace the key of an admitted device, or revoke its reader relation.
+    pub fn set_sealed_reader(
+        &mut self,
+        acp: &mut AcpModule,
+        vera: &VeraModule,
+        creator: &Did,
+        namespace: &str,
+        device: &[u8; 32],
+        public_key: Option<[u8; 1216]>,
+    ) -> Result<u64> {
+        let namespace = self.require_namespace_owner(creator, namespace)?;
+        let policy = self.require_sealed_policy(&namespace)?;
+        let device_did = vera_crypto::actor::ed25519_did(device)
+            .map_err(|_| unauthorized("invalid recipient device"))?;
+        let device_did =
+            Did::new(device_did).map_err(|_| unauthorized("invalid recipient device"))?;
+        let actor = crate::acp::relationship_values::actor(&device_did)
+            .map_err(|error| BulletinError::State(error.to_string()))?;
+        let relation = Relationship::new(
+            AcpObject::new("namespace", namespace.as_str()),
+            "reader",
+            Subject::Actor(actor),
+        );
+        let key = super::keys::sealed_reader_key(&namespace, device);
+        let previous = self.sealed_reader(&namespace, device)?;
+        let epoch = previous
+            .as_ref()
+            .map_or(0, |record| record.recipient.key_epoch);
+        let Some(public_key) = public_key else {
+            let mut record =
+                previous.ok_or_else(|| unauthorized("recipient has no registered key"))?;
+            record.revoked = true;
+            let encoded =
+                borsh::to_vec(&record).map_err(|error| BulletinError::State(error.to_string()))?;
+            acp.direct_policy_cmd(creator, &policy, PolicyCmd::DeleteRelationship(relation))
+                .map_err(|error| unauthorized(&error.to_string()))?;
+            self.store.put(&key, encoded);
+            return Ok(epoch);
+        };
+        if public_key == [0; 1216] {
+            return Err(unauthorized("invalid recipient encryption key"));
+        }
+        let devices = device_set(vera)?;
+        let admission = devices
+            .get(device)
+            .filter(|entry| entry.removed.is_none())
+            .ok_or_else(|| unauthorized("recipient device is not admitted"))?
+            .admission;
+        let key_epoch = epoch
+            .checked_add(1)
+            .ok_or_else(|| BulletinError::State("sealed reader key epoch exhausted".into()))?;
+        let record = RegisteredKey {
+            recipient: Recipient {
+                device: *device,
+                admission,
+                key_epoch,
+                key_digest: Sha256::digest(public_key).into(),
+            },
+            public_key,
+            revoked: false,
+        };
+        let encoded =
+            borsh::to_vec(&record).map_err(|error| BulletinError::State(error.to_string()))?;
+        acp.direct_policy_cmd(creator, &policy, PolicyCmd::SetRelationship(relation))
+            .map_err(|error| unauthorized(&error.to_string()))?;
+        self.store.put(&key, encoded);
+        Ok(key_epoch)
+    }
+
+    /// Accept an opaque ciphertext only for recipient bindings valid at execution.
+    pub fn publish_sealed_post(
+        &mut self,
+        acp: &AcpModule,
+        vera: &VeraModule,
+        block: &BlockExecCtx,
+        creator: &Did,
+        namespace: &str,
+        payload: &[u8],
+    ) -> Result<String> {
+        validate_namespace(namespace)?;
+        let namespace = keys::namespace_id(namespace);
+        let policy = self.require_sealed_policy(&namespace)?;
+        let post = SealedPost::decode(payload).map_err(|_| BulletinError::InvalidPostPayload)?;
+        let header = &post.header;
+        if header.namespace != namespace
+            || header.publisher != crate::actor::canonical(creator).as_str()
+            || header.deployment_id != block.deployment_id
+            || header.genesis_id != block.genesis_id
+        {
+            return Err(unauthorized("sealed post context differs from the request"));
+        }
+        let devices = device_set(vera)?;
+        for recipient in &header.recipients {
+            let active = devices.get(&recipient.device).is_some_and(|entry| {
+                entry.removed.is_none() && entry.admission == recipient.admission
+            });
+            let current = self
+                .sealed_reader(&namespace, &recipient.device)?
+                .is_some_and(|key| !key.revoked && key.recipient == *recipient);
+            if !active || !current {
+                return Err(unauthorized("recipient key binding is stale"));
+            }
+            let actor = vera_crypto::actor::ed25519_did(&recipient.device)
+                .map_err(|_| unauthorized("invalid recipient device"))?;
+            let actor = Did::new(actor).map_err(|_| unauthorized("invalid recipient device"))?;
+            let request = AccessRequest {
+                actor: Actor(actor),
+                operations: vec![Operation {
+                    object: Object {
+                        resource: "namespace".into(),
+                        id: namespace.clone(),
+                    },
+                    permission: "receive_encrypted_post".into(),
+                }],
+            };
+            if !acp
+                .query_verify_access_request(&policy, &request)
+                .map_err(|error| BulletinError::State(error.to_string()))?
+            {
+                return Err(unauthorized(
+                    "recipient lacks the encrypted reader permission",
+                ));
+            }
+        }
+        let id = self.store_authorized_post(acp, creator, &namespace, payload, &[], "")?;
+        self.store
+            .put(&keys::sealed_post_key(&namespace, &id), vec![1]);
+        Ok(id)
+    }
+
+    fn require_namespace_owner(&self, creator: &Did, namespace: &str) -> Result<String> {
+        validate_namespace(namespace)?;
+        let id = keys::namespace_id(namespace);
+        let record = self
+            .get_namespace(&id)?
+            .ok_or_else(|| BulletinError::NamespaceNotFound {
+                namespace: id.clone(),
+            })?;
+        if record.owner_did != crate::actor::canonical(creator).as_str() {
+            return Err(unauthorized(
+                "sealed reader management requires the namespace owner",
+            ));
+        }
+        Ok(id)
+    }
+
+    pub(super) fn sealed_policy(&self, namespace: &str) -> Result<Option<String>> {
+        self.store
+            .get_ref(&enabled_key(namespace))
+            .map(|bytes| {
+                std::str::from_utf8(bytes)
+                    .map(str::to_owned)
+                    .map_err(|error| BulletinError::State(error.to_string()))
+            })
+            .transpose()
+    }
+
+    fn require_sealed_policy(&self, namespace: &str) -> Result<String> {
+        self.sealed_policy(namespace)?
+            .ok_or_else(|| unauthorized("sealed posts are not enabled"))
+    }
+
+    fn sealed_reader(&self, namespace: &str, device: &[u8; 32]) -> Result<Option<RegisteredKey>> {
+        self.store
+            .get_ref(&keys::sealed_reader_key(namespace, device))
+            .map(|bytes| {
+                RegisteredKey::try_from_slice(bytes)
+                    .map_err(|error| BulletinError::State(error.to_string()))
+            })
+            .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bulletin::sealed::{Header, KeyWrap};
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn sealed_publication_checks_recipient_state_and_marks_only_accepted_posts() {
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let mut vera = VeraModule::new();
+        let first = SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes();
+        let second = SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes();
+        vera.seed_devices([first, second]).unwrap();
+        let owner = Did::new("did:key:owner").unwrap();
+        let block = BlockExecCtx {
+            deployment_id: 9,
+            genesis_id: [1; 32],
+            ..Default::default()
+        };
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.to_string(),
+        };
+        let namespace = bulletin
+            .register_namespace(&mut acp, &block, &tx, &owner, "team")
+            .unwrap();
+        bulletin
+            .enable_sealed_namespace(&mut acp, &owner, &namespace.id)
+            .unwrap();
+        for device in [first, second] {
+            assert_eq!(
+                bulletin
+                    .set_sealed_reader(
+                        &mut acp,
+                        &vera,
+                        &owner,
+                        &namespace.id,
+                        &device,
+                        Some([4; 1216]),
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+        let mut recipients: Vec<_> = [first, second]
+            .iter()
+            .map(|device| {
+                bulletin
+                    .sealed_reader(&namespace.id, device)
+                    .unwrap()
+                    .unwrap()
+                    .recipient
+            })
+            .collect();
+        recipients.sort_unstable();
+        let mut envelope = SealedPost {
+            header: Header {
+                deployment_id: block.deployment_id,
+                genesis_id: block.genesis_id,
+                namespace: namespace.id.clone(),
+                publisher: owner.to_string(),
+                envelope_id: [1; 32],
+                nonce: [2; 12],
+                recipients,
+            },
+            wraps: vec![
+                KeyWrap {
+                    encapsulated: [3; 1120],
+                    ciphertext: [4; 48]
+                };
+                2
+            ],
+            ciphertext: vec![5; 20],
+        };
+        let accepted = envelope.encode().unwrap();
+        let id = bulletin
+            .publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &accepted)
+            .unwrap();
+        assert_eq!(
+            bulletin
+                .store
+                .get_ref(&keys::sealed_post_key(&namespace.id, &id)),
+            Some(&[1][..])
+        );
+
+        envelope.header.envelope_id = [2; 32];
+        let reserved = envelope.encode().unwrap();
+        assert!(matches!(
+            bulletin.create_post(&acp, &tx, &owner, &namespace.id, &reserved, &[], ""),
+            Err(BulletinError::SealedPayloadRequiresSealedPublish)
+        ));
+        let ordinary = bulletin
+            .create_post(&acp, &tx, &owner, &namespace.id, b"ordinary", &[], "")
+            .unwrap();
+        assert!(
+            bulletin
+                .store
+                .get_ref(&keys::sealed_post_key(&namespace.id, &ordinary))
+                .is_none()
+        );
+
+        envelope.header.envelope_id = [3; 32];
+        let stale = envelope.encode().unwrap();
+        bulletin
+            .set_sealed_reader(&mut acp, &vera, &owner, &namespace.id, &first, None)
+            .unwrap();
+        assert!(matches!(
+            bulletin.publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &stale),
+            Err(BulletinError::Unauthorized { .. })
+        ));
+        assert_eq!(
+            bulletin
+                .set_sealed_reader(
+                    &mut acp,
+                    &vera,
+                    &owner,
+                    &namespace.id,
+                    &first,
+                    Some([6; 1216]),
+                )
+                .unwrap(),
+            2
+        );
+        assert!(matches!(
+            bulletin.publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &stale),
+            Err(BulletinError::Unauthorized { .. })
+        ));
+        let stale_id = keys::generate_post_id(&namespace.id, &stale);
+        assert!(
+            bulletin
+                .get_post(&namespace.id, &stale_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bulletin
+                .store
+                .get_ref(&keys::sealed_post_key(&namespace.id, &stale_id))
+                .is_none()
+        );
+    }
+}

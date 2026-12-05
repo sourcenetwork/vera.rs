@@ -6,6 +6,7 @@ use vera_modules::acp::AcpModule;
 use vera_modules::bulletin::BulletinModule;
 use vera_modules::bulletin::abi::IBulletin;
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
+use vera_modules::vera::VeraModule;
 
 use super::{
     BULLETIN_ADDRESS, DispatchReturn, decode_error, did_from_signer, err_dispatch, event_log,
@@ -21,6 +22,7 @@ const WRITE_GAS: u64 = 5000;
 pub(super) fn dispatch(
     module: &mut BulletinModule,
     acp: &mut AcpModule,
+    vera: &VeraModule,
     block_ctx: &BlockExecCtx,
     tx_ctx: &TxExecCtx,
     input: &[u8],
@@ -32,6 +34,93 @@ pub(super) fn dispatch(
     let selector: [u8; 4] = input[..4].try_into().expect("checked length above");
 
     match selector {
+        IBulletin::enableSealedNamespaceCall::SELECTOR if module.sealed_bulletin_enabled() => {
+            if gas_limit < WRITE_GAS {
+                return Ok(oog_dispatch());
+            }
+            let call =
+                IBulletin::enableSealedNamespaceCall::abi_decode(input).map_err(decode_error)?;
+            let creator = did_from_signer(&tx_ctx.signer)?;
+            match module.enable_sealed_namespace(acp, &creator, &call.namespace) {
+                Ok(policy) => Ok(ok_dispatch(
+                    WRITE_GAS,
+                    IBulletin::enableSealedNamespaceCall::abi_encode_returns(&policy),
+                    vec![],
+                )),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
+        IBulletin::setSealedReaderCall::SELECTOR if module.sealed_bulletin_enabled() => {
+            if gas_limit < WRITE_GAS {
+                return Ok(oog_dispatch());
+            }
+            let call = IBulletin::setSealedReaderCall::abi_decode(input).map_err(decode_error)?;
+            let creator = did_from_signer(&tx_ctx.signer)?;
+            let public_key = if call.publicKey.is_empty() {
+                None
+            } else {
+                let Ok(key) = call.publicKey.as_ref().try_into() else {
+                    return Ok(err_dispatch(
+                        vera_modules::bulletin::error::BulletinError::Unauthorized {
+                            reason: "invalid recipient encryption key length".into(),
+                        },
+                    ));
+                };
+                Some(key)
+            };
+            match module.set_sealed_reader(
+                acp,
+                vera,
+                &creator,
+                &call.namespace,
+                &call.device.0,
+                public_key,
+            ) {
+                Ok(epoch) => Ok(ok_dispatch(
+                    WRITE_GAS,
+                    IBulletin::setSealedReaderCall::abi_encode_returns(&epoch),
+                    vec![],
+                )),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
+        IBulletin::publishSealedPostCall::SELECTOR if module.sealed_bulletin_enabled() => {
+            if gas_limit < WRITE_GAS {
+                return Ok(oog_dispatch());
+            }
+            let call = IBulletin::publishSealedPostCall::abi_decode(input).map_err(decode_error)?;
+            let creator = did_from_signer(&tx_ctx.signer)?;
+            let id = match module.publish_sealed_post(
+                acp,
+                vera,
+                block_ctx,
+                &creator,
+                &call.namespace,
+                &call.payload,
+            ) {
+                Ok(id) => id,
+                Err(error) => return Ok(err_dispatch(error)),
+            };
+            let post_id = match id.parse::<B256>() {
+                Ok(id) => id,
+                Err(error) => {
+                    return Ok(err_dispatch(super::Stated(
+                        vera_domain::RefusalKind::StateError,
+                        error,
+                    )));
+                }
+            };
+            let event = IBulletin::PostCreated {
+                namespace: namespace_topic(&call.namespace),
+                postId: post_id,
+                artifact: String::new(),
+            };
+            Ok(ok_dispatch(
+                WRITE_GAS,
+                IBulletin::publishSealedPostCall::abi_encode_returns(&post_id),
+                vec![event_log(BULLETIN_ADDRESS, &event)],
+            ))
+        }
         // ── Write methods ────────────────────────────────────────────
         IBulletin::registerNamespaceCall::SELECTOR => {
             if gas_limit < WRITE_GAS {
@@ -292,6 +381,7 @@ mod tests {
     fn created_post_id_matches_storage_return_and_event() {
         let mut module = BulletinModule::new();
         let mut acp = AcpModule::new();
+        let vera = VeraModule::new();
         let block = BlockExecCtx::default();
         let tx = TxExecCtx {
             sequence: 0,
@@ -304,6 +394,7 @@ mod tests {
         let result = dispatch(
             &mut module,
             &mut acp,
+            &vera,
             &block,
             &tx,
             &register.abi_encode(),
@@ -320,6 +411,7 @@ mod tests {
         let result = dispatch(
             &mut module,
             &mut acp,
+            &vera,
             &block,
             &tx,
             &create.abi_encode(),
@@ -345,6 +437,7 @@ mod tests {
     fn both_spellings_of_a_namespace_share_one_event_topic() {
         let mut module = BulletinModule::new();
         let mut acp = AcpModule::new();
+        let vera = VeraModule::new();
         let block = BlockExecCtx::default();
         let tx = TxExecCtx {
             sequence: 0,
@@ -354,7 +447,8 @@ mod tests {
         let writer = "did:key:z6MkmjY8GnV5iJjM2BXSVn4MoDbZZbLffKHsygxC4BLd5v8P";
         let mut topics = Vec::new();
         let mut call = |input: Vec<u8>| {
-            let result = dispatch(&mut module, &mut acp, &block, &tx, &input, WRITE_GAS).unwrap();
+            let result =
+                dispatch(&mut module, &mut acp, &vera, &block, &tx, &input, WRITE_GAS).unwrap();
             assert!(!result.output.status.is_revert());
             assert_eq!(result.logs.len(), 1);
             topics.push(result.logs[0].topics()[1]);

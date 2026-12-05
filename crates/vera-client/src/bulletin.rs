@@ -1,5 +1,8 @@
 //! Typed bulletin reads authenticated against caller-provided consensus trust.
 
+#[cfg(feature = "sealed-bulletin")]
+pub mod sealed;
+
 use alloy_primitives::{B256, Bytes};
 use borsh::BorshDeserialize;
 use vera_domain::ConsensusPublicKey;

@@ -21,6 +21,9 @@ pub struct VeraGenesis {
     /// Initial operator approval policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operators: Option<OperatorPolicy>,
+    /// Whether the deployment enables the sealed bulletin pilot.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_bulletin: bool,
     /// ACP policies seeded with caller-assigned counters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<PolicySeed>,
@@ -57,6 +60,7 @@ pub struct ValidatorConfig {
 pub struct GenesisBuilder {
     chain_id: u64,
     operators: Option<OperatorPolicy>,
+    sealed_bulletin: bool,
     policies: Vec<PolicySeed>,
     node_demerits: Vec<NodeDemeritSeed>,
     validators: Vec<ValidatorConfig>,
@@ -70,6 +74,7 @@ impl Default for GenesisBuilder {
         Self {
             chain_id: 9001,
             operators: None,
+            sealed_bulletin: false,
             policies: Vec::new(),
             node_demerits: Vec::new(),
             validators: Vec::new(),
@@ -95,6 +100,13 @@ impl GenesisBuilder {
     #[must_use]
     pub fn operators(mut self, policy: OperatorPolicy) -> Self {
         self.operators = Some(policy);
+        self
+    }
+
+    /// Enable sealed bulletin operations on the test deployment.
+    #[must_use]
+    pub const fn sealed_bulletin(mut self) -> Self {
+        self.sealed_bulletin = true;
         self
     }
 
@@ -188,6 +200,7 @@ impl GenesisBuilder {
         VeraGenesis {
             chain_id: self.chain_id,
             operators: self.operators.clone(),
+            sealed_bulletin: self.sealed_bulletin,
             policies: self.policies,
             node_demerits: self.node_demerits,
             timestamp: std::time::SystemTime::now()
@@ -206,6 +219,7 @@ impl GenesisBuilder {
         let genesis = VeraGenesis {
             chain_id: self.chain_id,
             operators: self.operators.clone(),
+            sealed_bulletin: self.sealed_bulletin,
             policies: self.policies.clone(),
             node_demerits: self.node_demerits.clone(),
             timestamp: std::time::SystemTime::now()

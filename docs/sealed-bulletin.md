@@ -1,0 +1,41 @@
+# Sealed bulletin pilot
+
+The Rust client's `sealed-bulletin` feature adds client-side protection for
+private bulletin bodies in a single-account deployment. The namespace owner
+enables sealed publishing and grants access to individual enrolled devices.
+Plain posts keep their existing API. An enabled namespace reserves the
+`VSB1` payload prefix for sealed publication. Validators and replicas see the public
+recipient metadata and ciphertext. Start a new deployment with
+`"sealed_bulletin": true` in genesis and use compatible binaries for every
+validator. The genesis option defaults to disabled.
+
+1. Register the bulletin namespace and submit
+   `bulletin::sealed::encode_enable_namespace` to the bulletin address.
+2. Generate a 32-byte encryption seed using OS randomness and retain it in the
+   device's key store. Derive its public key with `DeviceEncryptionKey::from_seed`.
+   The namespace owner submits `encode_set_reader` with the public key and the
+   device's registered transport key. To withdraw the grant, call the same
+   operation without a public key.
+3. Call `prepare_sealed_bulletin_post` with the authenticated deployment
+   context, the publisher's canonical DID, the selected device keys and a
+   minimum finalized revision. It verifies each recipient key record and
+   produces the envelope. Submit it with `encode_publish`. If execution
+   refuses an outdated key binding, prepare a fresh envelope before retrying.
+   The envelope, including every key wrap, counts toward the 64 KiB limit.
+4. Fetch with `read_sealed_bulletin_post`, decode the returned payload as a
+   `SealedPost`, and open it with the matching device key and verified
+   publication context. The read checks a certified marker written by the
+   sealed publication operation.
+
+The envelope uses ChaCha20-Poly1305 for the body and HPKE base mode with
+X-Wing, HKDF-SHA256 and ChaCha20-Poly1305 for recipient key wraps. The native
+operation authenticates the publisher and envelope. Recipient membership, ACP
+permission, key epoch and key fingerprint are checked at execution. The
+publisher already knows the plaintext and remains trusted to use the certified
+recipient keys and keep the body private.
+
+A grant applies to future envelopes. Withdrawing it leaves previously
+distributed keys and plaintext accessible to any reader that retained them.
+Compromise of a device's static encryption key can expose recorded wraps made
+for that key. Treat the suite and wire format as pilot interfaces until release
+qualification completes.
