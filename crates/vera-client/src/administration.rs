@@ -122,9 +122,20 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<(u64, Option<CommandKeyRecord>), ClientError> {
+        self.read_hybrid_command_key_with_trust(signer, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify the command key binding against the deployment's configured finality policy.
+    pub async fn read_hybrid_command_key_with_trust(
+        &self,
+        signer: &[u8; 48],
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<(u64, Option<CommandKeyRecord>), ClientError> {
         let key = vera_modules::vera::command_keys::command_key_record_key(signer);
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 vera_domain::ModuleId::Vera,
                 &key,
                 minimum,
@@ -503,8 +514,18 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<AdministrationRecord, ClientError> {
+        self.read_administration_with_trust(minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify the operator policy and sequence against the deployment's configured finality policy.
+    pub async fn read_administration_with_trust(
+        &self,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<AdministrationRecord, ClientError> {
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 vera_permission::ModuleId::Vera,
                 vera_modules::vera::administration::STATE_KEY,
                 minimum,

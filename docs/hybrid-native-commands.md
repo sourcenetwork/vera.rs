@@ -43,6 +43,23 @@ the request digest and send the approved request to the active node using
 `HostedNode::administer`. If another administrative request takes the
 sequence first, prepare a fresh request for approval.
 
+For a Gents home backed by external Vera, stop the home and export its
+enrollment proof.
+
+```sh
+gents utils bulletin --home /path/to/home stage-signing-key --output worker-enrollment.bin
+```
+
+The file contains the encoded `CommandKeyChange`, including the public keys
+and proof of possession. Send it to the deployment operators. The worker
+keeps its private seed in the home's keyring. Operators verify their
+current policy and sequence with `VeraClient::read_administration_with_trust`,
+using the same authenticated finality schedule they use for receipts. The
+operator request carries the enrolled deployment's genesis identifier and
+the exact proof bytes in `AdministrativeCommand::EnrollHybridCommandKey`.
+Check the resulting certified binding with
+`VeraClient::read_hybrid_command_key_with_trust` before reopening the home.
+
 Restart the worker after enrollment finalizes. On startup, it verifies the
 active revision's key binding before recovering its pending command. A
 private key that differs from the certified public key causes startup to
@@ -57,8 +74,9 @@ against the certified binding, and both keys cannot authorize rotations in
 the same block. Keep the old key until the rotation receipt verifies. An
 operator approval cannot overwrite an enrolled key.
 
-Validator votes, finality certificates and any separate delegation or
-operator credentials retain their existing signature rules.
+Worker enrollment governs native commands. The deployment's consensus
+schedule governs validator votes and finality certificates. Delegation
+and operator approvals use the policies configured for those credentials.
 
 A client using the durable worker journal can call
 `NativeWorker::prepare_hybrid` with the certified binding returned by
