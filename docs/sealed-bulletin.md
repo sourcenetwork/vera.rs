@@ -29,6 +29,15 @@ The saved genesis carries that setting through restart and backup adoption.
    publication context. The read checks a certified marker written by the
    sealed publication operation.
 
+A verified DefraDB consumer can prepare and open posts through its
+`VeraDocumentACP`. Preparation requires the current namespace policy,
+reader permission, device admission and encryption key to verify at one
+active state root. Opening requires the content-addressed post and its
+sealed-publication marker at one active state root. If the root changes
+during a read, retry the operation with current proofs. Preserve the
+exact ciphertext when retrying a publication that may already have been
+submitted.
+
 The envelope uses ChaCha20-Poly1305 for the body and HPKE base mode with
 X-Wing, HKDF-SHA256 and ChaCha20-Poly1305 for recipient key wraps. The native
 operation authenticates the publisher and envelope. Recipient membership, ACP
