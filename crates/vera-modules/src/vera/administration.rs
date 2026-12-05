@@ -157,6 +157,15 @@ pub enum AdministrativeCommand {
     RemoveDevice([u8; 32]),
     /// Enroll an unregistered native signer using a Borsh command-key possession proof.
     EnrollHybridCommandKey(Vec<u8>),
+    /// Stage a validator's ML-DSA-65 key using a hex-encoded possession proof.
+    EnrollMldsa65ValidatorKey(String),
+    /// Publish the initial ML-DSA-65 key directory for the newest frozen roster.
+    PublishMldsa65Checkpoint {
+        /// Epoch of the newest finalized roster.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -337,6 +346,16 @@ impl VeraModule {
             AdministrativeCommand::EnrollHybridCommandKey(bytes) => {
                 let change = borsh::from_slice(bytes).map_err(invalid)?;
                 self.enroll_command_key(&change, &genesis_id, block.block_height)?;
+            }
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(encoded) => {
+                let enrollment = super::mldsa65::ValidatorKeyEnrollment::decode(encoded)?;
+                self.enroll_mldsa65_validator_key(&enrollment, &genesis_id, request.sequence)?;
+            }
+            AdministrativeCommand::PublishMldsa65Checkpoint {
+                epoch,
+                checkpoint_digest,
+            } => {
+                self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest)?;
             }
             _ => {}
         }

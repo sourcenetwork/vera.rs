@@ -110,5 +110,6 @@ impl VeraModule {
 
     pub(super) fn delete_member(&mut self, address: Address) {
         self.store.delete(&member_key(address));
+        self.remove_staged_mldsa65_key(address);
     }
 }

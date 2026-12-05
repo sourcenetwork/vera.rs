@@ -13,11 +13,40 @@ pub use vera_modules::vera::administration::{
 };
 #[cfg(feature = "post-quantum")]
 pub use vera_modules::vera::command_keys::{CommandKeyChange, CommandKeyRecord};
+#[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::mldsa65::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
 
 use crate::{BlsSigner, ClientError, TransactionReceipt, VERA_ADDRESS, VeraClient};
 
 #[cfg(feature = "post-quantum")]
 impl VeraClient {
+    /// Read the operator-published ML-DSA-65 checkpoint, or its verified absence.
+    ///
+    /// This reads a record certified by the legacy BLS key. The checkpoint's
+    /// commitment must be independently provisioned before post-quantum bootstrap.
+    pub async fn read_mldsa65_checkpoint(
+        &self,
+        minimum: u64,
+        trusted: &vera_domain::ConsensusPublicKey,
+    ) -> Result<(u64, Option<vera_domain::Mldsa65Checkpoint>), ClientError> {
+        let response = self
+            .read_current_record(
+                vera_domain::ModuleId::Vera,
+                vera_modules::vera::mldsa65::CHECKPOINT_KEY,
+                minimum,
+                trusted,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let checkpoint = response
+            .record
+            .value
+            .as_deref()
+            .map(|bytes| decode_mldsa65_checkpoint(bytes))
+            .transpose()?;
+        Ok((response.revision.height, checkpoint))
+    }
+
     /// Verify the enrolled command key, or its absence, at a finalized revision.
     pub async fn read_hybrid_command_key(
         &self,
@@ -44,6 +73,30 @@ impl VeraClient {
             .map_err(|_| ClientError::InvalidResponse("invalid hybrid command key record"))?;
         Ok((response.revision.height, record))
     }
+}
+
+/// Decode a native checkpoint record before checking an independently trusted commitment.
+#[cfg(feature = "post-quantum")]
+pub fn decode_mldsa65_checkpoint(
+    bytes: &[u8],
+) -> Result<vera_domain::Mldsa65Checkpoint, ClientError> {
+    use commonware_codec::{Copying, DecodeExt as _};
+    let checkpoint = PublishedCheckpoint::decode(bytes)
+        .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA checkpoint record"))?;
+    let validators = checkpoint
+        .validators
+        .into_iter()
+        .map(|validator| {
+            vera_domain::PublicKey::decode(Copying(&validator.identity))
+                .map(|identity| (identity, validator.public_key))
+                .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA validator identity"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(vera_domain::Mldsa65Checkpoint {
+        genesis: vera_domain::BlockId(checkpoint.genesis_id.into()),
+        epoch: checkpoint.epoch,
+        validators,
+    })
 }
 
 /// Encode a co-signed rotation for submission by the currently enrolled signer.
@@ -253,6 +306,38 @@ impl VeraClient {
 #[cfg(test)]
 mod certified_tests {
     use super::*;
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn operator_checkpoint_record_decodes_into_pinned_epoch_trust() {
+        use commonware_codec::{Copying, DecodeExt as _};
+        use vera_crypto::mldsa65::SigningKey as PostQuantumKey;
+        use vera_domain::{BlockId, Mldsa65Checkpoint, Mldsa65EpochTrust};
+        let mut identity_bytes = [0x66; 32];
+        identity_bytes[0] = 0x58; // Compressed Ed25519 basepoint.
+        let identity = vera_domain::PublicKey::decode(Copying(&identity_bytes)).unwrap();
+        let public_key = PostQuantumKey::from_seed(&[3; 32]).public_key();
+        let independently_known = Mldsa65Checkpoint {
+            genesis: BlockId([7; 32].into()),
+            epoch: 4,
+            validators: vec![(identity.clone(), public_key)],
+        };
+        let published = PublishedCheckpoint {
+            genesis_id: [7; 32],
+            epoch: 4,
+            validators: vec![ValidatorKey {
+                identity: identity_bytes,
+                public_key,
+            }],
+        };
+        let record = borsh::to_vec(&published).unwrap();
+        let decoded = decode_mldsa65_checkpoint(&record).unwrap();
+        assert!(Mldsa65EpochTrust::new(independently_known.commitment(), decoded).is_ok());
+
+        let mut malformed = record;
+        malformed[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_mldsa65_checkpoint(&malformed).is_err());
+    }
 
     #[test]
     fn operator_signature_matches_previous_version() {

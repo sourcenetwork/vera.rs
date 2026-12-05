@@ -17,6 +17,8 @@ mod issuer_revocation;
 pub mod keys;
 /// Finalized rosters selected for future consensus epochs.
 pub mod membership;
+/// Operator-published post-quantum finality checkpoints.
+pub mod mldsa65;
 /// Threshold-service node registration and controller authority.
 pub mod nodes;
 /// Encrypted documents and signing derivations.
