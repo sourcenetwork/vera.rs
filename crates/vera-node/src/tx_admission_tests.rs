@@ -78,14 +78,18 @@ fn concurrent_duplicate_submissions_preserve_nonces_and_local_retry_tracking() {
                     pool.clone(),
                     validator.clone(),
                     ExecutionConfig::new(CHAIN_ID),
+                    None,
                     sender.clone(),
                 );
                 let first = signed_request(0);
                 let first_tx = Tx::new(first.clone());
-                let signer =
-                    MempoolValidator::pre_validate_native(&ExecutionConfig::new(CHAIN_ID), &first)
-                        .unwrap()
-                        .signer_did;
+                let signer = MempoolValidator::pre_validate_native(
+                    &ExecutionConfig::new(CHAIN_ID),
+                    &first,
+                    None,
+                )
+                .unwrap()
+                .signer_did;
 
                 // Both submissions pass the unlocked duplicate check before either inserts.
                 let admission = validator.get().unwrap().lock().await;
@@ -134,7 +138,8 @@ fn concurrent_duplicate_submissions_preserve_nonces_and_local_retry_tracking() {
                         &pool,
                         &validator,
                         &ExecutionConfig::new(CHAIN_ID),
-                        peer.clone()
+                        None,
+                        peer.clone(),
                     )
                     .await
                     .unwrap()
@@ -198,9 +203,15 @@ fn a_request_that_is_not_native_is_refused_at_admission() {
                 .unwrap();
             let pool = InMemoryMempool::new();
             for bytes in [Bytes::from_static(&[0x02, 0xc0]), Bytes::new()] {
-                let refused = admit(&pool, &validator, &ExecutionConfig::new(CHAIN_ID), bytes)
-                    .await
-                    .unwrap_err();
+                let refused = admit(
+                    &pool,
+                    &validator,
+                    &ExecutionConfig::new(CHAIN_ID),
+                    None,
+                    bytes,
+                )
+                .await
+                .unwrap_err();
                 assert!(matches!(refused, TxSubmitError::Rejected(_)), "{refused}");
             }
             assert_eq!(pool.len(), 0);
@@ -210,7 +221,8 @@ fn a_request_that_is_not_native_is_refused_at_admission() {
                     &pool,
                     &validator,
                     &ExecutionConfig::new(CHAIN_ID),
-                    signed_request(0)
+                    None,
+                    signed_request(0),
                 )
                 .await
                 .unwrap()

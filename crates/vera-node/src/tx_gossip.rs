@@ -14,6 +14,7 @@ use vera_consensus::{Mempool as _, TxId, components::InMemoryMempool};
 use vera_domain::Tx;
 use vera_executor::{ExecutionConfig, MempoolValidator};
 use vera_jsonrpc::TxSubmitError;
+use vera_modules::module_state::SharedModuleState;
 use vera_modules::native_account::NativeNonceStore;
 
 use crate::tx_admission::Admission;
@@ -27,6 +28,7 @@ pub struct TxGossip<S: Sender, E: Clock> {
     mempool: InMemoryMempool,
     validator: SharedValidator,
     execution: ExecutionConfig,
+    modules: Option<SharedModuleState>,
     sender: Arc<Mutex<S>>,
 }
 
@@ -37,6 +39,7 @@ impl<S: Sender, E: Clock> Clone for TxGossip<S, E> {
             mempool: self.mempool.clone(),
             validator: self.validator.clone(),
             execution: self.execution.clone(),
+            modules: self.modules.clone(),
             sender: self.sender.clone(),
         }
     }
@@ -53,11 +56,14 @@ pub(crate) async fn admit(
     mempool: &InMemoryMempool,
     validator: &SharedValidator,
     execution: &ExecutionConfig,
+    modules: Option<&SharedModuleState>,
     bytes: Bytes,
 ) -> Result<bool, TxSubmitError> {
-    Ok(admit_identified(mempool, validator, execution, bytes)
-        .await?
-        .is_some())
+    Ok(
+        admit_identified(mempool, validator, execution, modules, bytes)
+            .await?
+            .is_some(),
+    )
 }
 
 /// As [`admit`], returning the identifier of a newly inserted transaction so
@@ -66,6 +72,7 @@ async fn admit_identified(
     mempool: &InMemoryMempool,
     validator: &SharedValidator,
     execution: &ExecutionConfig,
+    modules: Option<&SharedModuleState>,
     bytes: Bytes,
 ) -> Result<Option<TxId>, TxSubmitError> {
     if bytes.len() > vera_domain::MAX_TX_BYTES {
@@ -79,7 +86,7 @@ async fn admit_identified(
     if mempool.contains(&id) {
         return Ok(None);
     }
-    let pre = MempoolValidator::pre_validate_native(execution, &bytes)
+    let pre = MempoolValidator::pre_validate_native(execution, &bytes, modules)
         .map_err(|error| TxSubmitError::Rejected(error.to_string()))?;
     let mut guard = validator.lock().await;
     if mempool.contains(&id) {
@@ -105,6 +112,7 @@ impl<S: Sender, E: Clock> TxGossip<S, E> {
         mempool: InMemoryMempool,
         validator: SharedValidator,
         execution: ExecutionConfig,
+        modules: Option<SharedModuleState>,
         sender: S,
     ) -> Self {
         Self {
@@ -112,6 +120,7 @@ impl<S: Sender, E: Clock> TxGossip<S, E> {
             mempool,
             validator,
             execution,
+            modules,
             sender: Arc::new(Mutex::new(sender)),
         }
     }
@@ -122,6 +131,7 @@ impl<S: Sender, E: Clock> TxGossip<S, E> {
             &self.mempool,
             &self.validator,
             &self.execution,
+            self.modules.as_ref(),
             bytes.clone(),
         )
         .await?;
@@ -189,6 +199,7 @@ pub fn spawn_tx_receiver<E: Spawner, R: Receiver + Send + 'static>(
     mempool: InMemoryMempool,
     validator: SharedValidator,
     execution: ExecutionConfig,
+    modules: Option<SharedModuleState>,
 ) -> commonware_runtime::Handle<()> {
     context.spawn(move |_| async move {
         loop {
@@ -196,7 +207,7 @@ pub fn spawn_tx_receiver<E: Spawner, R: Receiver + Send + 'static>(
                 Ok((peer, message)) => {
                     let bytes = Bytes::copy_from_slice(message.as_ref());
                     let tx = Tx::new(bytes.clone());
-                    match admit(&mempool, &validator, &execution, bytes).await {
+                    match admit(&mempool, &validator, &execution, modules.as_ref(), bytes).await {
                         Ok(true) => trace!(tx_id = ?tx.id(), ?peer, "admitted gossiped transaction"),
                         Ok(false) => trace!(tx_id = ?tx.id(), ?peer, "duplicate gossiped transaction"),
                         Err(e) => {

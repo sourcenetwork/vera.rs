@@ -50,7 +50,9 @@ mod hybrid_native;
 mod native_request;
 mod native_tx;
 #[cfg(feature = "post-quantum")]
-pub use hybrid_native::{HYBRID_NATIVE_TX_TYPE, HybridNativeError, HybridNativeTx};
+pub use hybrid_native::{
+    HYBRID_NATIVE_TX_TYPE, HybridNativeError, HybridNativeTx, HybridSigningContext,
+};
 pub use native_request::{NativeRequest, NativeRequestError};
 pub use native_tx::{NATIVE_TX_TYPE, NativeTx, NativeTxDecodeError, NativeTxPayload};
 

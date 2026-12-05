@@ -11,6 +11,7 @@ description = "Block execution of native requests against the vera modules"
 fault-injection = []
 
 [dependencies]
+borsh.workspace = true
 vera-crypto = { workspace = true, features = ["post-quantum"] }
 vera-domain = { workspace = true, features = ["post-quantum"] }
 vera-modules.workspace = true

@@ -16,8 +16,9 @@ enroll up to 1,024 signers.
 
 The Rust SDK's `post-quantum` feature exposes
 `BlsSigner::sign_hybrid_native_tx_with_sequence`. Supply the exact deployment
-genesis ID, the enrolled ML-DSA-65 key, a cryptographic RNG and the reserved
-native sequence. Send the encoded command through `vera_sendNativeTx` and
+genesis ID and current key generation in `HybridSigningContext`, the enrolled
+ML-DSA-65 key, a cryptographic RNG and the reserved native sequence. Use `VeraClient::read_hybrid_command_key` to
+verify the current binding and generation against a trusted consensus key. Send the encoded command through `vera_sendNativeTx` and
 verify its receipt through the existing native receipt API.
 
 The existing DID, sequence and receipt ID remain the same. RPC and peer
@@ -26,8 +27,20 @@ execution enforces the same policy. A BLS-only command from an enrolled
 signer is rejected, and a hybrid command from an unenrolled signer is
 rejected. Unenrolled BLS signers may continue using native BLS requests.
 
-Genesis enrollment is immutable. Existing deployments require a separate
-key activation and rotation mechanism to adopt this policy. This policy
-applies to the enrolled native signer. Validator votes, finality certificates
-and any separate delegation or operator credentials retain their existing
-signature rules.
+Operators can enroll another signer through
+`AdministrativeCommand::EnrollHybridCommandKey`. The approval covers a
+`CommandKeyChange` signed by the proposed key. Its proof binds the genesis,
+BLS signer, expected generation and replacement key. Enrollment starts at
+generation one. The command changes the policy for the block after its
+finalization.
+
+To rotate, prepare a new possession proof under the replacement key with
+the current generation. Submit `encode_hybrid_command_key_rotation` from
+the existing native signer, co-signed by its current ML-DSA-65 key. The new
+generation applies in the next block. Admission rechecks pending requests
+against the certified binding, and both keys cannot authorize rotations in
+the same block. Keep the old key until the rotation receipt verifies. An
+operator approval cannot overwrite an enrolled key.
+
+Validator votes, finality certificates and any separate delegation or
+operator credentials retain their existing signature rules.

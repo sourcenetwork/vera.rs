@@ -388,7 +388,6 @@ pub async fn run_node_with_options(
     )?;
     let executor = VeraExecutor::new(chain_id)
         .with_membership_epochs(blocks_per_epoch, term_length)
-        .with_hybrid_command_keys(genesis.hybrid_command_keys()?)
         .with_native_verification_strategy(verification_strategy.clone());
     #[cfg(feature = "fault-injection")]
     let executor = executor.with_crash_marker(config.data_dir.join("module-commit-crash"));
@@ -1264,6 +1263,7 @@ pub async fn run_node_with_options(
         mempool.clone(),
         validator.clone(),
         execution_config.clone(),
+        Some(modules.clone()),
         mempool_sender,
     );
     state_resolver_handles.push(context.child("tx_reannouncement").spawn({
@@ -1284,6 +1284,7 @@ pub async fn run_node_with_options(
             mempool.clone(),
             validator.clone(),
             execution_config.clone(),
+            Some(modules.clone()),
         ));
         Arc::new(move |bytes| {
             let gossip = gossip.clone();

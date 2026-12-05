@@ -27,7 +27,7 @@ pub(crate) mod native_dispatch;
 pub(crate) mod native_outcome;
 
 use gas_budget::BlockGasBudget;
-use native_authentication::{AuthenticatedNativeTx, authenticate_native_tx};
+use native_authentication::{AuthenticatedNativeTx, authenticate_native_tx, command_key};
 use native_dispatch::{NATIVE_TX_GAS_LIMIT, NativeCall, dispatch_native_call};
 use native_outcome::native_outcome;
 
@@ -113,13 +113,6 @@ impl VeraExecutor {
         self
     }
 
-    /// Require hybrid command signatures for the keys enrolled at genesis.
-    #[must_use]
-    pub fn with_hybrid_command_keys(mut self, keys: crate::config::HybridCommandKeys) -> Self {
-        self.config.hybrid_command_keys = (!keys.is_empty()).then(|| Arc::new(keys));
-        self
-    }
-
     /// Get the chain ID.
     pub const fn chain_id(&self) -> u64 {
         self.config.chain_id
@@ -165,7 +158,7 @@ impl VeraExecutor {
         nonce_store: &mut NativeNonceStore,
     ) -> Result<ExecutionReceipt, ExecutionError> {
         self.execute_authenticated_native_tx(
-            authenticate_native_tx(&self.config, tx_bytes)?,
+            authenticate_native_tx(&self.config, tx_bytes, |signer| command_key(vera, signer))?,
             block_ctx,
             acp,
             bulletin,
@@ -187,6 +180,7 @@ impl VeraExecutor {
         let AuthenticatedNativeTx {
             native_tx,
             signer_did,
+            ..
         } = authenticated;
         nonce_store.check_and_increment(&signer_did, native_tx.nonce)?;
 
@@ -271,7 +265,10 @@ impl VeraExecutor {
                 .first()
                 .is_some_and(|byte| NativeRequest::is_request_type(*byte))
             {
-                authenticate_native_tx(&self.config, bytes).map(Some)
+                authenticate_native_tx(&self.config, bytes, |signer| {
+                    command_key(&modules.vera, signer)
+                })
+                .map(Some)
             } else {
                 Ok(None)
             };
@@ -643,9 +640,14 @@ mod tests {
         let classical = signed_native_tx(&secret, &public, 0);
         let native = NativeTx::decode_wire(&classical).unwrap();
         let enrolled = vera_crypto::mldsa65::SigningKey::from_seed(&[19; 32]);
-        let executor = test_executor()
-            .with_genesis_id([11; 32])
-            .with_hybrid_command_keys([(native.bls_pubkey.0, enrolled.public_key())].into());
+        let executor = test_executor().with_genesis_id([11; 32]);
+        executor
+            .modules
+            .write()
+            .unwrap()
+            .vera
+            .seed_command_keys([(native.bls_pubkey.0, enrolled.public_key())])
+            .unwrap();
         let context = BlockContext::new(1, 0, 30_000_000);
         let requests = [Bytes::from(classical)];
         let before = executor.snapshot().modules.serialize_stores();

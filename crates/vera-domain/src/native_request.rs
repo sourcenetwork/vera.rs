@@ -9,7 +9,7 @@ pub enum NativeRequest {
     Bls(NativeTx),
     /// Request with both a BLS signature and an ML-DSA-65 signature.
     #[cfg(feature = "post-quantum")]
-    Hybrid(Box<crate::HybridNativeTx>),
+    Hybrid(crate::HybridNativeTx),
 }
 
 /// A recognized request failed to decode.
@@ -38,9 +38,7 @@ impl NativeRequest {
     pub fn decode_wire(wire: &[u8]) -> Result<Self, NativeRequestError> {
         #[cfg(feature = "post-quantum")]
         if wire.first() == Some(&crate::HYBRID_NATIVE_TX_TYPE) {
-            return Ok(Self::Hybrid(Box::new(crate::HybridNativeTx::decode_wire(
-                wire,
-            )?)));
+            return Ok(Self::Hybrid(crate::HybridNativeTx::decode_wire(wire)?));
         }
         Ok(Self::Bls(NativeTx::decode_wire(wire)?))
     }

@@ -1,11 +1,5 @@
 //! Execution configuration.
 
-use std::{collections::BTreeMap, sync::Arc};
-
-use vera_crypto::mldsa65::PUBLIC_KEY_BYTES;
-
-pub(crate) type HybridCommandKeys = BTreeMap<[u8; 48], [u8; PUBLIC_KEY_BYTES]>;
-
 /// Execution configuration.
 #[derive(Clone, Debug)]
 pub struct ExecutionConfig {
@@ -17,7 +11,6 @@ pub struct ExecutionConfig {
     pub genesis_id: [u8; 32],
     /// Chain ID for transaction validation.
     pub chain_id: u64,
-    pub(crate) hybrid_command_keys: Option<Arc<HybridCommandKeys>>,
 }
 
 impl ExecutionConfig {
@@ -28,7 +21,6 @@ impl ExecutionConfig {
             membership_epoch_length: None,
             membership_term_length: std::num::NonZeroU64::MIN,
             genesis_id: [0; 32],
-            hybrid_command_keys: None,
         }
     }
 

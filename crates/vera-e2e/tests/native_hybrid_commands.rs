@@ -1,5 +1,7 @@
 //! Genesis-enrolled command cosigners are enforced through finalization and restart.
 
+#[path = "support/administration.rs"]
+mod administration;
 #[path = "support/receipt.rs"]
 mod receipt;
 
@@ -8,9 +10,12 @@ use std::{fs, time::Duration};
 use alloy_sol_types::SolCall;
 use jsonrpsee::types::error::INVALID_PARAMS_CODE;
 use rand10::{SeedableRng, rngs::StdRng};
-use vera_client::{ACP_ADDRESS, BlsSigner, ClientError, VeraClient};
+use vera_client::{
+    ACP_ADDRESS, BlsSigner, ClientError, VERA_ADDRESS, VeraClient,
+    administration::{AdministrativeCommand, CommandKeyChange, encode_hybrid_command_key_rotation},
+};
 use vera_crypto::mldsa65::SigningKey;
-use vera_domain::NativeRequest;
+use vera_domain::{HybridSigningContext, NativeRequest};
 use vera_e2e::cluster::{KeySet, TestCluster};
 use vera_genesis::HybridCommandKey;
 use vera_modules::acp::abi::IAcp;
@@ -44,6 +49,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             let mut genesis: vera_genesis::VeraGenesis =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             genesis.hybrid_command_keys.push(enrollment.clone());
+            genesis.operators = Some(administration::operators());
             fs::write(path, serde_json::to_vec(&genesis).unwrap()).unwrap();
         });
     #[cfg(unix)]
@@ -63,6 +69,14 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
         .parse::<alloy_primitives::B256>()
         .unwrap()
         .0;
+    let context = HybridSigningContext {
+        genesis_id: genesis,
+        generation: 1,
+    };
+    let other_genesis = HybridSigningContext {
+        genesis_id: [4; 32],
+        ..context
+    };
     let call = |name: &str| {
         IAcp::createPolicyCall {
             policy: format!("name: {name}\nresources:\n  - name: file\n")
@@ -86,7 +100,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             ACP_ADDRESS,
             calldata.clone().into(),
             0,
-            &genesis,
+            &context,
             &wrong_key,
             &mut rng,
         )
@@ -97,7 +111,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             ACP_ADDRESS,
             calldata.clone().into(),
             0,
-            &[4; 32],
+            &other_genesis,
             &key,
             &mut rng,
         )
@@ -112,7 +126,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             ACP_ADDRESS,
             calldata.into(),
             0,
-            &genesis,
+            &context,
             &key,
             &mut rng,
         )
@@ -151,7 +165,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             ACP_ADDRESS,
             call("classical").into(),
             0,
-            &genesis,
+            &context,
             &key,
             &mut rng,
         )
@@ -163,6 +177,158 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
     let id = client.send_native_tx(&classical).await.unwrap();
     let certified = receipt::wait_for_proof(&recovered, id, &trusted).await;
     assert!(certified.verify(id, &trusted).unwrap().success());
+
+    let other_key = SigningKey::from_seed(&[21; 32]);
+    let enrollment =
+        CommandKeyChange::sign(&genesis, other.pubkey_bytes().0, 0, &other_key, &mut rng).unwrap();
+    let signed = administration::approve(
+        &client,
+        AdministrativeCommand::EnrollHybridCommandKey(enrollment.encode()),
+        0,
+    )
+    .await;
+    assert_eq!(signed.request.genesis_id, genesis);
+    let relayer = BlsSigner::new(19u64.into(), CHAIN).unwrap();
+    let enrolled = client
+        .native_apply_administration(&relayer, &signed)
+        .await
+        .unwrap();
+    assert!(
+        receipt::wait_for_proof(&recovered, enrolled.transaction_hash, &trusted)
+            .await
+            .verify(enrolled.transaction_hash, &trusted)
+            .unwrap()
+            .success()
+    );
+    let second_classical = other
+        .sign_native_tx(ACP_ADDRESS, call("after_enrollment").into())
+        .unwrap();
+    refused(
+        &recovered,
+        &second_classical,
+        "must use a hybrid command signature",
+    )
+    .await;
+    let after_enrollment = other
+        .sign_hybrid_native_tx_with_sequence(
+            ACP_ADDRESS,
+            call("after_enrollment").into(),
+            1,
+            &context,
+            &other_key,
+            &mut rng,
+        )
+        .unwrap();
+    let id = recovered.send_native_tx(&after_enrollment).await.unwrap();
+    assert!(
+        receipt::wait_for_proof(&client, id, &trusted)
+            .await
+            .verify(id, &trusted)
+            .unwrap()
+            .success()
+    );
+
+    let replacement = SigningKey::from_seed(&[22; 32]);
+    let rotated = HybridSigningContext {
+        generation: 2,
+        ..context
+    };
+    let change =
+        CommandKeyChange::sign(&genesis, signer.pubkey_bytes().0, 1, &replacement, &mut rng)
+            .unwrap();
+    let rotate = encode_hybrid_command_key_rotation(&change);
+    let early = signer
+        .sign_hybrid_native_tx_with_sequence(
+            ACP_ADDRESS,
+            call("premature").into(),
+            1,
+            &rotated,
+            &replacement,
+            &mut rng,
+        )
+        .unwrap();
+    refused(&client, &early, "native command key generation changed").await;
+    let rotation = signer
+        .sign_hybrid_native_tx_with_sequence(
+            VERA_ADDRESS,
+            rotate.into(),
+            1,
+            &context,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+    let id = client.send_native_tx(&rotation).await.unwrap();
+    let rotated_receipt = receipt::wait_for_proof(&recovered, id, &trusted).await;
+    assert!(rotated_receipt.verify(id, &trusted).unwrap().success());
+    let (_, certified_key) = recovered
+        .read_hybrid_command_key(
+            &signer.pubkey_bytes().0,
+            rotated_receipt.revision.height,
+            &trusted,
+        )
+        .await
+        .unwrap();
+    let certified_key = certified_key.unwrap();
+    assert_eq!(certified_key.generation, 2);
+    assert_eq!(certified_key.changed_at, rotated_receipt.revision.height);
+    assert_eq!(certified_key.public_key, replacement.public_key());
+    let stale = signer
+        .sign_hybrid_native_tx_with_sequence(
+            ACP_ADDRESS,
+            call("stale_key").into(),
+            2,
+            &context,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+    refused(&recovered, &stale, "native command key generation changed").await;
+    let substituted = signer
+        .sign_hybrid_native_tx_with_sequence(
+            ACP_ADDRESS,
+            call("substituted_key").into(),
+            2,
+            &rotated,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+    refused(&recovered, &substituted, "invalid ML-DSA-65 signature").await;
+    let valid = signer
+        .sign_hybrid_native_tx_with_sequence(
+            ACP_ADDRESS,
+            call("after_rotation").into(),
+            2,
+            &rotated,
+            &replacement,
+            &mut rng,
+        )
+        .unwrap();
+    let id = recovered.send_native_tx(&valid).await.unwrap();
+    assert!(
+        receipt::wait_for_proof(&client, id, &trusted)
+            .await
+            .verify(id, &trusted)
+            .unwrap()
+            .success()
+    );
+
+    cluster.kill_node(recovered_index);
+    cluster.restart_node(recovered_index).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let restarted = VeraClient::new(cluster.node(recovered_index).rpc_url());
+    let persisted = receipt::wait_for_proof(&restarted, id, &trusted).await;
+    let (_, restored_key) = restarted
+        .read_hybrid_command_key(
+            &signer.pubkey_bytes().0,
+            persisted.revision.height,
+            &trusted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored_key, Some(certified_key));
+    assert_eq!(restarted.get_native_nonce(signer.did()).await.unwrap(), 3);
 }
 
 async fn refused(client: &VeraClient, bytes: &[u8], message: &str) {

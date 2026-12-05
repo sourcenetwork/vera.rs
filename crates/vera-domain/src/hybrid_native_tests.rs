@@ -35,7 +35,16 @@ fn fixture() -> (HybridNativeTx, [u8; PUBLIC_KEY_BYTES]) {
     let key = SigningKey::from_seed(&[15; 32]);
     let mut rng = StdRng::from_seed([17; 32]);
     (
-        HybridNativeTx::sign(native(), &GENESIS, &key, &mut rng).unwrap(),
+        HybridNativeTx::sign(
+            native(),
+            &HybridSigningContext {
+                genesis_id: GENESIS,
+                generation: 1,
+            },
+            &key,
+            &mut rng,
+        )
+        .unwrap(),
         key.public_key(),
     )
 }
@@ -69,6 +78,12 @@ fn verification_binds_genesis_key_sequence_and_both_signatures() {
     ));
     assert!(matches!(
         hybrid.verify(&[4; 32], &public_key),
+        Err(HybridNativeError::PostQuantum(_))
+    ));
+    let mut wrong_generation = hybrid.clone();
+    wrong_generation.generation += 1;
+    assert!(matches!(
+        wrong_generation.verify(&GENESIS, &public_key),
         Err(HybridNativeError::PostQuantum(_))
     ));
     let mut changed = hybrid.clone();

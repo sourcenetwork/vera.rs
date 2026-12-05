@@ -187,12 +187,12 @@ impl BlsSigner {
         target: Address,
         calldata: Bytes,
         sequence: u64,
-        genesis_id: &[u8; 32],
+        context: &vera_domain::HybridSigningContext,
         key: &vera_crypto::mldsa65::SigningKey,
         rng: &mut (impl vera_crypto::mldsa65::TryCryptoRng + ?Sized),
     ) -> Result<Vec<u8>, ClientError> {
         let native = self.signed_native_tx(target, calldata, sequence)?;
-        vera_domain::HybridNativeTx::sign(native, genesis_id, key, rng)
+        vera_domain::HybridNativeTx::sign(native, context, key, rng)
             .and_then(|request| request.encode_wire())
             .map_err(|error| ClientError::Signing(error.to_string()))
     }
@@ -245,13 +245,17 @@ mod tests {
         let key = SigningKey::from_seed(&[1; 32]);
         let mut rng = StdRng::from_seed([2; 32]);
         let genesis = [3; 32];
+        let context = vera_domain::HybridSigningContext {
+            genesis_id: genesis,
+            generation: 1,
+        };
         let target = Address::repeat_byte(4);
         let calldata = Bytes::from_static(b"native command");
         let legacy = signer
             .sign_native_tx_with_sequence(target, calldata.clone(), 14)
             .unwrap();
         let encoded = signer
-            .sign_hybrid_native_tx_with_sequence(target, calldata, 14, &genesis, &key, &mut rng)
+            .sign_hybrid_native_tx_with_sequence(target, calldata, 14, &context, &key, &mut rng)
             .unwrap();
         let hybrid = HybridNativeTx::decode_wire(&encoded).unwrap();
         assert_eq!(hybrid.native(), &NativeTx::decode_wire(&legacy).unwrap());

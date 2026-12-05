@@ -155,6 +155,8 @@ pub enum AdministrativeCommand {
     AddDevice([u8; 32]),
     /// Remove the listed device with this transport key.
     RemoveDevice([u8; 32]),
+    /// Enroll an unregistered native signer using a Borsh command-key possession proof.
+    EnrollHybridCommandKey(Vec<u8>),
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -331,6 +333,10 @@ impl VeraModule {
             AdministrativeCommand::RemoveDevice(device) => {
                 self.remove_device(device, block.block_height)
                     .map_err(device_refusal)?;
+            }
+            AdministrativeCommand::EnrollHybridCommandKey(bytes) => {
+                let change = borsh::from_slice(bytes).map_err(invalid)?;
+                self.enroll_command_key(&change, &genesis_id, block.block_height)?;
             }
             _ => {}
         }

@@ -45,6 +45,7 @@ pub(super) async fn load_or_create(
     cache: &CacheRef,
 ) -> anyhow::Result<Block> {
     genesis.simplex.validate().map_err(anyhow::Error::msg)?;
+    let command_keys = genesis.hybrid_command_keys()?;
     let fingerprint = fingerprint(genesis)?;
     let path = data_dir.join("native-genesis.bin");
     if marker_exists(&path)? {
@@ -82,6 +83,7 @@ pub(super) async fn load_or_create(
     }
     modules.vera.seed_validators(genesis.registry_members()?)?;
     modules.vera.seed_devices(genesis.device_keys()?)?;
+    modules.vera.seed_command_keys(command_keys)?;
     if genesis.sealed_bulletin {
         modules.bulletin.seed_sealed_bulletin();
     }

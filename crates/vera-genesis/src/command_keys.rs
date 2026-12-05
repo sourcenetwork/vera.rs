@@ -5,7 +5,7 @@ use vera_crypto::{bls, mldsa65::PUBLIC_KEY_BYTES};
 
 use crate::{VeraGenesis, VeraGenesisError};
 
-const MAX_HYBRID_COMMAND_KEYS: usize = 1024;
+use vera_modules::vera::command_keys::MAX_HYBRID_COMMAND_KEYS;
 
 /// A genesis binding authorizing one ML-DSA-65 key for an existing BLS signer.
 #[derive(Clone, Debug, Serialize, Deserialize)]

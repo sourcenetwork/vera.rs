@@ -5,12 +5,55 @@ use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_modules::vera::abi::IVera;
 
 pub use crate::passkey_approval::webauthn_approval;
+#[cfg(feature = "post-quantum")]
+pub use vera_domain::HybridSigningContext;
 pub use vera_modules::vera::administration::{
     AdministrationState, AdministrativeCommand, AdministrativeRequest, OperatorApproval,
     OperatorPolicy, PasskeyAssertion, SignedAdministrativeRequest,
 };
+#[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::command_keys::{CommandKeyChange, CommandKeyRecord};
 
 use crate::{BlsSigner, ClientError, TransactionReceipt, VERA_ADDRESS, VeraClient};
+
+#[cfg(feature = "post-quantum")]
+impl VeraClient {
+    /// Verify the enrolled command key, or its absence, at a finalized revision.
+    pub async fn read_hybrid_command_key(
+        &self,
+        signer: &[u8; 48],
+        minimum: u64,
+        trusted: &vera_domain::ConsensusPublicKey,
+    ) -> Result<(u64, Option<CommandKeyRecord>), ClientError> {
+        let key = vera_modules::vera::command_keys::command_key_record_key(signer);
+        let response = self
+            .read_current_record(
+                vera_domain::ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let record = response
+            .record
+            .value
+            .as_deref()
+            .map(|bytes| CommandKeyRecord::decode(bytes))
+            .transpose()
+            .map_err(|_| ClientError::InvalidResponse("invalid hybrid command key record"))?;
+        Ok((response.revision.height, record))
+    }
+}
+
+/// Encode a co-signed rotation for submission by the currently enrolled signer.
+#[cfg(feature = "post-quantum")]
+pub fn encode_hybrid_command_key_rotation(change: &CommandKeyChange) -> Vec<u8> {
+    IVera::rotateHybridCommandKeyCall {
+        request: change.encode().into(),
+    }
+    .abi_encode()
+}
 
 /// Sign an explicit request using this key's index in the current operator policy.
 pub fn approve_administration(

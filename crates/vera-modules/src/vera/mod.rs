@@ -6,6 +6,8 @@ pub mod abi;
 pub mod administration;
 /// Anchors of other deployments' finalized revisions.
 pub mod anchors;
+/// Enrolled native signer keys and post-quantum key changes.
+pub mod command_keys;
 mod delegation;
 pub mod devices;
 /// Vera error types.
