@@ -52,6 +52,9 @@ pub struct VeraGenesis {
     /// Enable the sealed bulletin pilot at genesis.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sealed_bulletin: bool,
+    /// Initial BLS signers that must co-sign every request with ML-DSA-65.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hybrid_command_keys: Vec<crate::HybridCommandKey>,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -173,6 +176,7 @@ impl VeraGenesis {
             validators: Vec::new(),
             devices: Vec::new(),
             sealed_bulletin: false,
+            hybrid_command_keys: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -242,6 +246,7 @@ mod tests {
             validators,
             devices: Vec::new(),
             sealed_bulletin: false,
+            hybrid_command_keys: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),

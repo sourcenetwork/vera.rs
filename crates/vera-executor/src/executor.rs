@@ -11,6 +11,8 @@ use commonware_parallel::{Rayon, Sequential, Strategy};
 use tracing::warn;
 #[cfg(test)]
 use vera_crypto::bls;
+use vera_domain::NativeRequest;
+#[cfg(test)]
 use vera_domain::NativeTx;
 use vera_modules::acp::AcpModule;
 use vera_modules::bulletin::BulletinModule;
@@ -111,6 +113,13 @@ impl VeraExecutor {
         self
     }
 
+    /// Require hybrid command signatures for the keys enrolled at genesis.
+    #[must_use]
+    pub fn with_hybrid_command_keys(mut self, keys: crate::config::HybridCommandKeys) -> Self {
+        self.config.hybrid_command_keys = (!keys.is_empty()).then(|| Arc::new(keys));
+        self
+    }
+
     /// Get the chain ID.
     pub const fn chain_id(&self) -> u64 {
         self.config.chain_id
@@ -156,7 +165,7 @@ impl VeraExecutor {
         nonce_store: &mut NativeNonceStore,
     ) -> Result<ExecutionReceipt, ExecutionError> {
         self.execute_authenticated_native_tx(
-            authenticate_native_tx(self.config.chain_id, tx_bytes)?,
+            authenticate_native_tx(&self.config, tx_bytes)?,
             block_ctx,
             acp,
             bulletin,
@@ -260,9 +269,9 @@ impl VeraExecutor {
         let authenticate = |(i, bytes): (usize, &Bytes)| {
             let authenticated = if bytes
                 .first()
-                .is_some_and(|byte| NativeTx::is_native_tx(*byte))
+                .is_some_and(|byte| NativeRequest::is_request_type(*byte))
             {
-                authenticate_native_tx(self.config.chain_id, bytes).map(Some)
+                authenticate_native_tx(&self.config, bytes).map(Some)
             } else {
                 Ok(None)
             };
@@ -626,6 +635,30 @@ mod tests {
             Err(ExecutionError::NonceMismatch { .. })
         ));
         assert_eq!(parallel.snapshot().modules.serialize_stores(), before);
+    }
+
+    #[test]
+    fn a_proposal_with_a_stripped_hybrid_command_is_invalid() {
+        let (secret, public) = test_bls_keypair();
+        let classical = signed_native_tx(&secret, &public, 0);
+        let native = NativeTx::decode_wire(&classical).unwrap();
+        let enrolled = vera_crypto::mldsa65::SigningKey::from_seed(&[19; 32]);
+        let executor = test_executor()
+            .with_genesis_id([11; 32])
+            .with_hybrid_command_keys([(native.bls_pubkey.0, enrolled.public_key())].into());
+        let context = BlockContext::new(1, 0, 30_000_000);
+        let requests = [Bytes::from(classical)];
+        let before = executor.snapshot().modules.serialize_stores();
+        let proposed = execute(&executor, &context, &requests).unwrap();
+        assert!(proposed.receipts.is_empty());
+        assert_eq!(proposed.executed_tx_indices, Some(vec![]));
+        let error = execute(&executor, &context.with_verification(), &requests).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must use a hybrid command signature")
+        );
+        assert_eq!(executor.snapshot().modules.serialize_stores(), before);
     }
 
     #[test]

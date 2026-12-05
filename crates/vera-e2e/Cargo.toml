@@ -9,6 +9,7 @@ description = "End-to-end test harness for vera"
 [features]
 fault-injection = []
 sealed-bulletin = ["vera-client/sealed-bulletin"]
+post-quantum = ["vera-client/post-quantum"]
 
 [[test]]
 name = "module_commit_crash"
@@ -18,12 +19,17 @@ required-features = ["fault-injection"]
 name = "snapshot_interrupt"
 required-features = ["fault-injection"]
 
+[[test]]
+name = "native_hybrid_commands"
+required-features = ["post-quantum"]
+
 [dependencies]
 vera-genesis.workspace = true
 vera-harness.workspace = true
 vera-node.workspace = true
 
 [dev-dependencies]
+rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-cli.workspace = true
 orbis-reporting.workspace = true
 blst = "0.3"

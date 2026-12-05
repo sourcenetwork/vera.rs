@@ -6291,6 +6291,7 @@ dependencies = [
  "k256 0.14.0",
  "orbis-reporting",
  "p256",
+ "rand 0.10.2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6355,6 +6356,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "vera-crypto",
  "vera-domain",
  "vera-modules",
 ]

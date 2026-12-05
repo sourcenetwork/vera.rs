@@ -359,16 +359,13 @@ impl VeraApiServer for VeraApiImpl {
             .first()
             .ok_or_else(|| RpcError::InvalidTransaction("empty transaction".into()))?;
 
-        if !vera_domain::NativeTx::is_native_tx(*first) {
-            return Err(RpcError::InvalidTransaction(
-                "not a native transaction (expected 0x45 prefix)".into(),
-            )
-            .into());
+        if !vera_domain::NativeRequest::is_request_type(*first) {
+            return Err(RpcError::InvalidTransaction("not a native transaction".into()).into());
         }
 
-        let ntx = vera_domain::NativeTx::decode_wire(&data)
+        let ntx = vera_domain::NativeRequest::decode_wire(&data)
             .map_err(|e| RpcError::InvalidTransaction(format!("native tx decode: {e}")))?;
-        let tx_hash = ntx.tx_id().0;
+        let tx_hash = ntx.native().tx_id().0;
 
         if let Some(ref submit) = self.tx_submit {
             match submit(data).await {

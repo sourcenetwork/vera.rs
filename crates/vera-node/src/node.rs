@@ -53,7 +53,7 @@ use vera_backend::{
 };
 use vera_consensus::components::InMemoryMempool;
 use vera_domain::EpochMaterial;
-use vera_executor::{ExecutionConfig, MempoolValidator, VeraExecutor};
+use vera_executor::{MempoolValidator, VeraExecutor};
 use vera_indexer::{BlockIndex, LightBlockIndex, StoredEpochMaterial};
 use vera_jsonrpc::{IndexedStateProvider, NodeState, RpcServer, TxSubmitCallback};
 
@@ -388,6 +388,7 @@ pub async fn run_node_with_options(
     )?;
     let executor = VeraExecutor::new(chain_id)
         .with_membership_epochs(blocks_per_epoch, term_length)
+        .with_hybrid_command_keys(genesis.hybrid_command_keys()?)
         .with_native_verification_strategy(verification_strategy.clone());
     #[cfg(feature = "fault-injection")]
     let executor = executor.with_crash_marker(config.data_dir.join("module-commit-crash"));
@@ -1245,8 +1246,8 @@ pub async fn run_node_with_options(
         // Hold the module read lock through publication so finalization cannot
         // advance nonces between loading them and enabling admission.
         let recovered_modules = modules.read().expect("module state lock poisoned");
-        let mut admission = MempoolValidator::new(ExecutionConfig::new(chain_id))
-            .with_committed_modules(modules.clone());
+        let mut admission =
+            MempoolValidator::new(execution_config.clone()).with_committed_modules(modules.clone());
         admission.reset(recovered_modules.nonces.clone());
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
     }
@@ -1262,7 +1263,7 @@ pub async fn run_node_with_options(
         context.child("tx_clock"),
         mempool.clone(),
         validator.clone(),
-        chain_id,
+        execution_config.clone(),
         mempool_sender,
     );
     state_resolver_handles.push(context.child("tx_reannouncement").spawn({
@@ -1282,7 +1283,7 @@ pub async fn run_node_with_options(
             mempool_receiver,
             mempool.clone(),
             validator.clone(),
-            chain_id,
+            execution_config.clone(),
         ));
         Arc::new(move |bytes| {
             let gossip = gossip.clone();

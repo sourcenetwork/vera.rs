@@ -505,10 +505,11 @@ jobs:
           - suite: lifecycle
             exact: ""
             binary-features: ""
-            test-features: "--features sealed-bulletin"
+            test-features: "--features sealed-bulletin,post-quantum"
             tests: >-
               --test native_permission
               --test native_signed_operation
+              --test native_hybrid_commands
               --test delegated_policy
               --test owed_operation
               --test actor_key_types

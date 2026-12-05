@@ -81,6 +81,11 @@ impl HybridNativeTx {
         &self.native
     }
 
+    /// Extract the native command for execution or receipt indexing.
+    pub fn into_native(self) -> NativeTx {
+        self.native
+    }
+
     /// Verify both signatures. The caller obtains the expected signing key from
     /// an authenticated binding for the native signer.
     pub fn verify(

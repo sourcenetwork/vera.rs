@@ -8,6 +8,7 @@ license.workspace = true
 description = "Extended genesis configuration for vera"
 
 [dependencies]
+vera-crypto = { workspace = true, features = ["post-quantum"] }
 alloy-primitives.workspace = true
 hex.workspace = true
 serde.workspace = true

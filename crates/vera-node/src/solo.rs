@@ -231,6 +231,7 @@ fn deal(
         timestamp: identity.timestamp,
         devices: record::device_keys(&identity.devices),
         sealed_bulletin: false,
+        hybrid_command_keys: Vec::new(),
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),

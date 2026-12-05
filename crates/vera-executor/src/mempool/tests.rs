@@ -1,4 +1,5 @@
 use alloy_primitives::{Address, Bytes, FixedBytes};
+use vera_crypto::bls;
 
 use super::*;
 use crate::dispatch::VALIDATOR_REGISTRY_ADDRESS;
@@ -171,7 +172,7 @@ fn native_membership_admission_and_recheck() {
     request.signature = FixedBytes::from_slice(&bls::sign(&key, &request.signing_data()).unwrap());
     let wire = request.encode_wire();
     let mut validator = MempoolValidator::new(test_config());
-    let validated = MempoolValidator::pre_validate_native(CHAIN_ID, &wire).unwrap();
+    let validated = MempoolValidator::pre_validate_native(&test_config(), &wire).unwrap();
     validator.admit_native(&validated).unwrap();
     validator.reset(NativeNonceStore::default());
     validator.recheck_pending_tx(&wire).unwrap();
@@ -312,9 +313,9 @@ fn reset_recheck_preserves_pending_native_nonce_reservations() {
 fn rejected_native_request_admits_after_peer_catches_up() {
     let (key, public) = test_bls_keypair();
     let predecessor = signed_native_tx(&key, &public, 0);
-    let predecessor = MempoolValidator::pre_validate_native(CHAIN_ID, &predecessor).unwrap();
+    let predecessor = MempoolValidator::pre_validate_native(&test_config(), &predecessor).unwrap();
     let request = signed_native_tx(&key, &public, 1);
-    let request = MempoolValidator::pre_validate_native(CHAIN_ID, &request).unwrap();
+    let request = MempoolValidator::pre_validate_native(&test_config(), &request).unwrap();
     let mut source = MempoolValidator::new(test_config());
     source.admit_native(&predecessor).unwrap();
     let finalized_nonces = source.native_nonces.clone();
