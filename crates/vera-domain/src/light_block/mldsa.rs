@@ -286,6 +286,15 @@ impl Mldsa65TransitionTrust {
         mut self,
         successor: Mldsa65EpochTrust,
     ) -> Result<Self, Mldsa65CheckpointError> {
+        self.insert_successor(successor)?;
+        Ok(self)
+    }
+
+    /// Extend the verification policy with an authenticated successor.
+    pub fn insert_successor(
+        &mut self,
+        successor: Mldsa65EpochTrust,
+    ) -> Result<(), Mldsa65CheckpointError> {
         if successor.checkpoint.genesis != self.genesis() {
             return Err(Mldsa65CheckpointError::WrongDeployment);
         }
@@ -298,7 +307,7 @@ impl Mldsa65TransitionTrust {
             Entry::Occupied(_) => Err(Mldsa65CheckpointError::DuplicateEpoch(epoch)),
             Entry::Vacant(entry) => {
                 entry.insert(successor);
-                Ok(self)
+                Ok(())
             }
         }
     }
@@ -313,6 +322,14 @@ impl Mldsa65TransitionTrust {
     #[must_use]
     pub const fn activation_epoch(&self) -> u64 {
         self.activation.checkpoint.epoch
+    }
+
+    /// Latest epoch for which this policy has an authenticated committee.
+    #[must_use]
+    pub fn latest_epoch(&self) -> u64 {
+        self.successors
+            .last_key_value()
+            .map_or(self.activation_epoch(), |(&epoch, _)| epoch)
     }
 
     /// Authenticated ML-DSA-65 committees in ascending epoch order.

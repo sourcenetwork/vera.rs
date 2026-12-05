@@ -2,7 +2,10 @@
 
 #![cfg(feature = "post-quantum")]
 
+use std::sync::{Arc, Mutex};
+
 use alloy_primitives::B256;
+use axum::{Json, Router, routing::post};
 use commonware_codec::Encode as _;
 use commonware_consensus::{
     simplex::{scheme::Namespace, types::Proposal},
@@ -13,13 +16,14 @@ use commonware_glue::stateful::db::DatabaseSet as _;
 use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_utils::{NZU16, NZU64, NZUsize, Participant, union_unique};
 use rand10::{SeedableRng as _, rngs::StdRng};
+use serde_json::{Value, json};
 use vera_backend::native::{self, NativeStateSet};
 use vera_client::administration::{
-    Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
-    ValidatorKey, restore_mldsa65_schedule, verify_mldsa65_successor,
+    Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
+    PublishedCheckpoint, ValidatorKey, restore_mldsa65_schedule, verify_mldsa65_successor,
 };
 use vera_client::{
-    ClientError,
+    ClientError, VeraClient,
     validator_transport::{TransportAnchor, TransportDirectory, TransportEvidenceStore},
 };
 use vera_crypto::mldsa65::SigningKey;
@@ -198,6 +202,61 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(restore(&[&third_evidence, &bytes], 3).is_err());
             assert!(restore(&[&bytes, &bytes, &third_evidence], 3).is_err());
             let restored = restore(&[&bytes, &third_evidence], 3).unwrap();
+            let live_home = tempfile::tempdir().unwrap();
+            let live_store = Mldsa65EvidenceStore::new(live_home.path().join("finality-evidence"));
+            live_store
+                .store_activation(&anchor, &first_evidence)
+                .unwrap();
+            let responses = Arc::new(Mutex::new(std::collections::VecDeque::from([
+                (
+                    "0x2",
+                    serde_json::from_slice::<Value>(&third_evidence).unwrap(),
+                ),
+                ("0x2", serde_json::from_slice(&bytes).unwrap()),
+                ("0x3", serde_json::from_slice(&third_evidence).unwrap()),
+            ])));
+            let replies = Arc::clone(&responses);
+            let rpc = Router::new().route(
+                "/",
+                post(move |Json(request): Json<Value>| {
+                    let replies = Arc::clone(&replies);
+                    async move {
+                        assert_eq!(request["method"], "vera_getMldsa65CommitteeEvidence");
+                        let (epoch, result) = replies.lock().unwrap().pop_front().unwrap();
+                        assert_eq!(request["params"], json!([epoch]));
+                        Json(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+                    }
+                }),
+            );
+            let listener = ::tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = ::tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+            let live = Mldsa65LiveFinality::new(
+                live_store.restore(&anchor, 1).unwrap(),
+                Arc::new(VeraClient::new(endpoint)),
+                live_store.clone(),
+            );
+            let second_certificate = certify(&second, &namespace, &rotated);
+            assert!(live.refresh_one(3).await.is_err());
+            assert!(matches!(
+                live.finalized_block(&second_certificate),
+                Err(LightBlockError::UntrustedFinalityEpoch(2))
+            ));
+            assert!(live_store.archived_evidence(1, 2).unwrap().is_none());
+            assert!(live.refresh_one(3).await.unwrap());
+            assert_eq!(live.finalized_block(&second_certificate).unwrap().height, 4);
+            assert!(live_store.archived_evidence(1, 3).unwrap().is_none());
+            assert!(!live.refresh_one(2).await.unwrap());
+            let (a, b) = ::tokio::join!(live.refresh_one(3), live.refresh_one(3));
+            assert_ne!(a.unwrap(), b.unwrap());
+            assert_eq!(
+                live_store.restore(&anchor, 3).unwrap().commitment(),
+                restored.commitment()
+            );
+            assert!(responses.lock().unwrap().is_empty());
+            server.abort();
             let transport_anchor = TransportAnchor {
                 genesis,
                 epoch_length: anchor.epoch_length,

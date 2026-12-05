@@ -72,6 +72,19 @@ impl ProofClient {
         }
     }
 
+    /// Verify through a shared schedule that can follow certified successor epochs.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_live_finality(
+        transport: Arc<dyn AcpTransport>,
+        trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
+    ) -> Self {
+        Self {
+            transport,
+            finality: ConfiguredFinality::Live(trust),
+            legacy_genesis: None,
+        }
+    }
+
     /// Name the deployment whose term certificates a legacy client accepts.
     ///
     /// `genesis_id` is the identifier of the deployment's genesis block and,
@@ -88,6 +101,8 @@ impl ProofClient {
             ConfiguredFinality::Legacy(_) => self.legacy_genesis,
             #[cfg(feature = "post-quantum")]
             ConfiguredFinality::Transition(trust) => Some(trust.genesis().0),
+            #[cfg(feature = "post-quantum")]
+            ConfiguredFinality::Live(trust) => Some(trust.genesis().0),
         }
     }
 
@@ -106,7 +121,17 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = self.finality.finalized_block(&light)?;
+        let block = match (self.finality.finalized_block(&light), &self.finality) {
+            #[cfg(feature = "post-quantum")]
+            (
+                Err(LightBlockError::UntrustedFinalityEpoch(epoch)),
+                ConfiguredFinality::Live(trust),
+            ) => {
+                trust.refresh_one(epoch).await?;
+                trust.finalized_block(&light)?
+            }
+            (result, _) => result?,
+        };
         Ok(SyncState {
             height,
             timestamp: block.timestamp,
@@ -276,6 +301,8 @@ enum ConfiguredFinality {
     Legacy(Arc<ConsensusPublicKey>),
     #[cfg(feature = "post-quantum")]
     Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
+    #[cfg(feature = "post-quantum")]
+    Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
 }
 
 impl FinalityTrust for ConfiguredFinality {
@@ -284,6 +311,8 @@ impl FinalityTrust for ConfiguredFinality {
             Self::Legacy(key) => key.finalized_block(light),
             #[cfg(feature = "post-quantum")]
             Self::Transition(trust) => trust.finalized_block(light),
+            #[cfg(feature = "post-quantum")]
+            Self::Live(trust) => trust.finalized_block(light),
         }
     }
 }

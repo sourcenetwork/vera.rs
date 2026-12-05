@@ -170,6 +170,18 @@ impl AcpLightClient {
         Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
+    /// Start a client that can follow authenticated ML-DSA committee rotations.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_live_finality(
+        transport: Arc<dyn AcpTransport>,
+        trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_live_finality(transport.clone(), trust);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
+    }
+
     fn start(
         transport: Arc<dyn AcpTransport>,
         proof_client: ProofClient,

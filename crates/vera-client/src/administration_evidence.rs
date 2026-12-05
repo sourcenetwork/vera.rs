@@ -4,10 +4,15 @@ use std::{
     fs::{self, File},
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use alloy_primitives::B256;
-use vera_domain::{Mldsa65EpochTrust, Mldsa65TransitionTrust};
+use parking_lot::RwLock;
+use vera_domain::{
+    Block, BlockId, FinalityTrust, LightBlock, LightBlockError, Mldsa65EpochTrust,
+    Mldsa65TransitionTrust,
+};
 use vera_permission::{RECORD_RESPONSE_BYTES, RecordResponse};
 
 use crate::{
@@ -249,6 +254,81 @@ impl Mldsa65EvidenceStore {
     }
 }
 
+/// A verification policy that can install archived successor committees online.
+///
+/// Every successful update extends the same deployment's schedule by one epoch.
+/// A request for an unknown height can trigger one proof fetch. The claimed
+/// height supplies no authority for the update.
+pub struct Mldsa65LiveFinality {
+    policy: Arc<RwLock<Mldsa65TransitionTrust>>,
+    archive: Arc<VeraClient>,
+    store: Mldsa65EvidenceStore,
+    refresh: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl std::fmt::Debug for Mldsa65LiveFinality {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let policy = self.policy.read();
+        formatter
+            .debug_struct("Mldsa65LiveFinality")
+            .field("genesis", &policy.genesis())
+            .field("latest_epoch", &policy.latest_epoch())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Mldsa65LiveFinality {
+    /// Keep a restored schedule live using the same deployment's proof archive.
+    #[must_use]
+    pub fn new(
+        policy: Mldsa65TransitionTrust,
+        archive: Arc<VeraClient>,
+        store: Mldsa65EvidenceStore,
+    ) -> Self {
+        Self {
+            policy: Arc::new(RwLock::new(policy)),
+            archive,
+            store,
+            refresh: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// Identity of the independently pinned deployment.
+    #[must_use]
+    pub fn genesis(&self) -> BlockId {
+        self.policy.read().genesis()
+    }
+
+    /// Fetch the next contiguous committee if it is needed through `epoch`.
+    ///
+    /// Returns true when this call installed a new committee. Concurrent
+    /// refreshes are serialized, including during the durable write.
+    pub async fn refresh_one(&self, epoch: u64) -> Result<bool, Mldsa65EvidenceError> {
+        let update = Arc::clone(&self.refresh).lock_owned().await;
+        let current = self.policy.read().latest_epoch();
+        if epoch <= current {
+            return Ok(false);
+        }
+        let next = current + 1;
+        let proof = self.archive.archived_mldsa65_proof(next).await?;
+        let policy = Arc::clone(&self.policy);
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _update = update;
+            let committee = store.install_successor(&policy.read(), next, &proof)?;
+            policy.write().insert_successor(committee)?;
+            Ok(true)
+        })
+        .await?
+    }
+}
+
+impl FinalityTrust for Mldsa65LiveFinality {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.policy.read().finalized_block(light)
+    }
+}
+
 impl VeraClient {
     /// Install and restore the authenticated committee schedule from a proof archive.
     ///
@@ -281,11 +361,7 @@ impl VeraClient {
                 Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length)
             }
         };
-        let restored = policy
-            .checkpoints()
-            .last()
-            .expect("policy has an activation")
-            .epoch;
+        let restored = policy.latest_epoch();
         for predecessor in restored..required_through {
             let epoch = predecessor + 1;
             let bytes = self.archived_mldsa65_proof(epoch).await?;

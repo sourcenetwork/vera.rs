@@ -13,9 +13,10 @@ readme = "README.md"
 workspace = true
 
 [features]
-post-quantum = ["vera-domain/post-quantum"]
+post-quantum = ["dep:vera-client", "vera-domain/post-quantum"]
 
 [dependencies]
+vera-client = { workspace = true, optional = true, features = ["post-quantum"] }
 vera-domain.workspace = true
 vera-permission.workspace = true
 vera-modules.workspace = true
