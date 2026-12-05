@@ -194,6 +194,9 @@ pub enum Mldsa65EvidenceError {
     /// An existing proof authorizes a different committee.
     #[error("conflicting authenticated ML-DSA evidence at {0}")]
     Conflict(PathBuf),
+    /// The worker that would authenticate and persist the evidence did not finish.
+    #[error("ML-DSA evidence worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
     /// The native proof does not authenticate the requested committee.
     #[error(transparent)]
     Evidence(#[from] ClientError),

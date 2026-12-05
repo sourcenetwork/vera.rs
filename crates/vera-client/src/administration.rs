@@ -49,6 +49,70 @@ impl VeraClient {
         Ok((response.revision.height, checkpoint))
     }
 
+    /// Fetch and durably install the pinned activation proof from a Vera node.
+    ///
+    /// Capture this while the node still serves revisions certified before activation.
+    /// The endpoint supplies evidence only. The anchor is provisioned separately.
+    pub async fn capture_mldsa65_activation(
+        &self,
+        store: &Mldsa65EvidenceStore,
+        anchor: &Mldsa65ScheduleAnchor,
+        minimum_height: u64,
+    ) -> Result<u64, Mldsa65EvidenceError> {
+        let (height, proof) = self
+            .fetch_mldsa65_evidence(vera_modules::vera::mldsa65::CHECKPOINT_KEY, minimum_height)
+            .await?;
+        let (store, anchor) = (store.clone(), *anchor);
+        tokio::task::spawn_blocking(move || store.store_activation(&anchor, &proof)).await??;
+        Ok(height)
+    }
+
+    /// Fetch and durably install the next committee's proof from a Vera node.
+    ///
+    /// The store must already authenticate the preceding committee. Capture
+    /// this while the node can still serve a certificate from that committee.
+    pub async fn capture_mldsa65_successor(
+        &self,
+        store: &Mldsa65EvidenceStore,
+        anchor: &Mldsa65ScheduleAnchor,
+        epoch: u64,
+        minimum_height: u64,
+    ) -> Result<u64, Mldsa65EvidenceError> {
+        let key = vera_modules::vera::mldsa65::successor_checkpoint_key(epoch);
+        let (height, proof) = self.fetch_mldsa65_evidence(&key, minimum_height).await?;
+        let (store, anchor) = (store.clone(), *anchor);
+        tokio::task::spawn_blocking(move || store.store_successor(&anchor, epoch, &proof))
+            .await??;
+        Ok(height)
+    }
+
+    async fn fetch_mldsa65_evidence(
+        &self,
+        key: &[u8],
+        minimum_height: u64,
+    ) -> Result<(u64, Vec<u8>), ClientError> {
+        let response: vera_permission::RecordResponse = self
+            .rpc_call_bounded(
+                "vera_getCurrentRecordProof",
+                serde_json::json!([
+                    vera_domain::ModuleId::Vera,
+                    alloy_primitives::Bytes::copy_from_slice(key),
+                    minimum_height
+                ]),
+                vera_permission::RECORD_RESPONSE_BYTES + 1024,
+            )
+            .await?;
+        let height = response.revision.height;
+        if height < minimum_height {
+            return Err(vera_permission::PermissionError::Invalid(
+                "revision precedes required minimum",
+            )
+            .into());
+        }
+        // The store authenticates the recorded height and proof together before publication.
+        Ok((height, serde_json::to_vec(&response)?))
+    }
+
     /// Verify the enrolled command key, or its absence, at a finalized revision.
     pub async fn read_hybrid_command_key(
         &self,

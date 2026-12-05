@@ -389,7 +389,8 @@ async fn refused(client: &VeraClient, bytes: &[u8], message: &str) {
 async fn finalized_validator_checkpoint_survives_a_validator_restart() {
     use alloy_primitives::{Address, B256, keccak256};
     use vera_client::administration::{
-        PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment, verify_mldsa65_activation,
+        Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint, ValidatorKey,
+        ValidatorKeyEnrollment, verify_mldsa65_activation,
     };
     use vera_domain::{BlockId, Mldsa65Checkpoint, ModuleId};
     use vera_e2e::cluster::GenesisBuilder;
@@ -552,6 +553,36 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
     let portable = serde_json::to_vec(&evidence).unwrap();
     let genesis = BlockId(genesis);
     let epoch_length = std::num::NonZeroU64::new(EPOCH_LENGTH).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let anchor = Mldsa65ScheduleAnchor {
+        genesis,
+        epoch_length,
+        historical_key: trusted,
+        activation_commitment: pinned,
+    };
+    let store = Mldsa65EvidenceStore::new(directory.path());
+    let wrong_anchor = Mldsa65ScheduleAnchor {
+        activation_commitment: B256::ZERO,
+        ..anchor
+    };
+    assert!(
+        restarted
+            .capture_mldsa65_activation(&store, &wrong_anchor, submitted.block_number)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    let captured_height = restarted
+        .capture_mldsa65_activation(&store, &anchor, submitted.block_number)
+        .await
+        .expect("capture authenticated evidence from the restarted validator");
+    assert!(captured_height >= submitted.block_number);
+    let restored = Mldsa65EvidenceStore::new(directory.path())
+        .restore(&anchor, published.epoch)
+        .expect("restore without a network read");
+    assert_eq!(restored.activation_epoch(), published.epoch);
+    assert_eq!(restored.checkpoints().next().unwrap().commitment(), pinned);
+
     let activation = verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, pinned)
         .expect("authenticate the offline activation evidence");
     assert_eq!(activation.checkpoint().epoch, published.epoch);
