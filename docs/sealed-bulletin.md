@@ -20,10 +20,14 @@ validator. The genesis option defaults to disabled.
    the same operation without a public key.
 3. Call `prepare_sealed_bulletin_post` with the authenticated deployment
    context, the publisher's canonical DID, the selected device keys and a
-   minimum finalized revision. It verifies each recipient key record and
-   produces the envelope. Submit it with `encode_publish`. If execution
-   refuses an outdated key binding, prepare a fresh envelope before retrying.
-   The envelope, including every key wrap, counts toward the 64 KiB limit.
+   minimum finalized revision from an authenticated source. Before sealing,
+   the SDK verifies the namespace policy, reader key, device admission and
+   reader permission at one certified state root. Retry if the proofs select
+   different roots. The caller supplies the freshness floor and deployment
+   trust. A revocation can finalize after the selected revision. Submit the
+   envelope with `encode_publish`, and prepare a new envelope if execution
+   refuses an outdated key binding. The envelope, including every key wrap,
+   counts toward the 64 KiB limit.
 4. Fetch with `read_sealed_bulletin_post`, decode the returned payload as a
    `SealedPost`, and open it with the matching device key and verified
    publication context. The read checks a certified marker written by the

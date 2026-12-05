@@ -1,6 +1,8 @@
 //! Client-side encryption and decryption of bulletin payloads.
 
+use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
+use borsh::BorshDeserialize;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hpke::aead::ChaCha20Poly1305 as HpkeAead;
@@ -10,12 +12,18 @@ use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
 use rand::RngCore;
 use rand10::SeedableRng;
 use sha2::{Digest, Sha256};
-use vera_domain::ConsensusPublicKey;
+use vera_domain::{ConsensusPublicKey, ModuleId};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
 pub use vera_modules::bulletin::sealed::RegisteredKey;
 use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS};
 pub use vera_modules::bulletin::sealed::{Header, Recipient, SealedPost};
 use vera_modules::bulletin::{abi::IBulletin, keys};
+use vera_modules::vera::devices::{DeviceRecord, device_key};
+use vera_permission::{
+    AccessRequest, Actor, Object, Operation, PERMISSION_LIMITS, RECORD_PROOF_BYTES,
+};
+
+use crate::ClientError;
 use zeroize::Zeroizing;
 
 const WRAP_DOMAIN: &[u8] = b"vera/bulletin/sealed/v1/wrap";
@@ -47,19 +55,17 @@ impl crate::VeraClient {
             keys::sealed_reader_key(&namespace, device),
             minimum,
             trusted,
-            |record: &RegisteredKey| {
-                record.recipient.device == *device
-                    && record.recipient.key_digest
-                        == <[u8; 32]>::from(Sha256::digest(record.public_key))
-            },
+            |record: &RegisteredKey| matches_device_key(record, device),
         )
         .await
     }
 
-    /// Resolve certified reader keys and seal a body for those exact bindings.
+    /// Seal for readers whose key, device admission, and permission all verify at
+    /// one certified state root at or above the caller's minimum revision.
     ///
-    /// The trust key must belong to the supplied deployment. Publication rechecks every binding
-    /// against execution state. If a key changed, prepare a fresh envelope before retrying.
+    /// The caller supplies deployment and genesis context, the deployment's
+    /// consensus key, and an authenticated freshness floor. A verified proof
+    /// can predate a later revocation. Retry if the proofs select different roots.
     pub async fn prepare_sealed_bulletin_post(
         &self,
         publication: Publication<'_>,
@@ -77,17 +83,78 @@ impl crate::VeraClient {
         if devices.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(SealedPostError::RecipientKeys);
         }
+        let policy = self
+            .read_current_record(
+                ModuleId::Bulletin,
+                &keys::sealed_namespace_policy_key(&namespace),
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let policy_id = policy
+            .record
+            .value
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or(SealedPostError::RecipientKeys)?;
+        let minimum = policy.revision.height;
+        let root = policy
+            .revision
+            .module_state_root
+            .parse::<B256>()
+            .map_err(|_| ClientError::InvalidResponse("invalid sealed bulletin state root"))?;
         let mut recipients = Vec::with_capacity(devices.len());
         for device in devices {
-            let record = self
-                .read_sealed_bulletin_reader(&namespace, &device, minimum, trusted)
+            let reader_key = keys::sealed_reader_key(&namespace, &device);
+            let reader = self
+                .read_current_record(
+                    ModuleId::Bulletin,
+                    &reader_key,
+                    minimum,
+                    trusted,
+                    RECORD_PROOF_BYTES,
+                )
                 .await?;
-            recipients.push(
-                record
-                    .value
-                    .filter(|key| !key.revoked)
-                    .ok_or(SealedPostError::RecipientKeys)?,
-            );
+            require_same_root(root, &reader.revision.module_state_root)?;
+            let reader = reader
+                .record
+                .value
+                .as_deref()
+                .map(|bytes| super::decode(bytes, |key| matches_device_key(key, &device)))
+                .transpose()?
+                .filter(|key| !key.revoked)
+                .ok_or(SealedPostError::RecipientKeys)?;
+
+            let admission = self
+                .read_current_record(
+                    ModuleId::Vera,
+                    &device_key(&device),
+                    minimum,
+                    trusted,
+                    RECORD_PROOF_BYTES,
+                )
+                .await?;
+            require_same_root(root, &admission.revision.module_state_root)?;
+            admission
+                .record
+                .value
+                .as_deref()
+                .and_then(|bytes| DeviceRecord::try_from_slice(bytes).ok())
+                .filter(|record| {
+                    record.removed.is_none() && record.admission == reader.recipient.admission
+                })
+                .ok_or(SealedPostError::RecipientKeys)?;
+
+            let request = reader_access(&namespace, &device)?;
+            let (revision, allowed) = self
+                .verify_current_access(policy_id, &request, minimum, trusted, PERMISSION_LIMITS)
+                .await?;
+            require_same_root(root, &revision.module_state_root)?;
+            if !allowed {
+                return Err(SealedPostError::RecipientKeys);
+            }
+            recipients.push(reader);
         }
         let header = Header {
             deployment_id: publication.deployment_id,
@@ -129,6 +196,36 @@ impl crate::VeraClient {
         }
         Ok(post)
     }
+}
+
+fn matches_device_key(key: &RegisteredKey, device: &[u8; 32]) -> bool {
+    key.recipient.device == *device
+        && key.recipient.key_digest == <[u8; 32]>::from(Sha256::digest(key.public_key))
+}
+
+fn require_same_root(expected: B256, observed: &str) -> Result<(), ClientError> {
+    if observed.parse::<B256>().ok() != Some(expected) {
+        return Err(ClientError::InvalidResponse(
+            "sealed bulletin proofs selected different state roots; retry",
+        ));
+    }
+    Ok(())
+}
+
+fn reader_access(namespace: &str, device: &[u8; 32]) -> Result<AccessRequest, SealedPostError> {
+    let did =
+        vera_crypto::actor::ed25519_did(device).map_err(|_| SealedPostError::RecipientKeys)?;
+    let did = did.parse().map_err(|_| SealedPostError::RecipientKeys)?;
+    Ok(AccessRequest {
+        actor: Actor(did),
+        operations: vec![Operation {
+            object: Object {
+                resource: "namespace".into(),
+                id: namespace.into(),
+            },
+            permission: "receive_encrypted_post".into(),
+        }],
+    })
 }
 
 /// Native bulletin calldata for enabling the sealed-reader policy.
@@ -180,7 +277,7 @@ impl std::fmt::Debug for DeviceEncryptionKey {
 /// Errors in local sealing or opening. Authentication failures expose no plaintext.
 #[derive(Debug, thiserror::Error)]
 pub enum SealedPostError {
-    /// The certified reader lookup failed.
+    /// Certified recipient eligibility could not be established.
     #[error(transparent)]
     ReaderProof(#[from] crate::ClientError),
     /// The envelope is noncanonical or exceeds its size limit.
