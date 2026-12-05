@@ -6,7 +6,7 @@ use rand10::{SeedableRng as _, rngs::StdRng};
 use vera_crypto::mldsa65::SigningKey;
 use vera_modules::{
     acp::AcpModule,
-    kv_store::InMemoryKvStore,
+    kv_store::{InMemoryKvStore, ModuleKvStore},
     types::Timestamp,
     vera::{
         VeraModule,
@@ -194,6 +194,46 @@ fn operators_publish_immutable_directories_for_contiguous_frozen_epochs() {
 
     apply(&mut module, &operator, 4, stage_first(0, 4, &replacement)).unwrap();
     module.record_consensus_roster(5, &roster).unwrap();
+    let mut unchanged = module.clone();
+    unchanged.carry_mldsa65_committee(4).unwrap();
+    unchanged.carry_mldsa65_committee(4).unwrap();
+    let continued = PublishedCheckpoint {
+        epoch: 5,
+        ..checkpoint.clone()
+    };
+    assert_eq!(
+        unchanged.store().get_ref(&successor_checkpoint_key(5)),
+        Some(continued.publication_digest().unwrap().as_slice()),
+        "staging a key does not change the approved directory",
+    );
+    assert_eq!(unchanged.administration().unwrap().unwrap().sequence, 5);
+    let mut readmitted_store = InMemoryKvStore::deserialize(&module.store().serialize()).unwrap();
+    let mut member = module.registry_member(members[0].0).unwrap().unwrap();
+    member.admission += 100;
+    let member_key = [b"registry/member/".as_slice(), members[0].0.as_slice()].concat();
+    readmitted_store.put(&member_key, borsh::to_vec(&member).unwrap());
+    let mut readmitted = VeraModule::from_store(readmitted_store);
+    readmitted.carry_mldsa65_committee(4).unwrap();
+    assert!(
+        readmitted
+            .store()
+            .get_ref(&successor_checkpoint_key(5))
+            .is_none(),
+        "the same identity cannot bypass approval under a new admission",
+    );
+    let mut changed_roster = [members[1].1, members[2].1];
+    changed_roster.sort_unstable();
+    unchanged
+        .record_consensus_roster(6, &changed_roster)
+        .unwrap();
+    unchanged.carry_mldsa65_committee(5).unwrap();
+    assert!(
+        unchanged
+            .store()
+            .get_ref(&successor_checkpoint_key(6))
+            .is_none()
+    );
+
     refused(&mut module, &operator, 5, publish(5));
     let mut successor = checkpoint;
     successor.epoch = 5;
@@ -230,6 +270,28 @@ fn operators_publish_immutable_directories_for_contiguous_frozen_epochs() {
     refused(&mut module, &outsider, 5, next.clone());
     apply(&mut module, &operator, 5, next.clone()).unwrap();
     refused(&mut module, &operator, 6, next);
+    let mut after_rotation = module.clone();
+    after_rotation.carry_mldsa65_committee(5).unwrap();
+    let continued = PublishedCheckpoint {
+        epoch: 6,
+        ..successor.clone()
+    };
+    assert_eq!(
+        after_rotation.store().get_ref(&successor_checkpoint_key(6)),
+        Some(continued.publication_digest().unwrap().as_slice()),
+        "continuity after rotation must use the latest approved signing keys",
+    );
+    after_rotation.record_consensus_roster(7, &roster).unwrap();
+    after_rotation.carry_mldsa65_committee(6).unwrap();
+    let continued = PublishedCheckpoint {
+        epoch: 7,
+        ..continued
+    };
+    assert_eq!(
+        after_rotation.store().get_ref(&successor_checkpoint_key(7)),
+        Some(continued.publication_digest().unwrap().as_slice()),
+        "consecutive carry records keep referring to the latest explicit directory",
+    );
     let restored =
         VeraModule::from_store(InMemoryKvStore::deserialize(&module.store().serialize()).unwrap());
     assert_eq!(

@@ -62,7 +62,6 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let activation =
                 Mldsa65EpochTrust::new(anchor.activation_commitment, activation).unwrap();
             let trust = Mldsa65TransitionTrust::post_quantum_only(activation, NZU64!(2));
-            let next = SigningKey::from_seed(&[3; 32]);
             let published = |epoch, signing_key: &SigningKey| PublishedCheckpoint {
                 genesis_id: genesis.0.0,
                 epoch,
@@ -73,6 +72,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             };
             let second_key = successor_checkpoint_key(2);
             let third_key = successor_checkpoint_key(3);
+            let wrong_key = successor_checkpoint_key(4);
             let set = NativeStateSet::init(
                 context.child("successor"),
                 native::state_config("successor", CacheRef::new(NZU16!(4084), NZUsize!(64))),
@@ -93,8 +93,14 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     ),
                     (
                         third_key.clone(),
-                        Some(borsh::to_vec(&published(3, &next)).unwrap()),
+                        Some(
+                            published(3, &rotated)
+                                .publication_digest()
+                                .unwrap()
+                                .to_vec(),
+                        ),
                     ),
+                    (wrong_key.clone(), Some([0xff; 32].to_vec())),
                 ],
                 vec![],
             ];
@@ -239,15 +245,26 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             third.context.leader = identity;
             assert_eq!(
                 restored
-                    .finalized_block(&certify(&third, &namespace, &next))
+                    .finalized_block(&certify(&third, &namespace, &rotated))
                     .unwrap(),
                 third
             );
             assert!(
                 restored
-                    .finalized_block(&certify(&third, &namespace, &rotated))
+                    .finalized_block(&certify(&third, &namespace, &first))
                     .is_err()
             );
+            let wrong = serde_json::to_vec(&RecordResponse {
+                revision: certify(&third, &namespace, &rotated),
+                record: record(&wrong_key).await.unwrap(),
+            })
+            .unwrap();
+            assert!(matches!(
+                verify_mldsa65_successor(&wrong, &restored, 4),
+                Err(ClientError::InvalidResponse(
+                    "ML-DSA successor digest differs from predecessor"
+                ))
+            ));
             response.record.key = successor_checkpoint_key(3).into();
             assert!(
                 verify_mldsa65_successor(&serde_json::to_vec(&response).unwrap(), &trust, 2)

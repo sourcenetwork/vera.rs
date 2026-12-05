@@ -321,6 +321,13 @@ impl Mldsa65TransitionTrust {
             .chain(self.successors.values().map(Mldsa65EpochTrust::checkpoint))
     }
 
+    /// The authenticated directory for this exact ML-DSA-65 epoch.
+    pub fn checkpoint_at(&self, epoch: u64) -> Option<&Mldsa65Checkpoint> {
+        self.committee(epoch)
+            .ok()
+            .map(Mldsa65EpochTrust::checkpoint)
+    }
+
     /// Stable identifier of the complete verification policy.
     ///
     /// Durable recovery cursors can bind to this value before reusing records

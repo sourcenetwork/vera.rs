@@ -235,7 +235,46 @@ pub fn verify_mldsa65_successor(
         .ok_or(ClientError::InvalidResponse(
             "missing ML-DSA successor record",
         ))?;
-    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
+    let checkpoint = if bytes.len() == 32 {
+        let previous = epoch
+            .checked_sub(1)
+            .and_then(|epoch| policy.checkpoint_at(epoch))
+            .ok_or(ClientError::InvalidResponse(
+                "missing authenticated predecessor",
+            ))?;
+        let unchanged = PublishedCheckpoint {
+            genesis_id: policy.genesis().0.0,
+            epoch,
+            validators: previous
+                .validators
+                .iter()
+                .map(|(identity, public_key)| ValidatorKey {
+                    identity: identity
+                        .as_ref()
+                        .try_into()
+                        .expect("fixed-width Ed25519 identity"),
+                    public_key: *public_key,
+                })
+                .collect(),
+        };
+        if unchanged
+            .publication_digest()
+            .map_err(|_| ClientError::InvalidResponse("invalid unchanged ML-DSA successor"))?
+            .as_slice()
+            != bytes.as_ref()
+        {
+            return Err(ClientError::InvalidResponse(
+                "ML-DSA successor digest differs from predecessor",
+            ));
+        }
+        vera_domain::Mldsa65Checkpoint {
+            genesis: previous.genesis,
+            epoch,
+            validators: previous.validators.clone(),
+        }
+    } else {
+        decode_mldsa65_checkpoint(bytes)?
+    };
     if checkpoint.genesis != policy.genesis() || checkpoint.epoch != epoch {
         return Err(ClientError::InvalidResponse(
             "ML-DSA successor deployment or epoch differs",

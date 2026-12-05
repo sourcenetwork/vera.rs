@@ -346,6 +346,10 @@ impl VeraExecutor {
                     .vera
                     .record_consensus_roster(epoch, &keys)
                     .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
+                modules
+                    .vera
+                    .carry_mldsa65_committee(height / length.get())
+                    .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
             }
         }
 

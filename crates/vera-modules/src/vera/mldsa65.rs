@@ -18,10 +18,14 @@ const ENROLLMENT_BYTES: usize = 20 + 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES
 /// Native Vera record containing the immutable first ML-DSA-65 checkpoint.
 pub const CHECKPOINT_KEY: &[u8] = b"consensus-mldsa65-checkpoint/v1";
 
+const CHECKPOINT_AUTHORITY_KEY: &[u8] = b"consensus-mldsa65-authority/v1";
+const ADMISSIONS_DOMAIN: &[u8] = b"vera/mldsa65-committee-admissions/v1\0";
 const CHECKPOINT_HEAD_KEY: &[u8] = b"consensus-mldsa65-checkpoint-head/v1";
 const SUCCESSOR_PREFIX: &[u8] = b"consensus-mldsa65-successor/v1/";
 
-/// Native record key for the immutable successor directory of `epoch`.
+/// Native record key for the immutable successor of `epoch`.
+/// A full directory records an approved change. A 32-byte publication digest
+/// records continuity with the previous directory.
 #[must_use]
 pub fn successor_checkpoint_key(epoch: u64) -> Vec<u8> {
     [SUCCESSOR_PREFIX, &epoch.to_be_bytes()].concat()
@@ -171,6 +175,12 @@ struct StagedKey {
     key: ValidatorKey,
 }
 
+#[derive(BorshSerialize, BorshDeserialize)]
+struct ApprovedAuthority {
+    directory_epoch: u64,
+    admissions_digest: [u8; 32],
+}
+
 impl VeraModule {
     pub(super) fn enroll_mldsa65_validator_key(
         &mut self,
@@ -227,10 +237,10 @@ impl VeraModule {
         let roster = self
             .next_checkpoint_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA checkpoint requires the newest frozen roster"))?;
-        let encoded = self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
+        let (encoded, authority) =
+            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
         self.store.put(CHECKPOINT_KEY, encoded);
-        self.store
-            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        self.record_authority(epoch, &authority)?;
         Ok(())
     }
 
@@ -241,13 +251,8 @@ impl VeraModule {
         checkpoint_digest: [u8; 32],
     ) -> Result<()> {
         let head = self
-            .store
-            .get_ref(CHECKPOINT_HEAD_KEY)
+            .checkpoint_head()?
             .ok_or_else(|| invalid("publish the initial ML-DSA checkpoint before a successor"))?;
-        let head = u64::from_be_bytes(
-            head.try_into()
-                .map_err(|_| VeraError::Corrupt("invalid ML-DSA checkpoint head".into()))?,
-        );
         if head.checked_add(1) != Some(epoch) {
             return Err(invalid(
                 "an ML-DSA successor must extend the checkpoint history by one epoch",
@@ -262,11 +267,120 @@ impl VeraModule {
         let roster = self
             .consensus_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA successor requires its frozen roster"))?;
-        let encoded = self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
+        let (encoded, authority) =
+            self.authorized_checkpoint(genesis_id, epoch, roster, checkpoint_digest)?;
         self.store.put(&key, encoded);
+        self.record_authority(epoch, &authority)?;
+        Ok(())
+    }
+
+    /// Record continuity at the predecessor's last block when the approved
+    /// directory, frozen roster and current admissions still agree.
+    ///
+    /// Staged keys take effect only through an operator-approved successor.
+    /// Earlier checkpoints without admission evidence require an explicit
+    /// approval before automatic continuity is enabled.
+    pub fn carry_mldsa65_committee(&mut self, completed_epoch: u64) -> Result<()> {
+        if self.checkpoint_head()? != Some(completed_epoch) {
+            return Ok(());
+        }
+        let Some(bytes) = self.store.get_ref(CHECKPOINT_AUTHORITY_KEY) else {
+            return Ok(());
+        };
+        let authority: ApprovedAuthority =
+            borsh::from_slice(bytes).map_err(|error| VeraError::Corrupt(error.to_string()))?;
+        let epoch = completed_epoch
+            .checked_add(1)
+            .ok_or_else(|| VeraError::State("ML-DSA successor epoch overflow".into()))?;
+        let Some(roster) = self.consensus_roster(epoch) else {
+            return Ok(());
+        };
+        let initial = self
+            .store
+            .get_ref(CHECKPOINT_KEY)
+            .ok_or_else(|| VeraError::Corrupt("missing ML-DSA activation checkpoint".into()))?;
+        let initial = PublishedCheckpoint::decode(initial)?;
+        let mut directory = if initial.epoch == authority.directory_epoch {
+            initial
+        } else {
+            let key = successor_checkpoint_key(authority.directory_epoch);
+            let bytes = self
+                .store
+                .get_ref(&key)
+                .ok_or_else(|| VeraError::Corrupt("missing approved ML-DSA directory".into()))?;
+            PublishedCheckpoint::decode(bytes)?
+        };
+        if directory.epoch != authority.directory_epoch || directory.epoch > completed_epoch {
+            return Err(VeraError::Corrupt(
+                "invalid approved ML-DSA directory epoch".into(),
+            ));
+        }
+        let (identities, tail) = roster.as_chunks::<32>();
+        if !tail.is_empty()
+            || identities.len() != directory.validators.len()
+            || identities
+                .iter()
+                .zip(&directory.validators)
+                .any(|(identity, validator)| *identity != validator.identity)
+        {
+            return Ok(());
+        }
+        let active = self.active_admissions()?;
+        let mut admissions = Sha256::new();
+        admissions.update(ADMISSIONS_DOMAIN);
+        for validator in &directory.validators {
+            let Some((address, admission)) = active.get(&validator.identity) else {
+                return Ok(());
+            };
+            hash_admission(&mut admissions, &validator.identity, address, *admission);
+        }
+        let current: [u8; 32] = admissions.finalize().into();
+        if current != authority.admissions_digest {
+            return Ok(());
+        }
+        let key = successor_checkpoint_key(epoch);
+        if self.store.has(&key) {
+            return Err(VeraError::Corrupt(
+                "ML-DSA successor already exists beyond the checkpoint head".into(),
+            ));
+        }
+        directory.epoch = epoch;
+        self.store
+            .put(&key, directory.publication_digest()?.to_vec());
         self.store
             .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
         Ok(())
+    }
+
+    fn checkpoint_head(&self) -> Result<Option<u64>> {
+        self.store
+            .get_ref(CHECKPOINT_HEAD_KEY)
+            .map(|head| {
+                head.try_into()
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| VeraError::Corrupt("invalid ML-DSA checkpoint head".into()))
+            })
+            .transpose()
+    }
+
+    fn record_authority(&mut self, epoch: u64, authority: &ApprovedAuthority) -> Result<()> {
+        self.store.put(
+            CHECKPOINT_AUTHORITY_KEY,
+            borsh::to_vec(authority).map_err(invalid)?,
+        );
+        self.store
+            .put(CHECKPOINT_HEAD_KEY, epoch.to_be_bytes().to_vec());
+        Ok(())
+    }
+
+    fn active_admissions(&self) -> Result<BTreeMap<[u8; 32], (Address, u64)>> {
+        Ok(self
+            .registry_members()
+            .map_err(registry_error)?
+            .into_iter()
+            .filter(|(_, member)| member.active)
+            .map(|(address, member)| (member.consensus_key, (address, member.admission)))
+            .collect())
     }
 
     fn authorized_checkpoint(
@@ -275,19 +389,15 @@ impl VeraModule {
         epoch: u64,
         roster: &[u8],
         checkpoint_digest: [u8; 32],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, ApprovedAuthority)> {
         let (identities, tail) = roster.as_chunks::<32>();
         if !tail.is_empty() || identities.is_empty() || identities.len() > MAX_VALIDATORS {
             return Err(VeraError::Corrupt("invalid consensus roster size".into()));
         }
 
-        let active: BTreeMap<_, _> = self
-            .registry_members()
-            .map_err(registry_error)?
-            .into_iter()
-            .filter(|(_, member)| member.active)
-            .map(|(address, member)| (member.consensus_key, (address, member.admission)))
-            .collect();
+        let active = self.active_admissions()?;
+        let mut admissions = Sha256::new();
+        admissions.update(ADMISSIONS_DOMAIN);
         let mut validators = Vec::with_capacity(identities.len());
         for identity in identities {
             let (address, admission) = active
@@ -304,6 +414,7 @@ impl VeraModule {
                     "an ML-DSA key belongs to a retired validator admission",
                 ));
             }
+            hash_admission(&mut admissions, identity, address, *admission);
             validators.push(staged.key);
         }
 
@@ -319,8 +430,20 @@ impl VeraModule {
                 "ML-DSA checkpoint does not match the operator approval",
             ));
         }
-        Ok(encoded)
+        Ok((
+            encoded,
+            ApprovedAuthority {
+                directory_epoch: epoch,
+                admissions_digest: admissions.finalize().into(),
+            },
+        ))
     }
+}
+
+fn hash_admission(hash: &mut Sha256, identity: &[u8; 32], address: &Address, admission: u64) {
+    hash.update(identity);
+    hash.update(address.as_slice());
+    hash.update(admission.to_be_bytes());
 }
 
 fn publication_digest(bytes: &[u8]) -> [u8; 32] {
