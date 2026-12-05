@@ -99,6 +99,53 @@ pub fn decode_mldsa65_checkpoint(
     })
 }
 
+/// Authenticate an offline ML-DSA-65 activation record against deployment trust.
+///
+/// `evidence` is a JSON-encoded [`vera_permission::RecordResponse`]. Inputs over
+/// [`vera_permission::RECORD_RESPONSE_BYTES`] are rejected before parsing.
+/// This requires the exact directory to have been certified by the BLS quorum
+/// before activation. Obtain the commitment, deployment, and epoch length from
+/// trusted configuration. Update them only by an authenticated operator action.
+#[cfg(feature = "post-quantum")]
+pub fn verify_mldsa65_activation(
+    evidence: &[u8],
+    genesis: vera_domain::BlockId,
+    epoch_length: std::num::NonZeroU64,
+    historical_key: &vera_domain::ConsensusPublicKey,
+    pinned_commitment: alloy_primitives::B256,
+) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
+    if evidence.len() > vera_permission::RECORD_RESPONSE_BYTES {
+        return Err(vera_permission::PermissionError::Limit.into());
+    }
+    let evidence: vera_permission::RecordResponse = serde_json::from_slice(evidence)?;
+    let bytes = evidence
+        .record
+        .value
+        .as_deref()
+        .ok_or(ClientError::InvalidResponse(
+            "missing ML-DSA activation record",
+        ))?;
+    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
+    if checkpoint.genesis != genesis {
+        return Err(ClientError::InvalidResponse(
+            "ML-DSA activation deployment differs",
+        ));
+    }
+    let trust =
+        vera_domain::Mldsa65EpochTrust::new(pinned_commitment, checkpoint).map_err(|_| {
+            ClientError::InvalidResponse("ML-DSA activation checkpoint differs from pin")
+        })?;
+    let block =
+        trust.finalized_before_activation(&evidence.revision, historical_key, epoch_length)?;
+    evidence.record.verify(
+        block.module_state_root,
+        vera_domain::ModuleId::Vera,
+        vera_modules::vera::mldsa65::CHECKPOINT_KEY,
+        vera_permission::RECORD_PROOF_BYTES,
+    )?;
+    Ok(trust)
+}
+
 /// Encode a co-signed rotation for submission by the currently enrolled signer.
 #[cfg(feature = "post-quantum")]
 pub fn encode_hybrid_command_key_rotation(change: &CommandKeyChange) -> Vec<u8> {
@@ -320,7 +367,7 @@ mod certified_tests {
         let independently_known = Mldsa65Checkpoint {
             genesis: BlockId([7; 32].into()),
             epoch: 4,
-            validators: vec![(identity.clone(), public_key)],
+            validators: vec![(identity, public_key)],
         };
         let published = PublishedCheckpoint {
             genesis_id: [7; 32],

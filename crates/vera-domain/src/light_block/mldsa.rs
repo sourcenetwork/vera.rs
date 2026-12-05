@@ -129,6 +129,33 @@ impl Mldsa65EpochTrust {
         })
     }
 
+    /// The deployment and ordered committee authenticated by this pin.
+    #[must_use]
+    pub const fn checkpoint(&self) -> &Mldsa65Checkpoint {
+        &self.checkpoint
+    }
+
+    /// Verify evidence that predates this committee's activation.
+    ///
+    /// Both the revision and any certifying descendant must derive their epoch
+    /// from the authenticated genesis epoch length. The certificate must come
+    /// from before activation, even when it certifies an older revision.
+    pub fn finalized_before_activation(
+        &self,
+        light: &LightBlock,
+        historical_key: &ConsensusPublicKey,
+        epoch_length: NonZeroU64,
+    ) -> Result<Block, LightBlockError> {
+        let (block, hash, artifacts) = decode_light_block(light)?;
+        let target = checked_epoch_target(&block, hash, &artifacts, epoch_length)?;
+        let epoch = target.proposal.round.epoch().get();
+        if epoch >= self.checkpoint.epoch {
+            return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
+        }
+        verify_bls_certificate(&target, &artifacts, historical_key)?;
+        Ok(block)
+    }
+
     /// Verify raw artifacts and return the requested revision and its identifier.
     pub fn finalized_artifacts(
         &self,
@@ -300,23 +327,7 @@ impl Mldsa65TransitionTrust {
         hash: B256,
         artifacts: &FinalizedArtifacts,
     ) -> Result<(), LightBlockError> {
-        let target = CertificationTarget::from_checked_ancestry(
-            block,
-            hash,
-            &artifacts.descendants,
-            |block| {
-                let expected = block.height / self.epoch_length.get();
-                let actual = block.context.round.epoch().get();
-                if actual != expected {
-                    return Err(LightBlockError::EpochAtHeight {
-                        height: block.height,
-                        expected,
-                        actual,
-                    });
-                }
-                Ok(())
-            },
-        )?;
+        let target = checked_epoch_target(block, hash, artifacts, self.epoch_length)?;
         let epoch = target.proposal.round.epoch().get();
         match epoch.cmp(&self.activation.checkpoint.epoch) {
             std::cmp::Ordering::Less => {
@@ -342,4 +353,25 @@ impl FinalityTrust for Mldsa65TransitionTrust {
         self.verify_certified(&block, hash, &artifacts)?;
         Ok(block)
     }
+}
+
+fn checked_epoch_target(
+    block: &Block,
+    hash: B256,
+    artifacts: &FinalizedArtifacts,
+    epoch_length: NonZeroU64,
+) -> Result<CertificationTarget, LightBlockError> {
+    CertificationTarget::from_checked_ancestry(block, hash, &artifacts.descendants, |block| {
+        let expected = block.height / epoch_length.get();
+        let actual = block.context.round.epoch().get();
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(LightBlockError::EpochAtHeight {
+                height: block.height,
+                expected,
+                actual,
+            })
+        }
+    })
 }

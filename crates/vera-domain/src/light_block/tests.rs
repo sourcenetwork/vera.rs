@@ -787,7 +787,23 @@ mod mldsa {
             (historical.clone(), historical.id().0)
         );
 
-        let mixed = Mldsa65TransitionTrust::new(trusted_key(), trust, commonware_utils::NZU64!(25));
+        let epoch_length = commonware_utils::NZU64!(25);
+        assert_eq!(
+            trust
+                .finalized_before_activation(&historical_light, &trusted_key(), epoch_length)
+                .unwrap(),
+            historical
+        );
+        let mut late_bls = historical_light.clone();
+        late_bls.descendants.push(encode_hex(&bytes));
+        late_bls.finalization = signed_finalization(&descendant, 42);
+        assert!(verify_finalized_block(&late_bls, &trusted_key()).is_ok());
+        assert_eq!(
+            trust.finalized_before_activation(&late_bls, &trusted_key(), epoch_length),
+            Err(LightBlockError::UntrustedFinalityEpoch(4))
+        );
+
+        let mixed = Mldsa65TransitionTrust::new(trusted_key(), trust, epoch_length);
         assert_eq!(
             mixed.finalized_block(&historical_light).unwrap(),
             historical

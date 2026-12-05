@@ -388,8 +388,10 @@ async fn refused(client: &VeraClient, bytes: &[u8], message: &str) {
 #[tokio::test]
 async fn finalized_validator_checkpoint_survives_a_validator_restart() {
     use alloy_primitives::{Address, B256, keccak256};
-    use vera_client::administration::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
-    use vera_domain::{BlockId, Mldsa65Checkpoint, Mldsa65EpochTrust, ModuleId};
+    use vera_client::administration::{
+        PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment, verify_mldsa65_activation,
+    };
+    use vera_domain::{BlockId, Mldsa65Checkpoint, ModuleId};
     use vera_e2e::cluster::GenesisBuilder;
     use vera_modules::vera::administration::STATE_KEY;
     use vera_permission::RECORD_PROOF_BYTES;
@@ -537,11 +539,45 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
     cluster.restart_node(node_index).unwrap();
     cluster.wait_ready(deadline).await.unwrap();
     let restarted = VeraClient::new(cluster.node(node_index).rpc_url());
-    let (_, checkpoint) = restarted
-        .read_mldsa65_checkpoint(submitted.block_number, &trusted)
+    let mut evidence = restarted
+        .read_current_record(
+            ModuleId::Vera,
+            vera_modules::vera::mldsa65::CHECKPOINT_KEY,
+            submitted.block_number,
+            &trusted,
+            RECORD_PROOF_BYTES,
+        )
         .await
         .unwrap();
-    let checkpoint = checkpoint.expect("recover the operator-approved directory");
-    assert_eq!(checkpoint.epoch, published.epoch);
-    assert!(Mldsa65EpochTrust::new(pinned, checkpoint).is_ok());
+    let portable = serde_json::to_vec(&evidence).unwrap();
+    let genesis = BlockId(genesis);
+    let epoch_length = std::num::NonZeroU64::new(EPOCH_LENGTH).unwrap();
+    let activation = verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, pinned)
+        .expect("authenticate the offline activation evidence");
+    assert_eq!(activation.checkpoint().epoch, published.epoch);
+    assert_eq!(activation.checkpoint().commitment(), pinned);
+
+    assert!(
+        verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, B256::ZERO).is_err()
+    );
+    assert!(
+        verify_mldsa65_activation(
+            &portable,
+            BlockId(B256::ZERO),
+            epoch_length,
+            &trusted,
+            pinned
+        )
+        .is_err()
+    );
+    let oversized = vec![b' '; vera_permission::RECORD_RESPONSE_BYTES + 1];
+    assert!(matches!(
+        verify_mldsa65_activation(&oversized, genesis, epoch_length, &trusted, pinned),
+        Err(ClientError::Permission(
+            vera_permission::PermissionError::Limit
+        ))
+    ));
+    evidence.record.proof = alloy_primitives::Bytes::new();
+    let portable = serde_json::to_vec(&evidence).unwrap();
+    assert!(verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, pinned).is_err());
 }
