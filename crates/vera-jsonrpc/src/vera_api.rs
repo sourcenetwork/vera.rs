@@ -173,6 +173,11 @@ pub trait VeraApi {
     async fn get_mldsa65_committee_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;
 
+    /// Return a retained proof for the exact validator transport epoch.
+    #[method(name = "getMldsa65TransportEvidence")]
+    async fn get_mldsa65_transport_evidence(&self, epoch: U64)
+    -> RpcResult<Option<RecordResponse>>;
+
     /// Capture every native record under a prefix with its finalized revision.
     #[method(name = "getCurrentPrefixProof")]
     async fn get_current_prefix_proof(
@@ -247,6 +252,7 @@ pub struct VeraApiImpl {
     light_block_index: Option<Arc<LightBlockIndex>>,
     light_block_lookup: Option<LightBlockLookup>,
     mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
+    transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     ancestry_proof_lookup: Option<AncestryProofLookup>,
     receipt_proof_lookup: Option<ReceiptProofLookup>,
     archive: Option<crate::ArchiveReader>,
@@ -280,6 +286,7 @@ impl VeraApiImpl {
             light_block_index: None,
             light_block_lookup: None,
             mldsa65_evidence_lookup: None,
+            transport_evidence_lookup: None,
             ancestry_proof_lookup: None,
             receipt_proof_lookup: None,
             archive: None,
@@ -338,6 +345,36 @@ impl VeraApiImpl {
     pub fn with_mldsa65_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
         self.mldsa65_evidence_lookup = Some(lookup);
         self
+    }
+
+    /// Serve retained validator transport proofs.
+    #[must_use]
+    pub fn with_transport_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.transport_evidence_lookup = Some(lookup);
+        self
+    }
+
+    async fn archived_mldsa65_proof(
+        &self,
+        lookup: Option<&Mldsa65EvidenceLookup>,
+        epoch: u64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        let Some(lookup) = lookup.cloned() else {
+            return Ok(None);
+        };
+        let permit = self.state.light_lookup_permit()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let evidence = lookup(epoch)?;
+            if let Some(evidence) = &evidence {
+                vera_permission::encoded_size(evidence, vera_permission::RECORD_RESPONSE_BYTES)
+                    .map_err(|error| RpcError::Internal(error.to_string()))?;
+            }
+            Ok::<_, RpcError>(evidence)
+        })
+        .await
+        .map_err(|error| RpcError::Internal(format!("proof archive lookup failed: {error}")))?
+        .map_err(Into::into)
     }
 
     /// Serve ancestry proofs from durable history.
@@ -531,22 +568,16 @@ impl VeraApiServer for VeraApiImpl {
         &self,
         epoch: U64,
     ) -> RpcResult<Option<RecordResponse>> {
-        let Some(lookup) = self.mldsa65_evidence_lookup.clone() else {
-            return Ok(None);
-        };
-        let permit = self.state.light_lookup_permit()?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let evidence = lookup(epoch.to())?;
-            if let Some(evidence) = &evidence {
-                vera_permission::encoded_size(evidence, vera_permission::RECORD_RESPONSE_BYTES)
-                    .map_err(|error| RpcError::Internal(error.to_string()))?;
-            }
-            Ok::<_, RpcError>(evidence)
-        })
-        .await
-        .map_err(|error| RpcError::Internal(format!("committee evidence lookup failed: {error}")))?
-        .map_err(Into::into)
+        self.archived_mldsa65_proof(self.mldsa65_evidence_lookup.as_ref(), epoch.to())
+            .await
+    }
+
+    async fn get_mldsa65_transport_evidence(
+        &self,
+        epoch: U64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        self.archived_mldsa65_proof(self.transport_evidence_lookup.as_ref(), epoch.to())
+            .await
     }
 
     async fn get_current_prefix_proof(

@@ -219,27 +219,12 @@ impl Mldsa65EvidenceStore {
         commitment: B256,
         verify: impl FnOnce(&[u8]) -> Result<Mldsa65EpochTrust, ClientError>,
     ) -> Result<(), Mldsa65EvidenceError> {
-        let write_error = |source| Mldsa65EvidenceError::Write {
-            path: path.to_owned(),
-            source,
-        };
-        let mut staged = tempfile::NamedTempFile::new_in(&self.directory).map_err(write_error)?;
-        staged.write_all(evidence).map_err(write_error)?;
-        staged.as_file().sync_all().map_err(write_error)?;
-        match staged.persist_noclobber(path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                let existing = read_evidence(path)?;
-                if verify(&existing)?.checkpoint().commitment() != commitment {
-                    return Err(Mldsa65EvidenceError::Conflict(path.to_owned()));
-                }
+        persist_evidence(&self.directory, path, evidence, |existing| {
+            if verify(existing)?.checkpoint().commitment() != commitment {
+                return Err(Mldsa65EvidenceError::Conflict(path.to_owned()));
             }
-            Err(error) => return Err(write_error(error.error)),
-        }
-        File::open(&self.directory)
-            .and_then(|dir| dir.sync_all())
-            .map_err(write_error)?;
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -306,7 +291,33 @@ impl VeraClient {
     }
 }
 
-fn read_evidence(path: &Path) -> Result<Vec<u8>, Mldsa65EvidenceError> {
+pub(crate) fn persist_evidence(
+    directory: &Path,
+    path: &Path,
+    evidence: &[u8],
+    verify_existing: impl FnOnce(&[u8]) -> Result<(), Mldsa65EvidenceError>,
+) -> Result<(), Mldsa65EvidenceError> {
+    let write_error = |source| Mldsa65EvidenceError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(write_error)?;
+    staged.write_all(evidence).map_err(write_error)?;
+    staged.as_file().sync_all().map_err(write_error)?;
+    match staged.persist_noclobber(path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            verify_existing(&read_evidence(path)?)?;
+        }
+        Err(error) => return Err(write_error(error.error)),
+    }
+    File::open(directory)
+        .and_then(|dir| dir.sync_all())
+        .map_err(write_error)?;
+    Ok(())
+}
+
+pub(crate) fn read_evidence(path: &Path) -> Result<Vec<u8>, Mldsa65EvidenceError> {
     let read_error = |source| Mldsa65EvidenceError::Read {
         path: path.to_owned(),
         source,
@@ -382,7 +393,7 @@ pub enum Mldsa65EvidenceError {
 }
 
 impl Mldsa65EvidenceError {
-    fn is_missing(&self) -> bool {
+    pub(crate) fn is_missing(&self) -> bool {
         matches!(self, Self::Read { source, .. } if source.kind() == io::ErrorKind::NotFound)
     }
 }

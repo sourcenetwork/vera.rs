@@ -57,6 +57,7 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     vera_light_block_index: Option<Arc<LightBlockIndex>>,
     vera_light_block_lookup: Option<LightBlockLookup>,
     vera_mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
+    vera_transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     vera_ancestry_proof_lookup: Option<AncestryProofLookup>,
     vera_receipt_proof_lookup: Option<ReceiptProofLookup>,
     vera_archive: Option<crate::ArchiveReader>,
@@ -90,6 +91,7 @@ impl RpcServer<NoopStateProvider> {
             vera_light_block_index: None,
             vera_light_block_lookup: None,
             vera_mldsa65_evidence_lookup: None,
+            vera_transport_evidence_lookup: None,
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
@@ -114,6 +116,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             vera_light_block_index: None,
             vera_light_block_lookup: None,
             vera_mldsa65_evidence_lookup: None,
+            vera_transport_evidence_lookup: None,
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
@@ -188,6 +191,13 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
+    /// Serve archived validator transport evidence.
+    #[must_use]
+    pub fn with_vera_transport_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.vera_transport_evidence_lookup = Some(lookup);
+        self
+    }
+
     /// Serve ancestry proofs from durable history.
     #[must_use]
     pub fn with_vera_ancestry_proof_lookup(mut self, lookup: AncestryProofLookup) -> Self {
@@ -226,6 +236,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         let vera_light_block_index = self.vera_light_block_index;
         let vera_light_block_lookup = self.vera_light_block_lookup;
         let vera_mldsa65_evidence_lookup = self.vera_mldsa65_evidence_lookup;
+        let vera_transport_evidence_lookup = self.vera_transport_evidence_lookup;
         let vera_ancestry_proof_lookup = self.vera_ancestry_proof_lookup;
         let vera_receipt_proof_lookup = self.vera_receipt_proof_lookup;
         let vera_archive = self.vera_archive;
@@ -251,6 +262,9 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             }
             if let Some(lookup) = vera_mldsa65_evidence_lookup {
                 api = api.with_mldsa65_evidence_lookup(lookup);
+            }
+            if let Some(lookup) = vera_transport_evidence_lookup {
+                api = api.with_transport_evidence_lookup(lookup);
             }
             if let Some(lookup) = vera_ancestry_proof_lookup {
                 api = api.with_ancestry_proof_lookup(lookup);
