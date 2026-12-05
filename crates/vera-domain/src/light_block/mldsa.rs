@@ -315,6 +315,12 @@ impl Mldsa65TransitionTrust {
         self.activation.checkpoint.epoch
     }
 
+    /// Authenticated ML-DSA-65 committees in ascending epoch order.
+    pub fn checkpoints(&self) -> impl Iterator<Item = &Mldsa65Checkpoint> {
+        std::iter::once(self.activation.checkpoint())
+            .chain(self.successors.values().map(Mldsa65EpochTrust::checkpoint))
+    }
+
     /// Stable identifier of the complete verification policy.
     ///
     /// Durable recovery cursors can bind to this value before reusing records

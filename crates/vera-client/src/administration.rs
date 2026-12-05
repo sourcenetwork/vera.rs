@@ -179,6 +179,60 @@ pub fn verify_mldsa65_successor(
         .map_err(|_| ClientError::InvalidResponse("invalid certified ML-DSA successor"))
 }
 
+/// Independently authenticated inputs for restoring a validator schedule.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Copy, Debug)]
+pub struct Mldsa65ScheduleAnchor {
+    /// The configured genesis identifier.
+    pub genesis: vera_domain::BlockId,
+    /// The epoch length recorded in that genesis configuration.
+    pub epoch_length: std::num::NonZeroU64,
+    /// The deployment's historical BLS group key.
+    pub historical_key: vera_domain::ConsensusPublicKey,
+    /// The independently pinned initial ML-DSA checkpoint commitment.
+    pub activation_commitment: alloy_primitives::B256,
+}
+
+/// Restore the exact certificate schedule before opening retained finality archives.
+///
+/// Supply one bounded JSON record response for each successive epoch, in order.
+/// `required_through` is the latest epoch the caller must replay or recover.
+/// Each successor is checked immediately, so callers can load evidence incrementally.
+#[cfg(feature = "post-quantum")]
+pub fn restore_mldsa65_schedule<E: AsRef<[u8]>>(
+    anchor: &Mldsa65ScheduleAnchor,
+    activation: &[u8],
+    successors: impl IntoIterator<Item = Result<E, ClientError>>,
+    required_through: u64,
+) -> Result<vera_domain::Mldsa65TransitionTrust, ClientError> {
+    let activation = verify_mldsa65_activation(
+        activation,
+        anchor.genesis,
+        anchor.epoch_length,
+        &anchor.historical_key,
+        anchor.activation_commitment,
+    )?;
+    let mut epoch = activation.checkpoint().epoch;
+    let mut policy = vera_domain::Mldsa65TransitionTrust::new(
+        anchor.historical_key,
+        activation,
+        anchor.epoch_length,
+    );
+    for evidence in successors {
+        epoch = epoch
+            .checked_add(1)
+            .ok_or(ClientError::InvalidResponse("ML-DSA epoch overflow"))?;
+        let successor = verify_mldsa65_successor(evidence?.as_ref(), &policy, epoch)?;
+        policy = policy
+            .with_successor(successor)
+            .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA successor schedule"))?;
+    }
+    if epoch < required_through {
+        return Err(vera_domain::LightBlockError::UntrustedFinalityEpoch(required_through).into());
+    }
+    Ok(policy)
+}
+
 #[cfg(feature = "post-quantum")]
 fn decode_checkpoint_evidence(
     evidence: &[u8],
