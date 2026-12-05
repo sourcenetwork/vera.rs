@@ -5,7 +5,7 @@ pub mod sealed;
 
 use alloy_primitives::{B256, Bytes};
 use borsh::BorshDeserialize;
-use vera_domain::ConsensusPublicKey;
+use vera_domain::{ConsensusPublicKey, FinalityTrust};
 use vera_modules::bulletin::keys;
 pub use vera_modules::bulletin::types::{Collaborator, Namespace, Post};
 use vera_permission::{
@@ -119,7 +119,7 @@ impl VeraClient {
         self.bulletin_record(
             keys::namespace_key(&namespace),
             minimum,
-            trusted,
+            &self.established(trusted),
             |record: &Namespace| record.id == namespace,
         )
         .await
@@ -132,6 +132,18 @@ impl VeraClient {
         id: &str,
         minimum: u64,
         trusted: &ConsensusPublicKey,
+    ) -> Result<BulletinRecord<Post>, ClientError> {
+        self.read_bulletin_post_with_trust(namespace, id, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Read a post and verify its namespace, identifier and content hash under deployment trust.
+    pub async fn read_bulletin_post_with_trust(
+        &self,
+        namespace: &str,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<BulletinRecord<Post>, ClientError> {
         let namespace = namespace_id(namespace)?;
         if id.len() != 64
@@ -173,7 +185,7 @@ impl VeraClient {
         self.bulletin_record(
             keys::collaborator_key(&namespace, did),
             minimum,
-            trusted,
+            &self.established(trusted),
             |record: &Collaborator| record.namespace == namespace && record.did == did,
         )
         .await
@@ -253,11 +265,11 @@ impl VeraClient {
         &self,
         key: Vec<u8>,
         minimum: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         valid: impl FnOnce(&T) -> bool,
     ) -> Result<BulletinRecord<T>, ClientError> {
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Bulletin,
                 &key,
                 minimum,

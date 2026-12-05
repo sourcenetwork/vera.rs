@@ -1,4 +1,4 @@
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_permission::{
     PermissionError, RECORD_PROOF_BYTES, RecordResponse,
     current::{MAX_KEY_BYTES, PrefixEvidence},
@@ -17,6 +17,25 @@ impl VeraClient {
         trusted: &ConsensusPublicKey,
         maximum_bytes: usize,
     ) -> Result<RecordResponse, ClientError> {
+        self.read_current_record_with_trust(
+            module,
+            key,
+            minimum_height,
+            &self.established(trusted),
+            maximum_bytes,
+        )
+        .await
+    }
+
+    /// Read a native record under the caller's deployment finality policy.
+    pub async fn read_current_record_with_trust(
+        &self,
+        module: ModuleId,
+        key: &[u8],
+        minimum_height: u64,
+        trusted: &(impl FinalityTrust + Sync),
+        maximum_bytes: usize,
+    ) -> Result<RecordResponse, ClientError> {
         if key.len() > MAX_KEY_BYTES {
             return Err(PermissionError::Limit.into());
         }
@@ -32,13 +51,7 @@ impl VeraClient {
                 vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + maximum_bytes + 1024,
             )
             .await?;
-        response.verify(
-            module,
-            key,
-            minimum_height,
-            &self.established(trusted),
-            maximum_bytes,
-        )?;
+        response.verify(module, key, minimum_height, trusted, maximum_bytes)?;
         Ok(response)
     }
 }

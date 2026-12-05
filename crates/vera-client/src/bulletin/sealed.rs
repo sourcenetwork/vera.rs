@@ -10,7 +10,7 @@ use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
 use rand::RngCore;
 use rand10::SeedableRng;
 use sha2::{Digest, Sha256};
-use vera_domain::ConsensusPublicKey;
+use vera_domain::{ConsensusPublicKey, FinalityTrust};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
 pub use vera_modules::bulletin::sealed::RegisteredKey;
 use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS};
@@ -42,6 +42,23 @@ impl crate::VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<super::BulletinRecord<RegisteredKey>, crate::ClientError> {
+        self.read_sealed_bulletin_reader_with_trust(
+            namespace,
+            device,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Read a certified sealed-bulletin recipient key under deployment trust.
+    pub async fn read_sealed_bulletin_reader_with_trust(
+        &self,
+        namespace: &str,
+        device: &[u8; 32],
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<super::BulletinRecord<RegisteredKey>, crate::ClientError> {
         let namespace = super::namespace_id(namespace)?;
         self.bulletin_record(
             keys::sealed_reader_key(&namespace, device),
@@ -68,6 +85,26 @@ impl crate::VeraClient {
         trusted: &ConsensusPublicKey,
         plaintext: &[u8],
     ) -> Result<SealedPost, SealedPostError> {
+        self.prepare_sealed_bulletin_post_with_trust(
+            publication,
+            devices,
+            minimum,
+            &self.established(trusted),
+            plaintext,
+        )
+        .await
+    }
+
+    /// Seal a body for recipient bindings certified under deployment trust.
+    /// The publication's deployment and genesis must match the supplied trust.
+    pub async fn prepare_sealed_bulletin_post_with_trust(
+        &self,
+        publication: Publication<'_>,
+        devices: &[[u8; 32]],
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+        plaintext: &[u8],
+    ) -> Result<SealedPost, SealedPostError> {
         if !(1..=MAX_RECIPIENTS).contains(&devices.len()) {
             return Err(SealedPostError::RecipientKeys);
         }
@@ -80,7 +117,7 @@ impl crate::VeraClient {
         let mut recipients = Vec::with_capacity(devices.len());
         for device in devices {
             let record = self
-                .read_sealed_bulletin_reader(&namespace, &device, minimum, trusted)
+                .read_sealed_bulletin_reader_with_trust(&namespace, &device, minimum, trusted)
                 .await?;
             recipients.push(
                 record
@@ -109,8 +146,25 @@ impl crate::VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<super::BulletinRecord<super::Post>, crate::ClientError> {
+        self.read_sealed_bulletin_post_with_trust(
+            namespace,
+            id,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Authenticate the post and its sealed marker under the same deployment trust.
+    pub async fn read_sealed_bulletin_post_with_trust(
+        &self,
+        namespace: &str,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<super::BulletinRecord<super::Post>, crate::ClientError> {
         let post = self
-            .read_bulletin_post(namespace, id, minimum, trusted)
+            .read_bulletin_post_with_trust(namespace, id, minimum, trusted)
             .await?;
         if let Some(record) = &post.value {
             let marker = self
