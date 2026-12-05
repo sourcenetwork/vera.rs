@@ -5,13 +5,13 @@ mod administration;
 #[path = "support/receipt.rs"]
 mod receipt;
 
-use std::{fs, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, fs, time::Duration};
 
 use alloy_sol_types::SolCall;
 use jsonrpsee::types::error::INVALID_PARAMS_CODE;
 use rand10::{SeedableRng, rngs::StdRng};
 use vera_client::{
-    ACP_ADDRESS, BlsSigner, ClientError, VERA_ADDRESS, VeraClient,
+    ACP_ADDRESS, BlsSigner, ClientError, NativeWorker, VERA_ADDRESS, VeraClient,
     administration::{AdministrativeCommand, CommandKeyChange, encode_hybrid_command_key_rotation},
 };
 use vera_crypto::mldsa65::SigningKey;
@@ -178,9 +178,41 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
     let certified = receipt::wait_for_proof(&recovered, id, &trusted).await;
     assert!(certified.verify(id, &trusted).unwrap().success());
 
-    let other_key = SigningKey::from_seed(&[21; 32]);
+    let worker_dir = tempfile::tempdir().unwrap();
+    let keyring = RefCell::new(BTreeMap::new());
+    let open_worker = || {
+        NativeWorker::open(
+            worker_dir.path(),
+            CHAIN,
+            |name| {
+                keyring
+                    .borrow()
+                    .get(name)
+                    .cloned()
+                    .ok_or("missing worker key")
+            },
+            |name, secret| {
+                keyring
+                    .borrow_mut()
+                    .insert(name.to_owned(), zeroize::Zeroizing::new(secret.to_vec()));
+                Ok::<_, &'static str>(())
+            },
+        )
+    };
+    let mut worker = open_worker().unwrap();
+    let worker_key = SigningKey::from_seed(&[21; 32]);
+    let payload = call("after_enrollment");
+    let pending = worker
+        .prepare(ACP_ADDRESS, payload.clone().into())
+        .unwrap()
+        .to_vec();
+    let expected = NativeRequest::decode_wire(&pending)
+        .unwrap()
+        .native()
+        .tx_id()
+        .0;
     let enrollment =
-        CommandKeyChange::sign(&genesis, other.pubkey_bytes().0, 0, &other_key, &mut rng).unwrap();
+        CommandKeyChange::sign(&genesis, *worker.public_key(), 0, &worker_key, &mut rng).unwrap();
     let signed = administration::approve(
         &client,
         AdministrativeCommand::EnrollHybridCommandKey(enrollment.encode()),
@@ -200,32 +232,42 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             .unwrap()
             .success()
     );
-    let second_classical = other
-        .sign_native_tx(ACP_ADDRESS, call("after_enrollment").into())
+    refused(&recovered, &pending, "must use a hybrid command signature").await;
+    let (_, record) = recovered
+        .read_hybrid_command_key(worker.public_key(), enrolled.block_number, &trusted)
+        .await
         .unwrap();
-    refused(
-        &recovered,
-        &second_classical,
-        "must use a hybrid command signature",
-    )
-    .await;
-    let after_enrollment = other
-        .sign_hybrid_native_tx_with_sequence(
+    let hybrid = worker
+        .prepare_hybrid(
             ACP_ADDRESS,
-            call("after_enrollment").into(),
-            1,
-            &context,
-            &other_key,
+            payload.into(),
+            genesis,
+            &record.unwrap(),
+            &worker_key,
             &mut rng,
         )
+        .unwrap()
+        .to_vec();
+    drop(worker);
+
+    let mut worker = open_worker().unwrap();
+    assert_eq!(worker.pending(), Some(hybrid.as_slice()));
+    let id = recovered
+        .send_native_tx(worker.pending().unwrap())
+        .await
         .unwrap();
-    let id = recovered.send_native_tx(&after_enrollment).await.unwrap();
+    assert_eq!(id, expected);
+    let proof = receipt::wait_for_proof(&client, id, &trusted).await;
+    assert!(worker.acknowledge(&proof, &trusted).unwrap().success());
+    drop(worker);
+
+    let mut worker = open_worker().unwrap();
+    assert_eq!(worker.next_sequence(), 1);
+    assert!(worker.pending().is_none());
     assert!(
-        receipt::wait_for_proof(&client, id, &trusted)
-            .await
-            .verify(id, &trusted)
-            .unwrap()
-            .success()
+        worker
+            .prepare(ACP_ADDRESS, call("must_remain_hybrid").into())
+            .is_err()
     );
 
     let replacement = SigningKey::from_seed(&[22; 32]);

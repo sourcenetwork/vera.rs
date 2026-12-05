@@ -6307,6 +6307,7 @@ dependencies = [
  "vera-modules",
  "vera-node",
  "vera-permission",
+ "zeroize",
 ]
 
 [[package]]

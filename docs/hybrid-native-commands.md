@@ -44,3 +44,16 @@ operator approval cannot overwrite an enrolled key.
 
 Validator votes, finality certificates and any separate delegation or
 operator credentials retain their existing signature rules.
+
+A client using the durable worker journal can call
+`NativeWorker::prepare_hybrid` with the certified binding returned by
+`read_hybrid_command_key`. The journal stores the signed envelope, genesis,
+generation and public key before the client submits. Keep the private key in
+the client keyring. Reopening validates the recorded envelope and exposes the
+same bytes through `pending`.
+
+After enrollment or rotation, the worker can wrap an unresolved request with
+the verified current key. The target, calldata, sequence and receipt ID must
+stay the same. If the earlier request already finalized, its certified receipt
+still resolves the pending entry. After the first hybrid preparation, the
+worker enforces that signing mode across restarts.

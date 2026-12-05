@@ -29,6 +29,7 @@ vera-harness.workspace = true
 vera-node.workspace = true
 
 [dev-dependencies]
+zeroize = "1.8"
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-cli.workspace = true
 orbis-reporting.workspace = true
