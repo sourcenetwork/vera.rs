@@ -23,6 +23,7 @@ fn config(directory: &Path) -> NodeConfig {
 
 fn identity() -> SoloGenesis {
     SoloGenesis {
+        sealed_bulletin: false,
         chain_id: 9_271,
         operators: OperatorPolicy {
             threshold: 1,

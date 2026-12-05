@@ -55,6 +55,7 @@ pub(crate) fn operators() -> OperatorPolicy {
 /// A new deployment dealt in memory, as a host keeps it in its keystore.
 pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

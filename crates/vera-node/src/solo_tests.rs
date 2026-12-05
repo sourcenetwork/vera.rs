@@ -21,6 +21,7 @@ fn config(directory: &Path) -> NodeConfig {
 
 fn identity() -> SoloGenesis {
     SoloGenesis {
+        sealed_bulletin: false,
         chain_id: 9_271,
         operators: OperatorPolicy {
             threshold: 1,
@@ -41,6 +42,33 @@ fn creation_publishes_the_genesis_and_leaves_nothing_pending() {
     assert!(!directory.path().join(PENDING_FILE).exists());
     let (reopened, _) = prepare_solo(&config(directory.path()), &identity()).unwrap();
     assert_eq!(reopened.epoch_info, created.epoch_info);
+}
+
+#[test]
+fn sealed_bulletin_is_fixed_at_solo_genesis() {
+    for enabled in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        let identity = SoloGenesis {
+            sealed_bulletin: enabled,
+            ..identity()
+        };
+        let (created, _) = prepare_solo(&config, &identity).unwrap();
+        assert_eq!(created.sealed_bulletin, enabled);
+        let record = std::fs::read(directory.path().join(GENESIS_FILE)).unwrap();
+        assert_eq!(super::record_identity(&record).unwrap(), identity);
+
+        let changed = SoloGenesis {
+            sealed_bulletin: !enabled,
+            ..identity.clone()
+        };
+        assert!(matches!(
+            prepare_solo(&config, &changed),
+            Err(SoloError::Mismatch("sealed bulletin setting"))
+        ));
+        let (reopened, _) = prepare_solo(&config, &identity).unwrap();
+        assert_eq!(reopened.sealed_bulletin, enabled);
+    }
 }
 
 #[test]

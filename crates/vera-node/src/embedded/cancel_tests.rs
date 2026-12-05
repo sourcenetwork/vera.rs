@@ -11,6 +11,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 fn solo(directory: &Path) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: 9_273,
         operators: OperatorPolicy {
             threshold: 1,

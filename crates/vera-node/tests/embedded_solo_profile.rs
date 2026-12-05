@@ -152,6 +152,7 @@ async fn profile_solo_writes_and_idle_cost() {
     let directory = tempfile::tempdir().unwrap();
     let chain_id = 9411;
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

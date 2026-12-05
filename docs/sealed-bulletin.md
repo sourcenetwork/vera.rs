@@ -7,7 +7,9 @@ Plain posts keep their existing API. An enabled namespace reserves the
 `VSB1` payload prefix for sealed publication. Validators and replicas see the public
 recipient metadata and ciphertext. Start a new deployment with
 `"sealed_bulletin": true` in genesis and use compatible binaries for every
-validator. The genesis option defaults to disabled.
+validator. The genesis option defaults to disabled. Hosts creating a
+single-validator deployment set `SoloGenesis::sealed_bulletin` at creation.
+The saved genesis carries that setting through restart and backup adoption.
 
 1. Register the bulletin namespace and submit
    `bulletin::sealed::encode_enable_namespace` to the bulletin address.
