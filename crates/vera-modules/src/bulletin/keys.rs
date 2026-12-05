@@ -20,6 +20,11 @@ pub const NAMESPACE_PREFIX: &[u8] = b"namespace/";
 /// Collaborator storage prefix.
 pub const COLLABORATOR_PREFIX: &[u8] = b"collaborator/";
 
+/// Policy identifier for an enabled sealed namespace.
+pub fn sealed_namespace_policy_key(namespace_id: &str) -> Vec<u8> {
+    [b"sealed/enabled/".as_slice(), namespace_id.as_bytes()].concat()
+}
+
 /// Certified recipient key record for a namespace and device.
 pub fn sealed_reader_key(namespace_id: &str, device: &[u8; 32]) -> Vec<u8> {
     let mut key = format!("sealed/reader/{}/", sanitize_key_part(namespace_id)).into_bytes();

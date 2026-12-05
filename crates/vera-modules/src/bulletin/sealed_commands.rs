@@ -20,10 +20,6 @@ resources:
         expr: reader
 ";
 
-fn enabled_key(namespace: &str) -> Vec<u8> {
-    [b"sealed/enabled/".as_slice(), namespace.as_bytes()].concat()
-}
-
 fn device_set(vera: &VeraModule) -> Result<DeviceSet> {
     vera.devices()
         .map_err(|error| BulletinError::State(error.to_string()))
@@ -57,7 +53,7 @@ impl BulletinModule {
             return Err(unauthorized("sealed bulletin is disabled at genesis"));
         }
         let namespace = self.require_namespace_owner(creator, namespace)?;
-        let enabled = enabled_key(&namespace);
+        let enabled = keys::sealed_namespace_policy_key(&namespace);
         if let Some(policy) = self.sealed_policy(&namespace)? {
             return Ok(policy);
         }
@@ -242,7 +238,7 @@ impl BulletinModule {
 
     pub(super) fn sealed_policy(&self, namespace: &str) -> Result<Option<String>> {
         self.store
-            .get_ref(&enabled_key(namespace))
+            .get_ref(&keys::sealed_namespace_policy_key(namespace))
             .map(|bytes| {
                 std::str::from_utf8(bytes)
                     .map(str::to_owned)
