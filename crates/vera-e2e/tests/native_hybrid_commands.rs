@@ -2123,3 +2123,94 @@ async fn cold_validator_uses_certified_hybrid_transport() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn device_transport_proofs_follow_certified_admissions_after_restart() {
+    use vera_client::administration::DeviceTransportEnrollment;
+
+    const CHAIN: u64 = 9123;
+    let keys = KeySet::builder().nodes(1).seed(0).build().unwrap();
+    let trusted = *keys.epoch_info().output.public().public();
+    let builder = TestCluster::builder()
+        .nodes(1)
+        .chain_id(CHAIN)
+        .seed(0)
+        .genesis(
+            vera_e2e::cluster::GenesisBuilder::devnet().operators(administration::operators()),
+        );
+    #[cfg(unix)]
+    let builder = builder.inherit_rpc_listener(true);
+    let mut cluster = builder.build().await.unwrap();
+    let deadline = vera_e2e::readiness_deadline();
+    cluster.wait_ready(deadline).await.unwrap();
+    let client = VeraClient::new(cluster.node(0).rpc_url());
+    let genesis = administration::genesis_id(&client).await.0;
+    let relayer = BlsSigner::new(39u64.into(), CHAIN).unwrap();
+    let device = ed25519_dalek::SigningKey::from_bytes(&[8; 32])
+        .verifying_key()
+        .to_bytes();
+    let mut rng = StdRng::from_seed([12; 32]);
+    let first = DeviceTransportEnrollment::sign(
+        &genesis,
+        1,
+        device,
+        0,
+        &SigningKey::from_seed(&[23; 32]),
+        &mut rng,
+    )
+    .unwrap();
+    let replacement = DeviceTransportEnrollment::sign(
+        &genesis,
+        4,
+        device,
+        1,
+        &SigningKey::from_seed(&[24; 32]),
+        &mut rng,
+    )
+    .unwrap();
+
+    use AdministrativeCommand::{AddDevice, EnrollDeviceTransportKey, RemoveDevice};
+    let mut height = 0;
+    for (sequence, (command, expected)) in [
+        (AddDevice(device), None),
+        (EnrollDeviceTransportKey(first.encode()), Some(first.key)),
+        (RemoveDevice(device), None),
+        (AddDevice(device), None),
+        (
+            EnrollDeviceTransportKey(replacement.encode()),
+            Some(replacement.key.clone()),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let signed = administration::approve(&client, command, sequence as u64).await;
+        let submitted = client
+            .native_apply_administration(&relayer, &signed)
+            .await
+            .unwrap();
+        let proof = receipt::wait_for_proof(&client, submitted.transaction_hash, &trusted).await;
+        assert!(
+            proof
+                .verify(submitted.transaction_hash, &trusted)
+                .unwrap()
+                .success()
+        );
+        height = proof.revision.height;
+        let (revision, binding) = client
+            .read_device_transport_with_trust(&device, height, &trusted)
+            .await
+            .unwrap();
+        assert!(revision >= height);
+        assert_eq!(binding, expected);
+    }
+
+    cluster.kill_node(0);
+    cluster.restart_node(0).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let (_, restored) = client
+        .read_device_transport_with_trust(&device, height, &trusted)
+        .await
+        .unwrap();
+    assert_eq!(restored, Some(replacement.key));
+}

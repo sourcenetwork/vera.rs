@@ -9,7 +9,40 @@ pub use vera_modules::vera::devices::{
     DEVICE_PREFIX, DeviceEntry, DeviceSet, MAX_DEVICE_RECORDS, MAX_DEVICES, device_key,
 };
 
+#[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::devices::{DeviceTransportKey, device_transport_key};
+
 use crate::{ClientError, VERA_ADDRESS, VeraClient};
+
+#[cfg(feature = "post-quantum")]
+impl VeraClient {
+    /// Read an active device transport binding or its certified absence.
+    /// The caller provides the deployment's finality trust and a minimum revision.
+    pub async fn read_device_transport_with_trust(
+        &self,
+        device: &[u8; 32],
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<(u64, Option<DeviceTransportKey>), ClientError> {
+        let response = self
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &device_transport_key(device),
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let key = response
+            .record
+            .value
+            .as_ref()
+            .map(|value| DeviceTransportKey::decode(value.as_ref()))
+            .transpose()
+            .map_err(|_| ClientError::InvalidResponse("invalid device transport binding"))?;
+        Ok((response.revision.height, key))
+    }
+}
 
 /// The device list at a finalized revision.
 #[derive(Clone, Debug, PartialEq, Eq)]

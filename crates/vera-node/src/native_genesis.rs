@@ -93,6 +93,20 @@ pub(super) async fn load_or_create(
     modules.vera.seed_validators(genesis.registry_members()?)?;
     modules.vera.seed_devices(genesis.device_keys()?)?;
     modules.vera.seed_command_keys(command_keys)?;
+    if let Some(directory) = genesis.validator_transport_keys()? {
+        let keys = directory.into_iter().map(|(identity, key)| {
+            (
+                identity
+                    .as_ref()
+                    .try_into()
+                    .expect("32-byte Ed25519 identity"),
+                key.as_ref()
+                    .try_into()
+                    .expect("fixed-width ML-DSA-65 public key"),
+            )
+        });
+        modules.vera.seed_validator_transport_keys(keys)?;
+    }
     if genesis.sealed_bulletin {
         modules.bulletin.seed_sealed_bulletin();
     }

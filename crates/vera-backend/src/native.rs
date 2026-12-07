@@ -289,6 +289,10 @@ pub async fn load_modules(set: &NativeStateSet) -> Result<ModuleState, BackendEr
         .vera
         .validate_restored_command_keys()
         .map_err(|error| BackendError::Storage(error.to_string()))?;
+    modules
+        .vera
+        .validate_restored_device_transport()
+        .map_err(|error| BackendError::Storage(error.to_string()))?;
     Ok(modules)
 }
 

@@ -189,6 +189,8 @@ pub enum AdministrativeCommand {
         /// Transport-domain commitment to the exact directory.
         checkpoint_digest: [u8; 32],
     },
+    /// Enroll or rotate a listed device's hybrid transport key using a possession proof.
+    EnrollDeviceTransportKey(Vec<u8>),
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -426,6 +428,9 @@ impl VeraModule {
                     KeyPurpose::Finality
                 };
                 self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest, purpose)?;
+            }
+            AdministrativeCommand::EnrollDeviceTransportKey(bytes) => {
+                self.enroll_device_transport(bytes, &genesis_id, request.sequence)?;
             }
             _ => {}
         }

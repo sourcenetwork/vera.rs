@@ -1,6 +1,10 @@
 //! Admission and removal of devices, authorized by the operator policy.
 
-use super::{DeviceError, DeviceRecord, MAX_DEVICE_RECORDS, MAX_DEVICES, valid_device_key};
+use super::{
+    DeviceError, DeviceRecord, MAX_DEVICE_RECORDS, MAX_DEVICES, device_transport_key,
+    valid_device_key,
+};
+use crate::kv_store::ModuleKvStore as _;
 use crate::vera::VeraModule;
 
 type Result<T> = std::result::Result<T, DeviceError>;
@@ -58,6 +62,7 @@ impl VeraModule {
                 ..entry.record()
             },
         );
+        self.store.delete(&device_transport_key(device));
         Ok(())
     }
 

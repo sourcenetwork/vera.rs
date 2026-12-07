@@ -28,6 +28,11 @@ pub const TRANSPORT_CHECKPOINT_KEY: &[u8] = b"transport-mldsa65-checkpoint/v1";
 
 const KEY_PURPOSE_PREFIX: &[u8] = b"mldsa65-validator-key-purpose/v1/";
 
+fn mldsa65_key_binding(key: &[u8; PUBLIC_KEY_BYTES]) -> Vec<u8> {
+    let digest = Sha256::digest(key);
+    [KEY_PURPOSE_PREFIX, digest.as_slice()].concat()
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum KeyPurpose {
     Finality,
@@ -342,19 +347,10 @@ impl VeraModule {
         )
         .map_err(invalid)?;
 
-        let digest = Sha256::digest(enrollment.public_key);
-        let purpose_key = [KEY_PURPOSE_PREFIX, digest.as_slice()].concat();
         let mut binding = [0; 33];
         binding[0] = purpose.tag();
         binding[1..].copy_from_slice(&enrollment.identity);
-        if let Some(assigned) = self.store.get_ref(&purpose_key)
-            && assigned != binding
-        {
-            return Err(invalid(
-                "ML-DSA key is already assigned to another identity or purpose",
-            ));
-        }
-        self.store.put(&purpose_key, binding.to_vec());
+        self.claim_mldsa65_key(&enrollment.public_key, &binding)?;
 
         let record = StagedKey {
             admission: enrollment.admission,
@@ -368,6 +364,45 @@ impl VeraModule {
             borsh::to_vec(&record).map_err(invalid)?,
         );
         Ok(())
+    }
+
+    /// Reserve genesis validator transport keys before device enrollment is possible.
+    pub fn seed_validator_transport_keys(
+        &mut self,
+        keys: impl IntoIterator<Item = ([u8; 32], [u8; PUBLIC_KEY_BYTES])>,
+    ) -> Result<()> {
+        for (identity, key) in keys {
+            let mut binding = [0; 33];
+            binding[0] = KeyPurpose::Transport.tag();
+            binding[1..].copy_from_slice(&identity);
+            self.claim_mldsa65_key(&key, &binding)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::vera) fn claim_mldsa65_key(
+        &mut self,
+        key: &[u8; PUBLIC_KEY_BYTES],
+        binding: &[u8],
+    ) -> Result<bool> {
+        let storage_key = mldsa65_key_binding(key);
+        if let Some(assigned) = self.store.get_ref(&storage_key) {
+            if assigned != binding {
+                return Err(invalid(
+                    "ML-DSA key is already assigned to another identity or purpose",
+                ));
+            }
+            return Ok(false);
+        }
+        self.store.put(&storage_key, binding.to_vec());
+        Ok(true)
+    }
+
+    pub(in crate::vera) fn mldsa65_key_binding(
+        &self,
+        key: &[u8; PUBLIC_KEY_BYTES],
+    ) -> Option<&[u8]> {
+        self.store.get_ref(&mldsa65_key_binding(key))
     }
 
     pub(crate) fn remove_staged_mldsa65_key(&mut self, address: Address) {

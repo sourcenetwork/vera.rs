@@ -18,6 +18,8 @@ pub use vera_modules::vera::administration::{
 #[cfg(feature = "post-quantum")]
 pub use vera_modules::vera::command_keys::{CommandKeyChange, CommandKeyRecord};
 #[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::devices::DeviceTransportEnrollment;
+#[cfg(feature = "post-quantum")]
 pub use vera_modules::vera::mldsa65::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
 
 use crate::{BlsSigner, ClientError, TransactionReceipt, VERA_ADDRESS, VeraClient};
