@@ -117,22 +117,9 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = match (self.finality.finalized_block(&light), &self.finality) {
-            #[cfg(feature = "post-quantum")]
-            (
-                Err(LightBlockError::UntrustedFinalityEpoch(epoch)),
-                ConfiguredFinality::Live(trust),
-            ) => {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    trust.refresh_through(epoch),
-                )
-                .await
-                .wrap_err("recovering the finality schedule timed out")??;
-                trust.finalized_block(&light)?
-            }
-            (result, _) => result?,
-        };
+        let block = self
+            .following(&light, |finality| finality.finalized_block(&light))
+            .await??;
         Ok(SyncState {
             height,
             timestamp: block.timestamp,
@@ -140,6 +127,44 @@ impl ProofClient {
             module_state_root: block.module_state_root,
             block_hash: light.block_hash.parse()?,
         })
+    }
+
+    /// Verify `light` with `verify`, again after following a live schedule into
+    /// an epoch it does not trust yet.
+    ///
+    /// The outer error is a failed schedule refresh, the inner one the verification's.
+    async fn following<T, E>(
+        &self,
+        light: &LightBlock,
+        verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
+    ) -> eyre::Result<Result<T, E>> {
+        let result = verify(&self.finality);
+        if result.is_ok() || !self.follow_schedule(light).await? {
+            return Ok(result);
+        }
+        Ok(verify(&self.finality))
+    }
+
+    /// Fetch the committees a live schedule lacks for `light`'s epoch, within
+    /// 15 seconds. Returns whether it fetched any.
+    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
+    async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
+        #[cfg(feature = "post-quantum")]
+        if let ConfiguredFinality::Live(trust) = &self.finality
+            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
+                trust.finalized_block(light)
+        {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                trust.refresh_through(epoch),
+            )
+            .await
+            .wrap_err("recovering the finality schedule timed out")??;
+            return Ok(true);
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = light;
+        Ok(false)
     }
 
     /// Verify a current permission response against independently configured trust.
@@ -152,13 +177,17 @@ impl ProofClient {
         vera_permission::validate_request(policy, request, vera_permission::PERMISSION_LIMITS)?;
         let response =
             rpc::permission_proof(self.transport.as_ref(), policy, request, minimum_height).await?;
-        let allowed = response.verify(
-            policy,
-            request,
-            minimum_height,
-            &self.finality,
-            vera_permission::PERMISSION_LIMITS,
-        )?;
+        let allowed = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    request,
+                    minimum_height,
+                    finality,
+                    vera_permission::PERMISSION_LIMITS,
+                )
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, allowed))
     }
 
@@ -195,8 +224,11 @@ impl ProofClient {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, &prefix, minimum_height)
                 .await?;
-        let registration =
-            response.verify_object_registration(policy, object, minimum_height, &self.finality)?;
+        let registration = self
+            .following(&response.revision, |finality| {
+                response.verify_object_registration(policy, object, minimum_height, finality)
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, registration))
     }
 
@@ -210,13 +242,17 @@ impl ProofClient {
     ) -> eyre::Result<(SyncState, VerifiedRecord)> {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, key, minimum_height).await?;
-        let evidence = response.verify(
-            policy,
-            key,
-            minimum_height,
-            &self.finality,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    key,
+                    minimum_height,
+                    finality,
+                    vera_permission::RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let value = match evidence {
             None => None,
             Some(evidence) => {
@@ -258,9 +294,11 @@ impl ProofClient {
         let Some(response) = rpc::receipt_proof(self.transport.as_ref(), submission).await? else {
             return Ok(None);
         };
-        let receipt = response
-            .verify_with_finality(submission, &self.finality)?
-            .clone();
+        let receipt = self
+            .following(&response.revision, |finality| {
+                response.verify_with_finality(submission, finality).cloned()
+            })
+            .await??;
         Ok(Some(VerifiedReceipt {
             receipt,
             revision: revision_state(&response.revision)?,
@@ -280,13 +318,16 @@ impl ProofClient {
         );
         let response =
             rpc::record_proof(self.transport.as_ref(), module, key, minimum_height).await?;
-        response.verify(
-            module,
-            key,
-            minimum_height,
-            &self.finality,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        self.following(&response.revision, |finality| {
+            response.verify(
+                module,
+                key,
+                minimum_height,
+                finality,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+        })
+        .await??;
         Ok(response)
     }
 }

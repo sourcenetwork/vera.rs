@@ -80,13 +80,17 @@ impl ProofClient {
             minimum_height,
         )
         .await?;
-        let evidence = response.verify(
-            ModuleId::Vera,
-            devices::DEVICE_PREFIX,
-            minimum_height,
-            &self.finality,
-            RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    ModuleId::Vera,
+                    devices::DEVICE_PREFIX,
+                    minimum_height,
+                    finality,
+                    RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let devices = devices::DeviceSet::decode_records(
             evidence
                 .entries

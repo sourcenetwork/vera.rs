@@ -129,6 +129,7 @@ jobs:
         run: |
           cargo test --frozen --workspace --exclude vera-e2e
           cargo test --frozen -p vera-domain --example verify_status
+          cargo test --frozen -p vera-light-client --features post-quantum
 
       - name: Build verad
         run: cargo build --frozen -p verad
