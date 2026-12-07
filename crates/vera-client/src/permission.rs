@@ -50,6 +50,25 @@ impl VeraClient {
         trusted_key: &ConsensusPublicKey,
         limits: PermissionLimits,
     ) -> Result<(LightBlock, bool), ClientError> {
+        self.verify_current_access_with_trust(
+            policy,
+            request,
+            minimum_height,
+            &self.established(trusted_key),
+            limits,
+        )
+        .await
+    }
+
+    /// Fetch and verify current permission evidence under the caller's finality policy.
+    pub async fn verify_current_access_with_trust(
+        &self,
+        policy: &str,
+        request: &AccessRequest,
+        minimum_height: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+        limits: PermissionLimits,
+    ) -> Result<(LightBlock, bool), ClientError> {
         validate_request(policy, request, limits)?;
         let response: PermissionResponse = self
             .rpc_call_bounded(
@@ -60,13 +79,7 @@ impl VeraClient {
                     .saturating_add(1024),
             )
             .await?;
-        let allowed = response.verify(
-            policy,
-            request,
-            minimum_height,
-            &self.established(trusted_key),
-            limits,
-        )?;
+        let allowed = response.verify(policy, request, minimum_height, trusted, limits)?;
         Ok((response.revision, allowed))
     }
 

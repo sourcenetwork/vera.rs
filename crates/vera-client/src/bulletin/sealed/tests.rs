@@ -131,3 +131,5 @@ fn opens_ietf_hpke_pq_draft_05_appendix_a5() {
     .unwrap();
     assert_eq!(&opened, plaintext);
 }
+
+mod eligibility;
