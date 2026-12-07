@@ -14,16 +14,68 @@ pub use vera_modules::vera::devices::{DeviceTransportKey, device_transport_key};
 
 use crate::{ClientError, VERA_ADDRESS, VeraClient};
 
+/// Portable evidence of a device transport binding at a finalized revision.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct DeviceTransportEvidence(vera_permission::RecordResponse);
+
+#[cfg(feature = "post-quantum")]
+impl DeviceTransportEvidence {
+    /// Revision at which the binding was proved.
+    #[must_use]
+    pub const fn height(&self) -> u64 {
+        self.0.revision.height
+    }
+
+    /// Authenticate the evidence before using it to open a device session.
+    pub fn verify(
+        &self,
+        genesis: &[u8; 32],
+        device: &[u8; 32],
+        minimum: u64,
+        trusted: &impl vera_domain::FinalityTrust,
+    ) -> Result<Option<DeviceTransportKey>, ClientError> {
+        self.0.verify(
+            ModuleId::Vera,
+            &device_transport_key(device),
+            minimum,
+            trusted,
+            RECORD_PROOF_BYTES,
+        )?;
+        self.binding(genesis)
+    }
+
+    fn binding(&self, genesis: &[u8; 32]) -> Result<Option<DeviceTransportKey>, ClientError> {
+        self.0
+            .record
+            .value
+            .as_ref()
+            .map(|value| {
+                let key = DeviceTransportKey::decode(value.as_ref()).map_err(|_| {
+                    ClientError::InvalidResponse("invalid device transport binding")
+                })?;
+                if &key.genesis_id != genesis {
+                    return Err(ClientError::InvalidResponse(
+                        "device transport proof names another deployment",
+                    ));
+                }
+                Ok(key)
+            })
+            .transpose()
+    }
+}
+
 #[cfg(feature = "post-quantum")]
 impl VeraClient {
-    /// Read an active device transport binding or its certified absence.
-    /// The caller provides the deployment's finality trust and a minimum revision.
-    pub async fn read_device_transport_with_trust(
+    /// Read portable device transport evidence using the deployment's finality policy.
+    pub async fn read_device_transport_evidence(
         &self,
+        genesis: &[u8; 32],
         device: &[u8; 32],
         minimum: u64,
         trusted: &(impl vera_domain::FinalityTrust + Sync),
-    ) -> Result<(u64, Option<DeviceTransportKey>), ClientError> {
+    ) -> Result<(DeviceTransportEvidence, Option<DeviceTransportKey>), ClientError> {
         let response = self
             .read_current_record_with_trust(
                 ModuleId::Vera,
@@ -33,14 +85,9 @@ impl VeraClient {
                 RECORD_PROOF_BYTES,
             )
             .await?;
-        let key = response
-            .record
-            .value
-            .as_ref()
-            .map(|value| DeviceTransportKey::decode(value.as_ref()))
-            .transpose()
-            .map_err(|_| ClientError::InvalidResponse("invalid device transport binding"))?;
-        Ok((response.revision.height, key))
+        let evidence = DeviceTransportEvidence(response);
+        let key = evidence.binding(genesis)?;
+        Ok((evidence, key))
     }
 }
 

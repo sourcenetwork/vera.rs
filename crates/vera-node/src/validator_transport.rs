@@ -29,6 +29,7 @@ use rand_core10::CryptoRng;
 use tokio_util::sync::CancellationToken;
 use vera_client::{
     VeraClient,
+    devices::{DeviceTransportEvidence, DeviceTransportKey},
     validator_transport::{TransportAnchor, TransportDirectory, TransportEvidenceStore},
 };
 use vera_domain::{
@@ -74,6 +75,7 @@ struct Generation {
 }
 
 struct DevicePeer {
+    genesis: [u8; 32],
     admission: u64,
     key: TransportPublicKey,
     retired: CancellationToken,
@@ -142,12 +144,16 @@ impl Generation {
             Some(policy) => {
                 let key = match policy.peers.get(peer) {
                     Some(key) => key,
-                    None if matches!(policy.scope, TransportScope::Runtime(_)) => {
-                        let device = devices.get(peer)?;
+                    None => {
+                        let TransportScope::Runtime(genesis) = policy.scope else {
+                            return None;
+                        };
+                        let device = devices
+                            .get(peer)
+                            .filter(|peer| peer.genesis == genesis.0.0)?;
                         lease.device = Some(device.clone());
                         &device.key
                     }
-                    None => return None,
                 };
                 multi::Suite::new(key.clone(), &HybridKem, version)
             }
@@ -164,9 +170,22 @@ impl Generation {
     }
 }
 
+struct LocalDeviceCredential {
+    height: u64,
+    binding: DeviceTransportKey,
+    retired: CancellationToken,
+}
+
+#[derive(Clone)]
+enum LocalTransport {
+    Validator,
+    Backup(Option<Arc<LocalDeviceCredential>>),
+}
+
 #[derive(Clone)]
 pub(crate) struct ValidatorUpgrader {
     identity: ed25519::PrivateKey,
+    local: LocalTransport,
     generation: Arc<parking_lot::RwLock<Option<Arc<Generation>>>>,
     devices: Arc<parking_lot::RwLock<Arc<DevicePeers>>>,
 }
@@ -189,6 +208,7 @@ impl ValidatorUpgrader {
         );
         Self {
             identity,
+            local: LocalTransport::Validator,
             generation: Arc::new(parking_lot::RwLock::new(Some(Arc::new(Generation {
                 wire,
                 hybrid: None,
@@ -198,7 +218,42 @@ impl ValidatorUpgrader {
         }
     }
 
-    pub(crate) fn refresh_device_transports(&self, modules: &SharedModuleState) {
+    pub(crate) fn with_backup_credential(
+        mut self,
+        home: &Path,
+        genesis: BlockId,
+        minimum: u64,
+        trust: &impl FinalityTrust,
+    ) -> anyhow::Result<Self> {
+        let proof = home.join("device-transport-proof.json");
+        let credential = match File::open(proof) {
+            Ok(file) => {
+                let maximum = vera_domain::LIGHT_BLOCK_RESPONSE_BYTES
+                    + vera_permission::RECORD_PROOF_BYTES
+                    + 1024;
+                let evidence: DeviceTransportEvidence =
+                    serde_json::from_slice(&read(file, maximum)?)?;
+                let device = self.identity.public_key();
+                let identity = device.as_ref().try_into()?;
+                let binding = evidence
+                    .verify(&genesis.0.0, identity, minimum, trust)?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("device transport proof certifies no active key")
+                    })?;
+                Some(Arc::new(LocalDeviceCredential {
+                    height: evidence.height(),
+                    binding,
+                    retired: CancellationToken::new(),
+                }))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        self.local = LocalTransport::Backup(credential);
+        Ok(self)
+    }
+
+    pub(crate) fn refresh_device_transports(&self, modules: &SharedModuleState, height: u64) {
         let mut known = self.devices.write();
         let read = || -> anyhow::Result<_> {
             let modules = modules
@@ -213,10 +268,15 @@ impl ValidatorUpgrader {
                 let key = TransportPublicKey::decode(Copying(binding.public_key.as_slice()))?;
                 let peer = known
                     .get(&name)
-                    .filter(|peer| peer.admission == binding.admission && peer.key == key)
+                    .filter(|peer| {
+                        peer.genesis == binding.genesis_id
+                            && peer.admission == binding.admission
+                            && peer.key == key
+                    })
                     .cloned()
                     .unwrap_or_else(|| {
                         Arc::new(DevicePeer {
+                            genesis: binding.genesis_id,
                             admission: binding.admission,
                             key,
                             retired: CancellationToken::new(),
@@ -234,6 +294,17 @@ impl ValidatorUpgrader {
             if next.get(name).is_none_or(|peer| !Arc::ptr_eq(old, peer)) {
                 old.retired.cancel();
             }
+        }
+        if let LocalTransport::Backup(Some(local)) = &self.local
+            && height >= local.height
+            && next.get(&self.identity.public_key()).is_none_or(|peer| {
+                peer.genesis != local.binding.genesis_id
+                    || peer.admission != local.binding.admission
+                    || peer.key.as_ref() != local.binding.public_key
+            })
+        {
+            local.retired.cancel();
+            self.disable();
         }
         *known = Arc::new(next);
     }
@@ -276,6 +347,13 @@ impl ValidatorUpgrader {
         Ok(())
     }
 
+    pub(crate) fn device_transport_proof_height(&self) -> Option<u64> {
+        match &self.local {
+            LocalTransport::Backup(Some(credential)) => Some(credential.height),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_hybrid(&self) -> Result<bool, HandshakeError> {
         Ok(self.current()?.hybrid.is_some())
     }
@@ -296,10 +374,28 @@ impl ValidatorUpgrader {
             return Ok(());
         }
         let local = self.identity.public_key();
-        let key = policy
-            .peers
-            .get(&local)
-            .ok_or_else(|| anyhow::anyhow!("no certified transport key for this validator"))?;
+        let (key, retired) = match &self.local {
+            LocalTransport::Validator => (
+                policy.peers.get(&local).cloned().ok_or_else(|| {
+                    anyhow::anyhow!("no certified transport key for this validator")
+                })?,
+                CancellationToken::new(),
+            ),
+            LocalTransport::Backup(credential) => {
+                let local = credential.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("hybrid backup requires a certified device transport proof")
+                })?;
+                anyhow::ensure!(
+                    scope == TransportScope::Runtime(BlockId(B256::from(local.binding.genesis_id)))
+                        && !local.retired.is_cancelled(),
+                    "backup transport credential is retired or belongs to another deployment"
+                );
+                (
+                    TransportPublicKey::decode(Copying(local.binding.public_key.as_slice()))?,
+                    local.retired.child_token(),
+                )
+            }
+        };
         let id = hex::encode(Sha256::hash(&[key.as_ref()]).0);
         let mut file =
             vera_cli::open_private(home.join("mldsa65-transport").join(format!("{id}.seed")))?;
@@ -313,7 +409,7 @@ impl ValidatorUpgrader {
         let signer = TransportKey::decode(Copying(seed.as_ref()))
             .map_err(|_| anyhow::anyhow!("invalid ML-DSA transport seed"))?;
         anyhow::ensure!(
-            signer.public_key() == *key,
+            signer.public_key() == key,
             "transport seed differs from certified key"
         );
         let wire = Cups::new(
@@ -323,7 +419,7 @@ impl ValidatorUpgrader {
         if let Some(previous) = generation.replace(Arc::new(Generation {
             wire,
             hybrid: Some(policy),
-            retired: CancellationToken::new(),
+            retired,
         })) {
             previous.retired.cancel();
         }
@@ -995,7 +1091,7 @@ mod tests {
                 1,
                 AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
             );
-            validator.refresh_device_transports(&modules);
+            validator.refresh_device_transports(&modules, 2);
 
             let connect = |dialer: ValidatorUpgrader, label: &'static str| {
                 let server = validator.clone();
@@ -1042,7 +1138,7 @@ mod tests {
             );
 
             apply(2, AdministrativeCommand::RemoveDevice(device_name));
-            validator.refresh_device_transports(&modules);
+            validator.refresh_device_transports(&modules, 3);
             assert!(matches!(
                 device_receiver.recv().await,
                 Err(SessionError::Retired)

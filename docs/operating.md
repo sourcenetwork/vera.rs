@@ -92,6 +92,21 @@ under a separate domain. Omitting the field selects the existing
 classical bootstrap path. The setting does not change the BLS DKG or the
 epoch-zero finality signature suite.
 
+A backup on a hybrid deployment needs a certified device transport binding
+before opening its first connection. Pair the device under its Ed25519
+identity, then have the operator approve its ML-DSA-65 possession proof
+for that admission. Supply the verified record evidence as
+`device-transport-proof.json` in the backup's data directory. The local
+seed lives in `mldsa65-transport/<public-key-digest>.seed` under owner-only
+permissions. Keep the seed on the device.
+
+The backup authenticates the proof under the deployment's finality policy
+and checks the genesis ID, device name, and its local execution height.
+When restarting with later local history, supply evidence at or above
+that height. Once the backup has reached the proof's revision, recovered
+state must still authorize exactly that binding. A confirmed removal or
+key change retires the local connection credentials.
+
 `validator.key` and `secrets.json` in the data directory are the node's
 identity: they are created owner-only and must never be regenerated for an
 existing participant identity. Validator key creation rejects existing paths,

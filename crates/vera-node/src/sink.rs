@@ -320,10 +320,13 @@ impl FinalizedSink for NodeSink {
         self.node_state.inc_finalized();
         // Before the receipt is served: a host that saw a device change
         // finalize finds it applied.
+        if let Some(upgrader) = &self.device_transport
+            && (!block.txs.is_empty()
+                || upgrader.device_transport_proof_height() == Some(block.height))
+        {
+            upgrader.refresh_device_transports(self.executor.modules(), block.height);
+        }
         if !block.txs.is_empty() {
-            if let Some(upgrader) = &self.device_transport {
-                upgrader.refresh_device_transports(self.executor.modules());
-            }
             if let Some(devices) = &self.devices {
                 devices.read(self.executor.modules());
             }

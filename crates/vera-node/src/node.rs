@@ -365,6 +365,16 @@ pub async fn run_node_with_options(
         historical: *sharing.public(),
     });
     let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone());
+    let upgrader = if is_backup {
+        upgrader.with_backup_credential(
+            &config.data_dir,
+            genesis_block.id(),
+            history.head_height(),
+            transport_verifier.as_ref(),
+        )?
+    } else {
+        upgrader
+    };
     let transport_archive = ::tokio::time::timeout(
         timeout,
         crate::validator_transport::load(
@@ -1381,7 +1391,7 @@ pub async fn run_node_with_options(
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
     }
     if let Some(upgrader) = &device_transport {
-        upgrader.refresh_device_transports(&modules);
+        upgrader.refresh_device_transports(&modules, block_index.head_block_number());
     }
     if let Some(roster) = &roster {
         roster.read(&modules);

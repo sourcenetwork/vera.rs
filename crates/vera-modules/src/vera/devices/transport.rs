@@ -10,11 +10,13 @@ use crate::vera::{Result, VeraError, VeraModule};
 const KEY_PREFIX: &[u8] = b"device/hybrid-transport/v1/";
 const POSSESSION_DOMAIN: &[u8] = b"vera/device-mldsa65-transport-possession/v1\0";
 pub(in crate::vera) const DEVICE_TRANSPORT_KEY_TAG: u8 = 2;
-const ENROLLMENT_BYTES: usize = 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES;
+const ENROLLMENT_BYTES: usize = 32 + 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES;
 
 /// Current hybrid key of a device, scoped to one admission.
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 pub struct DeviceTransportKey {
+    /// Identifier of the deployment that certified this key.
+    pub genesis_id: [u8; 32],
     /// Admission number in the accompanying device record.
     pub admission: u64,
     /// Raw ML-DSA-65 verification key used in the transport handshake.
@@ -26,7 +28,7 @@ impl DeviceTransportKey {
     pub fn decode(bytes: &[u8]) -> std::result::Result<Self, DeviceError> {
         borsh::from_slice::<Self>(bytes)
             .ok()
-            .filter(|key| key.public_key != [0; PUBLIC_KEY_BYTES])
+            .filter(|key| key.genesis_id != [0; 32] && key.public_key != [0; PUBLIC_KEY_BYTES])
             .ok_or(DeviceError::Corrupt("invalid device transport key"))
     }
 
@@ -69,12 +71,13 @@ impl DeviceTransportEnrollment {
         let mut enrollment = Self {
             device,
             key: DeviceTransportKey {
+                genesis_id: *genesis,
                 admission,
                 public_key: signer.public_key(),
             },
             proof: [0; SIGNATURE_BYTES],
         };
-        enrollment.proof = signer.sign(&enrollment.message(genesis, sequence), rng)?;
+        enrollment.proof = signer.sign(&enrollment.message(sequence), rng)?;
         Ok(enrollment)
     }
 
@@ -83,10 +86,10 @@ impl DeviceTransportEnrollment {
         borsh::to_vec(self).expect("fixed transport enrollment fields always encode")
     }
 
-    fn message(&self, genesis: &[u8; 32], sequence: u64) -> Vec<u8> {
+    fn message(&self, sequence: u64) -> Vec<u8> {
         [
             POSSESSION_DOMAIN,
-            genesis,
+            &self.key.genesis_id,
             &sequence.to_be_bytes(),
             &self.device,
             &self.key.admission.to_be_bytes(),
@@ -153,9 +156,11 @@ impl VeraModule {
             .map(|value| record::decode(&membership_key, value))
             .transpose()
             .map_err(|error| VeraError::Corrupt(error.to_string()))?;
-        if !member.is_some_and(|(_, member)| {
-            member.removed.is_none() && member.admission == enrollment.key.admission
-        }) || enrollment.key.public_key == [0; PUBLIC_KEY_BYTES]
+        if &enrollment.key.genesis_id != genesis
+            || !member.is_some_and(|(_, member)| {
+                member.removed.is_none() && member.admission == enrollment.key.admission
+            })
+            || enrollment.key.public_key == [0; PUBLIC_KEY_BYTES]
         {
             return Err(invalid(
                 "transport enrollment must match an active device admission",
@@ -163,7 +168,7 @@ impl VeraModule {
         }
         mldsa65::verify(
             &enrollment.key.public_key,
-            &enrollment.message(genesis, sequence),
+            &enrollment.message(sequence),
             &enrollment.proof,
         )
         .map_err(invalid)?;

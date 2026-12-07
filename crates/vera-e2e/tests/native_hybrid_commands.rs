@@ -2197,11 +2197,11 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
                 .success()
         );
         height = proof.revision.height;
-        let (revision, binding) = client
-            .read_device_transport_with_trust(&device, height, &trusted)
+        let (evidence, binding) = client
+            .read_device_transport_evidence(&genesis, &device, height, &trusted)
             .await
             .unwrap();
-        assert!(revision >= height);
+        assert!(evidence.height() >= height);
         assert_eq!(binding, expected);
     }
 
@@ -2209,7 +2209,7 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
     cluster.restart_node(0).unwrap();
     cluster.wait_ready(deadline).await.unwrap();
     let (_, restored) = client
-        .read_device_transport_with_trust(&device, height, &trusted)
+        .read_device_transport_evidence(&genesis, &device, height, &trusted)
         .await
         .unwrap();
     assert_eq!(restored, Some(replacement.key));
