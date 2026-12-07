@@ -980,8 +980,7 @@ async fn recover_mldsa65_snapshot(
     assert_eq!(proof.revision.epoch, published.epoch - 1);
 
     let validator = VeraClient::new(cluster.node(node_index).rpc_url());
-    let first_mldsa = validator
-        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+    let first_mldsa = finalized_with_trust(&validator, boundary + 1, &schedule)
         .await
         .expect("verify an actual ML-DSA certificate against the authenticated directory");
     assert_eq!(first_mldsa.epoch, published.epoch);
@@ -1190,13 +1189,11 @@ async fn recover_mldsa65_snapshot(
     })
     .await
     .expect("the restarted validator must resume finalizing with ML-DSA");
-    let after_restart = validator
-        .read_finalized_revision_with_trust(next, &schedule)
+    let after_restart = finalized_with_trust(&validator, next, &schedule)
         .await
         .expect("verify a revision applied after restart");
     assert_eq!(after_restart.epoch, published.epoch);
-    validator
-        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+    finalized_with_trust(&validator, boundary + 1, &schedule)
         .await
         .expect("verify the first retained ML-DSA revision after reopening the archive");
 
@@ -1357,6 +1354,10 @@ async fn recover_mldsa65_snapshot(
     // A four-member deployment needs three signatures. With another validator
     // stopped, the restarted validator is required for the successor quorum.
     cluster.kill_node(0);
+    // A block finalized before the kill may lack the restarted validator's vote,
+    // so its signature is checked on a height certified after it.
+    let minimum_recovered_height =
+        minimum_recovered_height.max(validator.block_number().await.unwrap() + 3);
     let rotated_height = successor_boundary + 2;
     tokio::time::timeout(deadline, async {
         while validator.block_number().await.unwrap() < minimum_recovered_height {
@@ -1378,8 +1379,7 @@ async fn recover_mldsa65_snapshot(
             )
             .unwrap()
             .unwrap();
-        let revision = validator
-            .read_finalized_revision_with_trust(minimum_recovered_height, &schedule)
+        let revision = finalized_with_trust(&validator, minimum_recovered_height, &schedule)
             .await
             .unwrap();
         let artifacts = revision.artifacts().unwrap();
@@ -1431,8 +1431,7 @@ async fn recover_mldsa65_snapshot(
         assert_eq!(new_identity, old_identity);
         assert_ne!(public_key, old_key);
     }
-    let rotated = validator
-        .read_finalized_revision_with_trust(rotated_height, &restored)
+    let rotated = finalized_with_trust(&validator, rotated_height, &restored)
         .await
         .expect("verify finality certified by the rotated committee");
     assert_eq!(rotated.epoch, successor_epoch);
@@ -1443,13 +1442,11 @@ async fn recover_mldsa65_snapshot(
     };
     let previous_keys = Mldsa65EpochTrust::new(previous_keys.commitment(), previous_keys).unwrap();
     assert!(
-        validator
-            .read_finalized_revision_with_trust(rotated_height, &previous_keys)
+        finalized_with_trust(&validator, rotated_height, &previous_keys)
             .await
             .is_err()
     );
-    validator
-        .read_finalized_revision_with_trust(boundary + 1, &restored)
+    finalized_with_trust(&validator, boundary + 1, &restored)
         .await
         .expect("the successor policy still authenticates the prior era");
 
@@ -1541,8 +1538,7 @@ resources:
     assert_eq!(proof.revision.height, continued_epoch * epoch_length - 1);
     assert_eq!(proof.record.value.as_ref().unwrap().len(), 32);
     assert_eq!(
-        validator
-            .read_finalized_revision_with_trust(continued_height, &extended)
+        finalized_with_trust(&validator, continued_height, &extended)
             .await
             .unwrap()
             .epoch,
@@ -1678,8 +1674,7 @@ resources:
             .join(format!("epoch-{continued_epoch:020}.json"));
         assert!(path.is_file());
     }
-    let applied = joined
-        .read_finalized_revision_with_trust(imported, &extended)
+    let applied = finalized_with_trust(&joined, imported, &extended)
         .await
         .expect("verify the imported snapshot revision under ML-DSA");
     assert_eq!(applied.epoch, continued_epoch);
@@ -1699,8 +1694,7 @@ resources:
     let recovered = Mldsa65EvidenceStore::new(joining.join("committee-evidence"))
         .restore(&anchor, required_epoch)
         .unwrap();
-    joined
-        .read_finalized_revision_with_trust(next, &recovered)
+    finalized_with_trust(&joined, next, &recovered)
         .await
         .expect("verify the quorum reached with the cold validator");
     #[cfg(feature = "sealed-bulletin")]
@@ -2213,4 +2207,24 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
         .await
         .unwrap();
     assert_eq!(restored, Some(replacement.key));
+}
+
+/// Read a finalized revision, waiting while its certificate is only pending.
+async fn finalized_with_trust(
+    client: &VeraClient,
+    height: u64,
+    trust: &impl vera_domain::FinalityTrust,
+) -> Result<vera_domain::LightBlock, ClientError> {
+    let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
+    loop {
+        match client
+            .read_finalized_revision_with_trust(height, trust)
+            .await
+        {
+            Err(ClientError::FinalityPending(_)) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
 }
