@@ -61,6 +61,24 @@ impl TermChange {
         ])
         .0
     }
+
+    /// Whether a block at `height` may carry `term` once this change is
+    /// accepted: above the cut, no term below this change's.
+    #[must_use]
+    pub const fn admits(&self, height: u64, term: u64) -> bool {
+        height <= self.cut.height || term >= self.term
+    }
+
+    /// Whether a block a verifier accepted earlier is still part of the
+    /// chain this change's term builds on.
+    ///
+    /// A block above the cut, or another block at the cut's height, was
+    /// finalized by the device that was replaced and is void. A block below
+    /// the cut cannot be judged from the certificate.
+    #[must_use]
+    pub fn keeps(&self, height: u64, block: &B256) -> bool {
+        height < self.cut.height || (height == self.cut.height && *block == self.cut.block)
+    }
 }
 
 /// One operator's signature over [`TermChange::signing_digest`].
@@ -266,7 +284,7 @@ impl TermCertificate {
     /// accepted: above the cut, no term below the certificate's.
     #[must_use]
     pub const fn admits(&self, height: u64, term: u64) -> bool {
-        height <= self.change.cut.height || term >= self.change.term
+        self.change.admits(height, term)
     }
 
     /// Whether a block a verifier accepted earlier is still part of the
@@ -277,8 +295,7 @@ impl TermCertificate {
     /// the cut cannot be judged from the certificate.
     #[must_use]
     pub fn keeps(&self, height: u64, block: &B256) -> bool {
-        height < self.change.cut.height
-            || (height == self.change.cut.height && *block == self.change.cut.block)
+        self.change.keeps(height, block)
     }
 }
 

@@ -95,6 +95,27 @@ pub(crate) async fn term_certificate(
     .await
 }
 
+#[cfg(feature = "post-quantum")]
+pub(crate) async fn hybrid_term_certificate(
+    transport: &dyn AcpTransport,
+) -> eyre::Result<Option<vera_permission::CertifiedHybridTerm>> {
+    fetch(
+        transport,
+        "vera_getHybridTermCertificate",
+        serde_json::json!([]),
+        vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES,
+    )
+    .await
+}
+
+#[cfg(feature = "post-quantum")]
+pub(crate) fn is_method_not_found(error: &eyre::Report) -> bool {
+    matches!(
+        error.downcast_ref::<TransportError>(),
+        Some(TransportError::Rpc { code: -32601, .. })
+    )
+}
+
 pub(crate) async fn receipt_proof(
     transport: &dyn AcpTransport,
     submission: B256,
