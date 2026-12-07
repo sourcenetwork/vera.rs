@@ -1014,7 +1014,7 @@ impl TransportArchive {
             .as_ref()
             .map(TransportDirectory::epoch);
         if let (Some(committee), Some(epoch)) = (&self.trust.committee, epoch) {
-            committee.trust_through(epoch).await?;
+            committee.trust_through(epoch, Some(client)).await?;
         }
         if !matches!(result, Ok(true)) {
             self.retry_install().await?;
@@ -1036,7 +1036,7 @@ impl TransportArchive {
             return Ok(false);
         };
         let installed = match &self.trust.committee {
-            Some(committee) => match committee.trust_through(epoch - 1).await? {
+            Some(committee) => match committee.trust_through(epoch - 1, Some(client)).await? {
                 Some(policy) => self.install_evidence(epoch, response, policy).await?,
                 None => {
                     self.install_evidence(epoch, response, self.trust.clone())

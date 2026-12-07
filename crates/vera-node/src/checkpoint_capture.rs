@@ -548,9 +548,15 @@ impl CheckpointCapture {
         Ok(schedule)
     }
 
+    /// Returns the verified committee schedule through `epoch`, fetching missing committees
+    /// from the capture's archive or, without one, from `fallback`. A validator that slept through a transport rotation cannot
+    /// learn the committees from blocks it cannot fetch over the rotated transport, so the
+    /// transport archive's RPC source also supplies the committee evidence. The evidence is
+    /// verified against the activation pin whatever its source.
     pub(crate) async fn trust_through(
         &self,
         epoch: u64,
+        fallback: Option<&vera_client::VeraClient>,
     ) -> Result<Option<Arc<Mldsa65TransitionTrust>>, CaptureError> {
         if epoch < self.activation_epoch.get() {
             return Ok(None);
@@ -560,9 +566,16 @@ impl CheckpointCapture {
         {
             return Ok(Some(policy.clone()));
         }
-        let archive = self.archive.as_ref().ok_or(CaptureError::Boundary)?;
-        let policy = self
-            .archive_client(&archive.url)?
+        let owned;
+        let client = match (&self.archive, fallback) {
+            (Some(archive), _) => {
+                owned = self.archive_client(&archive.url)?;
+                &owned
+            }
+            (None, Some(client)) => client,
+            (None, None) => return Err(CaptureError::Boundary),
+        };
+        let policy = client
             .restore_mldsa65_from_archive(
                 &self.store,
                 &self.anchor,
@@ -836,6 +849,40 @@ pub(crate) enum CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A validator that slept through a transport rotation has neither the committee nor an
+    /// activation archive. Committee recovery then goes to the transport archive's source
+    /// instead of failing before any request.
+    #[tokio::test]
+    async fn missing_committees_come_from_the_transport_archive_source() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let deployment = vera_domain::testing::TestDeployment::new(48);
+        let capture = CheckpointCapture::load(
+            home.path(),
+            BlockId(B256::repeat_byte(0x23)),
+            NonZeroU64::new(16).unwrap(),
+            deployment.key(),
+            Some(Mldsa65ActivationPin {
+                epoch: NonZeroU64::MIN,
+                commitment: B256::repeat_byte(0x29),
+                archive: None,
+            }),
+        )?
+        .unwrap();
+
+        assert!(capture.trust_through(0, None).await?.is_none());
+        assert!(matches!(
+            capture.trust_through(2, None).await,
+            Err(CaptureError::Boundary)
+        ));
+        let source = vera_client::VeraClient::new("http://127.0.0.1:1");
+        let fetched = capture.trust_through(2, Some(&source)).await;
+        assert!(
+            matches!(fetched, Err(CaptureError::Evidence(_))),
+            "the fallback source must be asked: {fetched:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn pending_activation_rejects_a_classical_certificate_at_the_boundary() -> anyhow::Result<()> {
