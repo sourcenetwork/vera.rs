@@ -491,7 +491,8 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
             Vec::new()
         } else {
             D::finalized_records(readers, block, requests)
-                .await.expect("capture the requested records at the finalized revision")
+                .await
+                .expect("capture the requested records at the finalized revision")
         };
         let ids: Vec<TxId> = block.txs.iter().map(vera_domain::Tx::id).collect();
         self.mempool.prune(&ids);

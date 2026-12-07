@@ -1974,7 +1974,10 @@ async fn hybrid_backup_after_activation(
                 let proof = std::fs::read(&proof_path)?;
                 let after = std::fs::read(&journal)?;
                 assert!(!pending.exists());
-                assert_eq!(stopped.verify_stopped_retired_hybrid_follow()?, Some(change));
+                assert_eq!(
+                    stopped.verify_stopped_retired_hybrid_follow()?,
+                    Some(change)
+                );
                 assert_eq!(
                     stopped
                         .accept_stopped_retired_hybrid_follow(authorization.clone())

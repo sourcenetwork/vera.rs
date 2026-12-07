@@ -160,12 +160,10 @@ impl PartitionSealed {
 
     pub(super) fn sync_target(&self) -> NativeTarget {
         match self {
-            Self::Changed { batch, .. } | Self::UnchangedChild { parent: batch, .. } => {
-                Target {
-                    root: batch.ops_root(),
-                    range: non_empty_range!(batch.sync_boundary(), batch.bounds().tip.size),
-                }
-            }
+            Self::Changed { batch, .. } | Self::UnchangedChild { parent: batch, .. } => Target {
+                root: batch.ops_root(),
+                range: non_empty_range!(batch.sync_boundary(), batch.bounds().tip.size),
+            },
             Self::UnchangedBase { target, .. } => target.clone(),
         }
     }
