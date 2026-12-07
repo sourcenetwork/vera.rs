@@ -51,6 +51,7 @@ pub(crate) enum Command {
     RpcRoute {
         address: std::net::SocketAddr,
         challenge: alloy_primitives::B256,
+        request: Option<Box<vera_domain::HybridRpcRequest>>,
         reply: Reply<vera_domain::HybridRpcRoute>,
     },
     #[cfg(feature = "post-quantum")]
@@ -264,10 +265,12 @@ impl TermControl {
         &self,
         address: std::net::SocketAddr,
         challenge: alloy_primitives::B256,
+        request: Option<Box<vera_domain::HybridRpcRequest>>,
     ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
         self.ask(|reply| Command::RpcRoute {
             address,
             challenge,
+            request,
             reply,
         })
         .await

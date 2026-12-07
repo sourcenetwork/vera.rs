@@ -12,6 +12,74 @@ use crate::{HybridTermDevice, TermChange};
 const DOMAIN: &[u8] = b"vera/term/rpc-route/v1\0";
 const MLDSA_DOMAIN: &[u8] = b"vera/term/rpc-route/mldsa65/v1\0";
 
+/// A route challenge authenticated by an enrolled device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridRpcRequest {
+    /// The term and holder the requester wants to contact.
+    pub term: TermChange,
+    /// The requester’s Ed25519 identity.
+    pub device: B256,
+    /// The receiver’s one-use challenge.
+    pub challenge: B256,
+    ed25519: FixedBytes<64>,
+    mldsa65: FixedBytes<{ mldsa65::SIGNATURE_BYTES }>,
+}
+
+impl HybridRpcRequest {
+    /// Sign a route challenge under the device’s current admission.
+    pub fn sign(
+        term: TermChange,
+        challenge: B256,
+        admission: u64,
+        seed: &[u8; 32],
+        key: &mldsa65::SigningKey,
+        rng: &mut (impl mldsa65::TryCryptoRng + ?Sized),
+    ) -> Result<Self, HybridRpcRouteError> {
+        let digest = request_digest(&term, &challenge, admission)?;
+        let (device, ed25519) = actor::ed25519_sign_digest(seed, &digest);
+        let signature = key.sign(&mldsa_digest(&digest, &ed25519), rng)?;
+        Ok(Self {
+            term,
+            device: device.into(),
+            challenge,
+            ed25519: ed25519.into(),
+            mldsa65: signature.into(),
+        })
+    }
+
+    /// Verify the request under the requester’s currently enrolled credential.
+    pub fn verify(&self, enrolled: HybridTermDevice<'_>) -> Result<(), HybridRpcRouteError> {
+        let digest = request_digest(&self.term, &self.challenge, enrolled.admission)?;
+        let did = actor::ed25519_did(&self.device.0).map_err(|_| HybridRpcRouteError::Ed25519)?;
+        actor::verify_digest(&did, &digest, self.ed25519.as_slice())
+            .map_err(|_| HybridRpcRouteError::Ed25519)?;
+        mldsa65::verify(
+            enrolled.public_key,
+            &mldsa_digest(&digest, &self.ed25519.0),
+            &self.mldsa65.0,
+        )?;
+        Ok(())
+    }
+}
+
+fn request_digest(
+    term: &TermChange,
+    challenge: &B256,
+    admission: u64,
+) -> Result<[u8; 32], HybridRpcRouteError> {
+    if challenge.is_zero() {
+        return Err(HybridRpcRouteError::Challenge);
+    }
+    Ok(Sha256::hash(&[
+        b"vera/term/rpc-route-request/v1\0",
+        &term.device_digest(),
+        &admission.to_be_bytes(),
+        challenge.as_slice(),
+    ])
+    .0)
+}
+
 /// An authenticated RPC endpoint. The receiver supplies the expected term,
 /// the holder's certified credential and a fresh challenge to verification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

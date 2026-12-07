@@ -123,6 +123,7 @@ where
         &self,
         address: std::net::SocketAddr,
         challenge: &alloy_primitives::B256,
+        request: Option<&vera_domain::HybridRpcRequest>,
     ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
         use super::Authorization;
         if self.backup {
@@ -137,6 +138,32 @@ where
                 "RPC route requires an accepted hybrid term".into(),
             ));
         };
+        if let Some(request) = request {
+            if request.term != authorization.certificate.change {
+                return Err(TermRefusal::Policy(
+                    "RPC route request names a different term".into(),
+                ));
+            }
+            let peer = self
+                .modules
+                .read()
+                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+                .vera
+                .device_transport(&request.device.0)
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?
+                .filter(|key| key.genesis_id == self.genesis_id.0)
+                .ok_or_else(|| {
+                    TermRefusal::Policy(
+                        "RPC route requester has no active device credential".into(),
+                    )
+                })?;
+            request
+                .verify(vera_domain::HybridTermDevice {
+                    admission: peer.admission,
+                    public_key: &peer.public_key,
+                })
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        }
         let holder = authorization
             .evidence
             .verify_holder(

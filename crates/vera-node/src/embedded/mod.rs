@@ -361,7 +361,24 @@ impl EmbeddedNode {
         let address = self
             .rpc_addr()
             .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
-        Ok(self.node.term.rpc_route(address, challenge).await?)
+        Ok(self.node.term.rpc_route(address, challenge, None).await?)
+    }
+
+    /// Answer a route request only from a device with an active hybrid credential.
+    #[cfg(feature = "post-quantum")]
+    pub async fn answer_hybrid_rpc(
+        &self,
+        request: vera_domain::HybridRpcRequest,
+    ) -> Result<vera_domain::HybridRpcRoute, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self
+            .node
+            .term
+            .rpc_route(address, request.challenge, Some(Box::new(request)))
+            .await?)
     }
 
     /// The newest accepted hybrid term and the evidence retained with it.

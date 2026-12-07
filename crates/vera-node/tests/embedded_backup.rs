@@ -1075,7 +1075,20 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 .verify_rpc_route(&change, &next_challenge, &route, &schedule)
                 .is_err()
         );
-        let route = reopened.announce_hybrid_rpc(next_challenge).await?;
+        let request = witness_seed.sign_rpc_request(
+            change,
+            next_challenge,
+            witness_admission,
+            &witness_key,
+        )?;
+        let mut changed = request.clone();
+        changed.challenge = B256::repeat_byte(0x74);
+        assert!(reopened.answer_hybrid_rpc(changed).await.is_err());
+        let outsider = DeviceKey::generate()?;
+        let unknown =
+            witness_seed.sign_rpc_request(change, next_challenge, witness_admission, &outsider)?;
+        assert!(reopened.answer_hybrid_rpc(unknown).await.is_err());
+        let route = reopened.answer_hybrid_rpc(request).await?;
         assert_eq!(
             authorization.verify_rpc_route(&change, &next_challenge, &route, &schedule)?,
             reopened

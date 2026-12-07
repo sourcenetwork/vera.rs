@@ -268,9 +268,10 @@ where
             Command::RpcRoute {
                 address,
                 challenge,
+                request,
                 reply,
             } => {
-                let _ = reply.send(self.rpc_route(address, &challenge));
+                let _ = reply.send(self.rpc_route(address, &challenge, request.as_deref()));
             }
             #[cfg(feature = "post-quantum")]
             Command::RestoreRpcRoute { endpoint, reply } => {

@@ -55,6 +55,27 @@ impl TransportSeed {
         SigningKey::from_seed(self.bytes()).public_key()
     }
 
+    /// Sign a route challenge with this seed and the device’s transport identity.
+    #[cfg(feature = "post-quantum")]
+    pub fn sign_rpc_request(
+        &self,
+        term: vera_domain::TermChange,
+        challenge: alloy_primitives::B256,
+        admission: u64,
+        identity: &crate::DeviceKey,
+    ) -> Result<vera_domain::HybridRpcRequest, vera_domain::HybridRpcRouteError> {
+        let seed = identity.encode();
+        let seed = seed.as_slice().try_into().expect("a 32-byte Ed25519 seed");
+        vera_domain::HybridRpcRequest::sign(
+            term,
+            challenge,
+            admission,
+            seed,
+            &SigningKey::from_seed(self.bytes()),
+            &mut commonware_utils::sys_rng(),
+        )
+    }
+
     /// Sign the joining device's proof of possession for an exact operator request.
     pub fn device_enrollment(
         &self,
