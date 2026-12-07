@@ -19,10 +19,14 @@ use vera_client::administration::{
     Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
     ValidatorKey,
 };
+use vera_client::validator_transport::{TransportAnchor, TransportEvidenceStore};
 use vera_domain::{
     Block, BlockId, ConsensusDigest, EpochMaterial, LightBlock, Mldsa65Checkpoint, ModuleId,
 };
-use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
+use vera_modules::vera::mldsa65::{
+    CHECKPOINT_KEY, TRANSPORT_CHECKPOINT_KEY, successor_checkpoint_key,
+    successor_transport_checkpoint_key,
+};
 use vera_permission::RecordResponse;
 
 use super::{DynamicProvider, Scheme as Bls, signer_scheme};
@@ -132,58 +136,112 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let evidence_home = tempfile::tempdir().unwrap();
     let state_home = tempfile::tempdir().unwrap();
     let evidence = Mldsa65EvidenceStore::new(evidence_home.path());
-    let (root, initial_record, successor_record) = tokio::Runner::new(
-        tokio::Config::new().with_storage_directory(state_home.path()),
-    )
-    .start(|context| async move {
-        use vera_backend::native::{self, NativeStateSet};
-        let set = NativeStateSet::init(
-            context.child("schedule"),
-            native::state_config("schedule", CacheRef::new(NZU16!(4084), NZUsize!(64))),
-            None,
-        )
-        .await;
-        let published = |checkpoint: Mldsa65Checkpoint| PublishedCheckpoint {
-            genesis_id: checkpoint.genesis.0.0,
-            epoch: checkpoint.epoch,
-            validators: checkpoint
-                .validators
-                .into_iter()
-                .map(|(identity, public_key)| ValidatorKey {
-                    identity: identity.as_ref().try_into().unwrap(),
-                    public_key,
-                })
-                .collect(),
-        };
-        let key = successor_checkpoint_key(successor.epoch);
-        let changes = vec![
-            (
-                CHECKPOINT_KEY.to_vec(),
-                Some(borsh::to_vec(&published(checkpoint)).unwrap()),
-            ),
-            (
-                key.clone(),
-                Some(borsh::to_vec(&published(successor)).unwrap()),
-            ),
-        ];
-        set.apply(
-            native::prepare(set.new_batches().await, [vec![], vec![], changes, vec![]])
-                .await
-                .unwrap(),
-        )
-        .await;
-        let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
-        let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
-        let root = vera_modules::module_state::combine_module_roots(&roots);
-        let initial =
-            native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, CHECKPOINT_KEY)
+    let published = |checkpoint: Mldsa65Checkpoint| PublishedCheckpoint {
+        genesis_id: checkpoint.genesis.0.0,
+        epoch: checkpoint.epoch,
+        validators: checkpoint
+            .validators
+            .into_iter()
+            .map(|(identity, public_key)| ValidatorKey {
+                identity: identity.as_ref().try_into().unwrap(),
+                public_key,
+            })
+            .collect(),
+    };
+    let transport_seeds: Vec<_> = (21..25)
+        .map(|seed| crate::TransportSeed::new(zeroize::Zeroizing::new([seed; 32])))
+        .collect();
+    let transport_keys = |seeds: &[crate::TransportSeed]| {
+        info.players
+            .iter()
+            .zip(seeds)
+            .map(|(identity, seed)| ValidatorKey {
+                identity: identity.as_ref().try_into().unwrap(),
+                public_key: seed.public_key(),
+            })
+            .collect()
+    };
+    let mut prior_transport_seeds = transport_seeds.clone();
+    prior_transport_seeds[0] = crate::TransportSeed::new(zeroize::Zeroizing::new([25; 32]));
+    let transport_checkpoint = PublishedCheckpoint {
+        genesis_id: anchor.genesis.0.0,
+        epoch: activation.get(),
+        validators: transport_keys(&prior_transport_seeds),
+    };
+    let transport_successor = PublishedCheckpoint {
+        genesis_id: anchor.genesis.0.0,
+        epoch: successor_epoch.get(),
+        validators: transport_keys(&transport_seeds),
+    };
+    let transport_anchor = TransportAnchor {
+        genesis: anchor.genesis,
+        epoch_length: anchor.epoch_length,
+        activation_epoch: activation.get(),
+        commitment: B256::from(transport_checkpoint.transport_publication_digest().unwrap()),
+    };
+    let (root, initial_record, successor_record, transport_record, transport_successor_record) =
+        tokio::Runner::new(tokio::Config::new().with_storage_directory(state_home.path())).start(
+            |context| async move {
+                use vera_backend::native::{self, NativeStateSet};
+                let set = NativeStateSet::init(
+                    context.child("schedule"),
+                    native::state_config("schedule", CacheRef::new(NZU16!(4084), NZUsize!(64))),
+                    None,
+                )
+                .await;
+                let key = successor_checkpoint_key(successor.epoch);
+                let transport_key = successor_transport_checkpoint_key(transport_successor.epoch);
+                let changes = vec![
+                    (
+                        CHECKPOINT_KEY.to_vec(),
+                        Some(borsh::to_vec(&published(checkpoint)).unwrap()),
+                    ),
+                    (
+                        key.clone(),
+                        Some(borsh::to_vec(&published(successor)).unwrap()),
+                    ),
+                    (
+                        TRANSPORT_CHECKPOINT_KEY.to_vec(),
+                        Some(borsh::to_vec(&transport_checkpoint).unwrap()),
+                    ),
+                    (
+                        transport_key.clone(),
+                        Some(borsh::to_vec(&transport_successor).unwrap()),
+                    ),
+                ];
+                set.apply(
+                    native::prepare(set.new_batches().await, [vec![], vec![], changes, vec![]])
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                let (a, b, h, n) =
+                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
+                let root = vera_modules::module_state::combine_module_roots(&roots);
+                let initial =
+                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, CHECKPOINT_KEY)
+                        .await
+                        .unwrap();
+                let successor =
+                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &key)
+                        .await
+                        .unwrap();
+                let transport = native::record_proof_at(
+                    [&a, &b, &h, &n],
+                    root,
+                    ModuleId::Vera,
+                    TRANSPORT_CHECKPOINT_KEY,
+                )
                 .await
                 .unwrap();
-        let successor = native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &key)
-            .await
-            .unwrap();
-        (root, initial, successor)
-    });
+                let transport_successor =
+                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &transport_key)
+                        .await
+                        .unwrap();
+                (root, initial, successor, transport, transport_successor)
+            },
+        );
     let fixture = vera_domain::testing::TestDeployment::new(901);
     let block_at = |height: u64, epoch: Epoch| {
         let mut block = fixture.block(height, anchor.genesis.0, 0, root);
@@ -195,15 +253,13 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let before = block_at(99, Epoch::new(3));
     let finalization = sign_proposal(proposal(&before), &bls_signers);
     let material = EpochMaterial::new(info.players.clone(), sharing.clone());
+    let initial_revision =
+        LightBlock::from_parts(&before, &finalization.encode(), &material.encode());
     evidence
         .store_activation(
             &anchor,
             &serde_json::to_vec(&RecordResponse {
-                revision: LightBlock::from_parts(
-                    &before,
-                    &finalization.encode(),
-                    &material.encode(),
-                ),
+                revision: initial_revision.clone(),
                 record: initial_record,
             })
             .unwrap(),
@@ -234,6 +290,88 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         .unwrap();
     let fresh = Mldsa65EvidenceStore::new(evidence_home.path());
     let restored = fresh.restore(&anchor, successor_epoch.get()).unwrap();
+    let transport_home = tempfile::tempdir().unwrap();
+    let transport_path = transport_home.path().join("transport-evidence");
+    let transport_store = TransportEvidenceStore::new(&transport_path);
+    let cut = vera_domain::TermCut {
+        height: after.height,
+        block: after.id().0,
+    };
+    let local = info.players.get(0).unwrap();
+    let preflight = |cut, seed| {
+        crate::validator_transport::verify_planned_promotion(
+            transport_home.path(),
+            (anchor.genesis, anchor.epoch_length),
+            cut,
+            local,
+            seed,
+            &restored,
+        )
+    };
+    assert!(preflight(cut, None).is_ok());
+    std::fs::write(
+        transport_home.path().join("transport-activation.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "activation_epoch": transport_anchor.activation_epoch,
+            "commitment": transport_anchor.commitment,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        preflight(cut, Some(&transport_seeds[0]))
+            .unwrap_err()
+            .to_string()
+            .contains("local certified transport boundary evidence")
+    );
+    std::fs::create_dir(&transport_path).unwrap();
+    let prior_transport = transport_store
+        .store_activation(
+            &transport_anchor,
+            &serde_json::to_vec(&RecordResponse {
+                revision: initial_revision,
+                record: transport_record,
+            })
+            .unwrap(),
+            &restored,
+        )
+        .unwrap();
+    transport_store
+        .store_successor(
+            &prior_transport,
+            &serde_json::to_vec(&RecordResponse {
+                revision: LightBlock::from_parts(&after, &finalization.encode(), &[]),
+                record: transport_successor_record,
+            })
+            .unwrap(),
+            &restored,
+        )
+        .unwrap();
+    assert!(
+        preflight(cut, None)
+            .unwrap_err()
+            .to_string()
+            .contains("host transport seed")
+    );
+    assert!(
+        preflight(cut, Some(&prior_transport_seeds[0]))
+            .unwrap_err()
+            .to_string()
+            .contains("differs from certified key")
+    );
+    assert!(
+        preflight(
+            vera_domain::TermCut {
+                block: B256::ZERO,
+                ..cut
+            },
+            Some(&transport_seeds[0])
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("differs from the takeover cut")
+    );
+    assert!(preflight(cut, Some(&transport_seeds[0])).is_ok());
     plan.extend_verified_schedule(&restored).unwrap();
     assert!(before_rotation.scoped(successor_epoch).is_some());
     assert!(matches!(

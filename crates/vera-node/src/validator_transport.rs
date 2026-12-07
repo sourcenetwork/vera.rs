@@ -1005,6 +1005,83 @@ impl TransportArchive {
     }
 }
 
+fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<ActivationPin>> {
+    match File::open(home.join("transport-activation.json")) {
+        Ok(file) => Ok(Some(serde_json::from_slice(&read(file, 4096)?)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !evidence.try_exists()? => {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn verify_planned_promotion(
+    home: &Path,
+    (genesis, epoch_length): (BlockId, NonZeroU64),
+    cut: vera_domain::TermCut,
+    identity: &PublicKey,
+    seed: Option<&crate::TransportSeed>,
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<()> {
+    let evidence = home.join("transport-evidence");
+    let Some(pin) = activation_pin(home, &evidence)? else {
+        return Ok(());
+    };
+    let next_height = cut
+        .height
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("transport height overflow"))?;
+    let epoch = next_height / epoch_length.get();
+    anyhow::ensure!(
+        next_height % epoch_length.get() == 0
+            && epoch >= pin.activation_epoch.get()
+            && pin
+                .through_epoch
+                .is_none_or(|through| through.get() <= epoch)
+            && !pin.capture_only,
+        "planned takeover requires live pinned transport coverage at its exact epoch",
+    );
+    let seed =
+        seed.ok_or_else(|| anyhow::anyhow!("planned takeover requires a host transport seed"))?;
+    let anchor = TransportAnchor {
+        genesis,
+        epoch_length,
+        activation_epoch: pin.activation_epoch.get(),
+        commitment: pin.commitment,
+    };
+    let store = TransportEvidenceStore::new(evidence);
+    let evidence = store.archived_evidence(&anchor, epoch)?.ok_or_else(|| {
+        anyhow::anyhow!("planned takeover requires local certified transport boundary evidence")
+    })?;
+    let boundary = trust.finalized_block(&evidence.revision)?;
+    anyhow::ensure!(
+        boundary.height == cut.height && boundary.id().0 == cut.block,
+        "the certified transport boundary differs from the takeover cut",
+    );
+    let evidence = serde_json::to_vec(&evidence)?;
+    let directory = if epoch == anchor.activation_epoch {
+        TransportDirectory::verify_activation(&evidence, &anchor, trust)?
+    } else {
+        store
+            .restore(&anchor, epoch - 1, trust)?
+            .verify_successor(&evidence, trust)?
+    };
+    let directory = store.restore_local_successors(directory, trust)?;
+    anyhow::ensure!(
+        directory.epoch() == epoch,
+        "the local transport archive has advanced beyond the planned takeover cut",
+    );
+    let (_, key) = directory
+        .identities()
+        .iter()
+        .find(|(participant, _)| participant == identity)
+        .ok_or_else(|| anyhow::anyhow!("no certified transport key for this validator"))?;
+    let key = TransportPublicKey::decode(Copying(key))
+        .map_err(|_| anyhow::anyhow!("invalid certified validator transport key"))?;
+    ValidatorUpgrader::load_transport_seed(home, &key, Some(seed))?;
+    Ok(())
+}
+
 pub(crate) async fn load(
     home: &Path,
     upgrader: ValidatorUpgrader,
@@ -1014,14 +1091,9 @@ pub(crate) async fn load(
     trust: Arc<TransportFinality>,
 ) -> anyhow::Result<Option<TransportArchive>> {
     let evidence = home.join("transport-evidence");
-    let file = match File::open(home.join("transport-activation.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !evidence.try_exists()? => {
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
+    let Some(pin) = activation_pin(home, &evidence)? else {
+        return Ok(None);
     };
-    let pin: ActivationPin = serde_json::from_slice(&read(file, 4096)?)?;
     let required = executed_height
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("transport height overflow"))?

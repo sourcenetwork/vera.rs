@@ -130,7 +130,7 @@ impl CheckpointCapture {
         configured: Option<Mldsa65ActivationPin>,
         cut: vera_domain::TermCut,
         identity: &vera_domain::PublicKey,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Mldsa65TransitionTrust> {
         let (genesis, epoch_length, historical_key) = anchor;
         let next_height = cut.height.checked_add(1).ok_or(CaptureError::Height)?;
         anyhow::ensure!(
@@ -188,7 +188,7 @@ impl CheckpointCapture {
             identity,
             &home.join("mldsa65-voters").join(format!("{key_id}.seed")),
         )?;
-        Ok(())
+        Ok(trust)
     }
 
     #[cfg(feature = "post-quantum")]

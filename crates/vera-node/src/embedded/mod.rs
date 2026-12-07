@@ -441,9 +441,18 @@ impl EmbeddedNode {
         let directory = self.node.data_dir.clone();
         let pin = self.node.config.finality_pin.clone();
         let identity = keys.public_key();
+        let transport_seed = self.node.config.transport.validator.clone();
         tokio::task::spawn_blocking(move || {
-            crate::checkpoint_capture::CheckpointCapture::verify_planned_voter(
+            let trust = crate::checkpoint_capture::CheckpointCapture::verify_planned_voter(
                 &directory, anchor, pin, change.cut, &identity,
+            )?;
+            crate::validator_transport::verify_planned_promotion(
+                &directory,
+                (anchor.0, epoch_length),
+                change.cut,
+                &identity,
+                transport_seed.as_ref(),
+                &trust,
             )
         })
         .await
