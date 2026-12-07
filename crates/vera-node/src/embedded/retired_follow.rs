@@ -231,7 +231,7 @@ impl EmbeddedConfig {
     ) -> Result<TermChange, EmbedError> {
         let (device, seed) = stopped_follow_credentials(self)?;
         let home = &self.data_dir;
-        let _claims = stopped_follow_claims(home)?;
+        let claims = Arc::new(stopped_follow_claims(home)?);
         let (installed, participant, intent, retirement) =
             installed_retirement(home, &self.genesis)?;
         let change = authorization.certificate.change;
@@ -269,19 +269,29 @@ impl EmbeddedConfig {
             .as_ref()
             .ok_or_else(|| refused("Follow requires a signed RPC route"))?;
         pending.verify(&change, own, &route.challenge)?;
-        let (intent, schedule) =
-            installed_retirement_capture(home, &installed, self.finality_pin.clone())?
-                .retired_follow_trust(retirement, &participant, self.history_memory)
-                .map_err(refused)?;
-        let address =
-            verify_first_retired_follow_route(&authorization, &genesis, own, &intent, &schedule)?;
+        let capture = installed_retirement_capture(home, &installed, self.finality_pin.clone())?;
+        let (intent, cut_schedule) = capture
+            .retired_follow_trust(retirement, &participant, self.history_memory)
+            .map_err(refused)?;
+        let address = verify_first_retired_follow_route(
+            &authorization,
+            &genesis,
+            own,
+            &intent,
+            &cut_schedule,
+        )?;
         let url = follow_rpc_url(self, address)?;
         let client = Arc::new(VeraClient::new_direct(url).map_err(refused)?);
+        // Resume committee catch-up from every authenticated update retained by prior attempts.
+        let schedule = capture
+            .stored_follow_schedule(change.cut.height + 1)
+            .map_err(refused)?;
         let live = Mldsa65LiveFinality::new(
             schedule,
             client.clone(),
             Mldsa65EvidenceStore::new(home.join("committee-evidence")),
-        );
+        )
+        .with_archive_guard(claims);
         let expected_key = seed.public_key();
         let proof = tokio::time::timeout(self.catch_up_timeout, async {
             for _ in 0..4 {

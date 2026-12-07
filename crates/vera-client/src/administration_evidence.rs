@@ -265,6 +265,7 @@ pub struct Mldsa65LiveFinality {
     archive: Option<Arc<VeraClient>>,
     store: Mldsa65EvidenceStore,
     refresh: Arc<tokio::sync::Mutex<()>>,
+    archive_guard: Option<Arc<dyn Send + Sync>>,
 }
 
 enum LiveSchedule {
@@ -315,6 +316,7 @@ impl Mldsa65LiveFinality {
             archive: Some(archive),
             store,
             refresh: Arc::new(tokio::sync::Mutex::new(())),
+            archive_guard: None,
         }
     }
 
@@ -334,7 +336,16 @@ impl Mldsa65LiveFinality {
             archive: None,
             store,
             refresh: Arc::new(tokio::sync::Mutex::new(())),
+            archive_guard: None,
         }
+    }
+
+    /// Hold the caller's archive claim through background verification and durable writes.
+    /// A write in progress retains the claim even if the refresh future is cancelled.
+    #[must_use]
+    pub fn with_archive_guard(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+        self.archive_guard = Some(guard);
+        self
     }
 
     /// Identity of the independently pinned deployment.
@@ -382,8 +393,10 @@ impl Mldsa65LiveFinality {
         };
         let policy = Arc::clone(&self.policy);
         let store = self.store.clone();
+        let archive_guard = self.archive_guard.clone();
         tokio::task::spawn_blocking(move || {
             let _update = update;
+            let _archive_guard = archive_guard;
             let proof = match archived {
                 Some(bytes) => bytes,
                 None if activation.is_some() => read_evidence(&store.activation_path())?,
