@@ -58,8 +58,9 @@ pub struct SoloGenesis {
     /// ACP policies the deployment starts with, under the owners and nonces given.
     pub policies: Vec<vera_modules::acp::PlacedPolicy>,
     /// Transport keys of the account's first devices, normally this device's
-    /// [`DeviceKey`] alone. Two listed devices approve a switch of the active
-    /// device; the operators admit and remove devices afterwards.
+    /// [`DeviceKey`] alone. A majority of the listed devices approves a
+    /// switch of the active device; the operators admit and remove devices
+    /// afterwards.
     pub devices: Vec<PublicKey>,
 }
 

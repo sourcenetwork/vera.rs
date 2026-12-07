@@ -1,4 +1,5 @@
-//! Switching the active device on the approval of two of the account's devices.
+//! Switching the active device on the approval of a majority of the
+//! account's devices.
 
 #[expect(dead_code, reason = "these tests change no device")]
 #[path = "support/device_terms.rs"]
@@ -18,9 +19,21 @@ use short_epochs::height;
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
 use vera_domain::{TermCertificate, TermError};
-use vera_node::{EmbedError, EmbeddedNode, TermRefusal};
+use vera_genesis::VeraGenesis;
+use vera_node::{EmbedError, EmbeddedNode, SoloDeployment, TermRefusal};
 
 const WINDOW: Duration = Duration::from_secs(30);
+
+/// `deployment` with epochs long enough for its peer sets to hold four
+/// backups beside the validator.
+fn tracking_four_backups(deployment: &SoloDeployment) -> SoloDeployment {
+    let mut genesis: VeraGenesis = serde_json::from_slice(deployment.record()).unwrap();
+    genesis.blocks_per_epoch = 2 * short_epochs::BLOCKS_PER_EPOCH;
+    SoloDeployment::new(
+        serde_json::to_vec_pretty(&genesis).unwrap(),
+        deployment.keys().clone(),
+    )
+}
 
 #[test]
 fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators() {
@@ -38,6 +51,9 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
     let before = finalize_a_write(&laptop, &signer);
 
     let change = hand_over(&laptop, &second.key.public_key());
+    for node in [&laptop, &phone] {
+        assert_eq!(block_on(node.term_approvals_required(&change)).unwrap(), 2);
+    }
     let certificate = TermCertificate::by_devices(
         change,
         vec![approve(&laptop, &change), approve(&phone, &change)],
@@ -87,6 +103,11 @@ fn two_backups_take_the_deployment_over_while_the_active_device_is_stopped() {
 
     let change = takeover_change(&backups[taker]);
     assert_eq!(change.cut.height, height(&backups[taker]));
+    // Two of three devices are a majority, the stopped one among the three.
+    assert_eq!(
+        block_on(backups[taker].term_approvals_required(&change)).unwrap(),
+        2
+    );
     let certificate = TermCertificate::by_devices(
         change,
         vec![
@@ -148,4 +169,111 @@ fn one_device_does_not_take_over_alone_and_does_with_the_account_key() {
         await_certified_receipt(&phone, written);
     }
     block_on(phone.stop()).unwrap();
+}
+
+#[test]
+fn two_of_five_devices_do_not_take_the_deployment_over_and_three_do() {
+    let directories = [(); 5].map(|()| tempfile::tempdir().unwrap());
+    let chain_id = 9_704;
+    let dealt = tracking_four_backups(&short_epochs::deployment(chain_id, 304));
+    let [first, rest @ ..] = devices::devices(
+        directories.each_ref().map(|directory| directory.path()),
+        &dealt,
+        WINDOW,
+    );
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let mut backups = rest.map(|device| block_on(EmbeddedNode::start(device.backup)).unwrap());
+    let signer = BlsSigner::new(104u64.into(), chain_id).unwrap();
+    let before = finalize_a_write(&laptop, &signer);
+    let taker = stop_followed(laptop, &backups.each_ref());
+    let others: Vec<usize> = (0..backups.len()).filter(|other| *other != taker).collect();
+
+    let change = takeover_change(&backups[taker]);
+    assert_eq!(
+        block_on(backups[taker].term_approvals_required(&change)).unwrap(),
+        3
+    );
+    let pair = TermCertificate::by_devices(
+        change,
+        vec![
+            approve(&backups[taker], &change),
+            approve(&backups[others[0]], &change),
+        ],
+    );
+    assert!(matches!(
+        block_on(backups[taker].take_over(dealt.keys().clone(), pair)),
+        Err(EmbedError::Term(TermRefusal::Certificate(
+            TermError::Devices { required: 3 }
+        )))
+    ));
+    assert_eq!(backups[taker].term(), 0);
+
+    let majority = TermCertificate::by_devices(
+        change,
+        vec![
+            approve(&backups[taker], &change),
+            approve(&backups[others[0]], &change),
+            approve(&backups[others[1]], &change),
+        ],
+    );
+    block_on(backups[taker].take_over(dealt.keys().clone(), majority.clone())).unwrap();
+    assert_eq!(backups[taker].term(), 1);
+    block_on(backups[others[2]].follow(majority)).unwrap();
+
+    let after = finalize_a_write(&backups[taker], &signer);
+    for written in [before, after] {
+        await_certified_receipt(&backups[others[2]], written);
+    }
+    for backup in backups {
+        block_on(backup.stop()).unwrap();
+    }
+}
+
+#[test]
+fn the_outgoing_and_the_incoming_device_of_four_need_a_third() {
+    let directories = [(); 4].map(|()| tempfile::tempdir().unwrap());
+    let chain_id = 9_705;
+    let dealt = short_epochs::deployment(chain_id, 305);
+    let [first, second, rest @ ..] = devices::devices(
+        directories.each_ref().map(|directory| directory.path()),
+        &dealt,
+        WINDOW,
+    );
+    let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let others = rest.map(|device| block_on(EmbeddedNode::start(device.backup)).unwrap());
+    let signer = BlsSigner::new(105u64.into(), chain_id).unwrap();
+    let before = finalize_a_write(&laptop, &signer);
+
+    let change = hand_over(&laptop, &second.key.public_key());
+    assert_eq!(
+        block_on(laptop.term_approvals_required(&change)).unwrap(),
+        3
+    );
+    let two = TermCertificate::by_devices(
+        change,
+        vec![approve(&laptop, &change), approve(&phone, &change)],
+    );
+    assert!(matches!(
+        block_on(phone.take_over(dealt.keys().clone(), two.clone())),
+        Err(EmbedError::Term(TermRefusal::Certificate(
+            TermError::Devices { required: 3 }
+        )))
+    ));
+    let mut three = two.devices;
+    three.push(approve(&others[0], &change));
+    let certificate = TermCertificate::by_devices(change, three);
+
+    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    assert_eq!(phone.term(), 1);
+    assert!(block_on(laptop.follow(certificate)).unwrap().is_empty());
+    let after = finalize_a_write(&phone, &signer);
+    for written in [before, after] {
+        await_certified_receipt(&laptop, written);
+    }
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+    for other in others {
+        block_on(other.stop()).unwrap();
+    }
 }

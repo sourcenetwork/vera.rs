@@ -1,4 +1,5 @@
-//! A device's approval of a term change, for the host that collects two.
+//! A device's approval of a term change, for the host that collects a
+//! majority of the account's devices.
 
 use vera_domain::{DeviceApproval, TermChange};
 
@@ -6,8 +7,10 @@ use super::{EmbedError, EmbeddedNode};
 
 impl EmbeddedNode {
     /// Approve `change` with this device's transport key, for a certificate
-    /// two listed devices approve in place of the operators
-    /// ([`vera_domain::TermCertificate::by_devices`]).
+    /// a majority of the listed devices approves in place of the operators
+    /// ([`vera_domain::TermCertificate::by_devices`]). The host collects
+    /// [`Self::term_approvals_required`] approvals, this device's among
+    /// them when it counts; the node signs only its own.
     ///
     /// The active device approves only the change of the handover it
     /// announced, and is refused with [`crate::TermRefusal::Active`] otherwise. A
@@ -32,6 +35,25 @@ impl EmbeddedNode {
     pub async fn approve_term(&self, change: &TermChange) -> Result<DeviceApproval, EmbedError> {
         self.running()?;
         Ok(self.node.term.approve(*change).await?)
+    }
+
+    /// How many device approvals a certificate of `change` by devices needs:
+    /// a majority, `n / 2 + 1`, of the `n` devices that count at its cut,
+    /// and never fewer than two ([`vera_domain::term_device_quorum`]).
+    ///
+    /// The count is the one this node verifies a certificate with: devices
+    /// the device list in its finalized state holds as admitted at or below
+    /// the cut and not removed at or below it, read in the term of its
+    /// newest block. With one device counting, devices certify nothing and
+    /// the operator policy approves. The operator policy may approve any
+    /// change in place of the devices.
+    ///
+    /// A hybrid certificate counts the devices listed in state at the cut;
+    /// [`vera_permission::HybridTermEvidence::required`] reads it from the
+    /// evidence the approvals are made with.
+    pub async fn term_approvals_required(&self, change: &TermChange) -> Result<usize, EmbedError> {
+        self.running()?;
+        Ok(self.node.term.required(*change).await?)
     }
 }
 

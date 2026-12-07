@@ -142,8 +142,8 @@ update its address.
 ### Device records
 
 The devices of an account are listed in state, in the vera module's
-partition next to the validator records. Two devices that count approve a
-switch of the active device
+partition next to the validator records. A majority of the devices that
+count approves a switch of the active device
 ([active-term.md](active-term.md#who-signs)); a device key carries no weight
 in an administrative request or anywhere else.
 

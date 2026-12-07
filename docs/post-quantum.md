@@ -99,9 +99,11 @@ sessions. Wake and ancestry probes authenticate with the device's key.
 
 ## Hybrid term certificate
 
-`HybridTermCertificate` approves a term change with each listed device's
-Ed25519 and ML-DSA-65 signatures under its admission, at most
-`MAX_HYBRID_APPROVALS` (4) approvals. Nodes serve the certified certificate
+`HybridTermCertificate` approves a term change with the Ed25519 and
+ML-DSA-65 signatures of a majority of the devices listed at the cut, each
+under its admission, at most `MAX_HYBRID_APPROVALS` (16) approvals within
+`MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB). Its evidence carries the
+device list at the cut. Nodes serve the certified certificate
 and the holder's evidence over `vera_getHybridTermCertificate`,
 `vera_getHybridTermEvidence` and `vera_answerHybridTermQuery`;
 `HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.

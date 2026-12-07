@@ -62,19 +62,19 @@ fn the_digest_covers_every_field() {
 fn a_certificate_verifies_at_any_threshold_the_policy_sets() {
     let genesis = B256::repeat_byte(1);
     assert_eq!(
-        certificate(&[0]).verify(&genesis, 1, 1, matching, no_device),
+        certificate(&[0]).verify(&genesis, 1, 1, matching, 0, no_device),
         Ok(())
     );
     assert_eq!(
-        certificate(&[0, 2]).verify(&genesis, 2, 3, matching, no_device),
+        certificate(&[0, 2]).verify(&genesis, 2, 3, matching, 0, no_device),
         Ok(())
     );
     assert_eq!(
-        certificate(&[0]).verify(&genesis, 2, 3, matching, no_device),
+        certificate(&[0]).verify(&genesis, 2, 3, matching, 0, no_device),
         Err(TermError::Approvals { threshold: 2 })
     );
     assert_eq!(
-        certificate(&[]).verify(&genesis, 0, 3, matching, no_device),
+        certificate(&[]).verify(&genesis, 0, 3, matching, 0, no_device),
         Err(TermError::Approvals { threshold: 0 })
     );
 }
@@ -84,19 +84,19 @@ fn an_operator_counts_once_and_every_approval_must_verify() {
     let genesis = B256::repeat_byte(1);
     for signers in [&[1, 1][..], &[2, 1], &[0, 1, 2, 3]] {
         assert_eq!(
-            certificate(signers).verify(&genesis, 2, 3, matching, no_device),
+            certificate(signers).verify(&genesis, 2, 3, matching, 0, no_device),
             Err(TermError::Approvals { threshold: 2 }),
             "{signers:?}"
         );
     }
     assert_eq!(
-        certificate(&[0, 3]).verify(&genesis, 1, 3, matching, no_device),
+        certificate(&[0, 3]).verify(&genesis, 1, 3, matching, 0, no_device),
         Err(TermError::Signature(3))
     );
     let mut forged = certificate(&[0, 1]);
     forged.approvals[1].signature = FixedBytes::repeat_byte(9);
     assert_eq!(
-        forged.verify(&genesis, 1, 3, matching, no_device),
+        forged.verify(&genesis, 1, 3, matching, 0, no_device),
         Err(TermError::Signature(1))
     );
 }
@@ -105,13 +105,13 @@ fn an_operator_counts_once_and_every_approval_must_verify() {
 fn another_deployment_and_term_zero_are_refused() {
     let certificate = certificate(&[0]);
     assert_eq!(
-        certificate.verify(&B256::repeat_byte(9), 1, 1, matching, no_device),
+        certificate.verify(&B256::repeat_byte(9), 1, 1, matching, 0, no_device),
         Err(TermError::Deployment)
     );
     let mut initial = certificate;
     initial.change.term = 0;
     assert_eq!(
-        initial.verify(&B256::repeat_byte(1), 1, 1, matching, no_device),
+        initial.verify(&B256::repeat_byte(1), 1, 1, matching, 0, no_device),
         Err(TermError::Term)
     );
 }

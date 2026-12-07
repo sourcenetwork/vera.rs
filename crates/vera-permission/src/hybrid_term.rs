@@ -10,20 +10,22 @@ use vera_domain::{
 };
 use vera_domain::{LIGHT_BLOCK_RESPONSE_BYTES, LightBlock};
 #[cfg(feature = "post-quantum")]
-use vera_modules::vera::devices::{DeviceTransportKey, device_transport_key};
+use vera_modules::vera::devices::{
+    DEVICE_PREFIX, DeviceSet, DeviceTransportKey, device_transport_key,
+};
 
 #[cfg(feature = "post-quantum")]
 use crate::{PermissionError, encoded_size};
-use crate::{RECORD_PROOF_BYTES, RecordProof};
+use crate::{PrefixProof, RECORD_PROOF_BYTES, RecordProof};
 
 /// Wire budget for a certified cut, its bounded proofs and the RPC envelope.
 pub const HYBRID_TERM_EVIDENCE_RESPONSE_BYTES: usize =
-    LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
+    LIGHT_BLOCK_RESPONSE_BYTES + 2 * RECORD_PROOF_BYTES + 1024;
 
 /// Wire budget for an accepted hybrid term, its cut evidence and the RPC envelope.
 #[cfg(feature = "post-quantum")]
 pub const HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES: usize =
-    HYBRID_TERM_EVIDENCE_RESPONSE_BYTES + vera_domain::MAX_TERM_CERTIFICATE_BYTES;
+    HYBRID_TERM_EVIDENCE_RESPONSE_BYTES + vera_domain::MAX_HYBRID_TERM_CERTIFICATE_BYTES;
 
 /// Wire budget for the accepted hybrid term and its signed RPC route.
 #[cfg(feature = "post-quantum")]
@@ -50,6 +52,9 @@ pub struct HybridTermEvidence {
     /// Credential proofs for the holder and all signers, in device order.
     /// If the holder signed, its credential appears only once.
     pub credentials: Vec<RecordProof>,
+    /// The complete device list at the cut: a certificate needs a majority
+    /// of the devices it lists.
+    pub devices: PrefixProof,
 }
 
 /// Failure to authenticate the cut, enrolled credentials or hybrid signatures.
@@ -81,6 +86,10 @@ impl HybridTermEvidence {
     }
 
     /// Verify the term certificate and return the active holder’s certified key.
+    ///
+    /// The holder and every signer must be listed at the cut, and the
+    /// signers must be a majority of the devices listed there
+    /// ([`vera_domain::term_device_quorum`]).
     pub fn verify_holder(
         &self,
         certificate: &HybridTermCertificate,
@@ -98,8 +107,18 @@ impl HybridTermEvidence {
         devices.push(certificate.change.holder);
         devices.sort_unstable();
         devices.dedup();
-        let credentials = self.verify_credentials(&certificate.change, genesis, &devices, trust)?;
-        certificate.verify(genesis, |device| {
+        let change = &certificate.change;
+        let block = self.cut(change, genesis, trust)?;
+        let credentials = self.credentials_at(&block, genesis, &devices)?;
+        let listed = self.listed_at(&block)?;
+        // State at the cut holds no removal above it: the term a reader is
+        // in does not matter.
+        let counts = |device: &B256| listed.counts(&device.0, change.cut.height, change.term, 0);
+        let counting = listed.counting(change.cut.height, change.term, 0);
+        certificate.verify(genesis, counting, |device| {
+            if !counts(device) {
+                return None;
+            }
             let key = &credentials[devices.binary_search(device).ok()?];
             Some(HybridTermDevice {
                 admission: key.admission,
@@ -120,18 +139,45 @@ impl HybridTermEvidence {
         devices: &[B256],
         trust: &impl FinalityTrust,
     ) -> Result<Vec<DeviceTransportKey>, HybridTermProofError> {
+        let block = self.cut(change, genesis, trust)?;
+        self.credentials_at(&block, genesis, devices)
+    }
+
+    /// The complete device list at the cut, every record removed ones
+    /// included, authenticated by [`Self::devices`].
+    pub fn listed(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<DeviceSet, HybridTermProofError> {
+        let block = self.cut(change, genesis, trust)?;
+        self.listed_at(&block)
+    }
+
+    /// Device approvals a certificate of `change` needs: a majority of the
+    /// devices the list at the cut holds ([`vera_domain::term_device_quorum`]).
+    pub fn required(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<usize, HybridTermProofError> {
+        let counting =
+            self.listed(change, genesis, trust)?
+                .counting(change.cut.height, change.term, 0);
+        Ok(vera_domain::term_device_quorum(counting))
+    }
+
+    fn cut(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<vera_domain::Block, HybridTermProofError> {
         if change.genesis_id != *genesis {
             return Err(TermError::Deployment.into());
         }
-        if devices.is_empty() || devices.len() > MAX_HYBRID_APPROVALS + 1 {
-            return Err(PermissionError::Limit.into());
-        }
-        if self.credentials.len() != devices.len()
-            || devices.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(PermissionError::Invalid("incomplete term credential proofs").into());
-        }
-
         encoded_size(&self.revision, LIGHT_BLOCK_RESPONSE_BYTES)?;
         let block = trust
             .finalized_block(&self.revision)
@@ -140,7 +186,23 @@ impl HybridTermEvidence {
         if block.height != cut.height || block.id().0 != cut.block || block.term >= change.term {
             return Err(PermissionError::Invalid("revision differs from term cut").into());
         }
+        Ok(block)
+    }
 
+    fn credentials_at(
+        &self,
+        block: &vera_domain::Block,
+        genesis: &B256,
+        devices: &[B256],
+    ) -> Result<Vec<DeviceTransportKey>, HybridTermProofError> {
+        if devices.is_empty() || devices.len() > MAX_HYBRID_APPROVALS + 1 {
+            return Err(PermissionError::Limit.into());
+        }
+        if self.credentials.len() != devices.len()
+            || devices.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(PermissionError::Invalid("incomplete term credential proofs").into());
+        }
         encoded_size(&self.credentials, RECORD_PROOF_BYTES)?;
         let mut credentials = Vec::with_capacity(devices.len());
         for (device, proof) in devices.iter().zip(&self.credentials) {
@@ -161,5 +223,21 @@ impl HybridTermEvidence {
             credentials.push(credential);
         }
         Ok(credentials)
+    }
+
+    fn listed_at(&self, block: &vera_domain::Block) -> Result<DeviceSet, HybridTermProofError> {
+        let evidence = self.devices.verify(
+            block.module_state_root,
+            ModuleId::Vera,
+            DEVICE_PREFIX,
+            RECORD_PROOF_BYTES,
+        )?;
+        DeviceSet::decode_records(
+            evidence
+                .entries
+                .iter()
+                .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
+        )
+        .map_err(|_| PermissionError::Invalid("invalid device record").into())
     }
 }

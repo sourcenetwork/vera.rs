@@ -47,9 +47,12 @@ holder of that lock alone that arrives in between is waited for instead.
   runs headless. Device keys are not listed in it.
 - `devices` lists the transport keys of the account's first devices,
   normally one: this device's `DeviceKey`. They are seeded as the
-  deployment's [device list](consensus-membership.md#device-records), whose
-  members approve a switch of the active device two at a time
-  ([active-term.md](active-term.md#who-signs)). Later devices are admitted
+  deployment's [device list](consensus-membership.md#device-records), a
+  majority of whose members approves a switch of the active device
+  ([active-term.md](active-term.md#who-signs)): with one device listed the
+  account key approves, two listed devices both approve, and of three or
+  more `n / 2 + 1` do. `EmbeddedNode::term_approvals_required(&change)`
+  gives the count for a change. Later devices are admitted
   with `AddDevice` under the account key. The node adds no key: the host
   lists this device's own transport key itself, and a deployment created
   without it does not list its first device. A key listed twice, or more
@@ -1248,9 +1251,11 @@ are not a capacity or multi-validator measurement.
 
 - One validator. A stopped or lost device stops the deployment until a
   backup takes it over with a term certificate; see
-  [Terms and the active device](active-term.md). Two listed devices approve
-  the certificate; a home with a single remaining device needs the account
-  key.
+  [Terms and the active device](active-term.md). A majority of the listed
+  devices approves the certificate, so the devices of one side of a
+  partition move the role only when they are a majority; a home with a
+  single listed device, or whose reachable devices are not a majority,
+  needs the account key.
 - Running a second device as validator forks the deployment while the two
   cannot reach each other, and without `switching` for as long as both run;
   see [A second device](#a-second-device).

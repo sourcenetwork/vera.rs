@@ -253,6 +253,9 @@ where
             Command::Probe { reply } => {
                 let _ = reply.send(self.probe(true).await);
             }
+            Command::Required { change, reply } => {
+                let _ = reply.send(self.required(&change));
+            }
             Command::Approve { change, reply } => {
                 let _ = reply.send(self.approve(&change));
             }

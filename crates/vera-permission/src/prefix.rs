@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Complete native prefix evidence, including the boundary and authenticated successors.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrefixProof {
     /// Partition containing the requested records.
     pub module: ModuleId,

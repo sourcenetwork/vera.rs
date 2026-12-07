@@ -629,7 +629,8 @@ of the deployment's anchors, it carries the term certified last, and it
 proves, against the ancestry its block carries, that it descends from the
 tip. `changeTerm` records a `TermCertificate` verified against the registered
 operator policy and devices (`TermDevices::Registered`: every registered
-device counts at any cut): the tip moves to its cut and anchors above the
+device counts at any cut, and a device certificate needs a majority of
+them): the tip moves to its cut and anchors above the
 cut are superseded (`TermRecord::supersedes`). A certified block of another history is
 refused and recordable as a fork (`reportFork`). Every anchor stays in an
 append-only history (`anchor/v2/<deployment>/<sequence>`), read in bounded
@@ -660,17 +661,27 @@ repeats it. A `TermCertificate` (deployment, term, holder device, cut) moves
 the active role between an account's devices and changes no key. It is
 approved in exactly one way (`TermError::Mixed` otherwise): by the operator
 policy (`approvals`, raw or by passkey: the account key), or by devices
-(`devices`: 2 to 16 `DeviceApproval`s in ascending key order, each a strict
-Ed25519 signature by a transport key over `TermChange::device_digest`,
-namespace `vera/term/device/v1`), where every approver and the holder must
-count. A device counts under a device list read in term `T` when its record
+(`devices`: a majority of the devices that count at the cut, `n / 2 + 1`
+and at least two (`vera_domain::term_device_quorum`), up to 16
+`DeviceApproval`s in ascending key order, each a strict Ed25519 signature by
+a transport key over `TermChange::device_digest`, namespace
+`vera/term/device/v1`), where every approver and the holder must count;
+fewer is `TermError::Devices { required }`. With one device listed only the
+operator policy certifies. A device approves one change per term, so two
+disjoint groups of devices never both certify a term: a minority partition
+cannot move the role, only the majority side or the account key. A device counts under a device list read in term `T` when its record
 was admitted at or below the cut and is not removed, or was removed above
 the cut and `T` is at or above the certificate's term
 (`DeviceSet::counts`): the list at the cut judges, and a verifier behind the
 cut judges with the list it has. A certificate verifies only when its JSON
 encoding is at most `MAX_TERM_CERTIFICATE_BYTES` (32 KiB): 128 raw
-approvals, or at least 13 passkey approvals. Messages between devices are
-limited to that plus 256 bytes. `vera-domain` holds the types and digests,
+approvals, at least 13 passkey approvals, or 16 device approvals. Messages
+between devices are limited to that plus 256 bytes. A hybrid certificate
+(`HybridTermCertificate`, Ed25519 and ML-DSA-65 per approval) carries at
+most `MAX_HYBRID_APPROVALS` (16) approvals within
+`MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB); its `HybridTermEvidence`
+proves the device list at the cut with the credentials, and the same
+majority applies. `vera-domain` holds the types and digests,
 `vera_permission::verify_term_certificate` checks a certificate against a
 `TermPolicy` (operator policy and `TermDevices`) for the node, the executor
 and the client. `VeraClient::verify_term_certificate` and the light client
@@ -693,8 +704,10 @@ change again, and refuses another change for the term and any change for a
 lower term (`TermRefusal::Approved`) until it accepts a certificate of that
 term or a later one. `hand_over` and `takeover_change` name the term after
 one the device approved another change for, and `take_over` refuses a
-certificate the rule rules out. Two devices approve a handover or a
-takeover; a home with one device left, and a contest, need the account key.
+certificate the rule rules out. A majority of the listed devices approves
+a handover or a takeover, `EmbeddedNode::term_approvals_required(&change)`
+of them as the node verifies; a home with one device listed, too few
+reachable devices, and a contest need the account key.
 
 `EmbeddedConfig::switching` gives the device's transport key and the other
 devices' addresses. `hand_over` names a successor the host gave an address

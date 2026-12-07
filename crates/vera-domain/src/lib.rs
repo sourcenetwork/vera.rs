@@ -54,11 +54,16 @@ mod hybrid_term;
 #[cfg(feature = "post-quantum")]
 pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};
 
-/// Largest hybrid approval list that fits the term certificate budget.
-pub const MAX_HYBRID_APPROVALS: usize = 4;
+/// Most hybrid device approvals a term certificate carries: one for each
+/// device a deployment lists.
+pub const MAX_HYBRID_APPROVALS: usize = MAX_TERM_DEVICE_APPROVALS;
+
+/// Longest JSON encoding of a hybrid term certificate, in bytes: it holds
+/// [`MAX_HYBRID_APPROVALS`] hex-encoded ML-DSA-65 approvals.
+pub const MAX_HYBRID_TERM_CERTIFICATE_BYTES: usize = 128 << 10;
 
 mod term_device;
-pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};
+pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, term_device_quorum};
 
 mod idents;
 pub use idents::{BlockId, Idents, TxId};
