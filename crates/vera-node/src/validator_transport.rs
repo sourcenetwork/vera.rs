@@ -1257,6 +1257,55 @@ pub(crate) fn verify_planned_promotion(
     verify_directory_transport_custody(home, &directory, identity, seed)
 }
 
+#[cfg(feature = "post-quantum")]
+pub(crate) fn verify_recovered_promotion_transport(
+    home: &Path,
+    (genesis, epoch_length): (BlockId, NonZeroU64),
+    epoch: u64,
+    identity: &PublicKey,
+    genesis_key: Option<&TransportPublicKey>,
+    seed: Option<&crate::TransportSeed>,
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<()> {
+    let evidence = home.join("transport-evidence");
+    let Some(pin) = activation_pin(home, &evidence)? else {
+        if let Some(key) = genesis_key {
+            ValidatorUpgrader::load_transport_seed(home, key, seed)?;
+        } else {
+            anyhow::ensure!(
+                seed.is_none(),
+                "a staged validator transport seed requires a certified transport directory"
+            );
+        }
+        return Ok(());
+    };
+    anyhow::ensure!(
+        !pin.capture_only
+            && epoch >= pin.activation_epoch.get()
+            && pin
+                .through_epoch
+                .is_none_or(|through| through.get() <= epoch),
+        "recovered promotion requires live transport coverage at the current epoch",
+    );
+    let anchor = TransportAnchor {
+        genesis,
+        epoch_length,
+        activation_epoch: pin.activation_epoch.get(),
+        commitment: pin.commitment,
+    };
+    let store = TransportEvidenceStore::new(evidence);
+    let directory = store.restore(&anchor, epoch, trust)?;
+    let directory = store.restore_local_successors(directory, trust)?;
+    anyhow::ensure!(
+        directory.epoch() == epoch,
+        "the local transport archive has advanced beyond the recovered head",
+    );
+    let seed = seed.ok_or_else(|| {
+        anyhow::anyhow!("recovered promotion requires a protected validator transport seed")
+    })?;
+    verify_directory_transport_custody(home, &directory, identity, seed)
+}
+
 #[cfg(any(test, feature = "post-quantum"))]
 fn verify_directory_transport_custody(
     home: &Path,

@@ -14,6 +14,8 @@ mod error;
 mod launch;
 mod p2p_socket;
 #[cfg(feature = "post-quantum")]
+mod promoted_recovery;
+#[cfg(feature = "post-quantum")]
 mod retired_follow;
 mod retirement;
 mod role;

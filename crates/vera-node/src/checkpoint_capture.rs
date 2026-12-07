@@ -150,32 +150,38 @@ impl CheckpointCapture {
         identity: &vera_domain::PublicKey,
     ) -> anyhow::Result<Mldsa65TransitionTrust> {
         let (genesis, epoch_length, historical_key) = anchor;
+        let capture = Self::load(home, genesis, epoch_length, historical_key, configured)?
+            .ok_or_else(|| anyhow::anyhow!("planned takeover requires a pinned ML-DSA schedule"))?;
+        let (trust, epoch) = capture.planned_transition(cut, identity)?;
+        Self::verify_voter_ready(home, &trust, epoch, identity)?;
+        Ok(trust)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn planned_transition(
+        &self,
+        cut: vera_domain::TermCut,
+        identity: &vera_domain::PublicKey,
+    ) -> anyhow::Result<(Mldsa65TransitionTrust, Epoch)> {
+        let epoch_length = self.anchor.epoch_length.get();
         let next_height = cut.height.checked_add(1).ok_or(CaptureError::Height)?;
         anyhow::ensure!(
-            next_height % epoch_length.get() == 0,
+            next_height % epoch_length == 0,
             "planned takeover requires the final block of an epoch",
         );
-        let epoch = next_height / epoch_length.get();
-        let pin = resolve_pin(home, configured)?
-            .ok_or_else(|| anyhow::anyhow!("planned takeover requires a pinned ML-DSA schedule"))?;
+        let epoch = next_height / epoch_length;
         anyhow::ensure!(
-            epoch > pin.epoch.get(),
+            epoch > self.activation_epoch.get(),
             "planned takeover requires a successor ML-DSA epoch",
         );
-        let anchor = Mldsa65ScheduleAnchor {
-            genesis,
-            epoch_length,
-            historical_key,
-            activation_commitment: pin.commitment,
-        };
-        let store = Mldsa65EvidenceStore::new(home.join("committee-evidence"));
-        let trust = store.restore(&anchor, epoch - 1)?;
+        let trust = self.store.restore(&self.anchor, epoch - 1)?;
         anyhow::ensure!(
-            trust.activation_epoch() == pin.epoch.get(),
+            trust.activation_epoch() == self.activation_epoch.get(),
             "the archived ML-DSA activation differs from its pin",
         );
-        let evidence = store
-            .archived_evidence(pin.epoch.get(), epoch)?
+        let evidence = self
+            .store
+            .archived_evidence(self.activation_epoch.get(), epoch)?
             .ok_or(CaptureError::Boundary)?;
         let boundary = trust.finalized_for_successor(&evidence.revision, epoch)?;
         anyhow::ensure!(
@@ -201,12 +207,26 @@ impl CheckpointCapture {
             key_id != previous_key_id,
             "the successor directory retains the incumbent ML-DSA voter key",
         );
+        Ok((trust, successor))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn verify_voter_ready(
+        home: &Path,
+        trust: &Mldsa65TransitionTrust,
+        epoch: Epoch,
+        identity: &vera_domain::PublicKey,
+    ) -> anyhow::Result<()> {
+        let activation = crate::activation::Activation::from_verified_schedule(trust)?;
+        let key_id = activation
+            .voter_key_id(epoch, identity)
+            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
         activation.load_voter(
-            successor,
+            epoch,
             identity,
             &home.join("mldsa65-voters").join(format!("{key_id}.seed")),
         )?;
-        Ok(trust)
+        Ok(())
     }
 
     #[cfg(feature = "post-quantum")]

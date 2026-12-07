@@ -1076,6 +1076,20 @@ async fn hybrid_backup_after_activation(
         };
         follower_settings.switching = Some(vera_node::Switching::new(device_key.clone(), vec![]));
         follower_settings.transport.validator = Some(validator_seed);
+        let interrupt_promotion = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if planned {
+            follower_settings.thread_setup = Some(vera_node::ThreadSetup::new({
+                let interrupt = interrupt_promotion.clone();
+                move || {
+                    if interrupt.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        Err(std::io::Error::other("interrupted successor startup"))
+                    } else {
+                        Ok(())
+                    }
+                }
+            }));
+        }
+        assert!(!follower_settings.has_promoted_active_intent()?);
         let mut follower = EmbeddedNode::start(follower_settings.clone()).await?;
         let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1497,13 +1511,29 @@ async fn hybrid_backup_after_activation(
             std::fs::rename(parked, seed_path)?;
             let old_rpc = follower_settings.transport.proof_rpc.as_deref().unwrap();
             let endpoint = vera_client::HybridRpcEndpoint::new(old_rpc, genesis_id)?;
-            follower
+            follower_settings.p2p_listen = follower.p2p_addr();
+            follower_settings.rpc_listen = follower.rpc_addr();
+            interrupt_promotion.store(true, std::sync::atomic::Ordering::Release);
+            let error = follower
                 .take_over_hybrid_planned_with_rpc(
                     dealt.keys().clone(),
                     authorization.clone(),
                     Some(endpoint.clone()),
                 )
-                .await?;
+                .await
+                .expect_err("successor startup must fail after accepting the takeover");
+            assert!(
+                error.to_string().contains("interrupted successor startup"),
+                "{error}"
+            );
+            follower.stop().await?;
+            assert!(follower_settings.has_promoted_active_intent()?);
+            assert!(follower_settings.recover_promoted_active(None).is_err());
+            let pending = follower_settings
+                .recover_promoted_active(Some(dealt.keys().clone()))?
+                .expect("the durable pending takeover can cold start at its certified cut");
+            let follower = EmbeddedNode::start(pending).await?;
+            follower.restore_hybrid_rpc(endpoint.clone()).await?;
             assert_eq!(follower.identity(), &identity);
             assert_eq!(
                 endpoint.url().port(),
@@ -1662,6 +1692,32 @@ async fn hybrid_backup_after_activation(
                 change.cut.block
             );
             reopened_incumbent.stop().await?;
+            follower.stop().await?;
+            let mut wrong_device = follower_settings.clone();
+            wrong_device.transport.device = Some(TransportSeed::generate()?);
+            assert!(
+                wrong_device
+                    .recover_promoted_active(Some(dealt.keys().clone()))
+                    .is_err()
+            );
+            let mut wrong_transport = follower_settings.clone();
+            wrong_transport.transport.validator = Some(TransportSeed::generate()?);
+            assert!(
+                wrong_transport
+                    .recover_promoted_active(Some(dealt.keys().clone()))
+                    .is_err()
+            );
+            let settled = follower_settings
+                .recover_promoted_active(Some(dealt.keys().clone()))?
+                .expect("the settled successor can cold start on its certified descendant");
+            let follower = EmbeddedNode::start(settled).await?;
+            assert_eq!(follower.term(), change.term);
+            let newest = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
+            let height = wait_for_height(&newest, later_height).await?;
+            let resumed = newest
+                .read_finalized_revision_with_trust(height, &continued)
+                .await?;
+            assert_eq!(continued.finalized_block(&resumed)?.term, change.term);
             follower.stop().await?;
             return Ok(());
         }
