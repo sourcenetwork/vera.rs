@@ -39,6 +39,11 @@ pub use term_certificate::{
     TermPasskeyAssertion,
 };
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};
+
 mod term_device;
 pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};
 
