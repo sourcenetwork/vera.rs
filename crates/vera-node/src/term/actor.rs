@@ -277,9 +277,12 @@ where
             Command::DiscoverHybridTerm {
                 address,
                 query,
+                admission: _admission,
                 reply,
             } => {
-                let _ = reply.send(self.discover_hybrid_term(address, &query));
+                if !reply.is_closed() {
+                    let _ = reply.send(self.discover_hybrid_term(address, &query));
+                }
             }
             #[cfg(feature = "post-quantum")]
             Command::RestoreRpcRoute {

@@ -7,6 +7,10 @@ use vera_domain::{PublicKey, TermCertificate, TermChange, TermError};
 /// Why a device refuses to hand over, take over, follow or start in a term.
 #[derive(Debug, thiserror::Error)]
 pub enum TermRefusal {
+    /// The hybrid term query mailbox is at capacity.
+    #[cfg(feature = "post-quantum")]
+    #[error("hybrid term query service busy; retry later")]
+    HybridTermQueryBusy,
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,

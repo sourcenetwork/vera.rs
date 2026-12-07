@@ -1775,14 +1775,16 @@ pub async fn run_node_with_options(
         rpc_server.with_hybrid_term_query(Arc::new(move |address, query| {
             let term = term_query.clone();
             Box::pin(async move {
-                let authorization =
-                    term.discover_hybrid_term(address, query)
-                        .await
-                        .map_err(|_| {
-                            vera_jsonrpc::RpcError::InvalidParams(
-                                "hybrid term query refused".into(),
-                            )
-                        })?;
+                let authorization = term.discover_hybrid_term(address, query).await.map_err(
+                    |error| match error {
+                        crate::TermRefusal::HybridTermQueryBusy => {
+                            vera_jsonrpc::RpcError::LimitExceeded(error.to_string())
+                        }
+                        _ => vera_jsonrpc::RpcError::InvalidParams(
+                            "hybrid term query refused".into(),
+                        ),
+                    },
+                )?;
                 vera_permission::encoded_size(
                     &authorization,
                     crate::HybridTermAuthorization::RPC_RESPONSE_BYTES - 1024,

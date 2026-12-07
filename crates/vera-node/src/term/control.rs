@@ -11,6 +11,9 @@ use super::{Authorization, TermRefusal};
 
 type Reply<T> = oneshot::Sender<Result<T, TermRefusal>>;
 
+#[cfg(feature = "post-quantum")]
+const MAX_PENDING_HYBRID_TERM_QUERIES: usize = 4;
+
 /// How a device accepts a term certificate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Accept {
@@ -58,6 +61,7 @@ pub(crate) enum Command {
     DiscoverHybridTerm {
         address: std::net::SocketAddr,
         query: Box<vera_domain::HybridTermQuery>,
+        admission: tokio::sync::OwnedSemaphorePermit,
         reply: Reply<crate::HybridTermAuthorization>,
     },
     #[cfg(feature = "post-quantum")]
@@ -93,6 +97,8 @@ pub(crate) struct View {
     pub(crate) guard: TermGuard,
     pub(crate) retirement_arming: Arc<parking_lot::Mutex<()>>,
     pub(crate) certificate: RwLock<Option<Authorization>>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term_queries: std::sync::OnceLock<Arc<tokio::sync::Semaphore>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
     /// Where the active device last announced its consensus listener to
@@ -305,9 +311,22 @@ impl TermControl {
         address: std::net::SocketAddr,
         query: vera_domain::HybridTermQuery,
     ) -> Result<crate::HybridTermAuthorization, TermRefusal> {
+        if query.challenge.is_zero() {
+            return Err(TermRefusal::Policy("invalid term query challenge".into()));
+        }
+        // Keep admission with the command so a disconnected caller cannot
+        // release capacity while its command is still in the mailbox.
+        let admission = self
+            .view
+            .hybrid_term_queries
+            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HYBRID_TERM_QUERIES)))
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| TermRefusal::HybridTermQueryBusy)?;
         self.ask(|reply| Command::DiscoverHybridTerm {
             address,
             query: Box::new(query),
+            admission,
             reply,
         })
         .await
