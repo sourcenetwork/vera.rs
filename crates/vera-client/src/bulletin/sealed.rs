@@ -77,10 +77,12 @@ impl crate::VeraClient {
         .await
     }
 
-    /// Verify recipient eligibility at one certified state root and seal to those bindings.
+    /// Seal for readers whose key, device admission, and permission all verify at
+    /// one certified state root at or above the caller's minimum revision.
     ///
-    /// Supply the deployment's consensus key and a minimum revision from an
-    /// authenticated source. Vera rechecks recipient eligibility at publication.
+    /// The caller supplies deployment and genesis context, the deployment's
+    /// consensus key, and an authenticated freshness floor. A verified proof
+    /// can predate a later revocation. Retry if the proofs select different roots.
     pub async fn prepare_sealed_bulletin_post(
         &self,
         publication: Publication<'_>,
@@ -186,13 +188,16 @@ impl crate::VeraClient {
                 .ok_or(SealedPostError::RecipientKeys)?;
 
             let request = reader_access(&namespace, &device)?;
-            let permission = self
-                .current_permission_response(policy_id, &request, minimum, PERMISSION_LIMITS)
+            let (revision, allowed) = self
+                .verify_current_access_with_trust(
+                    policy_id,
+                    &request,
+                    minimum,
+                    trusted,
+                    PERMISSION_LIMITS,
+                )
                 .await?;
-            let allowed = permission
-                .verify(policy_id, &request, minimum, trusted, PERMISSION_LIMITS)
-                .map_err(ClientError::from)?;
-            require_same_root(root, &permission.revision.module_state_root)?;
+            require_same_root(root, &revision.module_state_root)?;
             if !allowed {
                 return Err(SealedPostError::RecipientKeys);
             }

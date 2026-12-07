@@ -335,7 +335,7 @@ mod tests {
         assert!(Block::decode_cfg(block.encode(), &cfg).is_err());
     }
 
-    fn default_block_cfg() -> BlockCfg {
+    const fn default_block_cfg() -> BlockCfg {
         BlockCfg {
             max_txs: 100,
             tx: TxCfg {
