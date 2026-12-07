@@ -59,14 +59,14 @@ use vera_jsonrpc::{IndexedStateProvider, NodeState, RpcServer, TxSubmitCallback}
 
 use crate::{
     BACKFILL_CHANNEL, BROADCAST_CHANNEL, CERTIFICATE_CHANNEL, DKG_CHANNEL, DKG_PROBE_CHANNEL,
-    DynamicProvider, FileSecretStore, IO_BUFFER_SIZE, MAILBOX_SIZE, MAX_BLOCK_TXS,
-    MAX_PARTICIPANTS, MAX_SUPPORTED_MODE, MAX_TX_BYTES, MEMPOOL_CHANNEL, NAMESPACE, NodeOptions,
-    NodeSettings, PAGE_SIZE, RESOLVER_CHANNEL, REVEAL, Registrar, RegistryParticipants, RpcMode,
-    SHARING_MODE, TxGossip, VOTE_CHANNEL,
+    DynamicProvider, IO_BUFFER_SIZE, MAILBOX_SIZE, MAX_BLOCK_TXS, MAX_PARTICIPANTS,
+    MAX_SUPPORTED_MODE, MAX_TX_BYTES, MEMPOOL_CHANNEL, NAMESPACE, NodeOptions, NodeSettings,
+    PAGE_SIZE, RESOLVER_CHANNEL, REVEAL, Registrar, RegistryParticipants, RpcMode, SHARING_MODE,
+    TxGossip, VOTE_CHANNEL,
     peer_capacity::PeerCapacity,
     rejoin,
     runtime_scheme::{RuntimeSchedule, RuntimeScheme},
-    secret_store::{HeldSecretStore, NodeSecretStore, ObserverSecretStore},
+    secret_store::NodeSecretStore,
     sink::{FinalizationArtifacts, FinalizationLookup, NodeSink, SinkParts},
     spawn_tx_receiver,
     tx_admission::Admission,
@@ -281,28 +281,25 @@ pub async fn run_node_with_options(
         .map_or(Ok(listen), str::parse)?;
     let page_cache = CacheRef::new(PAGE_SIZE, sizing.page_cache_pages);
 
-    // Epoch-0 certificate scheme.
+    // The public genesis sharing always supplies the historical verifier.
+    // Only a legacy validator opens a private share store for signing.
     let provider = DynamicProvider::default();
-    let held_share = keys
-        .as_ref()
-        .filter(|_| !is_backup)
-        .map(crate::SoloKeys::consensus_share);
-    let mut store = match keys {
-        _ if is_backup => NodeSecretStore::Observer(ObserverSecretStore::default()),
-        Some(keys) => NodeSecretStore::Held(HeldSecretStore::new(&local, keys.consensus_share())),
-        None => NodeSecretStore::File(FileSecretStore::load(&secrets_path)?),
-    };
     let sharing = epoch_info.output.public().clone();
-    match store.get_share(Epoch::zero()).await {
-        Some(share) => provider.register(
-            Epoch::zero(),
-            crate::provider::signer_scheme(&local, players.clone(), sharing.clone(), share)?,
-        ),
-        None => provider.register(
-            Epoch::zero(),
-            ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone()),
-        ),
-    }
+    let verifier = || ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone());
+    let (store, held_share, epoch_zero) = if is_backup {
+        (NodeSecretStore::observer(), None, verifier())
+    } else {
+        let (mut store, held_share) =
+            NodeSecretStore::legacy_validator(&local, keys.as_ref(), secrets_path)?;
+        let epoch_zero = match store.get_share(Epoch::zero()).await {
+            Some(share) => {
+                crate::provider::signer_scheme(&local, players.clone(), sharing.clone(), share)?
+            }
+            None => verifier(),
+        };
+        (store, held_share, epoch_zero)
+    };
+    provider.register(Epoch::zero(), epoch_zero);
 
     let verification_strategy = Rayon::new(ThreadPoolBuilder::new(
         verification_threads.unwrap_or_else(crate::options::default_verification_threads),

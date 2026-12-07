@@ -1,4 +1,6 @@
-//! The secret store a node runs with: files in its directory, or the host's memory.
+//! Selects whether the node participates in classical resharing or observes it.
+
+use std::path::PathBuf;
 
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
@@ -11,13 +13,39 @@ use commonware_cryptography::{
 };
 use commonware_glue::dkg;
 
-use super::{FileSecretStore, HeldSecretStore, ObserverSecretStore};
+use super::{FileSecretStore, held::HeldSecretStore, observer::ObserverSecretStore};
+use crate::SoloKeys;
 
 /// One store type for the reshare actor, whichever way the key material is kept.
 pub(crate) enum NodeSecretStore {
     File(FileSecretStore),
     Held(HeldSecretStore),
     Observer(ObserverSecretStore),
+}
+
+impl NodeSecretStore {
+    /// Keep the public reshare state without opening any private share store.
+    pub(crate) fn observer() -> Self {
+        Self::Observer(ObserverSecretStore::default())
+    }
+
+    /// Open the legacy validator store and return a reusable share only for
+    /// host-held solo custody, whose share remains valid across epochs.
+    pub(crate) fn legacy_validator(
+        local: &impl PublicKey,
+        keys: Option<&SoloKeys>,
+        path: PathBuf,
+    ) -> anyhow::Result<(Self, Option<Share>)> {
+        if let Some(keys) = keys {
+            let share = keys.consensus_share();
+            Ok((
+                Self::Held(HeldSecretStore::new(local, share.clone())),
+                Some(share),
+            ))
+        } else {
+            Ok((Self::File(FileSecretStore::load(path)?), None))
+        }
+    }
 }
 
 impl dkg::SecretStore for NodeSecretStore {
