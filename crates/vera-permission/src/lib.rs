@@ -57,6 +57,11 @@ pub use snapshot::{
     policy_snapshot_prefixes,
 };
 pub use snapshot_state::PolicyState;
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_term::{HybridTermEvidence, HybridTermProofError};
+
 mod term;
 pub use term::{TermDevices, TermPolicy, approves_term, verify_term_certificate};
 
