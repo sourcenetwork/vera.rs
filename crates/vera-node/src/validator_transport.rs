@@ -43,6 +43,11 @@ use zeroize::Zeroizing;
 use crate::peer_kem::HybridKem;
 
 type Wire = Cups<Multi<PublicKey>, ChaCha20Poly1305>;
+
+/// SAKE V2 scheme byte of the classical X25519 and Ed25519 configuration.
+const CLASSICAL_SCHEME: u8 = 0;
+/// SAKE V2 scheme byte of the hybrid X-Wing and ML-DSA-65 configuration.
+const HYBRID_SCHEME: u8 = 1;
 type WireSuite = cups::Suite<multi::Suite>;
 type TransportKey = ml_dsa::PrivateKey<MlDsa65>;
 type TransportPublicKey = ml_dsa::PublicKey<MlDsa65>;
@@ -140,7 +145,6 @@ impl Generation {
     }
 
     fn suite(&self, peer: &PublicKey, devices: &DevicePeers) -> Option<(WireSuite, SessionLease)> {
-        let version = Some(sake::Version::V1);
         let mut lease = SessionLease {
             generation: self.retired.clone(),
             local_probe: self.local_probe.clone(),
@@ -161,9 +165,12 @@ impl Generation {
                         &device.key
                     }
                 };
-                multi::Suite::new(key.clone(), &HybridKem, version)
+                multi::Suite::labeled(key.clone(), &HybridKem, HYBRID_SCHEME)
             }
-            None => multi::Suite::new(peer.clone(), &sake::X25519, version),
+            None => multi::Suite::keyed::<PublicKey, _>(
+                &sake::X25519,
+                Some(sake::Version::V2(CLASSICAL_SCHEME)),
+            ),
         };
         if lease.is_retired() {
             return None;
@@ -210,7 +217,11 @@ pub(crate) enum HandshakeError {
 impl ValidatorUpgrader {
     pub(crate) fn new(identity: ed25519::PrivateKey) -> Self {
         let wire = Cups::new(
-            Self::handshake(&identity).with(identity.clone(), sake::X25519, sake::Version::V1),
+            Self::handshake(&identity).with(
+                identity.clone(),
+                sake::X25519,
+                sake::Version::V2(CLASSICAL_SCHEME),
+            ),
             cups::Version::V1,
         );
         Self {
@@ -457,7 +468,11 @@ impl ValidatorUpgrader {
         };
         let signer = Self::load_transport_seed(home, &key, seed)?;
         let wire = Cups::new(
-            Self::handshake(&self.identity).with(signer, HybridKem, sake::Version::V1),
+            Self::handshake(&self.identity).with(
+                signer,
+                HybridKem,
+                sake::Version::V2(HYBRID_SCHEME),
+            ),
             cups::Version::V1,
         );
         if let Some(previous) = generation.replace(Arc::new(Generation {
@@ -530,14 +545,18 @@ impl ValidatorUpgrader {
                 let signer =
                     Self::load_transport_seed(home, &device.key, self.host.device.as_ref())?;
                 let wire = Cups::new(
-                    handshake.with(signer, HybridKem, sake::Version::V1),
+                    handshake.with(signer, HybridKem, sake::Version::V2(HYBRID_SCHEME)),
                     cups::Version::V1,
                 );
                 (wire, Some(device))
             }
             None => {
                 let wire = Cups::new(
-                    handshake.with(identity.clone(), sake::X25519, sake::Version::V1),
+                    handshake.with(
+                        identity.clone(),
+                        sake::X25519,
+                        sake::Version::V2(CLASSICAL_SCHEME),
+                    ),
                     cups::Version::V1,
                 );
                 (wire, None)
@@ -746,9 +765,36 @@ impl Upgrader for ValidatorUpgrader {
     }
 }
 
+/// Discovery records stay signed by the validator's Ed25519 identity whatever the session's
+/// transport key, so a peer set can name a peer before its transport key is certified.
 impl discovery::Upgrader for ValidatorUpgrader {
-    fn sign(&self, namespace: &[u8], message: &[u8]) -> ed25519::Signature {
-        self.identity.sign(namespace, message)
+    type Signature = ed25519::Signature;
+
+    fn signature_cfg(&self, _: &PeerName) -> Option<()> {
+        Some(())
+    }
+
+    fn max_signature_size(&self) -> usize {
+        <ed25519::Signature as commonware_codec::FixedSize>::SIZE
+    }
+
+    fn sign(&self, _: &PeerName, namespace: &[u8], message: &[u8]) -> Option<ed25519::Signature> {
+        Some(self.identity.sign(namespace, message))
+    }
+
+    fn verify(
+        &self,
+        name: &PublicKey,
+        _: &PeerName,
+        namespace: &[u8],
+        message: &[u8],
+        signature: &ed25519::Signature,
+    ) -> bool {
+        commonware_cryptography::Verifier::verify(name, namespace, message, signature)
+    }
+
+    fn named(&self, name: &PublicKey) -> Option<PeerName> {
+        Some(PeerName(name.clone()))
     }
 }
 
