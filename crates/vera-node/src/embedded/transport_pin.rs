@@ -56,8 +56,11 @@ pub fn prepare_solo_transport_pin(
 /// Install a live transport pin and local evidence on a stopped solo home.
 ///
 /// The caller supplies an independently trusted genesis and transport commitment.
-/// Proofs are JSON-encoded record responses for consecutive epochs from
-/// `activation_epoch` through `through_epoch`, inclusive. Finality is verified
+/// Proofs are JSON-encoded record responses for consecutive epochs ending
+/// at `through_epoch`. A newly installed pin requires the entire series from
+/// `activation_epoch`. An installed pin also accepts a suffix when the
+/// preceding proofs are already held in its authenticated local archive.
+/// Finality is verified
 /// against the installed genesis and, where needed, local pinned committee evidence.
 /// A separately configured finality pin must agree with any installed epoch
 /// and commitment. Archive URLs are ignored.

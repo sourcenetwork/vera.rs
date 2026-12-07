@@ -1064,15 +1064,15 @@ pub(crate) fn install_pin_bundle(
 ) -> anyhow::Result<()> {
     let activation_epoch = NonZeroU64::new(anchor.activation_epoch)
         .ok_or_else(|| anyhow::anyhow!("transport activation epoch must be nonzero"))?;
-    let proof_count = through_epoch
-        .get()
-        .checked_sub(activation_epoch.get())
-        .and_then(|count| count.checked_add(1))
-        .and_then(|count| usize::try_from(count).ok());
-    anyhow::ensure!(
-        proof_count == Some(proofs.len()),
-        "transport proof bundle does not cover the specified epochs",
-    );
+    let first_epoch = proofs
+        .len()
+        .checked_sub(1)
+        .and_then(|offset| u64::try_from(offset).ok())
+        .and_then(|offset| through_epoch.get().checked_sub(offset))
+        .filter(|first| *first >= activation_epoch.get())
+        .ok_or_else(|| {
+            anyhow::anyhow!("transport proof bundle does not cover the specified epochs")
+        })?;
     let expected = ActivationPin::local(activation_epoch, anchor.commitment, Some(through_epoch));
     let evidence = home.join("transport-evidence");
     let installed = activation_pin(home, &evidence)?;
@@ -1092,12 +1092,22 @@ pub(crate) fn install_pin_bundle(
             .is_none_or(|prior| prior <= through_epoch),
         "cannot lower the existing transport evidence horizon",
     );
-    let (activation, successors) = proofs
-        .split_first()
-        .ok_or_else(|| anyhow::anyhow!("missing transport activation proof"))?;
-    let mut directory = TransportDirectory::verify_activation(activation, anchor, trust)?;
-    for proof in successors {
-        directory = directory.verify_successor(proof, trust)?;
+    let store = TransportEvidenceStore::new(&evidence);
+    let prefix = if first_epoch == activation_epoch.get() {
+        None
+    } else {
+        anyhow::ensure!(
+            installed.is_some(),
+            "transport proof suffix requires an installed pin and predecessor evidence",
+        );
+        Some(store.restore(anchor, first_epoch - 1, trust)?)
+    };
+    let mut verified = None;
+    for proof in proofs {
+        verified = Some(match verified.as_ref().or(prefix.as_ref()) {
+            Some(previous) => previous.verify_successor(proof, trust)?,
+            None => TransportDirectory::verify_activation(proof, anchor, trust)?,
+        });
     }
 
     // A valid pin requires the entire horizon at startup. If evidence
@@ -1109,10 +1119,12 @@ pub(crate) fn install_pin_bundle(
     }
     fs::create_dir_all(&evidence)?;
     File::open(home)?.sync_all()?;
-    let store = TransportEvidenceStore::new(evidence);
-    let mut directory = store.store_activation(anchor, activation, trust)?;
-    for proof in successors {
-        directory = store.store_successor(&directory, proof, trust)?;
+    let mut directory = prefix;
+    for proof in proofs {
+        directory = Some(match directory {
+            Some(previous) => store.store_successor(&previous, proof, trust)?,
+            None => store.store_activation(anchor, proof, trust)?,
+        });
     }
     if installed.is_some_and(|installed| installed != expected) {
         vera_cli::write_durable(&pin_path, &pin_bytes)?;

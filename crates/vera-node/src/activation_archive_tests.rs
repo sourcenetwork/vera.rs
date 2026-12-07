@@ -351,6 +351,9 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
             &restored,
         )
     };
+    assert!(install(&transport_anchor, &proofs[1..]).is_err());
+    assert!(!transport_pin.exists());
+    assert!(!transport_path.exists());
     let foreign = TransportAnchor {
         genesis: BlockId(B256::repeat_byte(92)),
         ..transport_anchor
@@ -384,12 +387,15 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
             .restore(&transport_anchor, through.get(), &restored)
             .is_err()
     );
-    install(&transport_anchor, &proofs).unwrap();
+    let pin_before_extension = std::fs::read(&transport_pin).unwrap();
+    assert!(install(&transport_anchor, &tampered[1..]).is_err());
+    assert_eq!(std::fs::read(&transport_pin).unwrap(), pin_before_extension);
+    install(&transport_anchor, &proofs[1..]).unwrap();
     let directory = transport_store
         .restore(&transport_anchor, through.get(), &restored)
         .unwrap();
     assert_eq!(directory.epoch(), through.get());
-    install(&transport_anchor, &proofs).unwrap();
+    install(&transport_anchor, &proofs[1..]).unwrap();
     assert!(
         install_activation()
             .unwrap_err()
