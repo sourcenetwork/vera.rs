@@ -502,6 +502,33 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         consensus_pubkey: hex::encode(identity.as_ref()),
         mldsa65_public_key: hex::encode(validator_seed.public_key()),
     }]);
+    #[cfg(feature = "post-quantum")]
+    let worker_dir = tempfile::tempdir()?;
+    #[cfg(feature = "post-quantum")]
+    let worker_secret = std::cell::RefCell::<Option<zeroize::Zeroizing<Vec<u8>>>>::default();
+    #[cfg(feature = "post-quantum")]
+    let open_worker = || {
+        vera_client::NativeWorker::open(
+            worker_dir.path(),
+            chain_id,
+            |_| worker_secret.borrow().clone().ok_or("missing worker key"),
+            |_, secret| {
+                worker_secret.replace(Some(zeroize::Zeroizing::new(secret.to_vec())));
+                Ok::<_, &'static str>(())
+            },
+        )
+    };
+    #[cfg(feature = "post-quantum")]
+    let mut worker = open_worker()?;
+    #[cfg(feature = "post-quantum")]
+    let worker_key = SigningKey::from_seed(&[71; 32]);
+    #[cfg(feature = "post-quantum")]
+    genesis
+        .hybrid_command_keys
+        .push(vera_genesis::HybridCommandKey {
+            bls_public_key: hex::encode(worker.public_key()),
+            mldsa65_public_key: hex::encode(worker_key.public_key()),
+        });
     let bootstrap_operator = |last| -> anyhow::Result<_> {
         let mut secret = [0u8; 32];
         secret[31] = last;
@@ -1165,25 +1192,49 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 .is_err()
         );
         assert_eq!(archive.chain_id().await?, chain_id);
-        let write = archive
-            .native_create_policy(
-                &BlsSigner::new(71u64.into(), chain_id)?,
-                br#"{"name":"after_takeover","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#,
-                2,
-                Default::default(),
-            )
+        use alloy_sol_types::SolCall as _;
+        let target = vera_client::ACP_ADDRESS;
+        let call = vera_modules::acp::abi::IAcp::createPolicyCall {
+            policy: "name: after_takeover\nresources:\n  - name: file\n".into(),
+            marshalType: 1,
+            nonce: Default::default(),
+        }
+        .abi_encode();
+        let classical = worker.prepare(target, call.clone().into())?;
+        let refusal = archive.send_native_tx(classical).await.unwrap_err();
+        assert!(
+            refusal
+                .to_string()
+                .contains("must use a hybrid command signature"),
+            "{refusal}"
+        );
+        let (_, credential) = archive
+            .read_hybrid_command_key_with_trust(worker.public_key(), change.cut.height, &schedule)
             .await?;
-        assert!(write.success, "{:?}", write.refusal);
+        let pending = worker
+            .prepare_hybrid(
+                target,
+                call.into(),
+                genesis_id.0,
+                &credential.expect("worker enrollment survives takeover"),
+                &worker_key,
+                &mut commonware_utils::sys_rng(),
+            )?
+            .to_vec();
+        drop(worker);
+        let mut worker = open_worker()?;
+        assert_eq!(worker.pending(), Some(pending.as_slice()));
+        let request = archive.send_native_tx(&pending).await?;
+        let write = archive
+            .wait_for_receipt(request, Duration::from_millis(25), 200)
+            .await?;
         assert!(write.block_number > change.cut.height);
         let committed = archive
-            .read_receipt(write.transaction_hash, &schedule)
+            .read_receipt(request, &schedule)
             .await?
             .expect("the new holder serves the certified ACP receipt");
-        assert!(
-            committed
-                .verify_with_finality(write.transaction_hash, &schedule)?
-                .success()
-        );
+        assert!(worker.acknowledge(&committed, &schedule)?.success());
+        assert!(worker.pending().is_none());
         let refreshed = tempfile::tempdir()?;
         archive
             .restore_mldsa65_from_archive(
