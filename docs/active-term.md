@@ -542,7 +542,11 @@ that arrived after its archive was cleared. One can arrive from an active
 device that was still running while the cut was chosen. In that case the
 takeover is abandoned with `TermRefusal::NotAtCut`, the certificate is
 dropped, and the device starts as a backup again with
-`EmbeddedConfig::following`; a new takeover names the later block.
+`EmbeddedConfig::following`; a new takeover names the later block. A device
+stopped after its history recorded the cut and before marshal recorded the
+cut as processed recovers marshal one block or more below the cut; its
+archive holds the cut's block, which marshal delivers again before
+consensus proposes, so that start is on the cut.
 
 ### What a device stores
 
