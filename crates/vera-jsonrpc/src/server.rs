@@ -17,6 +17,8 @@ use vera_indexer::{BlockIndex, LightBlockIndex};
 use vera_domain::GossipHeader;
 
 use crate::header_subscribe::{HeaderSubscriptionApiImpl, HeaderSubscriptionApiServer};
+#[cfg(feature = "post-quantum")]
+use crate::vera_api::HybridTermApiServer;
 
 use crate::{
     state::NodeState,
@@ -226,6 +228,8 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
 
     /// Build the method table served by this node, without binding a listener.
     pub fn into_module(self) -> Result<jsonrpsee::RpcModule<()>, ServerError> {
+        #[cfg(feature = "post-quantum")]
+        let hybrid_term_api = self.state.clone();
         let node_state = Arc::new(self.state);
         let tx_submit = self.tx_submit;
         let state_provider = self.state_provider;
@@ -277,6 +281,8 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
 
         let mut module = jsonrpsee::RpcModule::new(());
         module.merge(vera_api.into_rpc())?;
+        #[cfg(feature = "post-quantum")]
+        module.merge(hybrid_term_api.into_rpc())?;
         if let Some(headers) = subscription_headers {
             module.merge(HeaderSubscriptionApiImpl(headers).into_rpc())?;
         }

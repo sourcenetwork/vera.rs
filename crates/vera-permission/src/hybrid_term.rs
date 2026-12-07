@@ -20,6 +20,22 @@ use crate::{RECORD_PROOF_BYTES, RecordProof};
 pub const HYBRID_TERM_EVIDENCE_RESPONSE_BYTES: usize =
     LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
 
+/// Wire budget for an accepted hybrid term, its cut evidence and the RPC envelope.
+#[cfg(feature = "post-quantum")]
+pub const HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES: usize =
+    HYBRID_TERM_EVIDENCE_RESPONSE_BYTES + vera_domain::MAX_TERM_CERTIFICATE_BYTES;
+
+/// An accepted hybrid term and the public evidence authenticating its exact cut.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CertifiedHybridTerm {
+    /// The approved deployment, holder, term, and predecessor cut.
+    pub certificate: HybridTermCertificate,
+    /// Certified credentials for the holder and signers at that cut.
+    pub evidence: HybridTermEvidence,
+}
+
 /// The finalized cut and the device transport credentials used to approve it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

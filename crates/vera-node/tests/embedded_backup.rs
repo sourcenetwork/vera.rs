@@ -1867,6 +1867,22 @@ async fn hybrid_backup_after_activation(
                 .read_finalized_revision_with_trust(change.cut.height, &restored)
                 .await?;
             assert_eq!(restored.finalized_block(&old)?.id().0, change.cut.block);
+            let accepted: Option<vera_permission::CertifiedHybridTerm> = follower
+                .rpc()
+                .request("vera_getHybridTermCertificate", vec![])
+                .await?;
+            let accepted = accepted.expect("the newly active node serves its accepted term");
+            assert_eq!(accepted.certificate, authorization.certificate);
+            assert_eq!(accepted.evidence, authorization.evidence);
+            assert_eq!(accepted.certificate.change.cut, change.cut);
+            accepted
+                .evidence
+                .verify(&accepted.certificate, &change.genesis_id, &restored)?;
+            let classical: Option<vera_domain::TermCertificate> = follower
+                .rpc()
+                .request("vera_getTermCertificate", vec![])
+                .await?;
+            assert!(classical.is_none());
             let later_epoch = successor_epoch + 1;
             let later_height = later_epoch * BLOCKS_PER_EPOCH;
             wait_for_height(&client, later_height).await?;

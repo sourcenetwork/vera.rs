@@ -124,6 +124,19 @@ impl Authorization {
         }
     }
 
+    pub(crate) fn publish_term_certificate(&self, status: &vera_jsonrpc::NodeState) {
+        match self {
+            Self::Classical(certificate) => status.set_term_certificate(certificate.clone()),
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(authorization) => {
+                status.replace_hybrid_term_certificate(vera_permission::CertifiedHybridTerm {
+                    certificate: authorization.certificate.clone(),
+                    evidence: authorization.evidence.clone(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn superseded(&self) -> TermRefusal {
         match self {
             Self::Classical(certificate) => TermRefusal::Superseded(Box::new(certificate.clone())),

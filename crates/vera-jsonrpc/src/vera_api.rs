@@ -57,6 +57,30 @@ pub type ReceiptProofLookup = Arc<
         + Sync,
 >;
 
+/// Public evidence for independently verifying an accepted hybrid term.
+#[cfg(feature = "post-quantum")]
+#[rpc(server, namespace = "vera")]
+pub(crate) trait HybridTermApi {
+    /// Return the latest accepted hybrid term and its exact-cut credentials.
+    #[method(name = "getHybridTermCertificate")]
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>>;
+}
+
+#[cfg(feature = "post-quantum")]
+impl HybridTermApiServer for NodeState {
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>> {
+        let certificate = NodeState::hybrid_term_certificate(self);
+        if let Some(certificate) = &certificate {
+            vera_permission::encoded_size(
+                certificate,
+                vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES - 1024,
+            )
+            .map_err(permission::request_error)?;
+        }
+        Ok(certificate)
+    }
+}
+
 /// Vera-specific JSON-RPC API trait.
 ///
 /// Provides methods specific to vera node operations.

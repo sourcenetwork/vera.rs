@@ -673,6 +673,7 @@ where
                         record.certificate = Some(certificate.clone());
                         record.store(&self.data_dir)?;
                         self.record = record;
+                        certificate.publish_term_certificate(&self.status);
                         *self.view.certificate.write() = Some(certificate);
                         return Ok(());
                     }
@@ -746,8 +747,7 @@ where
         record.store(&self.data_dir)?;
         self.record = record;
         *self.view.certificate.write() = Some(certificate.clone());
-        self.status
-            .replace_term_certificate(certificate.classical().cloned());
+        certificate.publish_term_certificate(&self.status);
         Ok(())
     }
 

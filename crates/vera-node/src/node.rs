@@ -1395,7 +1395,7 @@ pub async fn run_node_with_options(
         }
     }
     if let Some(certificate) = &term_record.certificate {
-        node_state.replace_term_certificate(certificate.classical().cloned());
+        certificate.publish_term_certificate(&node_state);
         if let Some(seat) = &seat {
             *seat.view.certificate.write() = Some(certificate.clone());
         }
