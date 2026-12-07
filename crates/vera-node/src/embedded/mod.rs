@@ -381,6 +381,19 @@ impl EmbeddedNode {
             .await?)
     }
 
+    /// Answer an enrolled device with a newer term and a challenge-bound listener.
+    #[cfg(feature = "post-quantum")]
+    pub async fn discover_hybrid_term(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> Result<crate::HybridTermAuthorization, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self.node.term.discover_hybrid_term(address, query).await?)
+    }
+
     /// The newest accepted hybrid term and the evidence retained with it.
     #[cfg(feature = "post-quantum")]
     #[must_use]

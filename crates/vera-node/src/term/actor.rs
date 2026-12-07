@@ -274,6 +274,14 @@ where
                 let _ = reply.send(self.rpc_route(address, &challenge, request.as_deref()));
             }
             #[cfg(feature = "post-quantum")]
+            Command::DiscoverHybridTerm {
+                address,
+                query,
+                reply,
+            } => {
+                let _ = reply.send(self.discover_hybrid_term(address, &query));
+            }
+            #[cfg(feature = "post-quantum")]
             Command::RestoreRpcRoute { endpoint, reply } => {
                 let _ = reply.send(self.restore_rpc_route(&endpoint));
             }

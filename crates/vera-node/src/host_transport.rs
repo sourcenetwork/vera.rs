@@ -76,6 +76,28 @@ impl TransportSeed {
         )
     }
 
+    /// Use both device keys to request a later certified holder.
+    pub fn sign_term_query(
+        &self,
+        genesis: alloy_primitives::B256,
+        after_term: u64,
+        challenge: alloy_primitives::B256,
+        admission: u64,
+        identity: &crate::DeviceKey,
+    ) -> Result<vera_domain::HybridTermQuery, vera_domain::HybridRpcRouteError> {
+        let seed = identity.encode();
+        let seed = seed.as_slice().try_into().expect("a 32-byte Ed25519 seed");
+        vera_domain::HybridTermQuery::sign(
+            genesis,
+            after_term,
+            challenge,
+            admission,
+            seed,
+            &SigningKey::from_seed(self.bytes()),
+            &mut commonware_utils::sys_rng(),
+        )
+    }
+
     /// Sign the joining device's proof of possession for an exact operator request.
     pub fn device_enrollment(
         &self,

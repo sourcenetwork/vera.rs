@@ -1088,6 +1088,57 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         let unknown =
             witness_seed.sign_rpc_request(change, next_challenge, witness_admission, &outsider)?;
         assert!(reopened.answer_hybrid_rpc(unknown).await.is_err());
+        let sign_query = |after_term, genesis, identity: &DeviceKey| {
+            witness_seed.sign_term_query(
+                genesis,
+                after_term,
+                next_challenge,
+                witness_admission,
+                identity,
+            )
+        };
+        let query = sign_query(change.term - 1, genesis_id.0.into(), &witness_key)?;
+        assert!(observing.discover_hybrid_term(query.clone()).await.is_err());
+        let response = reopened.discover_hybrid_term(query.clone()).await?;
+        assert_eq!(response.certificate, authorization.certificate);
+        assert_eq!(response.evidence, authorization.evidence);
+        let discovered = response
+            .rpc
+            .as_ref()
+            .expect("the holder authenticates its listener");
+        assert_eq!(discovered.challenge, next_challenge);
+        assert_eq!(
+            response.verify_rpc_route(
+                &change,
+                &next_challenge,
+                &discovered.statement,
+                &schedule
+            )?,
+            reopened
+                .rpc_addr()
+                .expect("the restarted holder serves RPC"),
+        );
+        let mut tampered = query;
+        tampered.challenge = B256::repeat_byte(0x75);
+        assert!(reopened.discover_hybrid_term(tampered).await.is_err());
+        assert!(
+            reopened
+                .discover_hybrid_term(sign_query(change.term, genesis_id.0.into(), &witness_key)?)
+                .await
+                .is_err()
+        );
+        assert!(
+            reopened
+                .discover_hybrid_term(sign_query(change.term - 1, B256::ZERO, &witness_key)?)
+                .await
+                .is_err()
+        );
+        assert!(
+            reopened
+                .discover_hybrid_term(sign_query(change.term - 1, genesis_id.0.into(), &outsider)?)
+                .await
+                .is_err()
+        );
         let route = reopened.answer_hybrid_rpc(request).await?;
         assert_eq!(
             authorization.verify_rpc_route(&change, &next_challenge, &route, &schedule)?,
@@ -1142,11 +1193,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 activation,
             )
             .await?;
-        let mut following = authorization;
-        following.rpc = Some(vera_node::HybridFollowRoute {
-            challenge: next_challenge,
-            statement: route,
-        });
+        let mut following = response;
         let cached = witness_dir.path().join("device-transport-proof.json");
         std::fs::remove_file(&cached)?;
         let observer_endpoint =
@@ -1159,10 +1206,19 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         );
         let old_url = observer_endpoint.url();
         let challenge = observer_endpoint.challenge()?;
-        following.rpc = Some(vera_node::HybridFollowRoute {
-            challenge,
-            statement: reopened.announce_hybrid_rpc(challenge).await?,
-        });
+        following = reopened
+            .discover_hybrid_term(witness_seed.sign_term_query(
+                genesis_id.0.into(),
+                change.term - 1,
+                challenge,
+                witness_admission,
+                &witness_key,
+            )?)
+            .await?;
+        assert!(
+            serde_json::to_vec(&following)?.len()
+                <= vera_node::HybridTermAuthorization::RPC_RESPONSE_BYTES
+        );
         observing
             .follow_hybrid_routed(following.clone(), observer_endpoint.clone())
             .await?;

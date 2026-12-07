@@ -55,6 +55,12 @@ pub(crate) enum Command {
         reply: Reply<vera_domain::HybridRpcRoute>,
     },
     #[cfg(feature = "post-quantum")]
+    DiscoverHybridTerm {
+        address: std::net::SocketAddr,
+        query: Box<vera_domain::HybridTermQuery>,
+        reply: Reply<crate::HybridTermAuthorization>,
+    },
+    #[cfg(feature = "post-quantum")]
     RestoreRpcRoute {
         endpoint: vera_client::HybridRpcEndpoint,
         reply: Reply<()>,
@@ -119,6 +125,8 @@ impl std::fmt::Debug for Command {
             Self::ApproveHybrid { .. } => "ApproveHybrid",
             #[cfg(feature = "post-quantum")]
             Self::RpcRoute { .. } => "RpcRoute",
+            #[cfg(feature = "post-quantum")]
+            Self::DiscoverHybridTerm { .. } => "DiscoverHybridTerm",
             #[cfg(feature = "post-quantum")]
             Self::RestoreRpcRoute { .. } => "RestoreRpcRoute",
             Self::Probe { .. } => "Probe",
@@ -271,6 +279,20 @@ impl TermControl {
             address,
             challenge,
             request,
+            reply,
+        })
+        .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn discover_hybrid_term(
+        &self,
+        address: std::net::SocketAddr,
+        query: vera_domain::HybridTermQuery,
+    ) -> Result<crate::HybridTermAuthorization, TermRefusal> {
+        self.ask(|reply| Command::DiscoverHybridTerm {
+            address,
+            query: Box::new(query),
             reply,
         })
         .await

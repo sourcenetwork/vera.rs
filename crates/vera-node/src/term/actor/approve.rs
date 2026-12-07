@@ -125,6 +125,78 @@ where
         challenge: &alloy_primitives::B256,
         request: Option<&vera_domain::HybridRpcRequest>,
     ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
+        let (device, authorization) = self.hybrid_rpc_holder()?;
+        if let Some(request) = request {
+            if request.term != authorization.certificate.change {
+                return Err(TermRefusal::Policy(
+                    "RPC route request names a different term".into(),
+                ));
+            }
+            let peer = self.rpc_requester(&request.device)?;
+            request
+                .verify(vera_domain::HybridTermDevice {
+                    admission: peer.admission,
+                    public_key: &peer.public_key,
+                })
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        }
+        self.sign_rpc_route(device, authorization, address, challenge)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn discover_hybrid_term(
+        &self,
+        address: std::net::SocketAddr,
+        query: &vera_domain::HybridTermQuery,
+    ) -> Result<crate::HybridTermAuthorization, TermRefusal> {
+        if query.genesis_id != self.genesis_id {
+            return Err(TermError::Deployment.into());
+        }
+        let (device, authorization) = self.hybrid_rpc_holder()?;
+        let peer = self.rpc_requester(&query.device)?;
+        query
+            .verify(vera_domain::HybridTermDevice {
+                admission: peer.admission,
+                public_key: &peer.public_key,
+            })
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        let held = authorization.certificate.change.term;
+        if held <= query.after_term {
+            return Err(TermRefusal::Stale {
+                offered: held,
+                held: query.after_term,
+            });
+        }
+        let statement = self.sign_rpc_route(device, authorization, address, &query.challenge)?;
+        let mut response = authorization.clone();
+        response.rpc = Some(crate::HybridFollowRoute {
+            challenge: query.challenge,
+            statement,
+        });
+        Ok(response)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn rpc_requester(
+        &self,
+        device: &alloy_primitives::B256,
+    ) -> Result<vera_client::devices::DeviceTransportKey, TermRefusal> {
+        self.modules
+            .read()
+            .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+            .vera
+            .device_transport(&device.0)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?
+            .filter(|key| key.genesis_id == self.genesis_id.0)
+            .ok_or_else(|| {
+                TermRefusal::Policy("RPC route requester has no active device credential".into())
+            })
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn hybrid_rpc_holder(
+        &self,
+    ) -> Result<(alloy_primitives::B256, &crate::HybridTermAuthorization), TermRefusal> {
         use super::Authorization;
         if self.backup {
             return Err(TermRefusal::Backup);
@@ -138,32 +210,17 @@ where
                 "RPC route requires an accepted hybrid term".into(),
             ));
         };
-        if let Some(request) = request {
-            if request.term != authorization.certificate.change {
-                return Err(TermRefusal::Policy(
-                    "RPC route request names a different term".into(),
-                ));
-            }
-            let peer = self
-                .modules
-                .read()
-                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
-                .vera
-                .device_transport(&request.device.0)
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?
-                .filter(|key| key.genesis_id == self.genesis_id.0)
-                .ok_or_else(|| {
-                    TermRefusal::Policy(
-                        "RPC route requester has no active device credential".into(),
-                    )
-                })?;
-            request
-                .verify(vera_domain::HybridTermDevice {
-                    admission: peer.admission,
-                    public_key: &peer.public_key,
-                })
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
-        }
+        Ok((device, authorization))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn sign_rpc_route(
+        &self,
+        device: alloy_primitives::B256,
+        authorization: &crate::HybridTermAuthorization,
+        address: std::net::SocketAddr,
+        challenge: &alloy_primitives::B256,
+    ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
         let holder = authorization
             .evidence
             .verify_holder(
