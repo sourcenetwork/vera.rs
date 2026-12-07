@@ -474,8 +474,11 @@ pub async fn run_node_with_options(
         Some(url) => Some(Arc::new(vera_client::VeraClient::new(url))),
         None => None,
     };
-    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
-        .with_host_transport(transport);
+    let upgrader = crate::validator_transport::ValidatorUpgrader::new(
+        signing_key.clone(),
+        crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+    )
+    .with_host_transport(transport);
     let upgrader = if is_backup {
         // The source's current proof may be certified in an epoch past the verified schedule.
         let credential = || {
@@ -512,11 +515,12 @@ pub async fn run_node_with_options(
     let device_transport =
         (genesis_transport.is_some() || transport_archive.is_some()).then(|| upgrader.clone());
     if let Some(directory) = genesis_transport
-        && !upgrader.is_hybrid()?
+        && !upgrader.is_hybrid()
     {
-        upgrader.install_hybrid(
+        upgrader.install_directory(
             &config.data_dir,
             crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+            0,
             directory,
         )?;
     }
@@ -557,16 +561,22 @@ pub async fn run_node_with_options(
     let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
-    let manager = crate::devices::DeviceManager::new(
+    let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
-        devices,
+        devices.clone(),
         local.clone(),
         crate::devices::Limits {
             capacity: max_peers_per_set.get(),
             retained: tracked_peer_sets.get(),
             peers: has_peers,
         },
+        crate::devices::Registry::suites(oracle.clone(), upgrader.clone()),
     );
+    upgrader.on_suites_changed(move || {
+        if let Err(error) = devices.refresh() {
+            tracing::warn!(%error, "cannot register the peer sets with their new suites");
+        }
+    });
     let vote_network = p2p.register(VOTE_CHANNEL, channel_rate);
     let certificate_network = p2p.register(CERTIFICATE_CHANNEL, channel_rate);
     let resolver_network = p2p.register(RESOLVER_CHANNEL, channel_rate);

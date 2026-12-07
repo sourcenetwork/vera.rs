@@ -72,9 +72,12 @@ type Preset = fn(
 ) -> PeerDiscovery;
 
 fn commonware(preset: Preset) -> Profile {
+    let scope = crate::validator_transport::TransportScope::Runtime(vera_domain::BlockId(
+        alloy_primitives::B256::ZERO,
+    ));
     profile(&preset(
-        ValidatorUpgrader::new(PrivateKey::from_seed(1)),
-        &[NAMESPACE, P2P_SUFFIX].concat(),
+        ValidatorUpgrader::new(PrivateKey::from_seed(1), scope),
+        &scope.namespace(&[NAMESPACE, P2P_SUFFIX].concat()),
         listen(),
         Ingress::Socket(listen()),
         Vec::new(),

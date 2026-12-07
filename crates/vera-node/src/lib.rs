@@ -87,6 +87,7 @@ pub use participants::{RegistryParticipants, validator_address};
 mod peer_capacity;
 mod peer_discovery;
 mod peer_kem;
+mod transport_suites;
 mod validator_transport;
 
 mod proposal_hold;
