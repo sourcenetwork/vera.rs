@@ -90,6 +90,7 @@ pub(crate) enum Asked {
 #[derive(Debug, Default)]
 pub(crate) struct View {
     pub(crate) guard: TermGuard,
+    pub(crate) retirement_arming: Arc<parking_lot::Mutex<()>>,
     pub(crate) certificate: RwLock<Option<Authorization>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
@@ -136,6 +137,11 @@ impl std::fmt::Debug for Command {
 }
 
 impl TermControl {
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn retirement_arming(&self) -> Arc<parking_lot::Mutex<()>> {
+        self.view.retirement_arming.clone()
+    }
+
     pub(crate) fn new() -> (Self, TermSeat) {
         let (sender, commands) = mpsc::unbounded_channel();
         let view = Arc::new(View::default());

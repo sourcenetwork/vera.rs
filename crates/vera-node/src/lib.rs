@@ -94,6 +94,7 @@ mod replay;
 mod runtime_engine;
 mod runtime_scheme;
 mod snapshot_refresh;
+mod voter_retirement;
 mod watchdog;
 pub use provider::{DynamicProvider, Registrar};
 pub(crate) use watchdog::run as run_watchdog;

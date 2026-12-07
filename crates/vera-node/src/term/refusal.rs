@@ -72,6 +72,14 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
+    /// The active voter completed an explicitly planned retirement.
+    #[error("planned ML-DSA voter retired at block {} before epoch {epoch}", cut.height)]
+    PlannedVoterRetirement {
+        /// Final predecessor block.
+        cut: vera_domain::TermCut,
+        /// First epoch the outgoing participant does not enter.
+        epoch: u64,
+    },
     /// Another device holds a later hybrid-authorized term.
     #[cfg(feature = "post-quantum")]
     #[error("another device holds hybrid term {0}")]

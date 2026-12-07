@@ -249,7 +249,13 @@ impl FinalizedSink for NodeSink {
                 .expect("checkpoint boundary must have a direct finalization");
             let material = self.light_index.get_epoch_material(artifacts.epoch);
             capture
-                .persist(block, &artifacts.finalization, material.as_ref(), record)
+                .persist(
+                    block,
+                    &artifacts.finalization,
+                    material.as_ref(),
+                    record,
+                    self.executor.modules().clone(),
+                )
                 .await
                 .expect("save authenticated committee evidence before acknowledging its boundary");
         }
@@ -405,5 +411,10 @@ impl FinalizedSink for NodeSink {
             .unwrap_or_default();
         recheck(&self.mempool, &self.validator, nonces).await;
         completed();
+        if let Some(capture) = &self.checkpoint_capture {
+            capture
+                .finish_retirement(block)
+                .expect("signal retirement after finalized boundary");
+        }
     }
 }

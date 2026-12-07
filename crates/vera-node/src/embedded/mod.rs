@@ -289,6 +289,86 @@ impl EmbeddedNode {
         self.restart(config).await
     }
 
+    /// Arm this active validator to retire at its certified successor boundary.
+    ///
+    /// The successor publication proof must be certified by the currently active
+    /// ML-DSA committee. The destination is a different admitted device.
+    #[cfg(feature = "post-quantum")]
+    pub async fn arm_planned_voter_retirement(
+        &mut self,
+        destination: &PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        if self.node.backup {
+            return Err(TermRefusal::Backup.into());
+        }
+        let switching = self
+            .node
+            .config
+            .switching
+            .as_ref()
+            .ok_or(TermRefusal::NotConfigured)?;
+        let from = device_id(&switching.device_key.public_key());
+        let to = device_id(destination);
+        let devices = self.devices()?;
+        let status: vera_jsonrpc::NodeStatus = self
+            .rpc
+            .request("vera_nodeStatus", vec![])
+            .await
+            .map_err(|error| {
+                TermRefusal::Policy(format!("cannot read retirement head: {error}"))
+            })?;
+        let epoch_length = std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+            .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
+        if status
+            .finalized_height
+            .map(|height| height / epoch_length.get())
+            != successor_epoch.checked_sub(1)
+            || status
+                .finalized_height
+                .and_then(|height| height.checked_add(1))
+                == successor_epoch.checked_mul(epoch_length.get())
+        {
+            return Err(TermRefusal::Policy(
+                "retirement must be armed in the predecessor epoch before its boundary".into(),
+            )
+            .into());
+        }
+        let home = self.node.data_dir.clone();
+        let genesis = vera_domain::BlockId(self.genesis_id);
+        let consensus_key = self.node.consensus_key;
+        let pin = self.node.config.finality_pin.clone();
+        let identity = self.node.identity.clone();
+        let term = self.term();
+        let arming = self.node.term.retirement_arming();
+        tokio::task::spawn_blocking(move || {
+            let _arming = arming.lock();
+            let capture = crate::checkpoint_capture::CheckpointCapture::load(
+                &home,
+                genesis,
+                epoch_length,
+                consensus_key,
+                pin,
+            )?
+            .ok_or_else(|| anyhow::anyhow!("retirement requires a pinned ML-DSA schedule"))?;
+            capture.arm_retirement(
+                identity,
+                (&devices, from, to),
+                term,
+                successor_epoch,
+                &publication_evidence,
+            )
+        })
+        .await
+        .map_err(|error| TermRefusal::Policy(format!("arming retirement stopped: {error}")))?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("cannot arm planned voter retirement: {error:#}"))
+        })?;
+        Ok(())
+    }
+
     /// Promote at a certified ML-DSA successor boundary using a rotated local voter key.
     ///
     /// The destination must already hold the successor evidence and the certified

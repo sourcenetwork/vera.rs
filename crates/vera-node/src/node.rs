@@ -405,6 +405,9 @@ pub async fn run_node_with_options(
             .map(|capture| capture.activation_epoch()),
         (!is_backup).then(|| (local.clone(), config.data_dir.join("mldsa65-voters"))),
     );
+    if !is_backup && let Some(capture) = &checkpoint_capture {
+        capture.recover_retirement(&local, &history, &runtime)?;
+    }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
     let mut verified_epoch = None;
@@ -417,6 +420,10 @@ pub async fn run_node_with_options(
         )
         .await??
         {
+            // An archive source may just have supplied the pending boundary.
+            if !is_backup {
+                capture.recover_retirement(&local, &history, &runtime)?;
+            }
             verified_epoch = Some(schedule.latest_epoch());
             runtime.install(&schedule)?;
             #[cfg(feature = "post-quantum")]
@@ -431,8 +438,11 @@ pub async fn run_node_with_options(
             }
         }
     }
+    let retirement_arming = seat
+        .as_ref()
+        .map(|seat| seat.view.retirement_arming.clone());
     let checkpoint_capture =
-        checkpoint_capture.map(|capture| capture.with_runtime(runtime.clone()));
+        checkpoint_capture.map(|capture| capture.with_runtime(runtime.clone(), retirement_arming));
     let transport_verifier = Arc::new(crate::validator_transport::TransportFinality {
         committee: checkpoint_capture.clone(),
         historical: *sharing.public(),
@@ -1669,6 +1679,23 @@ pub async fn run_node_with_options(
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
     }
 
+    // A recovered boundary may finish retiring during replay. Do not expose
+    // this active node's RPC table while that retirement is pending.
+    if runtime.retirement_cut().is_some() {
+        ::tokio::select! {
+            refusal = runtime.retired() => return Err(refusal.into()),
+            result = &mut startup_actors => {
+                anyhow::bail!("validator actor stopped while replaying retirement: {result:?}");
+            }
+            _ = ::tokio::time::sleep(timeout) => {
+                anyhow::bail!("timed out replaying the planned voter retirement boundary");
+            }
+            Some(refusal) = term_refusals.recv() => {
+                return Err(crate::term::resync_after(&data_dir, refusal));
+            }
+        }
+    }
+
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
         .with_max_connections(config.rpc.max_connections.get())
         .with_tx_submit(tx_submit)
@@ -1752,6 +1779,7 @@ pub async fn run_node_with_options(
 
     ::tokio::select! {
         result = &mut startup_actors => result,
+        refusal = runtime.retired() => return Err(refusal.into()),
         result = Handle::select(state_resolver_handles) => result,
         Some(refusal) = term_refusals.recv() => {
             return Err(crate::term::resync_after(&data_dir, refusal));

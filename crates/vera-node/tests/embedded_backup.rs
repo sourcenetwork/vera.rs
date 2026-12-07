@@ -510,6 +510,12 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
     let identity = dealt.keys().public_key();
     let validator_seed = TransportSeed::generate()?;
     let mut genesis: VeraGenesis = serde_json::from_slice(dealt.record())?;
+    let incumbent_device = DeviceKey::generate()?;
+    if planned {
+        genesis
+            .devices
+            .push(hex::encode(incumbent_device.public_key().as_ref()));
+    }
     genesis.validator_transport = Some(vec![GenesisTransportKey {
         consensus_pubkey: hex::encode(identity.as_ref()),
         mldsa65_public_key: hex::encode(validator_seed.public_key()),
@@ -589,6 +595,9 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
         settled: SoloPacing::SETTLED,
     };
     active_settings.pacing = Some(pacing(Duration::from_millis(100)));
+    if planned {
+        active_settings.switching = Some(vera_node::Switching::new(incumbent_device, vec![]));
+    }
 
     let active = EmbeddedNode::start(active_settings.clone()).await?;
     let genesis_id = active.genesis_id();
@@ -708,7 +717,7 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
     )?;
     active_settings.finality_pin = Some(pin.clone());
     active_settings.pacing = Some(pacing(Duration::from_secs(1)));
-    let active = EmbeddedNode::start(active_settings.clone()).await?;
+    let mut active = EmbeddedNode::start(active_settings.clone()).await?;
     let active_url = format!("http://{}", active.rpc_addr().unwrap());
     let active_client = VeraClient::new(&active_url);
     let activation_height = wait_for_height(&active_client, boundary).await?;
@@ -1067,14 +1076,60 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                     .await?
                     .success
             );
+            let publication = active_client
+                .read_current_record_with_trust(
+                    vera_domain::ModuleId::Vera,
+                    &vera_modules::vera::mldsa65::successor_checkpoint_key(successor_epoch),
+                    activation_height,
+                    &schedule,
+                    vera_permission::RECORD_PROOF_BYTES,
+                )
+                .await?;
+            let publication_bytes = serde_json::to_vec(&publication)?;
+            assert!(
+                active
+                    .arm_planned_voter_retirement(
+                        &device_key.public_key(),
+                        successor_epoch + 1,
+                        publication_bytes.clone(),
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(!active_dir.join("planned-voter-retirement.json").exists());
+            active
+                .arm_planned_voter_retirement(
+                    &device_key.public_key(),
+                    successor_epoch,
+                    publication_bytes,
+                )
+                .await?;
             let successor_cut = successor_epoch * BLOCKS_PER_EPOCH - 1;
             assert_eq!(
                 wait_for_height(&follower_client, successor_cut).await?,
                 successor_cut
             );
-            // The incumbent has no successor seed. It may have already stopped
-            // while entering that epoch.
-            let _ = active.stop().await;
+            let retired = tokio::time::timeout(Duration::from_secs(5), active.failed()).await?;
+            assert!(
+                matches!(
+                    retired,
+                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch })
+                        if cut.height == successor_cut && epoch == successor_epoch
+                ),
+                "{retired}"
+            );
+            active.stop().await?;
+            let reopened = EmbeddedNode::start(active_settings.clone())
+                .await
+                .expect_err("retired incumbent must not restart as active");
+            assert!(
+                matches!(
+                    reopened,
+                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch })
+                        if cut.height == successor_cut && epoch == successor_epoch
+                ),
+                "{reopened}"
+            );
         } else {
             active.stop().await?;
         }
@@ -1212,6 +1267,16 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                 .read_finalized_revision_with_trust(change.cut.height, &restored)
                 .await?;
             assert_eq!(restored.finalized_block(&old)?.id().0, change.cut.block);
+            let later_epoch = successor_epoch + 1;
+            let later_height = later_epoch * BLOCKS_PER_EPOCH;
+            wait_for_height(&client, later_height).await?;
+            let continued =
+                Mldsa65EvidenceStore::new(follower_dir.path().join("committee-evidence"))
+                    .restore(&anchor, later_epoch)?;
+            let later = client
+                .read_finalized_revision_with_trust(later_height, &continued)
+                .await?;
+            assert_eq!(later.epoch, later_epoch);
             follower.stop().await?;
             observing.stop().await?;
             return Ok(());

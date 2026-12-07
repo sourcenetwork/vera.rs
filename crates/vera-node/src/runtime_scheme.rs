@@ -19,15 +19,18 @@ pub(crate) struct RuntimeSchedule {
     activation: Option<Epoch>,
     schedule: Arc<watch::Sender<Option<Activation>>>,
     voter: Option<(PublicKey, PathBuf)>,
+    retirement: Arc<watch::Sender<Option<(Epoch, vera_domain::TermCut, bool)>>>,
 }
 
 impl RuntimeSchedule {
     pub(crate) fn new(activation: Option<Epoch>, voter: Option<(PublicKey, PathBuf)>) -> Self {
         let (schedule, _) = watch::channel(None);
+        let (retirement, _) = watch::channel(None);
         Self {
             activation,
             schedule: Arc::new(schedule),
             voter,
+            retirement: Arc::new(retirement),
         }
     }
 
@@ -67,6 +70,41 @@ impl RuntimeSchedule {
             .is_some_and(|activation| epoch >= activation)
     }
 
+    pub(crate) fn voter_identity(&self) -> Option<&PublicKey> {
+        self.voter.as_ref().map(|(identity, _)| identity)
+    }
+
+    pub(crate) fn retirement_cut(&self) -> Option<(Epoch, vera_domain::TermCut)> {
+        self.retirement.borrow().map(|(epoch, cut, _)| (epoch, cut))
+    }
+
+    pub(crate) fn fence_retirement(&self, epoch: Epoch, cut: vera_domain::TermCut) {
+        self.retirement.send_replace(Some((epoch, cut, false)));
+    }
+
+    pub(crate) fn retire_at(&self, block: &vera_domain::Block) {
+        self.retirement.send_if_modified(|value| match value {
+            Some((_, cut, done)) if cut.height == block.height && cut.block == block.id().0 => {
+                *done = true;
+                true
+            }
+            _ => false,
+        });
+    }
+
+    pub(crate) async fn retired(&self) -> crate::TermRefusal {
+        let mut receiver = self.retirement.subscribe();
+        let ready = receiver
+            .wait_for(|state| state.is_some_and(|(_, _, done)| done))
+            .await
+            .expect("retirement sender is held by the runtime");
+        let (epoch, cut, _) = ready.expect("the retirement gate is complete");
+        crate::TermRefusal::PlannedVoterRetirement {
+            cut,
+            epoch: epoch.get(),
+        }
+    }
+
     pub(crate) async fn wait_for_epoch(&self, epoch: Epoch) {
         self.schedule
             .subscribe()
@@ -76,6 +114,13 @@ impl RuntimeSchedule {
             })
             .await
             .expect("runtime schedule is held by the consensus registrar");
+        if self
+            .retirement
+            .borrow()
+            .is_some_and(|(retired, _, _)| epoch >= retired)
+        {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -98,6 +143,13 @@ impl Provider for RuntimeSchedule {
     }
 
     fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
+        if self
+            .retirement
+            .borrow()
+            .is_some_and(|(retired, _, _)| epoch >= retired)
+        {
+            return None;
+        }
         let schedule = self.schedule.borrow().as_ref()?.clone();
         if let Some((identity, directory)) = &self.voter
             && let Some(key_id) = schedule.voter_key_id(epoch, identity)
