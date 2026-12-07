@@ -13,11 +13,18 @@ use vera_client::administration::{
 };
 use vera_domain::{
     Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError,
-    Mldsa65TransitionTrust,
+    Mldsa65TransitionTrust, ModuleId,
 };
 use vera_indexer::StoredEpochMaterial;
-use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
-use vera_permission::{RecordProof, RecordResponse};
+use vera_modules::vera::{
+    devices::{DeviceTransportKey, device_transport_key},
+    mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key},
+};
+use vera_permission::{RECORD_PROOF_BYTES, RecordProof, RecordResponse};
+
+use crate::{
+    DeviceTransportAnchor, HostTransport, validator_transport::read_cached_device_transport,
+};
 
 /// Trust pin for the first ML-DSA finality committee of a deployment.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
@@ -97,6 +104,12 @@ pub fn read_mldsa65_activation_pin(home: &Path) -> anyhow::Result<Option<Mldsa65
 }
 
 #[derive(Clone, Debug)]
+struct BackupDeviceCapture {
+    anchor: DeviceTransportAnchor,
+    binding: DeviceTransportKey,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct CheckpointCapture {
     activation_epoch: NonZeroU64,
     anchor: Mldsa65ScheduleAnchor,
@@ -106,6 +119,7 @@ pub(crate) struct CheckpointCapture {
     archive: Option<Mldsa65EvidenceArchive>,
     direct_archive: bool,
     runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
+    backup_device: Option<Arc<BackupDeviceCapture>>,
     verified: Arc<parking_lot::RwLock<Option<Arc<Mldsa65TransitionTrust>>>>,
 }
 
@@ -137,6 +151,7 @@ impl CheckpointCapture {
             archive: pin.archive,
             direct_archive: false,
             runtime: None,
+            backup_device: None,
             verified: Arc::default(),
         }))
     }
@@ -609,12 +624,84 @@ impl CheckpointCapture {
         })
     }
 
+    pub(crate) fn with_backup_device(mut self, transport: &HostTransport) -> Self {
+        self.backup_device =
+            transport
+                .device_anchor
+                .zip(transport.device.as_ref())
+                .map(|(anchor, seed)| {
+                    Arc::new(BackupDeviceCapture {
+                        anchor,
+                        binding: DeviceTransportKey {
+                            genesis_id: anchor.genesis_id,
+                            admission: anchor.admission,
+                            public_key: seed.public_key(),
+                        },
+                    })
+                });
+        self
+    }
+
+    pub(crate) fn backup_device_record_key(&self, block: &Block) -> Option<Vec<u8>> {
+        let device = self.backup_device.as_ref()?;
+        (self.successor_epoch(block)? > self.activation_epoch.get()
+            && block.height >= device.anchor.minimum_height)
+            .then(|| device_transport_key(&device.anchor.device))
+    }
+
+    fn persist_backup_device(
+        &self,
+        proof: RecordResponse,
+        block: BlockId,
+        trust: &Mldsa65TransitionTrust,
+    ) -> anyhow::Result<()> {
+        let device = self
+            .backup_device
+            .as_ref()
+            .expect("only a paired backup captures its device proof");
+        let anchor = &device.anchor;
+        proof.verify(
+            ModuleId::Vera,
+            &device_transport_key(&anchor.device),
+            anchor.minimum_height,
+            trust,
+            RECORD_PROOF_BYTES,
+        )?;
+        let Some(value) = proof.record.value.as_ref() else {
+            return Ok(());
+        };
+        if DeviceTransportKey::decode(value)? != device.binding {
+            return Ok(());
+        }
+        let path = self.home.join("device-transport-proof.json");
+        let height = proof.revision.height;
+        if let Some(cached) = read_cached_device_transport(&self.home)? {
+            if cached.height() > height {
+                // Startup can obtain a current proof before replaying this boundary.
+                return Ok(());
+            }
+            if cached.height() == height {
+                let binding = cached.verify(&anchor.genesis_id, &anchor.device, height, trust)?;
+                anyhow::ensure!(
+                    binding.as_ref() == Some(&device.binding)
+                        && trust.finalized_block(cached.revision())?.id() == block,
+                    "the device proof cache conflicts with the certified successor cut"
+                );
+                vera_cli::sync_parent(&path)?;
+                return Ok(());
+            }
+        }
+        vera_cli::write_durable(&path, &serde_json::to_vec(&proof)?)?;
+        Ok(())
+    }
+
     pub(crate) async fn persist(
         &self,
         block: &Block,
         finalization: &[u8],
         epoch_material: Option<&StoredEpochMaterial>,
         record: RecordProof,
+        backup_device: Option<RecordProof>,
         modules: std::sync::Arc<std::sync::RwLock<vera_modules::ModuleState>>,
     ) -> Result<(), CaptureError> {
         let epoch = self.successor_epoch(block).ok_or(CaptureError::Boundary)?;
@@ -638,6 +725,10 @@ impl CheckpointCapture {
                     return Err(CaptureError::Boundary);
                 }
             }
+            let backup_device = backup_device.map(|record| RecordResponse {
+                revision: revision.clone(),
+                record,
+            });
             let proof = serde_json::to_vec(&RecordResponse { revision, record })?;
             if activation {
                 store.store_activation(&anchor, &proof)?;
@@ -676,6 +767,11 @@ impl CheckpointCapture {
                         .map_err(CaptureError::Retirement)?;
                     runtime.fence_retirement(Epoch::new(epoch), cut, intent.term);
                 }
+                if let Some(proof) = backup_device {
+                    capture
+                        .persist_backup_device(proof, block.id(), &schedule)
+                        .map_err(CaptureError::BackupDevice)?;
+                }
                 capture.install_verified(schedule)?;
             }
             Ok(())
@@ -700,6 +796,8 @@ impl FinalityTrust for CheckpointCapture {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CaptureError {
+    #[error("paired backup device proof: {0:#}")]
+    BackupDevice(#[source] anyhow::Error),
     #[error("planned voter retirement: {0:#}")]
     Retirement(#[source] anyhow::Error),
     #[error("the ML-DSA activation pin is missing while its evidence exists")]

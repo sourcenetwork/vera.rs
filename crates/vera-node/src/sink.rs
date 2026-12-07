@@ -200,6 +200,9 @@ impl FinalizedSink for NodeSink {
             self.checkpoint_capture
                 .as_ref()
                 .and_then(|capture| capture.record_key(block)),
+            self.checkpoint_capture
+                .as_ref()
+                .and_then(|capture| capture.backup_device_record_key(block)),
             self.transport_archive
                 .as_ref()
                 .and_then(|archive| archive.record_key(block)),
@@ -244,6 +247,11 @@ impl FinalizedSink for NodeSink {
             let record = records
                 .next()
                 .expect("checkpoint boundary has a captured record");
+            let backup_device = capture.backup_device_record_key(block).map(|_| {
+                records
+                    .next()
+                    .expect("successor boundary has a captured backup device record")
+            });
             let artifacts = artifacts
                 .as_ref()
                 .expect("checkpoint boundary must have a direct finalization");
@@ -254,6 +262,7 @@ impl FinalizedSink for NodeSink {
                     &artifacts.finalization,
                     material.as_ref(),
                     record,
+                    backup_device,
                     self.executor.modules().clone(),
                 )
                 .await

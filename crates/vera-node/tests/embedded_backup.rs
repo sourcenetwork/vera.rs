@@ -1190,6 +1190,8 @@ async fn hybrid_backup_after_activation(
         }
         assert!(!follower_settings.has_promoted_active_intent()?);
         let mut follower = EmbeddedNode::start(follower_settings.clone()).await?;
+        let cache = follower_dir.path().join("device-transport-proof.json");
+        let initial_proof = std::fs::read(&cache)?;
         let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -1546,10 +1548,22 @@ async fn hybrid_backup_after_activation(
 
             let journal = follower_dir.path().join("term.json");
             let before = std::fs::read(&journal)?;
-            let cache = follower_dir.path().join("device-transport-proof.json");
-            let stale = std::fs::read(&cache)?;
+            let archived = std::fs::read(&cache)?;
+            let proof: vera_client::devices::DeviceTransportEvidence =
+                serde_json::from_slice(&archived)?;
+            assert_eq!(proof.height(), change.cut.height);
+            assert_eq!(
+                schedule.finalized_block(proof.revision())?.id().0,
+                change.cut.block
+            );
+            assert_eq!(
+                proof.verify(&genesis_id.0, &device, change.cut.height, &schedule)?,
+                Some(enrollment.key.clone())
+            );
+
             let stale_proof: vera_client::devices::DeviceTransportEvidence =
-                serde_json::from_slice(&stale)?;
+                serde_json::from_slice(&initial_proof)?;
+            std::fs::write(&cache, &initial_proof)?;
             assert!(stale_proof.height() < change.cut.height);
 
             let mut wrong_cut = change;
@@ -1584,7 +1598,7 @@ async fn hybrid_backup_after_activation(
                     .is_err()
             );
             assert_eq!(std::fs::read(&journal)?, before);
-            assert_eq!(std::fs::read(&cache)?, stale);
+            assert_eq!(std::fs::read(&cache)?, initial_proof);
 
             follower_settings.install_stopped_backup_device_transport_proof(&change, &bytes)?;
             let installed = std::fs::read(&cache)?;
@@ -1596,6 +1610,7 @@ async fn hybrid_backup_after_activation(
             assert_eq!(std::fs::read(&journal)?, before);
             assert!(!follower_settings.has_promoted_active_intent()?);
 
+            std::fs::write(&cache, &archived)?;
             let mut offline = follower_settings.clone();
             offline.transport.proof_rpc = None;
             offline.finality_pin.as_mut().unwrap().archive = None;

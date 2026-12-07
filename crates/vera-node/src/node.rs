@@ -444,8 +444,14 @@ pub async fn run_node_with_options(
     let retirement_arming = seat
         .as_ref()
         .map(|seat| seat.view.retirement_arming.clone());
-    let checkpoint_capture =
-        checkpoint_capture.map(|capture| capture.with_runtime(runtime.clone(), retirement_arming));
+    let checkpoint_capture = checkpoint_capture.map(|capture| {
+        let capture = capture.with_runtime(runtime.clone(), retirement_arming);
+        if is_backup {
+            capture.with_backup_device(&transport)
+        } else {
+            capture
+        }
+    });
     let transport_verifier = Arc::new(crate::validator_transport::TransportFinality {
         committee: checkpoint_capture.clone(),
         historical: *sharing.public(),
