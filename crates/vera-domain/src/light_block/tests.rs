@@ -693,6 +693,99 @@ mod mldsa {
     }
 
     #[test]
+    fn successor_rejects_retired_voter_at_the_new_term_and_preserves_predecessor_history() {
+        let (predecessor, mut signing_keys) = epoch_committee();
+        let (boundary, _, _) = artifacts(42, |block| {
+            block.height = 124;
+            block.ancestry = crate::testing::ancestry(block.height);
+            block.context.round = Round::new(Epoch::new(predecessor.epoch), View::new(17));
+            block.term = 1;
+            epoch_end(block);
+        });
+        let boundary_proposal = CertificationTarget::from_ancestry(&boundary, boundary.id().0, &[])
+            .unwrap()
+            .proposal;
+        let boundary_finalization =
+            certificate(&predecessor, &boundary_proposal, &signing_keys[..3]);
+        let boundary_proof = LightBlock::from_parts(&boundary, &boundary_finalization, &[]);
+
+        let mut successor = Mldsa65Checkpoint {
+            epoch: predecessor.epoch + 1,
+            genesis: predecessor.genesis,
+            validators: predecessor.validators.clone(),
+        };
+        let replacement = SigningKey::from_seed(&[8; 32]);
+        successor.validators[0].1 = replacement.public_key();
+
+        let mut next = boundary.clone();
+        next.parent = boundary.id();
+        next.height += 1;
+        next.ancestry = crate::testing::ancestry(next.height);
+        next.context.round = Round::new(Epoch::new(successor.epoch), View::new(18));
+        next.context.parent.0 = boundary.context.round.view();
+        next.payload = None;
+        next.term = boundary.term + 1;
+        let descendant = next.encode().to_vec();
+        let proposal = CertificationTarget::from_ancestry(
+            &boundary,
+            boundary.id().0,
+            std::slice::from_ref(&descendant),
+        )
+        .unwrap()
+        .proposal;
+
+        // The two other signing keys and the proposal are identical in both proofs.
+        let retired_finalization = certificate(&successor, &proposal, &signing_keys[..3]);
+        signing_keys[0] = replacement;
+        let successor_finalization = certificate(&successor, &proposal, &signing_keys[..3]);
+        let retired_proof = LightBlock::from_parts(&next, &retired_finalization, &[]);
+        let successor_proof = LightBlock::from_parts(&next, &successor_finalization, &[]);
+
+        let continued_predecessor = Mldsa65Checkpoint {
+            epoch: successor.epoch,
+            genesis: predecessor.genesis,
+            validators: predecessor.validators.clone(),
+        };
+        let continued_trust =
+            Mldsa65EpochTrust::new(continued_predecessor.commitment(), continued_predecessor)
+                .unwrap();
+        assert_eq!(
+            continued_trust.finalized_block(&retired_proof).unwrap(),
+            next
+        );
+
+        let predecessor_trust =
+            Mldsa65EpochTrust::new(predecessor.commitment(), predecessor).unwrap();
+        let successor_trust = Mldsa65EpochTrust::new(successor.commitment(), successor).unwrap();
+        let schedule = Mldsa65TransitionTrust::new(
+            trusted_key(),
+            predecessor_trust,
+            commonware_utils::NZU64!(25),
+        )
+        .with_successor(successor_trust)
+        .unwrap();
+        assert_eq!(schedule.finalized_block(&successor_proof).unwrap(), next);
+        assert_eq!(
+            schedule.finalized_block(&retired_proof),
+            Err(LightBlockError::InvalidCertificate)
+        );
+
+        let mut descendant_proof = LightBlock::from_parts(&boundary, &successor_finalization, &[]);
+        descendant_proof.descendants.push(encode_hex(&descendant));
+        assert_eq!(schedule.finalized_block(&boundary_proof).unwrap(), boundary);
+        let mut descendant_artifacts = descendant_proof.artifacts().unwrap();
+        assert_eq!(
+            schedule.finalized_artifacts(&descendant_artifacts).unwrap(),
+            (boundary.clone(), boundary.id().0)
+        );
+        descendant_artifacts.finalization = retired_finalization;
+        assert_eq!(
+            schedule.finalized_artifacts(&descendant_artifacts),
+            Err(LightBlockError::InvalidCertificate)
+        );
+    }
+
+    #[test]
     fn pinned_epoch_verifies_the_certified_descendant_and_returns_the_requested_block() {
         let (checkpoint, signing_keys) = epoch_committee();
         let (historical, historical_certificate, material) = artifacts(42, |block| {
