@@ -302,7 +302,11 @@ async fn admit_member(interrupt: bool, crash_share: bool, long_epochs: bool) {
         .expect("incoming member starts before interruption");
         incoming.kill().await.unwrap();
         incoming.wait().await.unwrap();
-        assert!(!directory.join("secrets.json").exists());
+        assert_eq!(
+            held_shares(directory),
+            0,
+            "the interrupted member holds no share"
+        );
     }
     let member = Address::from_slice(&keccak256(public.encode())[12..]);
     let admitted = submit(
@@ -319,7 +323,7 @@ async fn admit_member(interrupt: bool, crash_share: bool, long_epochs: bool) {
     .await;
     if interrupt {
         membership(&origin, &trusted, admitted + 1, 5, epoch_deadline).await;
-        assert!(!directory.join("secrets.json").exists());
+        assert_eq!(held_shares(directory), 0);
     }
     if crash_share {
         let status = tokio::time::timeout(deadline(), incoming.wait())
@@ -473,4 +477,14 @@ async fn admit_member(interrupt: bool, crash_share: bool, long_epochs: bool) {
     }
     incoming.kill().await.unwrap();
     incoming.wait().await.unwrap();
+}
+
+/// Shares in a member's secret store. Entering an epoch persists a dealer seed
+/// even without a share, so the file may exist while holding none.
+fn held_shares(directory: &std::path::Path) -> usize {
+    fs::read(directory.join("secrets.json")).map_or(0, |bytes| {
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["shares"]
+            .as_object()
+            .map_or(0, |shares| shares.len())
+    })
 }
