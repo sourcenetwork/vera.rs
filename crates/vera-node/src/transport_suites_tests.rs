@@ -38,3 +38,16 @@ fn the_suites_of_one_peer_differ_by_scheme_and_key() {
         PeerSuite::hybrid(key(2)).wire()
     );
 }
+
+#[test]
+fn a_set_far_behind_the_newest_directory_takes_it() {
+    let peer = ed25519::PrivateKey::from_seed(1).public_key();
+    let plan = SuitePlan::default();
+    assert_eq!(plan.effective(0), 0);
+    plan.insert(4, BTreeMap::from([(peer, key(1))]));
+    assert_eq!(plan.effective(3), 3);
+    assert_eq!(plan.effective(4), 4);
+    assert_eq!(plan.effective(9), 9);
+    assert_eq!(plan.effective(2), 4);
+    assert_eq!(plan.effective(0), 4);
+}

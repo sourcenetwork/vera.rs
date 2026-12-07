@@ -476,12 +476,14 @@ impl ValidatorUpgrader {
     /// The suite a set of `epoch` registers for `peer`, or `None` for a
     /// device the set does not admit.
     ///
-    /// Before any directory, and while this node cannot sign the hybrid
-    /// suite, every peer is classical. Under a directory a validator it
+    /// A set of an epoch more than one before the newest directory, as a
+    /// node that restarts or joins behind registers, takes the newest
+    /// directory: its peers have moved past both. Before any directory, and
+    /// while this node cannot sign the hybrid suite, every peer is classical. Under a directory a validator it
     /// names is hybrid and one it does not is classical; a device is hybrid
     /// under its certified key and not admitted without one.
     fn suite(&self, epoch: u64, peer: &PublicKey, device: bool) -> Option<PeerSuite> {
-        let Some(directory) = self.plan.at(epoch) else {
+        let Some(directory) = self.plan.at(self.plan.effective(epoch)) else {
             return Some(PeerSuite::Classical);
         };
         if self.credentials.read().hybrid.is_none() {

@@ -127,6 +127,17 @@ impl SuitePlan {
             .map(|(_, directory)| directory.clone())
     }
 
+    /// The epoch whose directory a set of `epoch` registers: its own, or the
+    /// newest directory's when that took effect more than one epoch later.
+    /// The set just before a directory keeps its suites, so peers that have
+    /// not moved on are reached until it is evicted.
+    pub(crate) fn effective(&self, epoch: u64) -> u64 {
+        match self.0.read().keys().next_back() {
+            Some(&newest) if newest > epoch.saturating_add(1) => newest,
+            _ => epoch,
+        }
+    }
+
     /// Whether a directory certifies `key` for `peer`.
     pub(crate) fn names(&self, peer: &PublicKey, key: &TransportPublicKey) -> bool {
         self.0

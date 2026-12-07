@@ -132,6 +132,10 @@ classical suite; from the epoch after it, a classical dial is refused and the
 validator is cut off until it installs both. A peer that offers the classical
 suite where only its hybrid suite is registered is refused.
 
+A set of an epoch more than one before the newest directory the node holds,
+as a node that restarts or joins behind registers, takes the newest
+directory: its peers have moved past both (`SuitePlan::effective`).
+
 Installing a directory or the node's own key registers the retained sets
 again; no session is cancelled. A node signs the classical suite with its
 Ed25519 identity from the start and adds its ML-DSA-65 key once a directory
