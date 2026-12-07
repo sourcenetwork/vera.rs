@@ -1,4 +1,4 @@
-//! The check a device makes before proposing after a gap in its own blocks.
+//! The check a device makes before proposing after a start or a gap in its own blocks.
 
 use std::{
     sync::{
@@ -15,8 +15,9 @@ use super::control::{Asked, Command};
 /// Holds a proposal back until the other devices were asked for a later term.
 ///
 /// An active device that slept, or was stopped, cannot tell whether another
-/// device took the deployment over meanwhile. Once its newest block is older
-/// than the freshness window it asks before proposing. The window is measured
+/// device took the deployment over meanwhile. A device that lists other
+/// devices asks before its first proposal after a start, and again once its
+/// newest block is older than the freshness window. The window is measured
 /// on the wall clock, which keeps running while a device sleeps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WakeGate(Option<Arc<Inner>>);
@@ -44,7 +45,8 @@ impl WakeGate {
         })))
     }
 
-    /// Record the time of the newest block the device starts from.
+    /// Record the time of the newest block the device starts from. An
+    /// unseeded device asks before its first proposal.
     pub(crate) fn seed(&self, timestamp: u64) {
         if let Some(inner) = &self.0 {
             inner.last.store(timestamp, Ordering::Release);

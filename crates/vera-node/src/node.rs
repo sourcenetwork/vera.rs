@@ -1142,7 +1142,13 @@ pub async fn run_node_with_options(
                 }
                 .into());
             }
-            if recovered.inner().height > 0 {
+            // A device that lists others asks them before its first proposal
+            // after every start: one of them may have taken the deployment
+            // over while this one was down, however briefly.
+            let alone = switching
+                .as_ref()
+                .is_none_or(|switching| switching.devices.is_empty());
+            if alone && recovered.inner().height > 0 {
                 wake.seed(recovered.inner().timestamp);
             }
         }
