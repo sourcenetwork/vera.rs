@@ -47,15 +47,31 @@ impl SoloDeployment {
         identity: &SoloGenesis,
         p2p_listen: std::net::SocketAddr,
     ) -> Result<Self, SoloError> {
+        Self::create_with_transport(identity, p2p_listen, None)
+    }
+
+    /// Deal a fresh deployment with an optional hybrid validator transport key.
+    /// The host retains the separate transport seed and supplies it when starting the node.
+    pub fn create_with_transport(
+        identity: &SoloGenesis,
+        p2p_listen: std::net::SocketAddr,
+        transport: Option<&crate::TransportSeed>,
+    ) -> Result<Self, SoloError> {
         let mut seed = zeroize::Zeroizing::new([0u8; 32]);
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
         let validator_key = PrivateKey::decode(commonware_codec::Copying(&seed[..]))
             .map_err(|_| SoloError::KeyMaterial("validator key does not decode"))?;
-        let (genesis, share) = super::deal(
+        let (mut genesis, share) = super::deal(
             identity,
             &validator_key.public_key(),
             &p2p_listen.to_string(),
         )?;
+        if let Some(transport) = transport {
+            genesis.validator_transport = Some(vec![vera_genesis::GenesisTransportKey {
+                consensus_pubkey: genesis.validators[0].consensus_pubkey.clone(),
+                mldsa65_public_key: hex::encode(transport.public_key()),
+            }]);
+        }
         Ok(Self {
             record: super::encode(&genesis)?,
             keys: SoloKeys::new(validator_key, share),

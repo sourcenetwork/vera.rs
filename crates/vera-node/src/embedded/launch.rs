@@ -209,6 +209,7 @@ pub(super) fn launch(
         roster: Some(roster.clone()),
         backup,
         switching: config.switching,
+        transport: config.transport,
         term: Some(seat),
     };
     let thread_setup = config.thread_setup;

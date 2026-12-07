@@ -58,6 +58,8 @@ pub struct NodeOptions {
     /// The account's devices, for a node that may hand the deployment over
     /// or take it over.
     pub switching: Option<crate::Switching>,
+    /// In-memory hybrid keys and the endpoint for refreshing backup evidence.
+    pub transport: crate::HostTransport,
     /// Where the host reads the node's term and asks it to change.
     pub term: Option<crate::term::TermSeat>,
 }
@@ -117,6 +119,7 @@ impl NodeOptions {
             devices: crate::devices::DeviceList::new(Vec::new()),
             roster: None,
             switching: None,
+            transport: crate::HostTransport::default(),
             term: None,
         }
     }

@@ -310,14 +310,13 @@ fn a_backup_is_configured_without_key_material() {
 
 #[test]
 fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
-    use commonware_cryptography::{Hasher as _, Sha256};
     use vera_client::{
-        administration::{AdministrativeCommand, DeviceTransportEnrollment},
+        administration::AdministrativeCommand,
         devices::{DeviceTransportEvidence, device_transport_key},
     };
-    use vera_crypto::mldsa65::SigningKey;
     use vera_genesis::{GenesisTransportKey, VeraGenesis};
-    use vera_node::SoloDeployment;
+    use vera_node::{SoloDeployment, TransportSeed};
+    use zeroize::Zeroizing;
 
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let chain = 9_452;
@@ -326,16 +325,7 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     let base = deployment(chain, 82);
     let base = short_epochs::listing(&base, &[device.public_key()]);
     let mut genesis: VeraGenesis = serde_json::from_slice(base.record()).unwrap();
-    let provision = |directory: &std::path::Path, seed: &[u8; 32]| {
-        let signer = SigningKey::from_seed(seed);
-        let public = signer.public_key();
-        let id = hex::encode(Sha256::hash(&[&public]).0);
-        let directory = directory.join("mldsa65-transport");
-        std::fs::create_dir(&directory).unwrap();
-        vera_cli::write_private(directory.join(format!("{id}.seed")), seed).unwrap();
-        signer
-    };
-    let validator = provision(first.path(), &[89; 32]);
+    let validator = TransportSeed::new(Zeroizing::new([89; 32]));
     genesis.validator_transport = Some(vec![GenesisTransportKey {
         consensus_pubkey: genesis.validators[0].consensus_pubkey.clone(),
         mldsa65_public_key: hex::encode(validator.public_key()),
@@ -343,13 +333,15 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     let dealt = SoloDeployment::new(serde_json::to_vec(&genesis).unwrap(), base.keys().clone());
 
     let mut settings = backup::active(first.path(), &dealt, &[&device]);
+    settings.transport.validator = Some(validator);
+    settings.rpc_listen = Some("127.0.0.1:0".parse().unwrap());
     let active = block_on(EmbeddedNode::start(settings.clone())).unwrap();
     settings.p2p_listen = active.p2p_addr();
     let signer = BlsSigner::new(81u64.into(), chain).unwrap();
     let before = finalize_a_write(&active, &signer);
     let genesis_id = devices::block(&active, 1).parent.0.0;
 
-    let follower = backup::backup(second.path(), &dealt, &settings, &device);
+    let mut follower = backup::backup(second.path(), &dealt, &settings, &device);
     let rejected = block_on(EmbeddedNode::start(follower.clone())).unwrap_err();
     assert!(
         format!("{rejected:#}")
@@ -357,16 +349,8 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
         "{rejected:#}"
     );
 
-    let pq = provision(second.path(), &[90; 32]);
-    let enrolled = DeviceTransportEnrollment::sign(
-        &genesis_id,
-        0,
-        listed,
-        0,
-        &pq,
-        &mut commonware_utils::sys_rng(),
-    )
-    .unwrap();
+    let pq = TransportSeed::new(Zeroizing::new([90; 32]));
+    let enrolled = pq.device_enrollment(&genesis_id, 0, listed, 0).unwrap();
     device_terms::administer(
         &active,
         &signer,
@@ -409,31 +393,34 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
             .verify(&genesis_id, &[3; 32], 0, active.consensus_key())
             .is_err()
     );
-    let store_proof = |evidence: &DeviceTransportEvidence| {
-        vera_cli::write_durable(
-            second.path().join("device-transport-proof.json"),
-            &serde_json::to_vec(evidence).unwrap(),
-        )
-        .unwrap();
+    let path = second.path().join("device-transport-proof.json");
+    let recorded = || -> DeviceTransportEvidence {
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
     };
-    store_proof(&evidence);
+    assert!(!path.exists());
+    follower.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
+    follower.transport.device = Some(pq);
 
     let backup = block_on(EmbeddedNode::start(follower.clone())).unwrap();
     assert_eq!(*backup.identity(), device.public_key());
     await_certified_receipt(&backup, before);
     await_certified_receipt(&backup, finalize_a_write(&active, &signer));
     let recovered = height(&backup);
-    assert!(recovered > evidence.height());
+    let initial_proof = recorded().height();
+    assert!(recovered > initial_proof);
     block_on(backup.stop()).unwrap();
 
-    let refused = block_on(EmbeddedNode::start(follower.clone())).unwrap_err();
+    let mut offline = follower.clone();
+    offline.transport.proof_rpc = None;
+    let refused = block_on(EmbeddedNode::start(offline)).unwrap_err();
     assert!(
         format!("{refused:#}").contains("revision precedes required minimum"),
         "{refused:#}"
     );
-    store_proof(&proof_at(recovered));
-
     let backup = block_on(EmbeddedNode::start(follower)).unwrap();
+    assert!(recorded().height() >= recovered);
+    assert!(!first.path().join("mldsa65-transport").exists());
+    assert!(!second.path().join("mldsa65-transport").exists());
     await_certified_receipt(&backup, finalize_a_write(&active, &signer));
     block_on(backup.stop()).unwrap();
     block_on(active.stop()).unwrap();

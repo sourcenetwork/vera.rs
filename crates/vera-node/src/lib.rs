@@ -54,6 +54,8 @@ pub use history::{
 
 #[cfg(feature = "fault-injection")]
 mod crash;
+mod host_transport;
+pub use host_transport::{HostTransport, TransportSeed};
 mod marshal;
 mod native_genesis;
 mod node;

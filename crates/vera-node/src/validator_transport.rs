@@ -192,6 +192,7 @@ enum LocalTransport {
 pub(crate) struct ValidatorUpgrader {
     identity: ed25519::PrivateKey,
     local: LocalTransport,
+    host: crate::HostTransport,
     generation: Arc<parking_lot::RwLock<Option<Arc<Generation>>>>,
     devices: Arc<parking_lot::RwLock<Arc<DevicePeers>>>,
 }
@@ -215,6 +216,7 @@ impl ValidatorUpgrader {
         Self {
             identity,
             local: LocalTransport::Validator,
+            host: crate::HostTransport::default(),
             generation: Arc::new(parking_lot::RwLock::new(Some(Arc::new(Generation {
                 wire,
                 hybrid: None,
@@ -225,37 +227,56 @@ impl ValidatorUpgrader {
         }
     }
 
-    pub(crate) fn with_backup_credential(
+    pub(crate) fn with_host_transport(mut self, host: crate::HostTransport) -> Self {
+        self.host = host;
+        self
+    }
+
+    pub(crate) async fn with_backup_credential(
         mut self,
         home: &Path,
         genesis: BlockId,
         minimum: u64,
-        trust: &impl FinalityTrust,
+        trust: &(impl FinalityTrust + Sync),
     ) -> anyhow::Result<Self> {
-        let proof = home.join("device-transport-proof.json");
-        let credential = match File::open(proof) {
-            Ok(file) => {
-                let maximum = vera_domain::LIGHT_BLOCK_RESPONSE_BYTES
-                    + vera_permission::RECORD_PROOF_BYTES
-                    + 1024;
-                let evidence: DeviceTransportEvidence =
-                    serde_json::from_slice(&read(file, maximum)?)?;
-                let device = self.identity.public_key();
-                let identity = device.as_ref().try_into()?;
-                let binding = evidence
+        let path = home.join("device-transport-proof.json");
+        let maximum =
+            vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + vera_permission::RECORD_PROOF_BYTES + 1024;
+        let cached: Option<DeviceTransportEvidence> = match File::open(&path) {
+            Ok(file) => Some(serde_json::from_slice(&read(file, maximum)?)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let device = self.identity.public_key();
+        let identity = device.as_ref().try_into()?;
+        let certified = match (&self.host.proof_rpc, cached) {
+            (Some(url), cached) if cached.as_ref().is_none_or(|proof| proof.height() < minimum) => {
+                let (proof, binding) = VeraClient::new(url)
+                    .read_device_transport_evidence(&genesis.0.0, identity, minimum, trust)
+                    .await?;
+                let binding = binding.ok_or_else(|| {
+                    anyhow::anyhow!("device transport proof certifies no active key")
+                })?;
+                vera_cli::write_durable(&path, &serde_json::to_vec(&proof)?)?;
+                Some((proof.height(), binding))
+            }
+            (_, Some(cached)) => {
+                let binding = cached
                     .verify(&genesis.0.0, identity, minimum, trust)?
                     .ok_or_else(|| {
                         anyhow::anyhow!("device transport proof certifies no active key")
                     })?;
-                Some(Arc::new(LocalDeviceCredential {
-                    height: evidence.height(),
-                    binding,
-                    retired: CancellationToken::new(),
-                }))
+                Some((cached.height(), binding))
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+            (_, None) => None,
         };
+        let credential = certified.map(|(height, binding)| {
+            Arc::new(LocalDeviceCredential {
+                height,
+                binding,
+                retired: CancellationToken::new(),
+            })
+        });
         self.local = LocalTransport::Backup(credential);
         Ok(self)
     }
@@ -403,7 +424,11 @@ impl ValidatorUpgrader {
                 )
             }
         };
-        let signer = Self::load_transport_seed(home, &key)?;
+        let seed = match self.local {
+            LocalTransport::Validator => self.host.validator.as_ref(),
+            LocalTransport::Backup(_) => self.host.device.as_ref(),
+        };
+        let signer = Self::load_transport_seed(home, &key, seed)?;
         let wire = Cups::new(
             Self::handshake(&self.identity).with(signer, HybridKem, sake::Version::V1),
             cups::Version::V1,
@@ -419,7 +444,19 @@ impl ValidatorUpgrader {
         Ok(())
     }
 
-    fn load_transport_seed(home: &Path, key: &TransportPublicKey) -> anyhow::Result<TransportKey> {
+    fn load_transport_seed(
+        home: &Path,
+        key: &TransportPublicKey,
+        hosted: Option<&crate::TransportSeed>,
+    ) -> anyhow::Result<TransportKey> {
+        if let Some(seed) = hosted {
+            let signer = TransportKey::decode(Copying(seed.bytes().as_slice()))?;
+            anyhow::ensure!(
+                signer.public_key() == *key,
+                "host transport seed differs from certified key"
+            );
+            return Ok(signer);
+        }
         let id = hex::encode(Sha256::hash(&[key.as_ref()]).0);
         let mut file =
             vera_cli::open_private(home.join("mldsa65-transport").join(format!("{id}.seed")))?;
@@ -463,7 +500,8 @@ impl ValidatorUpgrader {
                     .ok_or_else(|| {
                         anyhow::anyhow!("term probe requires a certified device transport key")
                     })?;
-                let signer = Self::load_transport_seed(home, &device.key)?;
+                let signer =
+                    Self::load_transport_seed(home, &device.key, self.host.device.as_ref())?;
                 let wire = Cups::new(
                     handshake.with(signer, HybridKem, sake::Version::V1),
                     cups::Version::V1,
@@ -481,6 +519,7 @@ impl ValidatorUpgrader {
         let probe = Self {
             identity,
             local: LocalTransport::Validator,
+            host: crate::HostTransport::default(),
             generation: Arc::new(parking_lot::RwLock::new(Some(Arc::new(Generation {
                 wire,
                 hybrid: active.hybrid.clone(),

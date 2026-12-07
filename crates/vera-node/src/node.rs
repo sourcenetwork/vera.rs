@@ -115,6 +115,7 @@ pub async fn run_node_with_options(
         devices,
         roster,
         switching,
+        transport,
         term: seat,
     } = options;
     let hold = hold.unwrap_or_default();
@@ -364,14 +365,19 @@ pub async fn run_node_with_options(
         committee: checkpoint_capture.clone(),
         historical: *sharing.public(),
     });
-    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone());
+    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
+        .with_host_transport(transport);
     let upgrader = if is_backup {
-        upgrader.with_backup_credential(
-            &config.data_dir,
-            genesis_block.id(),
-            history.head_height(),
-            transport_verifier.as_ref(),
-        )?
+        ::tokio::time::timeout(
+            timeout,
+            upgrader.with_backup_credential(
+                &config.data_dir,
+                genesis_block.id(),
+                history.head_height(),
+                transport_verifier.as_ref(),
+            ),
+        )
+        .await??
     } else {
         upgrader
     };
