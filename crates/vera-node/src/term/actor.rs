@@ -694,7 +694,21 @@ where
             return Asked::Clear;
         };
         let this = device_id(&switching.device_key.public_key());
-        let (devices, probe) = (self.devices.devices(), probe.clone());
+        let devices = self.devices.devices();
+        if devices.is_empty() {
+            self.view.contested.send_replace(None);
+            if held {
+                self.gate.cleared();
+            }
+            return Asked::Clear;
+        }
+        let probe = match probe.prepare().await {
+            Ok(probe) => probe,
+            Err(error) => {
+                tracing::warn!(%error, "cannot authenticate term probes");
+                return Asked::Contested;
+            }
+        };
         self.asking = held;
         self.yielded = None;
         let asking = self.standing();
@@ -755,6 +769,9 @@ where
             })
             .or_else(|| self.yielded.take());
         let Some((device, status)) = contest else {
+            if !probe.is_current() {
+                return Asked::Contested;
+            }
             self.view.contested.send_replace(None);
             // A device asked from here on must hear that this one proposes.
             if held {

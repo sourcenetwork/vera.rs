@@ -10,6 +10,9 @@ pub enum TermRefusal {
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,
+    /// A device could not authenticate its term probe.
+    #[error("cannot authenticate term probe: {0}")]
+    Transport(String),
     /// The key is not a device this one may switch with: the host gave no
     /// address for it, or the device list in state does not list it.
     #[error("device {0} is not one of the account's devices")]

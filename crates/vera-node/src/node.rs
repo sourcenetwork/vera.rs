@@ -425,7 +425,7 @@ pub async fn run_node_with_options(
         admitted.len(),
     );
     let p2p_config = crate::peer_discovery::with_upgrader(
-        upgrader,
+        upgrader.clone(),
         listen,
         dial,
         bootstrappers,
@@ -1509,6 +1509,9 @@ pub async fn run_node_with_options(
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
             signer: switching.device_key.signer(),
+            transport: upgrader.clone(),
+            data_dir: data_dir.clone(),
+            cached: Default::default(),
             validator: peers.participants[0].clone(),
             max_peers: max_peers_per_set,
             rate: channel_rate,
@@ -1517,7 +1520,7 @@ pub async fn run_node_with_options(
         // Only a device that may switch has the transport key an
         // announcement is signed with and the addresses of its backups.
         let herald = (switching.is_some() && !is_backup).then(|| crate::term::Herald {
-            signer: signing_key.clone(),
+            transport: upgrader.clone(),
             dialable: dial,
             max_peers: max_peers_per_set,
             rate: channel_rate,

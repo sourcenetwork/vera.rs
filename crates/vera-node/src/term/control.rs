@@ -55,8 +55,8 @@ pub(crate) enum Command {
 pub(crate) enum Asked {
     /// Nobody answered as the deployment's validator.
     Clear,
-    /// Another device validates, and this one holds no certificate that
-    /// names it. It does not propose and asks again at its next turn.
+    /// Another device may still validate. This device holds proposals
+    /// until it can authenticate a probe and establish who is active.
     Contested,
     /// Another device holds a later term, and its certificate is stored.
     Replaced,

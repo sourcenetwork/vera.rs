@@ -203,6 +203,10 @@ where
             return Ok(());
         };
         let address = holder.address;
+        let probe = probe
+            .prepare()
+            .await
+            .map_err(|error| TermRefusal::Transport(error.to_string()))?;
         let floor = (self.history_floor)().map_err(|error| TermRefusal::history(&error))?;
         let context = self.context.child("term_probes");
         let ask = |heights: Vec<u64>| {

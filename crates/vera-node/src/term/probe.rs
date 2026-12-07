@@ -8,7 +8,7 @@
 //! The active device reaches a backup that does not find it the same way,
 //! under the validator key: a backup accepts no other peer.
 
-use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
+use std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf, sync::Arc, time::Duration};
 
 use commonware_cryptography::ed25519::PrivateKey;
 use commonware_p2p::{
@@ -20,6 +20,7 @@ use vera_config::DiscoveryConfig;
 use vera_domain::PublicKey;
 
 use super::wire::Message;
+use crate::validator_transport::ValidatorUpgrader;
 
 /// Every channel a validator sends on. A message on a channel the receiver
 /// never registered ends the connection.
@@ -47,6 +48,9 @@ const RETRY: Duration = Duration::from_millis(200);
 pub(crate) struct Probe {
     /// This device's transport key.
     pub signer: PrivateKey,
+    pub transport: ValidatorUpgrader,
+    pub data_dir: PathBuf,
+    pub cached: Arc<parking_lot::Mutex<Option<ValidatorUpgrader>>>,
     /// The deployment's validator, which the active device answers as.
     pub validator: PublicKey,
     pub max_peers: NonZeroUsize,
@@ -63,7 +67,7 @@ pub(crate) struct Probe {
 #[derive(Clone)]
 pub(crate) struct Herald {
     /// The validator key, which the node's own network runs under.
-    pub signer: PrivateKey,
+    pub transport: ValidatorUpgrader,
     /// Where the node's consensus listener is reached.
     pub dialable: SocketAddr,
     pub max_peers: NonZeroUsize,
@@ -73,7 +77,7 @@ pub(crate) struct Herald {
 
 /// One connection to one device, apart from the node's network.
 struct Link<'a> {
-    signer: &'a PrivateKey,
+    transport: ValidatorUpgrader,
     /// The address the connection's greeting announces for `signer`; the
     /// connection's own listener when `None`.
     dialable: Option<SocketAddr>,
@@ -94,7 +98,46 @@ pub(crate) struct Session {
     deadline: tokio::time::Instant,
 }
 
+#[derive(Clone)]
+pub(crate) struct PreparedProbe {
+    transport: ValidatorUpgrader,
+    validator: PublicKey,
+    max_peers: NonZeroUsize,
+    rate: Quota,
+    timeout: Duration,
+}
+
 impl Probe {
+    pub(crate) async fn prepare(&self) -> anyhow::Result<PreparedProbe> {
+        let cached = self.cached.lock().clone();
+        let transport = match cached {
+            Some(cached) if cached.check_credentials().is_ok() => cached,
+            _ => {
+                let transport = self.transport.clone();
+                let signer = self.signer.clone();
+                let home = self.data_dir.clone();
+                let prepared =
+                    tokio::task::spawn_blocking(move || transport.for_device_probe(signer, &home))
+                        .await??;
+                *self.cached.lock() = Some(prepared.clone());
+                prepared
+            }
+        };
+        Ok(PreparedProbe {
+            transport,
+            validator: self.validator.clone(),
+            max_peers: self.max_peers,
+            rate: self.rate,
+            timeout: self.timeout,
+        })
+    }
+}
+
+impl PreparedProbe {
+    pub(crate) fn is_current(&self) -> bool {
+        self.transport.check_credentials().is_ok()
+    }
+
     /// Send `question` to the device listening at `address`, if it answers
     /// as the deployment's validator, and return the first answer `expected`
     /// accepts within the timeout.
@@ -106,7 +149,7 @@ impl Probe {
         expected: impl Fn(Message) -> Option<T>,
     ) -> Option<T> {
         let link = Link {
-            signer: &self.signer,
+            transport: self.transport.clone(),
             dialable: None,
             peer: &self.validator,
             address,
@@ -133,7 +176,7 @@ impl Herald {
         address: SocketAddr,
     ) -> Option<Session> {
         let link = Link {
-            signer: &self.signer,
+            transport: self.transport.clone(),
             dialable: Some(self.dialable),
             peer: device,
             address,
@@ -148,8 +191,9 @@ impl Herald {
 impl Link<'_> {
     fn open(&self, context: Context) -> Option<Session> {
         let listen = SocketAddr::from(([127, 0, 0, 1], 0));
-        let config = crate::peer_discovery::config(
-            self.signer.clone(),
+        self.transport.check_credentials().ok()?;
+        let config = crate::peer_discovery::with_upgrader(
+            self.transport.clone(),
             listen,
             self.dialable.unwrap_or(listen),
             vec![(self.peer.clone(), Ingress::Socket(self.address))],

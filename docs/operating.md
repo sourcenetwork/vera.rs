@@ -107,6 +107,14 @@ that height. Once the backup has reached the proof's revision, recovered
 state must still authorize exactly that binding. A confirmed removal or
 key change retires the local connection credentials.
 
+For a deployment with device switching, enroll each device's separate
+transport key and stage its local seed before enabling hybrid term probes.
+The active device announces under the validator identity. Its wake and
+ancestry probes use its own device identity. Once the proposal freshness
+window expires, a device holds proposals when its probe credentials are
+unavailable or retired. Switching approvals still use the deployment's
+existing term signature rules.
+
 `validator.key` and `secrets.json` in the data directory are the node's
 identity: they are created owner-only and must never be regenerated for an
 existing participant identity. Validator key creation rejects existing paths,

@@ -2,6 +2,7 @@
 
 use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
 
+#[cfg(test)]
 use commonware_cryptography::ed25519::PrivateKey;
 use commonware_p2p::authenticated::discovery::{Bootstrapper, Config};
 use commonware_runtime::Quota;
@@ -16,6 +17,7 @@ use crate::{
 pub(crate) type PeerDiscovery = Config<ValidatorUpgrader>;
 
 /// Commonware's recommended profile with the settings the node states applied.
+#[cfg(test)]
 pub(crate) fn config(
     signer: PrivateKey,
     listen: SocketAddr,

@@ -62,7 +62,7 @@ pub(crate) enum TransportScope {
     Runtime(BlockId),
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct HybridPolicy {
     scope: TransportScope,
     peers: BTreeMap<PublicKey, TransportPublicKey>,
@@ -72,6 +72,7 @@ struct Generation {
     wire: Wire,
     hybrid: Option<HybridPolicy>,
     retired: CancellationToken,
+    local_probe: Option<Arc<DevicePeer>>,
 }
 
 struct DevicePeer {
@@ -86,26 +87,30 @@ type DevicePeers = BTreeMap<PublicKey, Arc<DevicePeer>>;
 #[derive(Clone)]
 struct SessionLease {
     generation: CancellationToken,
+    local_probe: Option<Arc<DevicePeer>>,
     device: Option<Arc<DevicePeer>>,
 }
 
 impl SessionLease {
     fn is_retired(&self) -> bool {
         self.generation.is_cancelled()
-            || self
-                .device
-                .as_ref()
-                .is_some_and(|peer| peer.retired.is_cancelled())
+            || [&self.local_probe, &self.device].into_iter().any(|peer| {
+                peer.as_ref()
+                    .is_some_and(|peer| peer.retired.is_cancelled())
+            })
     }
 
     async fn retired(&self) {
-        if let Some(peer) = &self.device {
-            tokio::select! {
-                () = self.generation.cancelled() => {},
-                () = peer.retired.cancelled() => {},
+        async fn device_retired(peer: &Option<Arc<DevicePeer>>) {
+            match peer {
+                Some(peer) => peer.retired.cancelled().await,
+                None => std::future::pending().await,
             }
-        } else {
-            self.generation.cancelled().await;
+        }
+        tokio::select! {
+            () = self.generation.cancelled() => {},
+            () = device_retired(&self.local_probe) => {},
+            () = device_retired(&self.device) => {},
         }
     }
 
@@ -138,6 +143,7 @@ impl Generation {
         let version = Some(sake::Version::V1);
         let mut lease = SessionLease {
             generation: self.retired.clone(),
+            local_probe: self.local_probe.clone(),
             device: None,
         };
         let handshake = match &self.hybrid {
@@ -213,6 +219,7 @@ impl ValidatorUpgrader {
                 wire,
                 hybrid: None,
                 retired: CancellationToken::new(),
+                local_probe: None,
             })))),
             devices: Arc::default(),
         }
@@ -396,6 +403,23 @@ impl ValidatorUpgrader {
                 )
             }
         };
+        let signer = Self::load_transport_seed(home, &key)?;
+        let wire = Cups::new(
+            Self::handshake(&self.identity).with(signer, HybridKem, sake::Version::V1),
+            cups::Version::V1,
+        );
+        if let Some(previous) = generation.replace(Arc::new(Generation {
+            wire,
+            hybrid: Some(policy),
+            retired,
+            local_probe: None,
+        })) {
+            previous.retired.cancel();
+        }
+        Ok(())
+    }
+
+    fn load_transport_seed(home: &Path, key: &TransportPublicKey) -> anyhow::Result<TransportKey> {
         let id = hex::encode(Sha256::hash(&[key.as_ref()]).0);
         let mut file =
             vera_cli::open_private(home.join("mldsa65-transport").join(format!("{id}.seed")))?;
@@ -409,19 +433,75 @@ impl ValidatorUpgrader {
         let signer = TransportKey::decode(Copying(seed.as_ref()))
             .map_err(|_| anyhow::anyhow!("invalid ML-DSA transport seed"))?;
         anyhow::ensure!(
-            signer.public_key() == key,
+            signer.public_key() == *key,
             "transport seed differs from certified key"
         );
-        let wire = Cups::new(
-            Self::handshake(&self.identity).with(signer, HybridKem, sake::Version::V1),
-            cups::Version::V1,
-        );
-        if let Some(previous) = generation.replace(Arc::new(Generation {
-            wire,
-            hybrid: Some(policy),
-            retired,
-        })) {
-            previous.retired.cancel();
+        Ok(signer)
+    }
+
+    /// Open a probe under the device's identity with the running deployment's transport rules.
+    pub(crate) fn for_device_probe(
+        &self,
+        identity: ed25519::PrivateKey,
+        home: &Path,
+    ) -> anyhow::Result<Self> {
+        let active = self.current()?;
+        let handshake = Self::handshake(&identity);
+        let (wire, local_probe) = match &active.hybrid {
+            Some(policy) => {
+                let TransportScope::Runtime(genesis) = policy.scope else {
+                    anyhow::bail!("term probes require the runtime transport domain");
+                };
+                let device = self
+                    .devices
+                    .read()
+                    .get(&identity.public_key())
+                    .cloned()
+                    .filter(|device| {
+                        device.genesis == genesis.0.0 && !device.retired.is_cancelled()
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("term probe requires a certified device transport key")
+                    })?;
+                let signer = Self::load_transport_seed(home, &device.key)?;
+                let wire = Cups::new(
+                    handshake.with(signer, HybridKem, sake::Version::V1),
+                    cups::Version::V1,
+                );
+                (wire, Some(device))
+            }
+            None => {
+                let wire = Cups::new(
+                    handshake.with(identity.clone(), sake::X25519, sake::Version::V1),
+                    cups::Version::V1,
+                );
+                (wire, None)
+            }
+        };
+        let probe = Self {
+            identity,
+            local: LocalTransport::Validator,
+            generation: Arc::new(parking_lot::RwLock::new(Some(Arc::new(Generation {
+                wire,
+                hybrid: active.hybrid.clone(),
+                retired: active.retired.clone(),
+                local_probe,
+            })))),
+            devices: self.devices.clone(),
+        };
+        probe.check_credentials()?;
+        Ok(probe)
+    }
+
+    pub(crate) fn check_credentials(&self) -> Result<(), HandshakeError> {
+        let active = self.current()?;
+        if active.retired.is_cancelled()
+            || active
+                .local_probe
+                .as_ref()
+                .is_some_and(|device| device.retired.is_cancelled())
+        {
+            return Err(HandshakeError::Retired);
         }
         Ok(())
     }
