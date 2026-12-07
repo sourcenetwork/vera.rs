@@ -466,7 +466,31 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
         .try_init();
+    async fn run_gents_test(
+        binary: &std::ffi::OsStr,
+        name: &str,
+        fixture: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt as _;
+        let fixture = serde_json::to_vec(&fixture)?;
+        let mut child = tokio::process::Command::new(binary)
+            .args(["--ignored", "--exact", name, "--nocapture"])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().expect("fixture pipe");
+        input.write_all(&fixture).await?;
+        drop(input);
+        let status = tokio::time::timeout(Duration::from_secs(90), child.wait()).await??;
+        anyhow::ensure!(status.success(), "Gents fixture failed: {name}");
+        Ok(())
+    }
+
+    const ISSUER_TEST: &str = "local::document_acp::live_pairing::tests::running_host_issues_and_revokes_after_mldsa65_activation";
     let directory = tempfile::tempdir()?;
+    let active_dir = directory.path().join("data/vera/node");
+    std::fs::create_dir_all(&active_dir)?;
+    let issuer = std::env::var_os("GENTS_PQ_ISSUER_TEST_BINARY");
     let follower_dir = tempfile::tempdir()?;
     let evidence_dir = tempfile::tempdir()?;
     let chain_id = 9_462;
@@ -478,8 +502,42 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         consensus_pubkey: hex::encode(identity.as_ref()),
         mldsa65_public_key: hex::encode(validator_seed.public_key()),
     }]);
+    let bootstrap_operator = |last| -> anyhow::Result<_> {
+        let mut secret = [0u8; 32];
+        secret[31] = last;
+        let key = Secp256k1SigningKey::from_bytes((&secret).into())?;
+        let name = hex::encode(key.verifying_key().to_sec1_point(true).as_bytes());
+        Ok((name, key))
+    };
+    let mut bootstrap = vec![bootstrap_operator(1)?];
+    if let Some(binary) = &issuer {
+        run_gents_test(
+            binary,
+            ISSUER_TEST,
+            json!({
+                "stage": "prepare",
+                "home": directory.path(),
+            }),
+        )
+        .await?;
+        bootstrap.push(bootstrap_operator(2)?);
+        let policy = genesis.operators.as_mut().expect("solo operator policy");
+        policy.keys =
+            serde_json::from_slice(&std::fs::read(directory.path().join("operators.json"))?)?;
+        policy
+            .keys
+            .extend(bootstrap.iter().map(|(name, _)| name.clone()));
+        policy.keys.sort_unstable();
+        policy.threshold = 2;
+    }
+    let operators = genesis
+        .operators
+        .as_ref()
+        .expect("solo operator policy")
+        .keys
+        .clone();
     let dealt = SoloDeployment::new(serde_json::to_vec(&genesis)?, dealt.keys().clone());
-    let mut active_settings = backup::active(directory.path(), &dealt, &[]);
+    let mut active_settings = backup::active(&active_dir, &dealt, &[]);
     active_settings.rpc_listen = Some("127.0.0.1:0".parse()?);
     active_settings.transport = HostTransport {
         validator: Some(validator_seed),
@@ -497,9 +555,6 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let genesis_id = active.genesis_id();
     let historical_key = *active.consensus_key();
     let relayer = BlsSigner::new(70u64.into(), chain_id)?;
-    let mut secret = [0u8; 32];
-    secret[31] = 1;
-    let operator = Secp256k1SigningKey::from_bytes((&secret).into())?;
     let submit = |sequence, command| -> anyhow::Result<SignedAdministrativeRequest> {
         let request = AdministrativeRequest {
             genesis_id: genesis_id.0,
@@ -510,7 +565,17 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 + 300,
             command,
         };
-        let approvals = vec![approve_administration(&request, 0, &operator)?];
+        let mut approvals = bootstrap
+            .iter()
+            .map(|(name, key)| {
+                let index = operators
+                    .iter()
+                    .position(|operator| operator == name)
+                    .expect("bootstrap operator is provisioned");
+                Ok(approve_administration(&request, index.try_into()?, key)?)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        approvals.sort_unstable_by_key(|approval| approval.signer);
         Ok(SignedAdministrativeRequest { request, approvals })
     };
     let initial = VeraClient::new(format!("http://{}", active.rpc_addr().unwrap()));
@@ -572,7 +637,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let active_finality = Mldsa65LiveFinality::from_local_pin(
         anchor,
         NonZeroU64::new(activation).unwrap(),
-        Mldsa65EvidenceStore::new(directory.path().join("committee-evidence")),
+        Mldsa65EvidenceStore::new(active_dir.join("committee-evidence")),
     );
     assert!(
         initial
@@ -581,12 +646,11 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             .is_ok()
     );
     assert!(
-        !directory
-            .path()
+        !active_dir
             .join("committee-evidence/activation.json")
             .exists()
     );
-    let voter_dir = directory.path().join("mldsa65-voters");
+    let voter_dir = active_dir.join("mldsa65-voters");
     std::fs::create_dir(&voter_dir)?;
     let key_id = hex::encode(Sha256::hash(&[&voter.public_key()]).0);
     vera_cli::write_private(voter_dir.join(format!("{key_id}.seed")), &voter_seed)?;
@@ -599,6 +663,10 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         commitment,
         archive: None,
     };
+    std::fs::write(
+        active_dir.join("mldsa65-activation.json"),
+        serde_json::to_vec(&json!({"epoch": pin.epoch, "commitment": pin.commitment}))?,
+    )?;
     active_settings.finality_pin = Some(pin.clone());
     active_settings.pacing = Some(pacing(Duration::from_secs(1)));
     let active = EmbeddedNode::start(active_settings.clone()).await?;
@@ -709,8 +777,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     }
     if let Some(binary) = std::env::var_os("GENTS_PQ_BACKUP_TEST_BINARY") {
         use commonware_codec::Encode as _;
-        use tokio::io::AsyncWriteExt as _;
-        let fixture = serde_json::to_vec(&json!({
+        let fixture = json!({
             "anchor": {
                 "host_node": "post-activation-fixture",
                 "group": "one-account",
@@ -737,21 +804,25 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             },
             "identity_seed": device_key.encode().as_slice(),
             "transport_seed": follower_settings.transport.device.as_ref().unwrap().encode().as_slice(),
-        }))?;
-        let mut child = tokio::process::Command::new(binary)
-            .args([
-                "--ignored", "--exact",
-                "local::document_acp::device_transport::tests::transitioned_backup_relays_writes_reads_and_reopens",
-                "--nocapture",
-            ])
-            .stdin(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut input = child.stdin.take().expect("fixture pipe");
-        input.write_all(&fixture).await?;
-        drop(input);
-        let status = tokio::time::timeout(Duration::from_secs(90), child.wait()).await??;
-        anyhow::ensure!(status.success(), "post-activation Gents backup test failed");
+        });
+        run_gents_test(
+            &binary,
+            "local::document_acp::device_transport::tests::transitioned_backup_relays_writes_reads_and_reopens",
+            fixture,
+        ).await?;
+    }
+    if let Some(binary) = issuer {
+        run_gents_test(
+            &binary,
+            ISSUER_TEST,
+            json!({
+                "stage": "exercise",
+                "home": directory.path(),
+                "peer": active.p2p_addr(),
+                "rpc_port": active.rpc_addr().expect("active RPC").port(),
+            }),
+        )
+        .await?;
     }
     active.stop().await?;
     Ok(())
