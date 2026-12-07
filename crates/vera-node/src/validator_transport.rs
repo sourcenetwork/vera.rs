@@ -752,7 +752,7 @@ impl discovery::Upgrader for ValidatorUpgrader {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ActivationPin {
     activation_epoch: NonZeroU64,
@@ -1013,6 +1013,78 @@ fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<Activat
         }
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(any(test, feature = "post-quantum"))]
+pub(crate) fn install_pin_bundle(
+    home: &Path,
+    anchor: &TransportAnchor,
+    through_epoch: NonZeroU64,
+    proofs: &[Vec<u8>],
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<()> {
+    let activation_epoch = NonZeroU64::new(anchor.activation_epoch)
+        .ok_or_else(|| anyhow::anyhow!("transport activation epoch must be nonzero"))?;
+    let proof_count = through_epoch
+        .get()
+        .checked_sub(activation_epoch.get())
+        .and_then(|count| count.checked_add(1))
+        .and_then(|count| usize::try_from(count).ok());
+    anyhow::ensure!(
+        proof_count == Some(proofs.len()),
+        "transport proof bundle does not cover the specified epochs",
+    );
+    let expected = ActivationPin {
+        activation_epoch,
+        through_epoch: Some(through_epoch),
+        commitment: anchor.commitment,
+        archive_url: None,
+        capture_only: false,
+    };
+    let evidence = home.join("transport-evidence");
+    let installed = activation_pin(home, &evidence)?;
+    anyhow::ensure!(
+        installed.as_ref().is_none_or(|installed| {
+            installed.activation_epoch == expected.activation_epoch
+                && installed.commitment == expected.commitment
+                && installed.archive_url.is_none()
+                && !installed.capture_only
+        }),
+        "the existing transport pin differs from the supplied pin",
+    );
+    anyhow::ensure!(
+        installed
+            .as_ref()
+            .and_then(|pin| pin.through_epoch)
+            .is_none_or(|prior| prior <= through_epoch),
+        "cannot lower the existing transport evidence horizon",
+    );
+    let (activation, successors) = proofs
+        .split_first()
+        .ok_or_else(|| anyhow::anyhow!("missing transport activation proof"))?;
+    let mut directory = TransportDirectory::verify_activation(activation, anchor, trust)?;
+    for proof in successors {
+        directory = directory.verify_successor(proof, trust)?;
+    }
+
+    // A valid pin requires the entire horizon at startup. If evidence
+    // persistence is interrupted, startup refuses and this install can retry.
+    let pin_path = home.join("transport-activation.json");
+    let pin_bytes = serde_json::to_vec(&expected)?;
+    if installed.is_none() {
+        vera_cli::write_durable(&pin_path, &pin_bytes)?;
+    }
+    fs::create_dir_all(&evidence)?;
+    File::open(home)?.sync_all()?;
+    let store = TransportEvidenceStore::new(evidence);
+    let mut directory = store.store_activation(anchor, activation, trust)?;
+    for proof in successors {
+        directory = store.store_successor(&directory, proof, trust)?;
+    }
+    if installed.is_some_and(|installed| installed != expected) {
+        vera_cli::write_durable(&pin_path, &pin_bytes)?;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "post-quantum")]

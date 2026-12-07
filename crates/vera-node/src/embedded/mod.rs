@@ -21,6 +21,8 @@ mod rpc_socket;
 mod thread;
 mod thread_budget;
 mod thread_setup;
+#[cfg(feature = "post-quantum")]
+mod transport_pin;
 
 use std::net::SocketAddr;
 
@@ -40,6 +42,8 @@ pub use role::{Backup, DeviceRole};
 use rpc_socket::RpcSocket;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
+#[cfg(feature = "post-quantum")]
+pub use transport_pin::install_solo_transport_pin;
 
 use crate::{
     DiscardedSubmission, SoloDeployment, SoloError, SoloKeys, TermRefusal,

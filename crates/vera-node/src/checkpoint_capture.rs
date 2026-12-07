@@ -45,6 +45,24 @@ fn resolve_pin(
     home: &Path,
     configured: Option<Mldsa65ActivationPin>,
 ) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
+    resolve_pin_matching(home, configured, PartialEq::eq)
+}
+
+#[cfg(feature = "post-quantum")]
+pub(crate) fn resolve_offline_pin(
+    home: &Path,
+    configured: Option<Mldsa65ActivationPin>,
+) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
+    resolve_pin_matching(home, configured, |left, right| {
+        left.epoch == right.epoch && left.commitment == right.commitment
+    })
+}
+
+fn resolve_pin_matching(
+    home: &Path,
+    configured: Option<Mldsa65ActivationPin>,
+    matches: impl FnOnce(&Mldsa65ActivationPin, &Mldsa65ActivationPin) -> bool,
+) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
     let disk = match File::open(home.join("mldsa65-activation.json")) {
         Ok(file) => {
             let mut bytes = Vec::new();
@@ -58,7 +76,7 @@ fn resolve_pin(
         Err(error) => return Err(error.into()),
     };
     if let (Some(configured), Some(disk)) = (&configured, &disk)
-        && configured != disk
+        && !matches(configured, disk)
     {
         return Err(CaptureError::ConflictingPin);
     }
@@ -764,6 +782,28 @@ mod tests {
             resolve_pin(home.path(), Some(pin.clone()))?,
             Some(pin.clone())
         );
+        #[cfg(feature = "post-quantum")]
+        {
+            let external = Mldsa65ActivationPin {
+                archive: Some(Mldsa65EvidenceArchive {
+                    url: "http://offline.invalid".into(),
+                    through_epoch: pin.epoch,
+                }),
+                ..pin.clone()
+            };
+            assert_eq!(
+                resolve_offline_pin(home.path(), Some(external.clone()))?,
+                Some(external)
+            );
+            let different = Mldsa65ActivationPin {
+                epoch: NonZeroU64::new(4).unwrap(),
+                ..pin.clone()
+            };
+            assert!(matches!(
+                resolve_offline_pin(home.path(), Some(different)),
+                Err(CaptureError::ConflictingPin)
+            ));
+        }
         let different = Mldsa65ActivationPin {
             commitment: B256::repeat_byte(0x42),
             ..pin

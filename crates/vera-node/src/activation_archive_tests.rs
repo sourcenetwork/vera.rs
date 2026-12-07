@@ -328,44 +328,92 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     };
     assert!(genesis_preflight(&prior_transport_seeds[0]).is_ok());
     assert!(genesis_preflight(&transport_seeds[0]).is_err());
-    std::fs::write(
-        transport_home.path().join("transport-activation.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "activation_epoch": transport_anchor.activation_epoch,
-            "commitment": transport_anchor.commitment,
-        }))
+    let transport_pin = transport_home.path().join("transport-activation.json");
+    let through = std::num::NonZeroU64::new(successor_epoch.get()).unwrap();
+    let mut successor_response = RecordResponse {
+        revision: LightBlock::from_parts(&after, &finalization.encode(), &[]),
+        record: transport_successor_record,
+    };
+    let proofs = [
+        serde_json::to_vec(&RecordResponse {
+            revision: initial_revision,
+            record: transport_record,
+        })
         .unwrap(),
-    )
-    .unwrap();
+        serde_json::to_vec(&successor_response).unwrap(),
+    ];
+    let install = |anchor, proofs: &[Vec<u8>]| {
+        crate::validator_transport::install_pin_bundle(
+            transport_home.path(),
+            anchor,
+            through,
+            proofs,
+            &restored,
+        )
+    };
+    let foreign = TransportAnchor {
+        genesis: BlockId(B256::repeat_byte(92)),
+        ..transport_anchor
+    };
+    assert!(install(&foreign, &proofs).is_err());
+    assert!(!transport_pin.exists());
+    assert!(!transport_path.exists());
+
+    successor_response.record.value = Some(alloy_primitives::Bytes::from_static(b"tampered"));
+    let tampered = [
+        proofs[0].clone(),
+        serde_json::to_vec(&successor_response).unwrap(),
+    ];
+    assert!(install(&transport_anchor, &tampered).is_err());
+    assert!(!transport_pin.exists());
+    assert!(!transport_path.exists());
+
+    let first = std::num::NonZeroU64::new(transport_anchor.activation_epoch).unwrap();
+    let install_activation = || {
+        crate::validator_transport::install_pin_bundle(
+            transport_home.path(),
+            &transport_anchor,
+            first,
+            &proofs[..1],
+            &restored,
+        )
+    };
+    install_activation().unwrap();
+    assert!(
+        transport_store
+            .restore(&transport_anchor, through.get(), &restored)
+            .is_err()
+    );
+    install(&transport_anchor, &proofs).unwrap();
+    let directory = transport_store
+        .restore(&transport_anchor, through.get(), &restored)
+        .unwrap();
+    assert_eq!(directory.epoch(), through.get());
+    install(&transport_anchor, &proofs).unwrap();
+    assert!(
+        install_activation()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot lower")
+    );
+    let conflicting = TransportAnchor {
+        commitment: B256::ZERO,
+        ..transport_anchor
+    };
+    assert!(
+        install(&conflicting, &proofs)
+            .unwrap_err()
+            .to_string()
+            .contains("existing transport pin differs")
+    );
+    std::fs::remove_file(transport_path.join(format!("epoch-{:020}.json", through.get()))).unwrap();
     assert!(
         preflight(cut, Some(&transport_seeds[0]))
             .unwrap_err()
             .to_string()
             .contains("local certified transport boundary evidence")
     );
-    std::fs::create_dir(&transport_path).unwrap();
-    let prior_transport = transport_store
-        .store_activation(
-            &transport_anchor,
-            &serde_json::to_vec(&RecordResponse {
-                revision: initial_revision,
-                record: transport_record,
-            })
-            .unwrap(),
-            &restored,
-        )
-        .unwrap();
-    transport_store
-        .store_successor(
-            &prior_transport,
-            &serde_json::to_vec(&RecordResponse {
-                revision: LightBlock::from_parts(&after, &finalization.encode(), &[]),
-                record: transport_successor_record,
-            })
-            .unwrap(),
-            &restored,
-        )
-        .unwrap();
+    install(&transport_anchor, &proofs).unwrap();
     assert!(
         preflight(cut, None)
             .unwrap_err()

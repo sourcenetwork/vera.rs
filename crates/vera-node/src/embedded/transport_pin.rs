@@ -1,0 +1,74 @@
+use std::{num::NonZeroU64, path::Path};
+
+use alloy_primitives::B256;
+use anyhow::{Context as _, ensure};
+use vera_client::{
+    administration::{Mldsa65EvidenceStore, Mldsa65ScheduleAnchor},
+    validator_transport::TransportAnchor,
+};
+use vera_domain::BlockId;
+
+use crate::Mldsa65ActivationPin;
+
+/// Install a live transport pin and local evidence on a stopped solo home.
+///
+/// The caller supplies an independently trusted genesis and transport commitment.
+/// Proofs are JSON-encoded record responses for consecutive epochs from
+/// `activation_epoch` through `through_epoch`, inclusive. Finality is verified
+/// against the installed genesis and, where needed, local pinned committee evidence.
+/// A separately configured finality pin must agree with any installed epoch
+/// and commitment. Archive URLs are ignored.
+pub fn install_solo_transport_pin(
+    home: &Path,
+    expected_genesis: B256,
+    activation_epoch: NonZeroU64,
+    commitment: B256,
+    through_epoch: NonZeroU64,
+    finality: Option<Mldsa65ActivationPin>,
+    proofs: &[Vec<u8>],
+) -> anyhow::Result<()> {
+    let _claim = super::directory::claim(home)?;
+    let public = crate::read_solo_public_genesis(home)?;
+    ensure!(
+        B256::from(public.genesis_id) == expected_genesis,
+        "transport pin belongs to another solo deployment"
+    );
+    let anchor = TransportAnchor {
+        genesis: BlockId(expected_genesis),
+        epoch_length: public.blocks_per_epoch,
+        activation_epoch: activation_epoch.get(),
+        commitment,
+    };
+    let last_certifying_epoch = through_epoch.get() - 1;
+    if let Some(pin) = crate::checkpoint_capture::resolve_offline_pin(home, finality)?
+        && last_certifying_epoch >= pin.epoch.get()
+    {
+        let schedule_anchor = Mldsa65ScheduleAnchor {
+            genesis: anchor.genesis,
+            epoch_length: anchor.epoch_length,
+            historical_key: public.consensus_key,
+            activation_commitment: pin.commitment,
+        };
+        let trust = Mldsa65EvidenceStore::new(home.join("committee-evidence"))
+            .restore(&schedule_anchor, last_certifying_epoch)
+            .context("restore local committee evidence for the transport pin")?;
+        ensure!(
+            trust.activation_epoch() == pin.epoch.get(),
+            "the archived ML-DSA activation differs from its pin"
+        );
+        return crate::validator_transport::install_pin_bundle(
+            home,
+            &anchor,
+            through_epoch,
+            proofs,
+            &trust,
+        );
+    }
+    crate::validator_transport::install_pin_bundle(
+        home,
+        &anchor,
+        through_epoch,
+        proofs,
+        &public.consensus_key,
+    )
+}
