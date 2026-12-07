@@ -169,11 +169,19 @@ pub trait VeraApi {
     ) -> RpcResult<RecordResponse>;
 
     /// Return a retained ML-DSA proof for an exact committee epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// committee evidence. `verad` installs no committee evidence lookup, so its
+    /// answer is always null.
     #[method(name = "getMldsa65CommitteeEvidence")]
     async fn get_mldsa65_committee_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;
 
     /// Return a retained proof for the exact validator transport epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// transport evidence. `verad` installs no transport evidence lookup, so its
+    /// answer is always null.
     #[method(name = "getMldsa65TransportEvidence")]
     async fn get_mldsa65_transport_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;

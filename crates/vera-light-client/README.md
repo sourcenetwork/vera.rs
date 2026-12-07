@@ -86,8 +86,11 @@ verification before they can advance cached state.
 Build the client with the `post-quantum` feature for deployments that
 activate ML-DSA-65 finality. Provision the genesis identifier, epoch length,
 historical consensus key, activation epoch and initial checkpoint commitment
-from operator configuration. RPC endpoints supply the proofs for those pins.
-Use a client and daemon built for the same Commonware state-proof format.
+from operator configuration. An RPC endpoint that serves committee evidence
+supplies the proofs for those pins through `vera_getMldsa65CommitteeEvidence`.
+`verad` does not serve it: the method answers null, and restoring from it fails
+with `Mldsa65EvidenceError::MissingArchivedEpoch`. Use a client and daemon built
+for the same Commonware state-proof format.
 
 Use `VeraClient::restore_mldsa65_from_archive` to verify and persist the
 activation and any required successor committees in an `Mldsa65EvidenceStore`.

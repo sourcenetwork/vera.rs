@@ -350,7 +350,9 @@ impl VeraClient {
     /// The anchor and activation epoch come from trusted deployment configuration.
     /// The archive supplies evidence only. Each accepted prefix is durable before
     /// the next request, so a retry can resume after a missing proof or connection
-    /// failure. Existing corrupt evidence stops recovery.
+    /// failure. Existing corrupt evidence stops recovery. `verad` serves no
+    /// committee evidence, so a proof missing locally ends recovery from it with
+    /// `MissingArchivedEpoch`.
     pub async fn restore_mldsa65_from_archive(
         &self,
         store: &Mldsa65EvidenceStore,
