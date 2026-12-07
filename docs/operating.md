@@ -68,6 +68,17 @@ A node given other values stops before opening storage.
 rename, so an interrupted ceremony leaves the original document or the
 completed one.
 
+### Commonware revision and fresh state
+
+This line pins a temporary Commonware fork revision (Commonware's
+post-quantum stack plus Glue entry points; see
+[post-quantum](post-quantum.md#commonware-pin)). Its QMDB, journal, proof and
+handshake formats differ from Commonware 2026.10. A data directory written by
+a 2026.10 build is not readable by this one, and a 2026.10 peer or consumer cannot exchange
+state ranges, proofs or handshakes with this one. Start deployments on fresh
+state and move the daemon, embedded nodes and every proof-verifying consumer
+to the same revision together.
+
 ### Stage a validator finality key
 
 Run the staging command on the destination that will hold the ML-DSA-65
@@ -349,7 +360,8 @@ genesis record alongside finalized history is rejected. Restore a complete compa
   | `block_duration_seconds` | 14400 | Time a peer blocked for invalid data stays refused |
 
   The recommended values are read from the Commonware release the node is
-  built with (commonware-p2p 2026.10.0 for this table), not copied into Vera.
+  built with (the pinned commonware-p2p revision, unchanged from 2026.10.0 for
+  this table), not copied into Vera.
 
   State a setting when the deployment needs it:
   - Validators that reach each other on RFC 1918 or other non-global

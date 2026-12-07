@@ -219,6 +219,17 @@ cut with the blocks it has accepted: `TermCertificate::keeps` says whether an
 accepted block survives the switch, and `TermCertificate::admits` whether a
 block may carry a given term.
 
+### Hybrid term certificates
+
+With the `post-quantum` feature, `HybridTermCertificate` carries device
+approvals that each sign the change twice, with the device's Ed25519 key and
+the ML-DSA-65 transport key enrolled for its admission
+([device credentials](post-quantum.md#device-credentials)), at most
+`MAX_HYBRID_APPROVALS` (4). The keys are read from certified state at the
+cut, so a removed or re-admitted device's old key does not count. Nodes serve
+the certified certificate with `vera_getHybridTermCertificate`, and
+`HybridRpcRoute` lets a holder prove its RPC endpoint to a fresh challenge.
+
 ### The device list that judges a certificate
 
 The deployment's state lists the account's devices
