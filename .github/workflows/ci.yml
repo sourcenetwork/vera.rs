@@ -96,6 +96,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --frozen --all --all-targets -- -D warnings
 
+      - name: Check browser verification crates for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --frozen -p vera-domain -p vera-permission --target wasm32-unknown-unknown --features vera-domain/post-quantum,vera-permission/post-quantum
+
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Build & Test
