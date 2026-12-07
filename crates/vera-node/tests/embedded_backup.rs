@@ -1114,6 +1114,25 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 .is_err()
         );
         assert_eq!(archive.chain_id().await?, chain_id);
+        let write = archive
+            .native_create_policy(
+                &BlsSigner::new(71u64.into(), chain_id)?,
+                br#"{"name":"after_takeover","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#,
+                2,
+                Default::default(),
+            )
+            .await?;
+        assert!(write.success, "{:?}", write.refusal);
+        assert!(write.block_number > change.cut.height);
+        let committed = archive
+            .read_receipt(write.transaction_hash, &schedule)
+            .await?
+            .expect("the new holder serves the certified ACP receipt");
+        assert!(
+            committed
+                .verify_with_finality(write.transaction_hash, &schedule)?
+                .success()
+        );
         let refreshed = tempfile::tempdir()?;
         archive
             .restore_mldsa65_from_archive(
