@@ -118,6 +118,13 @@ pub struct SoloPublicGenesis {
     pub consensus_key: vera_domain::ConsensusPublicKey,
 }
 
+impl SoloPublicGenesis {
+    /// Read the deployment configuration without opening any validator credentials.
+    pub fn identity(&self) -> Result<SoloGenesis, SoloError> {
+        record_identity(&self.record)
+    }
+}
+
 /// Read and verify the installed solo genesis without opening its consensus secrets.
 pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, SoloError> {
     let path = directory.join(GENESIS_FILE);
