@@ -68,6 +68,30 @@ A node given other values stops before opening storage.
 rename, so an interrupted ceremony leaves the original document or the
 completed one.
 
+### Hybrid transport from genesis
+
+For a fresh deployment that requires hybrid validator transport, generate a
+dedicated ML-DSA-65 transport key on each validator before running DKG.
+
+```sh
+verad --config nodeN/config.toml generate-transport-key > nodeN-transport.json
+```
+
+The command writes the private seed to the validator's local
+`mldsa65-transport/<public-key-digest>.seed` directory and prints only the
+public binding. Share the public JSON with the operator coordinating launch.
+Place exactly one binding per validator in the shared genesis document's
+`validator_transport` array. Review the same genesis file on each validator
+before starting `verad genesis`. Each node requires its matching private seed
+and the directory must match the ceremony roster. A missing or mismatched
+seed stops the node before discovery.
+
+Bootstrap handshakes authenticate the launch configuration before the DKG
+output exists. Validator handshakes after DKG use the genesis block ID
+under a separate domain. Omitting the field selects the existing
+classical bootstrap path. The setting does not change the BLS DKG or the
+epoch-zero finality signature suite.
+
 `validator.key` and `secrets.json` in the data directory are the node's
 identity: they are created owner-only and must never be regenerated for an
 existing participant identity. Validator key creation rejects existing paths,

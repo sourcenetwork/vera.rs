@@ -55,6 +55,9 @@ pub struct VeraGenesis {
     /// Initial BLS signers that must co-sign every request with ML-DSA-65.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hybrid_command_keys: Vec<crate::HybridCommandKey>,
+    /// An optional hybrid transport directory for genesis and bootstrap DKG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validator_transport: Option<Vec<crate::GenesisTransportKey>>,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -151,15 +154,16 @@ impl VeraGenesis {
         device_keys(&self.devices)
     }
 
-    /// Check the operator policy, the validator registry's genesis members
-    /// and the genesis devices.
+    /// Check the operator policy, registry members, and genesis device and transport keys.
     pub fn validate(&self) -> Result<(), VeraGenesisError> {
         if let Some(policy) = &self.operators {
             policy
                 .validate()
                 .map_err(|error| VeraGenesisError::Parse(error.to_string()))?;
         }
-        self.registry_members()?;
+        if self.validator_transport_keys()?.is_none() {
+            self.registry_members()?;
+        }
         self.device_keys().map(drop)
     }
 
@@ -177,6 +181,7 @@ impl VeraGenesis {
             devices: Vec::new(),
             sealed_bulletin: false,
             hybrid_command_keys: Vec::new(),
+            validator_transport: None,
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -247,6 +252,7 @@ mod tests {
             devices: Vec::new(),
             sealed_bulletin: false,
             hybrid_command_keys: Vec::new(),
+            validator_transport: None,
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),

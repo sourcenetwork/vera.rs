@@ -54,9 +54,15 @@ impl Named<PublicKey> for PeerName {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportScope {
+    Bootstrap(B256),
+    Runtime(BlockId),
+}
+
 #[derive(PartialEq, Eq)]
 struct HybridPolicy {
-    genesis: BlockId,
+    scope: TransportScope,
     peers: BTreeMap<PublicKey, TransportPublicKey>,
 }
 
@@ -71,9 +77,11 @@ impl Generation {
         self.hybrid.as_ref().map_or_else(
             || std::borrow::Cow::Borrowed(base),
             |policy| {
-                std::borrow::Cow::Owned(
-                    [base, b"/xwing-mldsa65/v1/", policy.genesis.0.as_slice()].concat(),
-                )
+                let (domain, commitment): (&[u8], B256) = match policy.scope {
+                    TransportScope::Bootstrap(id) => (b"/bootstrap/xwing-mldsa65/v1/", id),
+                    TransportScope::Runtime(id) => (b"/xwing-mldsa65/v1/", id.0),
+                };
+                std::borrow::Cow::Owned([base, domain, commitment.as_slice()].concat())
             },
         )
     }
@@ -153,7 +161,25 @@ impl ValidatorUpgrader {
                 Ok((name.clone(), key))
             })
             .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-        let policy = HybridPolicy { genesis, peers };
+        self.install_hybrid(home, TransportScope::Runtime(genesis), peers)?;
+        tracing::info!(
+            epoch = directory.epoch(),
+            "installed certified hybrid validator transport credentials"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn is_hybrid(&self) -> Result<bool, HandshakeError> {
+        Ok(self.current()?.hybrid.is_some())
+    }
+
+    pub(crate) fn install_hybrid(
+        &self,
+        home: &Path,
+        scope: TransportScope,
+        peers: BTreeMap<PublicKey, TransportPublicKey>,
+    ) -> anyhow::Result<()> {
+        let policy = HybridPolicy { scope, peers };
         let mut generation = self.generation.write();
         if generation
             .as_ref()
@@ -194,10 +220,6 @@ impl ValidatorUpgrader {
         })) {
             previous.retired.cancel();
         }
-        tracing::info!(
-            epoch = directory.epoch(),
-            "installed certified hybrid validator transport credentials"
-        );
         Ok(())
     }
 

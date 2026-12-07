@@ -23,6 +23,10 @@ required-features = ["fault-injection"]
 name = "native_hybrid_commands"
 required-features = ["post-quantum"]
 
+[[test]]
+name = "hybrid_genesis"
+required-features = ["post-quantum"]
+
 [dependencies]
 vera-genesis.workspace = true
 vera-harness.workspace = true

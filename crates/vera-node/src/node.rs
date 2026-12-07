@@ -249,6 +249,22 @@ pub async fn run_node_with_options(
         !genesis.validators.is_empty(),
         "genesis.json lists no registry validators"
     );
+    let genesis_transport = genesis.validator_transport_keys()?;
+    if let Some(directory) = &genesis_transport {
+        anyhow::ensure!(
+            directory.len() == epoch_info.next_players.len()
+                && epoch_info
+                    .next_players
+                    .iter()
+                    .all(|peer| directory.contains_key(peer))
+                && players.iter().all(|peer| directory.contains_key(peer))
+                && epoch_info
+                    .players
+                    .iter()
+                    .all(|peer| directory.contains_key(peer)),
+            "genesis transport directory does not match the genesis DKG roster"
+        );
+    }
     let listen: std::net::SocketAddr = config.network.listen_addr.parse()?;
     let dial: std::net::SocketAddr = config
         .network
@@ -361,6 +377,15 @@ pub async fn run_node_with_options(
         ),
     )
     .await??;
+    if let Some(directory) = genesis_transport
+        && !upgrader.is_hybrid()?
+    {
+        upgrader.install_hybrid(
+            &config.data_dir,
+            crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+            directory,
+        )?;
+    }
     let history = Arc::new(history);
     let archive_provider = runtime.archive(provider.clone());
     let certificate_codec = archive_provider.certificate_codec_config_unbounded();
