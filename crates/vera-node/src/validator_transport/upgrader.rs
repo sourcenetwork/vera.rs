@@ -41,7 +41,7 @@ use crate::{
 };
 
 type Wire = Cups<Multi<PublicKey>, ChaCha20Poly1305>;
-type TransportKey = ml_dsa::PrivateKey<MlDsa65>;
+pub(super) type TransportKey = ml_dsa::PrivateKey<MlDsa65>;
 
 /// What a network's handshakes are bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

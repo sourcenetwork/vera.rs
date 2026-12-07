@@ -22,6 +22,8 @@ use vera_permission::{RecordProof, RecordResponse};
 
 use crate::transport_suites::TransportPublicKey;
 
+#[cfg(test)]
+mod staged_tests;
 mod suite_manager;
 mod upgrader;
 
