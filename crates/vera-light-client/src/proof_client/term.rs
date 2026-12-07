@@ -66,7 +66,7 @@ impl ProofClient {
         if let Some(change) = self.verify_hybrid_term(term).await? {
             return Ok(CertifiedTerm::Hybrid(change));
         }
-        eyre::bail!("node holds no certificate of term {term}")
+        Err(eyre::eyre!("node holds no certificate of term {term}"))
     }
 
     #[cfg(feature = "post-quantum")]
