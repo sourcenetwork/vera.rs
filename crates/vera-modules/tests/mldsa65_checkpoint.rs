@@ -109,6 +109,7 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
     let first = SigningKey::from_seed(&[11; 32]);
     let second = SigningKey::from_seed(&[12; 32]);
     let replacement = SigningKey::from_seed(&[13; 32]);
+    let staged = SigningKey::from_seed(&[14; 32]);
     let publish = |epoch| {
         let directory = PublishedCheckpoint {
             genesis_id: GENESIS,
@@ -142,7 +143,7 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
     refused(&mut module, &operator, 0, stage_first(0, 1, &first));
     apply(&mut module, &operator, 0, stage_first(0, 0, &first)).unwrap();
     refused(&mut module, &operator, 1, publish(3));
-    apply(&mut module, &operator, 1, stage_second(1, &first)).unwrap();
+    apply(&mut module, &operator, 1, stage_second(1, &staged)).unwrap();
     refused(&mut module, &operator, 2, publish(3));
     apply(&mut module, &operator, 2, stage_second(2, &second)).unwrap();
 
