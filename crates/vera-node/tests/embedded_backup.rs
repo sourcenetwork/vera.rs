@@ -1230,6 +1230,7 @@ async fn hybrid_backup_after_activation(
                 .await?;
             let retirement = active.retirement_watch();
             assert_eq!(retirement.current(), None);
+            assert!(active_settings.recover_retired_backup()?.is_none());
             let successor_cut = successor_epoch * BLOCKS_PER_EPOCH - 1;
             assert_eq!(
                 wait_for_height(&follower_client, successor_cut).await?,
@@ -1259,6 +1260,7 @@ async fn hybrid_backup_after_activation(
             );
             assert_eq!(retirement.current(), Some(watched));
             assert_eq!(retirement.wait().await, Some(watched));
+            assert!(active_settings.recover_retired_backup().is_err());
             let reopened = EmbeddedNode::start(active_settings.clone())
                 .await
                 .expect_err("retired incumbent must not restart as active");
@@ -1573,18 +1575,39 @@ async fn hybrid_backup_after_activation(
                 key: device_key.public_key(),
                 address: follower.p2p_addr(),
             }];
-            let reopen = reopen.following(&device_key.public_key())?;
+            let recovered = reopen
+                .recover_retired_backup()?
+                .expect("the original active configuration can reopen as the certified backup");
+            let vera_node::DeviceRole::Backup(role) = &recovered.role else {
+                anyhow::bail!("recovery produced an active role");
+            };
+            assert_eq!(role.active, follower.p2p_addr());
+            assert_eq!(
+                role.transport_key.as_ref().unwrap().public_key(),
+                incumbent_device.public_key(),
+            );
+            assert!(recovered.deployment.is_none());
+            assert!(recovered.transport.validator.is_none());
+            assert_eq!(
+                recovered.transport.proof_rpc.as_deref(),
+                Some(format!("http://{}/", follower.rpc_addr().unwrap()).as_str()),
+            );
             let saved_bytes = std::fs::read(&journal)?;
             let mut altered: serde_json::Value = serde_json::from_slice(&saved_bytes)?;
             altered["certificate"]["rpc"]["challenge"] = json!(B256::ZERO);
             std::fs::write(&journal, serde_json::to_vec(&altered)?)?;
-            assert!(EmbeddedNode::start(reopen.clone()).await.is_err());
+            assert!(reopen.recover_retired_backup().is_err());
+            assert!(EmbeddedNode::start(recovered.clone()).await.is_err());
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&std::fs::read(&journal)?)?,
                 altered,
             );
             std::fs::write(&journal, &saved_bytes)?;
-            let reopened_incumbent = EmbeddedNode::start(reopen).await?;
+            let mut wrong_key = reopen.clone();
+            wrong_key.transport.device = Some(TransportSeed::generate()?);
+            assert!(wrong_key.recover_retired_backup().is_err());
+            assert_eq!(std::fs::read(&journal)?, saved_bytes);
+            let reopened_incumbent = EmbeddedNode::start(recovered).await?;
             assert_eq!(
                 reopened_incumbent.identity(),
                 &incumbent_device.public_key()

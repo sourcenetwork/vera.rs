@@ -25,6 +25,8 @@ pub(crate) use adopt::{adopt_solo, export_solo};
 pub use deployment::SoloDeployment;
 pub use device_key::DeviceKey;
 pub(crate) use follow::follow_solo;
+#[cfg(feature = "post-quantum")]
+pub(crate) use follow::verify_solo_backup;
 pub use keys::SoloKeys;
 pub(crate) use record::record_identity;
 

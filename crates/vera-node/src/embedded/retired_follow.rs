@@ -1,6 +1,6 @@
 //! Authenticate a replacement before reopening an outgoing voter as a backup.
 
-use std::{num::NonZeroU64, path::Path, sync::Arc, time::SystemTime};
+use std::{net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc, time::SystemTime};
 
 use vera_domain::{HybridDeviceApproval, TermChange};
 use vera_permission::HybridTermEvidence;
@@ -12,13 +12,75 @@ use vera_client::{
     hybrid_rpc_url,
 };
 
-use super::{EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement, directory};
+use super::{
+    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement, directory,
+};
 use crate::{
     DeviceTransportAnchor, DiscardedSubmission, HybridTermAuthorization, TermRefusal,
     checkpoint_capture::CheckpointCapture,
     term::{Authorization, TermRecord, device_id},
     voter_retirement::VoterRetirement,
 };
+
+impl EmbeddedConfig {
+    /// Recover an explicitly enrolled incumbent as the backup selected by its durable Follow.
+    ///
+    /// Supply the incumbent's protected switching identity and device transport seed, and the
+    /// account's configured consensus peers. The installed genesis, retirement boundary, both
+    /// signatures on the holder's route, and the local transport admission are verified before
+    /// returning a backup with no validator material. Its transport contains the authenticated
+    /// replacement RPC URL, using the scheme and path supplied by the existing proof endpoint.
+    ///
+    /// Returns `None` when the incumbent has no completed retirement. A completed retirement
+    /// without a valid Follow is an error. Starting the returned configuration verifies the
+    /// durable evidence again before changing the role or rewinding.
+    pub fn recover_retired_backup(&self) -> Result<Option<Self>, EmbedError> {
+        if !matches!(self.role, DeviceRole::Active) {
+            return Err(EmbedError::Config(
+                "retired backup recovery requires the incumbent's active configuration",
+            ));
+        }
+        if completed_retirement(&self.data_dir)?.is_none() {
+            return Ok(None);
+        }
+        let _claim = claim_retired_directory(&self.data_dir)?;
+        let intent = completed_retirement(&self.data_dir)?
+            .ok_or_else(|| refused("completed retirement disappeared before recovery"))?;
+        let switching = self.switching.as_ref().ok_or(TermRefusal::NotConfigured)?;
+        let installed = crate::read_solo_public_genesis(&self.data_dir)?;
+        crate::solo::verify_solo_backup(&self.data_dir, &self.genesis, &installed.record)?;
+        let mut config = self.clone();
+        let authority = authenticate_retired_backup(
+            &mut config,
+            &intent,
+            installed.genesis_id.into(),
+            installed.blocks_per_epoch,
+            installed.consensus_key,
+            &switching.device_key.public_key(),
+        )?;
+        let active = switching
+            .devices
+            .iter()
+            .find(|device| device_id(&device.key) == authority.holder)
+            .ok_or_else(|| refused("the certified holder has no configured consensus address"))?
+            .address;
+        let base = self
+            .transport
+            .proof_rpc
+            .as_deref()
+            .unwrap_or("http://127.0.0.1");
+        let url = hybrid_rpc_url(base.parse().map_err(refused)?, authority.rpc).map_err(refused)?;
+        config.transport.proof_rpc = Some(url.to_string());
+        config.transport.validator = None;
+        config.deployment = None;
+        config.role = DeviceRole::Backup(Box::new(Backup {
+            record: installed.record,
+            active,
+            transport_key: Some(switching.device_key.clone()),
+        }));
+        Ok(Some(config))
+    }
+}
 
 impl EmbeddedNode {
     /// Approve only the immediate successor named in this device's completed planned retirement.
@@ -369,28 +431,61 @@ pub(super) fn verify_retired_backup(
     historical_key: vera_domain::ConsensusPublicKey,
     source: &vera_domain::PublicKey,
 ) -> Result<(), EmbedError> {
-    let Some(intent) = VoterRetirement::load(&config.data_dir).map_err(refused)? else {
-        return Ok(());
-    };
-    let Some(block) = intent.boundary else {
+    let Some(intent) = completed_retirement(&config.data_dir)? else {
         return Ok(());
     };
     let genesis_id =
         crate::native_genesis::stored_id(&config.data_dir, genesis).map_err(refused)?;
+    let epoch_length = NonZeroU64::new(genesis.blocks_per_epoch)
+        .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
+    authenticate_retired_backup(
+        config,
+        &intent,
+        genesis_id,
+        epoch_length,
+        historical_key,
+        source,
+    )?;
+    Ok(())
+}
+
+fn completed_retirement(home: &Path) -> Result<Option<VoterRetirement>, EmbedError> {
+    Ok(VoterRetirement::load(home)
+        .map_err(refused)?
+        .filter(|intent| intent.boundary.is_some()))
+}
+
+struct RetiredBackupAuthority {
+    holder: alloy_primitives::B256,
+    rpc: SocketAddr,
+}
+
+fn authenticate_retired_backup(
+    config: &mut EmbeddedConfig,
+    intent: &VoterRetirement,
+    genesis_id: alloy_primitives::B256,
+    epoch_length: NonZeroU64,
+    historical_key: vera_domain::ConsensusPublicKey,
+    source: &vera_domain::PublicKey,
+) -> Result<RetiredBackupAuthority, EmbedError> {
+    let block = intent
+        .boundary
+        .ok_or_else(|| refused("retirement is incomplete"))?;
     if intent.genesis != genesis_id || intent.from.0 != device_id(source) {
         return Err(TermRefusal::Policy(
             "retired backup does not match the recorded deployment and device".into(),
         )
         .into());
     }
-    let epoch_length = NonZeroU64::new(genesis.blocks_per_epoch)
-        .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
     let height = intent
         .epoch
         .checked_mul(epoch_length.get())
         .and_then(|height| height.checked_sub(1))
         .ok_or_else(|| TermRefusal::Policy("invalid retired follow boundary height".into()))?;
     let record = TermRecord::load(&config.data_dir)?;
+    if record.taking_over.is_some() {
+        return Err(refused("the journal contains a pending active role").into());
+    }
     if record.common.is_some_and(|common| {
         common.height < height || (common.height == height && common.block != block)
     }) {
@@ -428,7 +523,7 @@ pub(super) fn verify_retired_backup(
     .map_err(refused)?
     .ok_or_else(|| TermRefusal::Policy("retired backup requires pinned ML-DSA finality".into()))?;
     let mut schedule = capture
-        .retired_follow_schedule(&intent, cut)
+        .retired_follow_schedule(intent, cut)
         .map_err(refused)?;
     if !first_follow {
         // Authenticate later role journals before their cut can affect local history.
@@ -440,22 +535,14 @@ pub(super) fn verify_retired_backup(
         .evidence
         .verify_holder(&authorization.certificate, &genesis_id, &schedule)
         .map_err(refused)?;
-    if (first_follow && holder.admission != intent.to.1)
-        || authorization
-            .verified_recovery_rpc(&genesis_id, &schedule)?
-            .is_none()
-    {
-        return Err(TermRefusal::Policy(
-            "stored Follow lacks the designated holder's certified route".into(),
-        )
-        .into());
-    }
-    if config.transport.device.is_none() {
-        return Err(TermRefusal::Policy(
-            "retired backup requires its protected device transport seed".into(),
-        )
-        .into());
-    }
+    let rpc = authorization
+        .verified_recovery_rpc(&genesis_id, &schedule)?
+        .filter(|_| !first_follow || holder.admission == intent.to.1)
+        .ok_or_else(|| refused("stored Follow lacks the designated holder's certified route"))?;
+    let seed =
+        config.transport.device.as_ref().ok_or_else(|| {
+            refused("retired backup requires its protected device transport seed")
+        })?;
     let minimum_height = height
         .checked_add(1)
         .ok_or_else(|| TermRefusal::Policy("invalid retired follow admission floor".into()))?;
@@ -477,8 +564,29 @@ pub(super) fn verify_retired_backup(
         .into());
     }
     anchor.minimum_height = anchor.minimum_height.max(minimum_height);
+    let proof = crate::validator_transport::read_cached_device_transport(&config.data_dir)
+        .map_err(refused)?
+        .ok_or_else(|| refused("retired backup has no durable device transport proof"))?;
+    let proof_schedule = capture
+        .stored_follow_schedule(proof.height())
+        .map_err(refused)?;
+    proof
+        .verify(
+            &genesis_id.0,
+            &anchor.device,
+            minimum_height,
+            &proof_schedule,
+        )
+        .map_err(refused)?
+        .filter(|binding| {
+            binding.admission == anchor.admission && binding.public_key == seed.public_key()
+        })
+        .ok_or_else(|| refused("the protected device key differs from its certified admission"))?;
     config.transport.device_anchor = Some(anchor);
-    Ok(())
+    Ok(RetiredBackupAuthority {
+        holder: change.holder,
+        rpc,
+    })
 }
 
 fn claim_retired_directory(home: &Path) -> Result<directory::Claim, EmbedError> {

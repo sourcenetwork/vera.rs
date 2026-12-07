@@ -1,6 +1,6 @@
 //! Opening a deployment on a device that follows it as a backup.
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::Path};
 
 use commonware_codec::DecodeExt as _;
 use commonware_cryptography::ed25519::PublicKey;
@@ -25,6 +25,23 @@ pub(crate) fn follow_solo(
     active: SocketAddr,
 ) -> Result<(VeraGenesis, PeerSet), SoloError> {
     let directory = &config.data_dir;
+    let (genesis, validator) = verify_solo_backup(directory, identity, record)?;
+    store_record(directory, identity, &validator, &genesis, record)?;
+    Ok((
+        genesis,
+        PeerSet {
+            participants: vec![validator.clone()],
+            bootstrappers: vec![(validator, active)],
+        },
+    ))
+}
+
+/// Verify a backup's public record without opening or updating its directory.
+pub(crate) fn verify_solo_backup(
+    directory: &Path,
+    identity: &SoloGenesis,
+    record: &[u8],
+) -> Result<(VeraGenesis, PublicKey), SoloError> {
     let genesis = decode(record)?;
     let validator = validator(&genesis)?;
     check_identity(&genesis, identity, &validator)?;
@@ -39,14 +56,7 @@ pub(crate) fn follow_solo(
             "the directory keeps a validator's key material",
         ));
     }
-    store_record(directory, identity, &validator, &genesis, record)?;
-    Ok((
-        genesis,
-        PeerSet {
-            participants: vec![validator.clone()],
-            bootstrappers: vec![(validator, active)],
-        },
-    ))
+    Ok((genesis, validator))
 }
 
 /// The only validator of a solo genesis, which is also the only member of its epoch-0 sharing.

@@ -253,13 +253,7 @@ impl ValidatorUpgrader {
             minimum
         };
         let path = home.join("device-transport-proof.json");
-        let maximum =
-            vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + vera_permission::RECORD_PROOF_BYTES + 1024;
-        let cached: Option<DeviceTransportEvidence> = match File::open(&path) {
-            Ok(file) => Some(serde_json::from_slice(&read(file, maximum)?)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let cached = read_cached_device_transport(home)?;
         let check_binding = |binding: &DeviceTransportKey| {
             anyhow::ensure!(
                 anchor.is_none_or(|anchor| anchor.admission == binding.admission),
@@ -1085,6 +1079,18 @@ pub(crate) async fn load(
         ..ArchiveHead::default()
     }));
     Ok(Some(archive))
+}
+
+pub(crate) fn read_cached_device_transport(
+    home: &Path,
+) -> anyhow::Result<Option<DeviceTransportEvidence>> {
+    let maximum =
+        vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + vera_permission::RECORD_PROOF_BYTES + 1024;
+    match File::open(home.join("device-transport-proof.json")) {
+        Ok(file) => Ok(Some(serde_json::from_slice(&read(file, maximum)?)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read(file: File, max: usize) -> anyhow::Result<Vec<u8>> {
