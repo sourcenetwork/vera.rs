@@ -112,6 +112,20 @@ impl HybridRpcEndpoint {
         Ok(())
     }
 
+    /// Claim a challenge while checking the deployment and accepted term floor.
+    /// The endpoint URL is left as it was until the caller durably accepts the route.
+    pub fn claim_for(&self, expected: &TermChange, challenge: &B256) -> Result<(), ClientError> {
+        let mut state = self.0.write();
+        state.verify_term(expected)?;
+        if state.challenge.as_ref() != Some(challenge) {
+            return Err(ClientError::InvalidResponse(
+                "RPC route challenge is not outstanding",
+            ));
+        }
+        state.challenge = None;
+        Ok(())
+    }
+
     /// Restore a route already accepted by the local term journal.
     ///
     /// The caller supplies the locally accepted term and its persisted challenge.
@@ -136,6 +150,13 @@ impl State {
         expected: &TermChange,
         address: std::net::SocketAddr,
     ) -> Result<(), ClientError> {
+        self.verify_term(expected)?;
+        self.url = hybrid_rpc_url(self.url.clone(), address)?;
+        self.term = Some(*expected);
+        Ok(())
+    }
+
+    fn verify_term(&self, expected: &TermChange) -> Result<(), ClientError> {
         if expected.genesis_id != self.genesis {
             return Err(ClientError::InvalidResponse(
                 "RPC route names another deployment",
@@ -150,8 +171,6 @@ impl State {
                 "RPC route would regress the accepted term",
             ));
         }
-        self.url = hybrid_rpc_url(self.url.clone(), address)?;
-        self.term = Some(*expected);
         Ok(())
     }
 }

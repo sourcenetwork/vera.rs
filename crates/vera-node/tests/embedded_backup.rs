@@ -428,16 +428,25 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(false).await
+    hybrid_backup_after_activation(false, false).await
 }
 
 #[cfg(feature = "post-quantum")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(true).await
+    hybrid_backup_after_activation(true, false).await
 }
 
-async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
+#[cfg(feature = "post-quantum")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_follow_keeps_its_acceptance_after_the_next_thread_fails() -> anyhow::Result<()> {
+    hybrid_backup_after_activation(true, true).await
+}
+
+async fn hybrid_backup_after_activation(
+    planned: bool,
+    interrupt_follow: bool,
+) -> anyhow::Result<()> {
     use std::num::NonZeroU64;
 
     use commonware_cryptography::{Hasher as _, Sha256};
@@ -511,6 +520,7 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
     let validator_seed = TransportSeed::generate()?;
     let mut genesis: VeraGenesis = serde_json::from_slice(dealt.record())?;
     let incumbent_device = DeviceKey::generate()?;
+    let incumbent_seed = TransportSeed::generate()?;
     if planned {
         genesis
             .devices
@@ -583,6 +593,18 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
         .clone();
     let dealt = SoloDeployment::new(serde_json::to_vec(&genesis)?, dealt.keys().clone());
     let mut active_settings = backup::active(&active_dir, &dealt, &[]);
+    let interrupt_incumbent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if interrupt_follow {
+        active_settings.thread_setup = Some(vera_node::ThreadSetup::new({
+            let interrupt = interrupt_incumbent.clone();
+            move || {
+                if interrupt.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    return Err(std::io::Error::other("interrupted retired follow startup"));
+                }
+                Ok(())
+            }
+        }));
+    }
     active_settings.rpc_listen = Some("127.0.0.1:0".parse()?);
     active_settings.transport = HostTransport {
         validator: Some(validator_seed.clone()),
@@ -596,7 +618,9 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
     };
     active_settings.pacing = Some(pacing(Duration::from_millis(100)));
     if planned {
-        active_settings.switching = Some(vera_node::Switching::new(incumbent_device, vec![]));
+        active_settings.switching =
+            Some(vera_node::Switching::new(incumbent_device.clone(), vec![]));
+        active_settings.transport.device = Some(incumbent_seed.clone());
     }
 
     let active = EmbeddedNode::start(active_settings.clone()).await?;
@@ -1027,8 +1051,39 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
         let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
         let mut replacement_key_id = None;
         let successor_epoch = activation + 1;
+        let retired_incumbent;
         if planned {
+            active
+                .set_devices(
+                    vec![],
+                    vec![vera_node::Device {
+                        key: device_key.public_key(),
+                        address: follower.p2p_addr(),
+                    }],
+                )
+                .await?;
             let sequence = sequence + 2;
+            let name: [u8; 32] = incumbent_device.public_key().as_ref().try_into()?;
+            let devices = active.devices()?;
+            let admission = devices
+                .get(&name)
+                .expect("incumbent was admitted at genesis")
+                .admission;
+            let enrollment =
+                incumbent_seed.device_enrollment(&genesis_id.0, sequence, name, admission)?;
+            assert!(
+                active_client
+                    .native_apply_administration(
+                        &relayer,
+                        &submit(
+                            sequence,
+                            AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode())
+                        )?,
+                    )
+                    .await?
+                    .success
+            );
+            let sequence = sequence + 1;
             let staged = vera_node::stage_voter_key(
                 follower_dir.path(),
                 genesis_id,
@@ -1133,7 +1188,6 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                 ),
                 "{retired}"
             );
-            active.stop().await?;
             assert_eq!(retirement.current(), Some(watched));
             assert_eq!(retirement.wait().await, Some(watched));
             let reopened = EmbeddedNode::start(active_settings.clone())
@@ -1147,8 +1201,10 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                 ),
                 "{reopened}"
             );
+            retired_incumbent = Some(active);
         } else {
             active.stop().await?;
+            retired_incumbent = None;
         }
         let challenge = B256::repeat_byte(0x71);
         assert!(follower.announce_hybrid_rpc(challenge).await.is_err());
@@ -1267,7 +1323,7 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
             std::fs::remove_file(&seed_path)?;
             std::fs::rename(parked, seed_path)?;
             follower
-                .take_over_hybrid_planned(dealt.keys().clone(), authorization)
+                .take_over_hybrid_planned(dealt.keys().clone(), authorization.clone())
                 .await?;
             assert_eq!(follower.identity(), &identity);
             let target = change.cut.height + 1;
@@ -1294,6 +1350,109 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                 .read_finalized_revision_with_trust(later_height, &continued)
                 .await?;
             assert_eq!(later.epoch, later_epoch);
+
+            let mut incumbent = retired_incumbent.expect("planned retirement keeps the old slot");
+            let endpoint = vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1", genesis_id)?;
+            let challenge = endpoint.challenge()?;
+            let signed_route = follower.announce_hybrid_rpc(challenge).await?;
+            let mut authorization = authorization;
+            authorization.rpc = Some(vera_node::HybridFollowRoute {
+                challenge,
+                statement: signed_route,
+            });
+            let journal = active_dir.join("term.json");
+            let before = std::fs::read(&journal).ok();
+            let mut wrong_cut = authorization.clone();
+            wrong_cut.certificate.change.cut.block = B256::ZERO;
+            assert!(
+                incumbent
+                    .follow_retired_hybrid_routed(wrong_cut, endpoint.clone())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&journal).ok(), before);
+            assert!(incumbent.retirement_watch().current().is_some());
+            let previous_route = endpoint.url();
+            let mut wrong_route = authorization.clone();
+            wrong_route.rpc.as_mut().unwrap().challenge = B256::ZERO;
+            assert!(
+                incumbent
+                    .follow_retired_hybrid_routed(wrong_route, endpoint.clone())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&journal).ok(), before);
+            assert_eq!(endpoint.url(), previous_route);
+            fn sendable<T: Send>(future: T) -> T {
+                future
+            }
+            if interrupt_follow {
+                interrupt_incumbent.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let followed =
+                sendable(incumbent.follow_retired_hybrid_routed(authorization, endpoint.clone()))
+                    .await;
+            assert_eq!(incumbent.accepted_term_change(), Some(change));
+            if interrupt_follow {
+                let failure = followed.expect_err("injected startup interruption");
+                assert!(
+                    failure
+                        .to_string()
+                        .contains("interrupted retired follow startup"),
+                    "{failure}"
+                );
+                assert_eq!(endpoint.url(), previous_route);
+            } else {
+                assert!(followed?.is_empty());
+                assert_eq!(incumbent.identity(), &incumbent_device.public_key());
+                assert!(incumbent.retirement_watch().current().is_none());
+                assert_ne!(endpoint.url(), previous_route);
+                assert_eq!(
+                    endpoint.url().port(),
+                    Some(follower.rpc_addr().unwrap().port())
+                );
+                let old_client =
+                    VeraClient::new(format!("http://{}", incumbent.rpc_addr().unwrap()));
+                wait_for_height(&old_client, later_height).await?;
+                let proven = old_client
+                    .read_finalized_revision_with_trust(later_height, &continued)
+                    .await?;
+                assert_eq!(proven.epoch, later_epoch);
+            }
+            incumbent.stop().await?;
+            let mut reopen = active_settings.clone();
+            reopen.switching.as_mut().unwrap().devices = vec![vera_node::Device {
+                key: device_key.public_key(),
+                address: follower.p2p_addr(),
+            }];
+            let reopen = reopen.following(&device_key.public_key())?;
+            let saved_bytes = std::fs::read(&journal)?;
+            let mut altered: serde_json::Value = serde_json::from_slice(&saved_bytes)?;
+            altered["certificate"]["rpc"]["challenge"] = json!(B256::ZERO);
+            std::fs::write(&journal, serde_json::to_vec(&altered)?)?;
+            assert!(EmbeddedNode::start(reopen.clone()).await.is_err());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&journal)?)?,
+                altered,
+            );
+            std::fs::write(&journal, &saved_bytes)?;
+            let reopened_incumbent = EmbeddedNode::start(reopen).await?;
+            assert_eq!(
+                reopened_incumbent.identity(),
+                &incumbent_device.public_key()
+            );
+            assert_eq!(reopened_incumbent.accepted_term_change(), Some(change));
+            let reopened_client =
+                VeraClient::new(format!("http://{}", reopened_incumbent.rpc_addr().unwrap()));
+            wait_for_height(&reopened_client, later_height).await?;
+            let exact_cut = reopened_client
+                .read_finalized_revision_with_trust(change.cut.height, &continued)
+                .await?;
+            assert_eq!(
+                continued.finalized_block(&exact_cut)?.id().0,
+                change.cut.block
+            );
+            reopened_incumbent.stop().await?;
             follower.stop().await?;
             observing.stop().await?;
             return Ok(());

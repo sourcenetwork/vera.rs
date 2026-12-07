@@ -12,6 +12,8 @@ mod directory;
 mod error;
 mod launch;
 mod p2p_socket;
+#[cfg(feature = "post-quantum")]
+mod retired_follow;
 mod retirement;
 mod role;
 mod rpc_socket;
@@ -48,6 +50,9 @@ pub struct EmbeddedNode {
     genesis_id: B256,
     /// Set while a switch runs, and left set by one that failed or was dropped.
     interrupted: bool,
+    // Follow may replace the thread before its new term view has started.
+    #[cfg(feature = "post-quantum")]
+    committed_retired_follow: Option<TermChange>,
 }
 
 impl EmbeddedNode {
@@ -70,6 +75,8 @@ impl EmbeddedNode {
             node,
             genesis_id,
             interrupted: false,
+            #[cfg(feature = "post-quantum")]
+            committed_retired_follow: None,
         })
     }
 
@@ -475,6 +482,10 @@ impl EmbeddedNode {
     /// The newest accepted term change, irrespective of its signature suite.
     #[must_use]
     pub fn accepted_term_change(&self) -> Option<TermChange> {
+        #[cfg(feature = "post-quantum")]
+        if let Some(change) = self.committed_retired_follow {
+            return Some(change);
+        }
         self.node.term.accepted_change()
     }
 

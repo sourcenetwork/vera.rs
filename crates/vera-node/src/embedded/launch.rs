@@ -58,6 +58,8 @@ pub(super) fn launch(
     config: EmbeddedConfig,
     rpc_socket: Option<RpcSocket>,
 ) -> Result<(Launched, oneshot::Receiver<LocalRpc>), EmbedError> {
+    #[cfg(feature = "post-quantum")]
+    let mut config = config;
     let threads = config.thread_budget();
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
@@ -108,6 +110,23 @@ pub(super) fn launch(
     // A restart in place binds the port this start chose.
     node_config.network.listen_addr = p2p.address().to_string();
     configured.p2p_listen = p2p.address();
+    let consensus_key = *genesis
+        .decode_epoch_info()
+        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
+        .output
+        .public()
+        .public();
+    #[cfg(feature = "post-quantum")]
+    if let Some(device) = &backup {
+        super::retired_follow::verify_retired_backup(
+            &mut config,
+            &genesis,
+            consensus_key,
+            &device.public_key(),
+        )?;
+        configured.transport.clone_from(&config.transport);
+    }
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config
@@ -120,13 +139,6 @@ pub(super) fn launch(
         || peers.participants[0].clone(),
         crate::DeviceKey::public_key,
     );
-    let consensus_key = *genesis
-        .decode_epoch_info()
-        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
-        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
-        .output
-        .public()
-        .public();
     let verification_threads = std::num::NonZeroUsize::new(threads.verification);
     if threads.workers == 0 || threads.max_blocking == 0 || verification_threads.is_none() {
         return Err(EmbedError::Config("thread counts must be nonzero"));

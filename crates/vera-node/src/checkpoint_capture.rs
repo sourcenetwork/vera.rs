@@ -255,6 +255,73 @@ impl CheckpointCapture {
         .arm(&self.home)
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn retired_follow_trust(
+        &self,
+        retirement: crate::PlannedVoterRetirement,
+        incumbent: &vera_domain::PublicKey,
+        memory: crate::HistoryMemory,
+    ) -> anyhow::Result<(
+        crate::voter_retirement::VoterRetirement,
+        Mldsa65TransitionTrust,
+    )> {
+        let intent = crate::voter_retirement::VoterRetirement::load(&self.home)?
+            .ok_or(CaptureError::Boundary)?;
+        anyhow::ensure!(
+            intent.genesis == self.anchor.genesis.0
+                && intent.participant == crate::term::device_id(incumbent)
+                && intent.term == retirement.term
+                && intent.epoch == retirement.successor_epoch
+                && intent.boundary == Some(retirement.cut.block),
+            "retired follow differs from the durable retirement",
+        );
+        let exact_height = intent
+            .epoch
+            .checked_mul(self.anchor.epoch_length.get())
+            .and_then(|height| height.checked_sub(1))
+            .ok_or(CaptureError::Height)?;
+        anyhow::ensure!(
+            retirement.cut.height == exact_height,
+            "retirement cut is not the successor boundary"
+        );
+        let schedule = self.retired_follow_schedule(&intent, retirement.cut)?;
+        let history = crate::FinalizedHistory::open_stored(
+            &self.home.join("history"),
+            &intent.genesis,
+            Some(memory),
+        )?;
+        anyhow::ensure!(
+            history.head_height() == exact_height
+                && history
+                    .stored_block(exact_height)?
+                    .is_some_and(|block| block.id().0 == retirement.cut.block),
+            "retired history does not end at the certified cut",
+        );
+        Ok((intent, schedule))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn retired_follow_schedule(
+        &self,
+        intent: &crate::voter_retirement::VoterRetirement,
+        cut: vera_domain::TermCut,
+    ) -> anyhow::Result<Mldsa65TransitionTrust> {
+        let schedule = self.store.restore(&self.anchor, intent.epoch)?;
+        anyhow::ensure!(
+            schedule.activation_epoch() == self.activation_epoch.get(),
+            "the archived ML-DSA activation differs from its pin"
+        );
+        let evidence = self
+            .archived_evidence(intent.epoch)?
+            .ok_or(CaptureError::Boundary)?;
+        let certified = schedule.finalized_for_successor(&evidence.revision, intent.epoch)?;
+        anyhow::ensure!(
+            intent.check(&schedule, &certified, None)? == cut,
+            "retirement cut differs from its certificate"
+        );
+        Ok(schedule)
+    }
+
     pub(crate) fn recover_retirement(
         &self,
         local: &vera_domain::PublicKey,
