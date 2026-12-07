@@ -7,13 +7,15 @@
 //! an ancestor with a number of digests logarithmic in the chain's length.
 //! The structure, hashing and proofs are Commonware's.
 
+use std::collections::BTreeMap;
+
 use bytes::BufMut;
 use commonware_codec::{
     Decode as _, Encode as _, EncodeSize, Error as CodecError, RangeCfg, Read, Write,
 };
 use commonware_cryptography::Sha256;
 use commonware_storage::merkle::{
-    Bagging, MAX_PROOF_DIGESTS_PER_ELEMENT,
+    Bagging, ElementPlan, MAX_PROOF_DIGESTS_PER_ELEMENT, RangePlan,
     hasher::{Hasher as _, Standard},
     mmr::{Location, Proof, mem::Mmr},
 };
@@ -36,6 +38,14 @@ pub enum AncestryError {
     /// The peaks are not those of a range over the block's ancestors.
     #[error("ancestry does not have the peaks of {0} ancestors")]
     Peaks(u64),
+    /// The supplied or extended proof does not authenticate the requested ancestor.
+    #[error("invalid ancestry proof for ancestor {ancestor} at height {height}")]
+    Proof {
+        /// Height of the retained ancestor.
+        ancestor: u64,
+        /// Height whose ancestry the proof commits to.
+        height: u64,
+    },
     /// The ancestor lies below the height the blocks at hand start at, or at or above the block.
     #[error("no ancestor at height {ancestor} can be proven from blocks {from}..{to}")]
     Range {
@@ -122,6 +132,72 @@ impl Ancestry {
             .proof(&hasher(), Location::new(ancestor), 0)
             .map(AncestryProof)
             .map_err(|_| out_of_range)
+    }
+
+    /// Extend a verified proof for an ancestor below `from` using the identifiers
+    /// of blocks starting at `from`. This is the ancestry at `from`; the returned
+    /// proof is for the same ancestor at `from + ids.len()`.
+    ///
+    /// The prior proof is authenticated even when there are no new identifiers.
+    pub fn extend_proof(
+        &self,
+        from: u64,
+        ids: &[BlockId],
+        ancestor: u64,
+        ancestor_id: &BlockId,
+        proof: &AncestryProof,
+    ) -> Result<AncestryProof, AncestryError> {
+        let from_loc = Location::new(from);
+        let location = Location::new(ancestor);
+        let appended = ids.len() as u64;
+        let to = from_loc
+            .checked_add(appended)
+            .ok_or_else(|| AncestryError::Peaks(from.saturating_add(appended)))?;
+        let root = self.root(from)?;
+        let old_proof = AncestryError::Proof {
+            ancestor,
+            height: from,
+        };
+        if location >= from_loc || proof.0.leaves != from_loc {
+            return Err(old_proof);
+        }
+
+        let merkle = hasher();
+        let authenticated: BTreeMap<_, _> = proof
+            .0
+            .verify_range_inclusion_and_extract_digests(
+                &merkle,
+                location,
+                [ancestor_id.0.as_slice()],
+                &root,
+            )
+            .map_err(|_| old_proof)?
+            .into_iter()
+            .collect();
+
+        let mut range = self.range(from)?;
+        append(&mut range, ids);
+        // Seeding from the frontier retains the old peaks, including the ones
+        // folded into the old proof, and materializes only newly appended nodes.
+        let new_proof = AncestryError::Proof {
+            ancestor,
+            height: *to,
+        };
+        let plan = ElementPlan::new(to, location).map_err(|_| new_proof)?;
+        let extended = RangePlan::from(plan)
+            .build(&merkle, 0, |position| {
+                range
+                    .get_node(position)
+                    .or_else(|| authenticated.get(&position).copied())
+            })
+            .map_err(|_| new_proof)?;
+        let root = range
+            .root(&merkle, 0)
+            .map_err(|_| AncestryError::Peaks(*to))?;
+        if !extended.verify_element_inclusion(&merkle, location, ancestor_id.0.as_slice(), &root) {
+            return Err(new_proof);
+        }
+        Ok(AncestryProof(extended))
     }
 
     /// Whether `proof` shows that the block with identifier `id` at height
@@ -285,6 +361,73 @@ mod tests {
             let json = serde_json::to_string(&proof).unwrap();
             assert_eq!(serde_json::from_str::<AncestryProof>(&json).unwrap(), proof);
         }
+    }
+
+    #[test]
+    fn an_old_proof_extends_across_peak_merges() {
+        let chain = chain(67);
+        let ids: Vec<_> = (0..66).map(id).collect();
+        for (from, to) in [(1, 2), (7, 9), (13, 16), (29, 36), (47, 65), (65, 66)] {
+            for ancestor in 0..from {
+                let previous = chain[0].prove(0, &ids[..from], ancestor as u64).unwrap();
+                let extended = chain[from]
+                    .extend_proof(
+                        from as u64,
+                        &ids[from..to],
+                        ancestor as u64,
+                        &ids[ancestor],
+                        &previous,
+                    )
+                    .unwrap();
+                let fresh = chain[0].prove(0, &ids[..to], ancestor as u64).unwrap();
+                assert_eq!(extended, fresh, "leaf {ancestor}, from {from} to {to}");
+                assert!(chain[to].includes(to as u64, ancestor as u64, &ids[ancestor], &extended));
+            }
+        }
+    }
+
+    #[test]
+    fn proof_extension_authenticates_the_old_root_and_leaf() {
+        let chain = chain(24);
+        let ids: Vec<_> = (0..23).map(id).collect();
+        let proof = chain[0].prove(0, &ids[..19], 7).unwrap();
+        let mut bytes = proof.encode();
+        *bytes.last_mut().unwrap() ^= 1;
+        let tampered = AncestryProof::decode(&bytes).unwrap();
+        assert_eq!(
+            chain[19].extend_proof(19, &[], 7, &ids[7], &proof).unwrap(),
+            proof
+        );
+        assert!(
+            chain[19]
+                .extend_proof(19, &ids[19..], 7, &ids[7], &tampered)
+                .is_err()
+        );
+        assert!(
+            chain[19]
+                .extend_proof(19, &[], 7, &ids[7], &tampered)
+                .is_err()
+        );
+        assert!(
+            chain[19]
+                .extend_proof(19, &ids[19..], 7, &ids[8], &proof)
+                .is_err()
+        );
+        assert!(
+            chain[19]
+                .extend_proof(19, &ids[19..], 19, &ids[19], &proof)
+                .is_err()
+        );
+        assert!(
+            chain[19]
+                .extend_proof(21, &ids[21..], 7, &ids[7], &proof)
+                .is_err()
+        );
+        assert!(
+            chain[18]
+                .extend_proof(19, &ids[19..], 7, &ids[7], &proof)
+                .is_err()
+        );
     }
 
     #[test]
