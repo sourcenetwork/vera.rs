@@ -63,6 +63,10 @@ that predates the setting: it rejects the section as an unknown key and always
 runs the local discovery values the section states, so both settings give the
 same listener. The configuration record includes `discovery_section`.
 
+An optional thirteenth argument selects 4 to 16 validators and defaults to 4.
+The restart probe takes the last validator offline. Use the same workload,
+timing preset and epoch settings for each validator-count comparison.
+
 Use the same epoch length when comparing timing presets or implementation
 changes. Short epochs exercise frequent DKG transitions. A run that finishes
 inside one long epoch measures steady-state traffic and does not qualify
