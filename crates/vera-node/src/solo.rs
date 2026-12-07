@@ -108,6 +108,14 @@ pub fn prepare_solo(
     config: &NodeConfig,
     identity: &SoloGenesis,
 ) -> Result<(VeraGenesis, PeerSet), SoloError> {
+    prepare_solo_with_transport(config, identity, None)
+}
+
+pub(crate) fn prepare_solo_with_transport(
+    config: &NodeConfig,
+    identity: &SoloGenesis,
+    transport: Option<&crate::TransportSeed>,
+) -> Result<(VeraGenesis, PeerSet), SoloError> {
     let directory = &config.data_dir;
     std::fs::create_dir_all(directory).map_err(|source| io(directory, source))?;
     let key = config.validator_key()?;
@@ -116,8 +124,9 @@ pub fn prepare_solo(
     let store = FileSecretStore::load(directory.join("secrets.json"))
         .map_err(|error| SoloError::Share(format!("{error:#}")))?;
     let stored = directory.join(GENESIS_FILE);
-    if !stored.exists() {
-        let pending = directory.join(PENDING_FILE);
+    let publish = !stored.exists();
+    let pending = directory.join(PENDING_FILE);
+    if publish {
         if store.has_shares() {
             if !pending.exists() {
                 return Err(SoloError::Incomplete(
@@ -125,22 +134,26 @@ pub fn prepare_solo(
                 ));
             }
         } else {
-            create(config, identity, &local, &store, &pending)?;
+            create(config, identity, &local, &store, &pending, transport)?;
             #[cfg(feature = "fault-injection")]
             crate::crash::point(directory, "solo-dealt");
         }
-        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
-        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
     }
+    let record = if publish { &pending } else { &stored };
     let genesis =
-        VeraGenesis::load(&stored).map_err(|error| SoloError::Genesis(error.to_string()))?;
+        VeraGenesis::load(record).map_err(|error| SoloError::Genesis(error.to_string()))?;
     check_identity(&genesis, identity, &local)?;
+    check_transport(&genesis, &local, transport)?;
     if !store.has_shares() {
         return Err(SoloError::Incomplete("consensus share is missing"));
     }
     genesis
         .validate_timestamp()
         .map_err(|error| SoloError::Genesis(error.to_string()))?;
+    if publish {
+        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
+        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
+    }
     Ok((genesis, lone_peer(local, listen)))
 }
 
@@ -174,6 +187,28 @@ fn check_identity(
     Ok(())
 }
 
+fn check_transport(
+    genesis: &VeraGenesis,
+    local: &PublicKey,
+    transport: Option<&crate::TransportSeed>,
+) -> Result<(), SoloError> {
+    let expected = transport.map(|seed| vec![transport_key(local, seed)]);
+    if genesis.validator_transport != expected {
+        return Err(SoloError::Mismatch("validator transport key"));
+    }
+    Ok(())
+}
+
+fn transport_key(
+    local: &PublicKey,
+    seed: &crate::TransportSeed,
+) -> vera_genesis::GenesisTransportKey {
+    vera_genesis::GenesisTransportKey {
+        consensus_pubkey: consensus_pubkey(local),
+        mldsa65_public_key: hex::encode(seed.public_key()),
+    }
+}
+
 fn lone_peer(local: PublicKey, listen: std::net::SocketAddr) -> PeerSet {
     PeerSet {
         participants: vec![local.clone()],
@@ -200,8 +235,9 @@ fn create(
     local: &PublicKey,
     store: &FileSecretStore,
     pending: &Path,
+    transport: Option<&crate::TransportSeed>,
 ) -> Result<(), SoloError> {
-    let (genesis, share) = deal(identity, local, &config.network.listen_addr)?;
+    let (genesis, share) = deal(identity, local, &config.network.listen_addr, transport)?;
     vera_cli::write_durable(pending, &encode(&genesis)?).map_err(|source| io(pending, source))?;
     store
         .put_initial_share(Epoch::zero(), share)
@@ -213,6 +249,7 @@ fn deal(
     identity: &SoloGenesis,
     local: &PublicKey,
     listen_addr: &str,
+    transport: Option<&crate::TransportSeed>,
 ) -> Result<(VeraGenesis, Share), SoloError> {
     identity
         .operators
@@ -237,7 +274,7 @@ fn deal(
         devices: record::device_keys(&identity.devices),
         sealed_bulletin: identity.sealed_bulletin,
         hybrid_command_keys: Vec::new(),
-        validator_transport: None,
+        validator_transport: transport.map(|seed| vec![transport_key(local, seed)]),
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),

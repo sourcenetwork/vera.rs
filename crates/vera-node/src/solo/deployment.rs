@@ -61,17 +61,12 @@ impl SoloDeployment {
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
         let validator_key = PrivateKey::decode(commonware_codec::Copying(&seed[..]))
             .map_err(|_| SoloError::KeyMaterial("validator key does not decode"))?;
-        let (mut genesis, share) = super::deal(
+        let (genesis, share) = super::deal(
             identity,
             &validator_key.public_key(),
             &p2p_listen.to_string(),
+            transport,
         )?;
-        if let Some(transport) = transport {
-            genesis.validator_transport = Some(vec![vera_genesis::GenesisTransportKey {
-                consensus_pubkey: genesis.validators[0].consensus_pubkey.clone(),
-                mldsa65_public_key: hex::encode(transport.public_key()),
-            }]);
-        }
         Ok(Self {
             record: super::encode(&genesis)?,
             keys: SoloKeys::new(validator_key, share),

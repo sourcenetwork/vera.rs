@@ -155,3 +155,29 @@ fn a_resumed_start_still_rejects_a_different_identity() {
         Err(SoloError::Mismatch("chain identifier"))
     ));
 }
+
+#[test]
+fn hybrid_genesis_reopens_only_with_its_transport_seed_after_interruption() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config(directory.path());
+    let identity = identity();
+    let seed = crate::TransportSeed::new(zeroize::Zeroizing::new([17; 32]));
+    let wrong = crate::TransportSeed::new(zeroize::Zeroizing::new([18; 32]));
+    let (created, _) = super::prepare_solo_with_transport(&config, &identity, Some(&seed)).unwrap();
+    let directory_keys = created.validator_transport_keys().unwrap().unwrap();
+    assert_eq!(directory_keys.len(), 1);
+    let genesis = directory.path().join(GENESIS_FILE);
+    let pending = directory.path().join(PENDING_FILE);
+    let record = std::fs::read(&genesis).unwrap();
+    std::fs::rename(&genesis, &pending).unwrap();
+    for refused in [None, Some(&wrong)] {
+        assert!(matches!(
+            super::prepare_solo_with_transport(&config, &identity, refused),
+            Err(SoloError::Mismatch("validator transport key"))
+        ));
+        assert!(!genesis.exists());
+        assert_eq!(std::fs::read(&pending).unwrap(), record);
+    }
+    super::prepare_solo_with_transport(&config, &identity, Some(&seed)).unwrap();
+    assert_eq!(std::fs::read(&genesis).unwrap(), record);
+}

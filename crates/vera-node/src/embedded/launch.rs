@@ -67,6 +67,12 @@ pub(super) fn launch(
     if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
         return Err(EmbedError::Config("a backup takes no key material"));
     }
+    let claim = directory::claim(&config.data_dir)?;
+    // Nothing below may touch a directory another node runs on.
+    let storage = config.data_dir.join("commonware");
+    if storage.is_dir() {
+        directory::refuse_held(&storage)?;
+    }
     let (genesis, peers, backup) = match (&config.role, &config.deployment) {
         (DeviceRole::Backup(backup), _) => {
             let (genesis, peers) = crate::solo::follow_solo(
@@ -88,17 +94,15 @@ pub(super) fn launch(
             (genesis, peers, None)
         }
         (DeviceRole::Active, None) => {
-            let (genesis, peers) = crate::prepare_solo(&node_config, &config.genesis)?;
+            let (genesis, peers) = crate::solo::prepare_solo_with_transport(
+                &node_config,
+                &config.genesis,
+                config.transport.validator.as_ref(),
+            )?;
             (genesis, peers, None)
         }
     };
     let is_backup = backup.is_some();
-    let claim = directory::claim(&config.data_dir)?;
-    // Nothing below may touch a directory another node runs on.
-    let storage = config.data_dir.join("commonware");
-    if storage.is_dir() {
-        directory::refuse_held(&storage)?;
-    }
     let p2p = P2pReservation::bind(config.p2p_listen)?;
     // A restart in place binds the port this start chose.
     node_config.network.listen_addr = p2p.address().to_string();

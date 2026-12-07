@@ -9,7 +9,7 @@ use vera_domain::PublicKey;
 use crate::{VeraGenesis, VeraGenesisError};
 
 /// Public transport credentials for one genesis validator.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenesisTransportKey {
     /// The validator's existing Ed25519 peer name in hexadecimal.
