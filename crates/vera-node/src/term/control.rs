@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use vera_app::TermGuard;
 use vera_domain::{PublicKey, TermCertificate, TermChange};
 
-use super::TermRefusal;
+use super::{Authorization, TermRefusal};
 
 type Reply<T> = oneshot::Sender<Result<T, TermRefusal>>;
 
@@ -32,7 +32,7 @@ pub(crate) enum Command {
     Offer { reply: Reply<TermChange> },
     /// Verify a certificate against this device's state and store it.
     Accept {
-        certificate: Box<TermCertificate>,
+        certificate: Box<Authorization>,
         role: Accept,
         reply: Reply<()>,
     },
@@ -72,7 +72,7 @@ pub(crate) enum Asked {
 #[derive(Debug, Default)]
 pub(crate) struct View {
     pub(crate) guard: TermGuard,
-    pub(crate) certificate: RwLock<Option<TermCertificate>>,
+    pub(crate) certificate: RwLock<Option<Authorization>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
     /// Where the active device last announced its consensus listener to
@@ -133,7 +133,20 @@ impl TermControl {
     }
 
     pub(crate) fn certificate(&self) -> Option<TermCertificate> {
-        self.view.certificate.read().clone()
+        self.view
+            .certificate
+            .read()
+            .as_ref()
+            .and_then(Authorization::classical)
+            .cloned()
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid_authorization(&self) -> Option<super::HybridTermAuthorization> {
+        match self.view.certificate.read().as_ref()? {
+            Authorization::Classical(_) => None,
+            Authorization::Hybrid(authorization) => Some(authorization.as_ref().clone()),
+        }
     }
 
     /// Resolves with the certificate of a later term held by another device.
@@ -191,7 +204,7 @@ impl TermControl {
 
     pub(crate) async fn accept(
         &self,
-        certificate: TermCertificate,
+        certificate: Authorization,
         role: Accept,
     ) -> Result<(), TermRefusal> {
         self.ask(|reply| Command::Accept {

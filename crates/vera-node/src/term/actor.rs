@@ -16,7 +16,7 @@ use vera_indexer::BlockIndex;
 use vera_jsonrpc::NodeState;
 
 use super::{
-    Accept, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
+    Accept, Authorization, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
     control::{Asked, Command, View},
     device_id,
     probe::{Herald, Probe},
@@ -348,7 +348,7 @@ where
         {
             return false;
         }
-        if let Err(error) = self.store(certificate.clone()) {
+        if let Err(error) = self.store(Authorization::Classical(certificate.clone())) {
             tracing::error!(%error, "term certificate could not be stored");
             return false;
         }
@@ -401,7 +401,12 @@ where
         Status {
             height: head.height,
             block: head.block,
-            certificate: self.record.certificate.clone(),
+            certificate: self
+                .record
+                .certificate
+                .as_ref()
+                .and_then(Authorization::classical)
+                .cloned(),
             waiting: self.holds_back(),
         }
     }
@@ -430,14 +435,20 @@ where
     /// Why this device may not act as the active device, if it may not:
     /// another device holds a later term, or this one announced a handover.
     fn displaced(&self, this: &B256) -> Option<TermRefusal> {
-        let later = self.view.demoted.borrow().clone().or_else(|| {
-            self.record
-                .certificate
-                .clone()
-                .filter(|certificate| certificate.change.holder != *this)
-        });
+        let later = self
+            .view
+            .demoted
+            .borrow()
+            .clone()
+            .map(Authorization::Classical)
+            .or_else(|| {
+                self.record
+                    .certificate
+                    .clone()
+                    .filter(|certificate| certificate.change().holder != *this)
+            });
         if let Some(certificate) = later {
-            return Some(TermRefusal::Superseded(Box::new(certificate)));
+            return Some(certificate.superseded());
         }
         self.record
             .handed_over
@@ -526,7 +537,9 @@ where
         if self.backup {
             return Err(TermRefusal::Backup);
         }
-        if let Some(refusal @ TermRefusal::Superseded(_)) = self.displaced(&this) {
+        if let Some(refusal) = self.displaced(&this)
+            && !matches!(refusal, TermRefusal::HandedOver(_))
+        {
             return Err(refusal);
         }
         let mut record = self.record.clone();
@@ -578,12 +591,12 @@ where
 
     async fn accept(
         &mut self,
-        certificate: TermCertificate,
+        certificate: Authorization,
         role: Accept,
     ) -> Result<(), TermRefusal> {
         let this = self.this_device()?;
         let wait = self.switching()?.answer_timeout;
-        let change = certificate.change;
+        let change = *certificate.change();
         match role {
             Accept::TakeOver => {
                 let renewal = self.record.handed_over == Some(change);
@@ -607,7 +620,7 @@ where
                 }
                 self.reach(&change.cut, wait).await?;
                 // The policy is read at the cut: a block on the way to it may have rotated the operators.
-                self.verify(&certificate)?;
+                self.verify_authorization(&certificate)?;
                 let mut record = self.record.clone();
                 record.approved = record.approved_above(change.term);
                 record.taking_over = Some(certificate);
@@ -620,7 +633,7 @@ where
             Accept::Follow => {
                 // A wake check or another device's question may have stored it already.
                 if self.record.certificate.as_ref() != Some(&certificate) {
-                    self.verify(&certificate)?;
+                    self.verify_authorization(&certificate)?;
                     if change.holder == this {
                         return Err(TermRefusal::Holder);
                     }
@@ -673,7 +686,17 @@ where
 
     /// Keep a verified certificate of another device's term. The node
     /// refuses the blocks it voids from its next start on.
-    fn store(&mut self, certificate: TermCertificate) -> Result<(), TermRefusal> {
+    fn verify_authorization(&self, authorization: &Authorization) -> Result<(), TermRefusal> {
+        match authorization {
+            Authorization::Classical(certificate) => self.verify(certificate),
+            #[cfg(feature = "post-quantum")]
+            Authorization::Hybrid(_) => {
+                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())
+            }
+        }
+    }
+
+    fn store(&mut self, certificate: Authorization) -> Result<(), TermRefusal> {
         let record = TermRecord {
             certificate: Some(certificate.clone()),
             handed_over: None,
@@ -683,13 +706,14 @@ where
             resync: self.record.resync,
             followed: self.record.followed,
             common: None,
-            approved: self.record.approved_above(certificate.change.term),
+            approved: self.record.approved_above(certificate.change().term),
             followers: self.record.followers.clone(),
         };
         record.store(&self.data_dir)?;
         self.record = record;
         *self.view.certificate.write() = Some(certificate.clone());
-        self.status.set_term_certificate(certificate);
+        self.status
+            .replace_term_certificate(certificate.classical().cloned());
         Ok(())
     }
 

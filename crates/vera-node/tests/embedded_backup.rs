@@ -540,7 +540,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let mut active_settings = backup::active(&active_dir, &dealt, &[]);
     active_settings.rpc_listen = Some("127.0.0.1:0".parse()?);
     active_settings.transport = HostTransport {
-        validator: Some(validator_seed),
+        validator: Some(validator_seed.clone()),
         allow_backups: true,
         ..Default::default()
     };
@@ -886,8 +886,63 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     active.stop().await?;
     #[cfg(feature = "post-quantum")]
     {
+        let witness_key = DeviceKey::generate()?;
+        let witness: [u8; 32] = witness_key.public_key().as_ref().try_into()?;
+        let sequence = active_client
+            .read_administration_with_trust(activation_height, &schedule)
+            .await?
+            .value
+            .expect("operators are provisioned")
+            .sequence;
+        let witness_seed = TransportSeed::generate()?;
+        active_client
+            .native_apply_administration(
+                &relayer,
+                &submit(sequence, AdministrativeCommand::AddDevice(witness))?,
+            )
+            .await?;
+        let list = active_client
+            .read_devices_with_trust(activation_height, &schedule)
+            .await?;
+        let witness_admission = list
+            .devices
+            .get(&witness)
+            .expect("witness is listed")
+            .admission;
+        let witness_enrollment = witness_seed.device_enrollment(
+            &genesis_id.0,
+            sequence + 1,
+            witness,
+            witness_admission,
+        )?;
+        let witness_receipt = active_client
+            .native_apply_administration(
+                &relayer,
+                &submit(
+                    sequence + 1,
+                    AdministrativeCommand::EnrollDeviceTransportKey(witness_enrollment.encode()),
+                )?,
+            )
+            .await?;
         follower_settings.switching = Some(vera_node::Switching::new(device_key.clone(), vec![]));
-        let follower = EmbeddedNode::start(follower_settings).await?;
+        follower_settings.transport.validator = Some(validator_seed);
+        let mut follower = EmbeddedNode::start(follower_settings.clone()).await?;
+        let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if follower_client
+                .read_receipt(witness_receipt.transaction_hash, &schedule)
+                .await?
+                .is_some()
+            {
+                break;
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "backup did not apply witness enrollment"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         active.stop().await?;
         let change = follower.takeover_change().await?;
         let evidence: vera_permission::HybridTermEvidence = follower
@@ -928,7 +983,65 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             conflict,
             EmbedError::Term(vera_node::TermRefusal::Approved(_))
         ));
+        let mut device_ids = [device, witness];
+        device_ids.sort_unstable();
+        let evidence: vera_permission::HybridTermEvidence = follower
+            .rpc()
+            .request(
+                "vera_getHybridTermEvidence",
+                vec![json!(change.cut), json!(device_ids)],
+            )
+            .await?;
+        let witness_ed = witness_key.encode();
+        let witness_approval = vera_domain::HybridDeviceApproval::sign(
+            witness_ed.as_slice().try_into()?,
+            &change,
+            witness_admission,
+            &SigningKey::from_seed(&witness_seed.encode()),
+            &mut commonware_utils::sys_rng(),
+        )?;
+        let mut approvals = vec![approval, witness_approval];
+        approvals.sort_unstable_by_key(|approval| approval.device);
+        let authorization = vera_node::HybridTermAuthorization {
+            certificate: vera_domain::HybridTermCertificate {
+                change,
+                devices: approvals,
+            },
+            evidence,
+        };
+        let mut invalid = authorization.clone();
+        invalid.evidence.credentials.reverse();
+        assert!(
+            follower
+                .take_over_hybrid(dealt.keys().clone(), invalid)
+                .await
+                .is_err()
+        );
+        let destination = follower_dir.path().join("mldsa65-voters");
+        std::fs::create_dir(&destination)?;
+        vera_cli::write_private(destination.join(format!("{key_id}.seed")), &voter_seed)?;
+        follower
+            .take_over_hybrid(dealt.keys().clone(), authorization.clone())
+            .await?;
+        assert_eq!(
+            follower.hybrid_term_authorization(),
+            Some(authorization.clone())
+        );
         follower.stop().await?;
+        let activated = follower_settings.activated(dealt.keys().clone())?;
+        let reopened = EmbeddedNode::start(activated.clone()).await?;
+        assert_eq!(reopened.hybrid_term_authorization(), Some(authorization));
+        assert_eq!(reopened.term(), change.term);
+        reopened.stop().await?;
+        let path = follower_dir.path().join("term.json");
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let credentials = record["certificate"]["evidence"]["credentials"]
+            .as_array_mut()
+            .expect("the accepted term stores its evidence");
+        credentials.reverse();
+        std::fs::write(path, serde_json::to_vec(&record)?)?;
+        let refused = EmbeddedNode::start(activated).await.unwrap_err();
+        assert!(format!("{refused:#}").contains("record differs from request"));
     }
     Ok(())
 }

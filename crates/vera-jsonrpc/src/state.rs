@@ -190,7 +190,12 @@ impl NodeState {
 
     /// Publish the certificate of the newest term this node holds.
     pub fn set_term_certificate(&self, certificate: vera_domain::TermCertificate) {
-        *self.inner.term_certificate.write() = Some(certificate);
+        self.replace_term_certificate(Some(certificate));
+    }
+
+    /// Update the classical RPC view after accepting a term authorization.
+    pub fn replace_term_certificate(&self, certificate: Option<vera_domain::TermCertificate>) {
+        *self.inner.term_certificate.write() = certificate;
     }
 
     /// The certificate of the newest term this node holds, or `None` in a

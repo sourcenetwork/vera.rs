@@ -146,7 +146,7 @@ pub(crate) async fn settle(
     }
     let role = Role::of(backup);
     if !backup && let Some(certificate) = &record.taking_over {
-        let cut = certificate.change.cut.height;
+        let cut = certificate.change().cut.height;
         let above = newest_block.filter(|newest| *newest > cut);
         if above.is_some() || executed != cut {
             record.taking_over = None;
@@ -161,8 +161,8 @@ pub(crate) async fn settle(
         record
             .certificate
             .as_ref()
-            .filter(|certificate| Some(certificate.change.holder) != this)
-            .map(|certificate| certificate.change.cut.height)
+            .filter(|certificate| Some(certificate.change().holder) != this)
+            .map(|certificate| certificate.change().cut.height)
             .filter(|cut| {
                 finalizations.last_index() > Some(*cut)
                     && newest_block.is_none_or(|newest| newest <= *cut)
@@ -171,7 +171,7 @@ pub(crate) async fn settle(
         record
             .taking_over
             .as_ref()
-            .map(|certificate| certificate.change.cut.height)
+            .map(|certificate| certificate.change().cut.height)
     };
     let changed = record.ran.map_or(backup, |ran| ran != role);
     if (changed && backup) || cut.is_some() {

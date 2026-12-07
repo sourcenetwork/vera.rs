@@ -232,7 +232,7 @@ mod tests {
             devices: Vec::new(),
         };
         let record = TermRecord {
-            certificate: Some(certificate),
+            certificate: Some(crate::term::Authorization::Classical(certificate)),
             resync: true,
             ..TermRecord::default()
         };

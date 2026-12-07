@@ -35,7 +35,7 @@ pub use thread_setup::ThreadSetup;
 
 use crate::{
     DiscardedSubmission, SoloDeployment, SoloError, SoloKeys, TermRefusal,
-    term::{Accept, TermRecord, device_id},
+    term::{Accept, Authorization, TermRecord, device_id},
 };
 
 /// A running embedded node.
@@ -166,9 +166,9 @@ impl EmbeddedNode {
             .ok_or(TermRefusal::NotConfigured)?;
         let mut record = TermRecord::load(&config.data_dir)?;
         if let Some(certificate) = record.deciding()
-            && certificate.change.holder != this
+            && certificate.change().holder != this
         {
-            return Err(TermRefusal::Superseded(Box::new(certificate.clone())).into());
+            return Err(certificate.superseded().into());
         }
         // The device is still the holder of its term, also if it started to
         // follow the successor meanwhile. If the successor did take over, the
@@ -263,8 +263,57 @@ impl EmbeddedNode {
     ) -> Result<(), EmbedError> {
         self.running()?;
         let config = self.node.config.activated(keys)?;
-        self.node.term.accept(certificate, Accept::TakeOver).await?;
+        self.node
+            .term
+            .accept(Authorization::Classical(certificate), Accept::TakeOver)
+            .await?;
         self.restart(config).await
+    }
+
+    /// Activate this device using a hybrid certificate and its finalized cut.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        let config = self.node.config.activated(keys)?;
+        self.node
+            .term
+            .accept(
+                Authorization::Hybrid(Box::new(authorization)),
+                Accept::TakeOver,
+            )
+            .await?;
+        self.restart(config).await
+    }
+
+    /// Follow the holder under a hybrid certificate and its finalized cut.
+    #[cfg(feature = "post-quantum")]
+    pub async fn follow_hybrid(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.running()?;
+        let holder = self.followed(&authorization.certificate.change)?;
+        let config = self.node.config.following(&holder.key)?;
+        self.node
+            .term
+            .accept(
+                Authorization::Hybrid(Box::new(authorization)),
+                Accept::Follow,
+            )
+            .await?;
+        self.restart(config).await?;
+        self.discarded()
+    }
+
+    /// The newest accepted hybrid term and the evidence retained with it.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn hybrid_term_authorization(&self) -> Option<crate::HybridTermAuthorization> {
+        self.node.term.hybrid_authorization()
     }
 
     /// Follow the device that holds the term `certificate` starts.
@@ -293,9 +342,12 @@ impl EmbeddedNode {
         if self.node.config.switching.is_none() {
             return Err(TermRefusal::NotConfigured.into());
         }
-        let holder = self.followed(&certificate)?;
+        let holder = self.followed(&certificate.change)?;
         let config = self.node.config.following(&holder.key)?;
-        self.node.term.accept(certificate, Accept::Follow).await?;
+        self.node
+            .term
+            .accept(Authorization::Classical(certificate), Accept::Follow)
+            .await?;
         self.restart(config).await?;
         self.discarded()
     }
@@ -304,8 +356,7 @@ impl EmbeddedNode {
     /// gave an address for it and state does not hold it as removed at or
     /// below the cut. A holder this device cannot switch with is refused as
     /// [`Self::hand_over`] refuses such a successor.
-    fn followed(&self, certificate: &TermCertificate) -> Result<crate::Device, TermRefusal> {
-        let change = &certificate.change;
+    fn followed(&self, change: &TermChange) -> Result<crate::Device, TermRefusal> {
         if let Some(holder) = self.node.roster.holder(change) {
             return Ok(holder);
         }
@@ -447,7 +498,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         .switching
         .as_ref()
         .map(|switching| device_id(&switching.device_key.public_key()));
-    let named = |certificate: &TermCertificate| this == Some(certificate.change.holder);
+    let named = |certificate: &Authorization| this == Some(certificate.change().holder);
     // A takeover this device accepted is later than a handover it announced.
     if record.taking_over.as_ref().is_some_and(named) {
         return Ok(());
@@ -456,9 +507,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         return Err(TermRefusal::HandedOver(Box::new(change)).into());
     }
     match record.deciding() {
-        Some(certificate) if !named(certificate) => {
-            Err(TermRefusal::Superseded(Box::new(certificate.clone())).into())
-        }
+        Some(certificate) if !named(certificate) => Err(certificate.superseded().into()),
         _ if record.followed => Err(TermRefusal::NotCertified.into()),
         _ => Ok(()),
     }
@@ -529,10 +578,13 @@ mod tests {
             refuse_role(&config),
             Err(EmbedError::Term(TermRefusal::HandedOver(_)))
         ));
-        record.taking_over = Some(certificate(2, this));
+        record.taking_over = Some(Authorization::Classical(certificate(2, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
-        record.taking_over = Some(certificate(2, B256::repeat_byte(8)));
+        record.taking_over = Some(Authorization::Classical(certificate(
+            2,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             refuse_role(&config),
@@ -559,13 +611,16 @@ mod tests {
         refuse_role(&config).unwrap();
         record.followed = false;
 
-        record.certificate = Some(certificate(1, B256::repeat_byte(8)));
+        record.certificate = Some(Authorization::Classical(certificate(
+            1,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             EmbeddedNode::resume_stopped(&config),
             Err(EmbedError::Term(TermRefusal::Superseded(_)))
         ));
-        record.certificate = Some(certificate(1, this));
+        record.certificate = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         EmbeddedNode::resume_stopped(&config).unwrap();
         refuse_role(&config).unwrap();
@@ -590,7 +645,7 @@ mod tests {
             Err(EmbedError::Term(TermRefusal::NotCertified))
         ));
         let mut record = TermRecord::load(directory.path()).unwrap();
-        record.taking_over = Some(certificate(1, this));
+        record.taking_over = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
     }
@@ -600,7 +655,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (config, this) = switching(directory.path());
         TermRecord {
-            certificate: Some(certificate(1, this)),
+            certificate: Some(Authorization::Classical(certificate(1, this))),
             ..TermRecord::default()
         }
         .store(directory.path())

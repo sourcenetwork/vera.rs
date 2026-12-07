@@ -382,6 +382,13 @@ pub async fn run_node_with_options(
     });
     #[cfg(feature = "post-quantum")]
     let term_device_seed = transport.device.clone();
+    #[cfg(feature = "post-quantum")]
+    for authorization in [&term_record.certificate, &term_record.taking_over]
+        .into_iter()
+        .flatten()
+    {
+        authorization.verify_recovered(&genesis_block.id().0, transport_verifier.as_ref())?;
+    }
     let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
         .with_host_transport(transport);
     let upgrader = if is_backup {
@@ -959,7 +966,7 @@ pub async fn run_node_with_options(
         term.raise(change.term, change.cut.height);
     }
     if is_backup && let Some(certificate) = &term_record.certificate {
-        term.raise(certificate.change.term, certificate.change.cut.height);
+        term.raise(certificate.change().term, certificate.change().cut.height);
     }
     let wake = match (&switching, &seat) {
         (Some(switching), Some(seat)) if !is_backup => {
@@ -1274,7 +1281,7 @@ pub async fn run_node_with_options(
             // being replaced since, and the takeover is abandoned: its
             // certificate would void a block this device already holds.
             if let Some(certificate) = term_record.taking_over.take() {
-                let cut = certificate.change.cut;
+                let cut = certificate.change().cut;
                 let above = crate::term::archived(marshal.clone(), cut.height + 1).await;
                 if above != crate::term::Archived::Nothing || recovered.inner().height != cut.height
                 {
@@ -1294,7 +1301,7 @@ pub async fn run_node_with_options(
                 term_record.store(&config.data_dir)?;
             }
             if let Some(certificate) = &term_record.certificate {
-                term.raise(certificate.change.term, certificate.change.cut.height);
+                term.raise(certificate.change().term, certificate.change().cut.height);
             }
             // A validator builds in the term it holds. Blocks of a later term
             // mean another device was certified since, and this one must follow it.
@@ -1311,7 +1318,7 @@ pub async fn run_node_with_options(
         }
     }
     if let Some(certificate) = &term_record.certificate {
-        node_state.set_term_certificate(certificate.clone());
+        node_state.replace_term_certificate(certificate.classical().cloned());
         if let Some(seat) = &seat {
             *seat.view.certificate.write() = Some(certificate.clone());
         }

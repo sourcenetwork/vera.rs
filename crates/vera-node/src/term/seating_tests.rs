@@ -177,7 +177,7 @@ fn a_takeover_removes_the_certificates_above_its_cut_with_the_journals_and_the_c
     let directory = tempfile::tempdir().unwrap();
     let storage = backup(directory.path());
     let mut record = TermRecord::load(directory.path()).unwrap();
-    record.taking_over = Some(taking_over(3));
+    record.taking_over = Some(super::super::Authorization::Classical(taking_over(3)));
     record.store(directory.path()).unwrap();
 
     let held = settled(directory.path(), certificates(1..=5), false, Some(3)).unwrap();
@@ -215,7 +215,7 @@ fn a_takeover_away_from_its_cut_is_abandoned_before_anything_is_removed() {
         let directory = tempfile::tempdir().unwrap();
         let storage = backup(directory.path());
         let mut record = TermRecord::load(directory.path()).unwrap();
-        record.taking_over = Some(taking_over(3));
+        record.taking_over = Some(super::super::Authorization::Classical(taking_over(3)));
         record.store(directory.path()).unwrap();
 
         assert!(matches!(
@@ -238,7 +238,7 @@ fn a_backup_drops_a_certificate_above_the_cut_of_the_term_it_follows() {
     let directory = tempfile::tempdir().unwrap();
     let storage = backup(directory.path());
     let mut record = TermRecord::load(directory.path()).unwrap();
-    record.certificate = Some(held(4, OTHER));
+    record.certificate = Some(super::super::Authorization::Classical(held(4, OTHER)));
     record.store(directory.path()).unwrap();
 
     let held = settled(directory.path(), certificates(1..=5), true, Some(4)).unwrap();
@@ -256,7 +256,7 @@ fn a_backup_that_holds_its_own_term_keeps_the_certificates_and_votes_above_the_c
     let storage = backup(directory.path());
     let mut record = TermRecord::load(directory.path()).unwrap();
     record.ran = Some(Role::Validator);
-    record.certificate = Some(held(4, THIS));
+    record.certificate = Some(super::super::Authorization::Classical(held(4, THIS)));
     record.store(directory.path()).unwrap();
 
     let held = settled(directory.path(), certificates(1..=5), true, Some(4)).unwrap();

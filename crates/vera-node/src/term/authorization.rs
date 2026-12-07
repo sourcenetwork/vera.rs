@@ -1,0 +1,66 @@
+use serde::{Deserialize, Serialize};
+use vera_domain::{TermCertificate, TermChange};
+
+use super::TermRefusal;
+
+/// The hybrid approvals and the finalized state evidence retained with them.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridTermAuthorization {
+    /// The hybrid approvals for the change.
+    pub certificate: vera_domain::HybridTermCertificate,
+    /// Certified credentials at the exact cut.
+    pub evidence: vera_permission::HybridTermEvidence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Authorization {
+    Classical(TermCertificate),
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<HybridTermAuthorization>),
+}
+
+impl Authorization {
+    pub(crate) fn change(&self) -> &TermChange {
+        match self {
+            Self::Classical(certificate) => &certificate.change,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(authorization) => &authorization.certificate.change,
+        }
+    }
+
+    pub(crate) fn classical(&self) -> Option<&TermCertificate> {
+        match self {
+            Self::Classical(certificate) => Some(certificate),
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(_) => None,
+        }
+    }
+
+    pub(crate) fn superseded(&self) -> TermRefusal {
+        match self {
+            Self::Classical(certificate) => TermRefusal::Superseded(Box::new(certificate.clone())),
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(authorization) => {
+                TermRefusal::SupersededHybrid(authorization.certificate.change.term)
+            }
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn verify_recovered(
+        &self,
+        genesis: &alloy_primitives::B256,
+        finality: &impl vera_domain::FinalityTrust,
+    ) -> Result<(), TermRefusal> {
+        if let Self::Hybrid(authorization) = self {
+            authorization
+                .evidence
+                .verify(&authorization.certificate, genesis, finality)
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        }
+        Ok(())
+    }
+}

@@ -21,7 +21,7 @@ pub const HYBRID_TERM_EVIDENCE_RESPONSE_BYTES: usize =
     LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
 
 /// The finalized cut and the device transport credentials used to approve it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HybridTermEvidence {
     /// The exact finalized block named by the proposed cut.

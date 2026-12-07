@@ -69,6 +69,10 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
+    /// Another device holds a later hybrid-authorized term.
+    #[cfg(feature = "post-quantum")]
+    #[error("another device holds hybrid term {0}")]
+    SupersededHybrid(u64),
     /// This device followed the deployment as a backup and has accepted no
     /// certificate naming it since. It becomes active through a term
     /// certificate, or by resuming as the holder of its term

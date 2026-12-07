@@ -6,10 +6,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use vera_domain::{TermCertificate, TermChange, TermCut};
+use vera_domain::{TermChange, TermCut};
 
 use super::{
-    TermRefusal,
+    Authorization, TermRefusal,
     seating::{Role, Seating},
 };
 
@@ -21,14 +21,14 @@ const PENDING: &str = "term.pending";
 #[serde(deny_unknown_fields)]
 pub(crate) struct TermRecord {
     /// The newest certificate this device verified against its own state.
-    pub certificate: Option<TermCertificate>,
+    pub certificate: Option<Authorization>,
     /// A handover this device announced. It proposes nothing until the
     /// handover is certified or the host resumes.
     pub handed_over: Option<TermChange>,
     /// A certificate this device accepted as holder and has not started
     /// under. It becomes `certificate` once the device has started as the
     /// validator with no block above the cut.
-    pub taking_over: Option<TermCertificate>,
+    pub taking_over: Option<Authorization>,
     /// The role consensus last opened its storage in. A start as a backup
     /// after one as the validator removes the backup's journals.
     pub ran: Option<Role>,
@@ -97,14 +97,12 @@ impl TermRecord {
 
     /// The change of the newest certified term.
     pub(crate) fn change(&self) -> Option<&TermChange> {
-        self.certificate
-            .as_ref()
-            .map(|certificate| &certificate.change)
+        self.certificate.as_ref().map(Authorization::change)
     }
 
     /// The certificate that decides whether this device may validate: the
     /// one it is taking over under, or else the newest it holds.
-    pub(crate) fn deciding(&self) -> Option<&TermCertificate> {
+    pub(crate) fn deciding(&self) -> Option<&Authorization> {
         self.taking_over.as_ref().or(self.certificate.as_ref())
     }
 
@@ -190,7 +188,7 @@ fn write(pending: &PathBuf, path: &Path, directory: &Path, bytes: &[u8]) -> std:
 #[cfg(test)]
 mod tests {
     use alloy_primitives::B256;
-    use vera_domain::TermCut;
+    use vera_domain::{TermCertificate, TermCut};
 
     use super::*;
 
@@ -214,7 +212,10 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
-            certificate: Some(TermCertificate::by_operators(change(2), Vec::new())),
+            certificate: Some(Authorization::Classical(TermCertificate::by_operators(
+                change(2),
+                Vec::new(),
+            ))),
             handed_over: Some(change(3)),
             taking_over: None,
             ran: Some(Role::Validator),
