@@ -42,9 +42,10 @@ pub use term_certificate::{
 #[cfg(feature = "post-quantum")]
 mod hybrid_term;
 #[cfg(feature = "post-quantum")]
-pub use hybrid_term::{
-    HybridDeviceApproval, HybridTermCertificate, HybridTermDevice, MAX_HYBRID_APPROVALS,
-};
+pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};
+
+/// Largest hybrid approval list that fits the term certificate budget.
+pub const MAX_HYBRID_APPROVALS: usize = 4;
 
 mod term_device;
 pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};

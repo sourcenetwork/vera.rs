@@ -58,6 +58,8 @@ pub mod relays;
 pub mod rings;
 #[cfg(feature = "post-quantum")]
 pub use vera_permission::{HybridTermEvidence, HybridTermProofError};
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
 #[cfg(all(test, feature = "post-quantum"))]
 mod hybrid_term_tests;
 

@@ -1,14 +1,24 @@
 //! Hybrid term approval credentials proved at one finalized branch cut.
 
+#[cfg(feature = "post-quantum")]
 use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "post-quantum")]
 use vera_domain::{
-    FinalityTrust, HybridTermCertificate, HybridTermDevice, LIGHT_BLOCK_RESPONSE_BYTES, LightBlock,
-    MAX_HYBRID_APPROVALS, ModuleId, TermError,
+    FinalityTrust, HybridTermCertificate, HybridTermDevice, MAX_HYBRID_APPROVALS, ModuleId,
+    TermError,
 };
+use vera_domain::{LIGHT_BLOCK_RESPONSE_BYTES, LightBlock};
+#[cfg(feature = "post-quantum")]
 use vera_modules::vera::devices::{DeviceTransportKey, device_transport_key};
 
-use crate::{PermissionError, RECORD_PROOF_BYTES, RecordProof, encoded_size};
+#[cfg(feature = "post-quantum")]
+use crate::{PermissionError, encoded_size};
+use crate::{RECORD_PROOF_BYTES, RecordProof};
+
+/// Wire budget for a certified cut, its bounded proofs and the RPC envelope.
+pub const HYBRID_TERM_EVIDENCE_RESPONSE_BYTES: usize =
+    LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
 
 /// The finalized cut and the device transport credentials used to approve it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,6 +32,7 @@ pub struct HybridTermEvidence {
 }
 
 /// Failure to authenticate the cut, enrolled credentials or hybrid signatures.
+#[cfg(feature = "post-quantum")]
 #[derive(Debug, thiserror::Error)]
 pub enum HybridTermProofError {
     /// Finality or state proof verification failed.
@@ -32,6 +43,7 @@ pub enum HybridTermProofError {
     Certificate(#[from] TermError),
 }
 
+#[cfg(feature = "post-quantum")]
 impl HybridTermEvidence {
     /// Authenticate all credentials against the exact cut's Vera state root,
     /// then verify the certificate using only those credentials.

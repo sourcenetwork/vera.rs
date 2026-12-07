@@ -5,10 +5,8 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use serde::{Deserialize, Serialize};
 use vera_crypto::{actor, mldsa65};
 
-use crate::{TERM_DEVICE_APPROVALS, TermChange, TermError};
+use crate::{MAX_HYBRID_APPROVALS, TERM_DEVICE_APPROVALS, TermChange, TermError};
 
-/// Largest hybrid approval list that fits the term certificate budget.
-pub const MAX_HYBRID_APPROVALS: usize = 4;
 const DEVICE_DOMAIN: &[u8] = b"vera/term/hybrid-device/v1\0";
 const MLDSA_DOMAIN: &[u8] = b"vera/term/hybrid-device/mldsa65/v1\0";
 

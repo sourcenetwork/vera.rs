@@ -731,7 +731,65 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let (evidence, binding) = active_client
         .read_device_transport_evidence(&genesis_id.0, &device, list.revision, &schedule)
         .await?;
-    assert_eq!(binding, Some(enrollment.key));
+    assert_eq!(binding, Some(enrollment.key.clone()));
+    let captured = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let height = active_client.block_number().await?;
+            let revision: vera_domain::LightBlock = active_client
+                .rpc_call_typed("vera_getLightBlock", json!([format!("0x{height:x}")]))
+                .await?;
+            let cut = vera_domain::TermCut {
+                height,
+                block: schedule.finalized_block(&revision)?.id().0,
+            };
+            let result: Result<vera_client::HybridTermEvidence, _> = active_client
+                .rpc_call_typed("vera_getHybridTermEvidence", json!([cut, [device]]))
+                .await;
+            match result {
+                Ok(evidence) => break Ok::<_, anyhow::Error>((cut, evidence)),
+                Err(vera_client::ClientError::Rpc { message, .. })
+                    if message.contains("term cut is not the current finalized revision") =>
+                {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    })
+    .await??;
+    let (cut, proof) = captured;
+    let finalized = schedule.finalized_block(&proof.revision)?;
+    assert_eq!(finalized.height, cut.height);
+    assert_eq!(finalized.id().0, cut.block);
+    let [credential] = proof.credentials.as_slice() else {
+        anyhow::bail!("expected one credential");
+    };
+    credential.verify(
+        finalized.module_state_root,
+        vera_domain::ModuleId::Vera,
+        &vera_client::devices::device_transport_key(&device),
+        vera_permission::RECORD_PROOF_BYTES,
+    )?;
+    let verified = vera_client::devices::DeviceTransportKey::decode(
+        credential.value.as_ref().expect("enrolled credential"),
+    )?;
+    assert_eq!(verified, enrollment.key);
+    let wrong_cut = vera_domain::TermCut {
+        block: B256::ZERO,
+        ..cut
+    };
+    let refusal = active_client
+        .rpc_call_typed::<vera_client::HybridTermEvidence>(
+            "vera_getHybridTermEvidence",
+            json!([wrong_cut, [device]]),
+        )
+        .await
+        .expect_err("the server must refuse a different block");
+    assert!(
+        refusal
+            .to_string()
+            .contains("term cut is not the current finalized revision")
+    );
 
     let mut follower_settings =
         backup::backup(follower_dir.path(), &dealt, &active_settings, &device_key);

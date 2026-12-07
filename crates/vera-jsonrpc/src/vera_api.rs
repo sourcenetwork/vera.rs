@@ -168,6 +168,14 @@ pub trait VeraApi {
         minimum_height: U64,
     ) -> RpcResult<RecordResponse>;
 
+    /// Capture a device credential batch at the exact current finalized cut.
+    #[method(name = "getHybridTermEvidence")]
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence>;
+
     /// Return a retained ML-DSA proof for an exact committee epoch.
     #[method(name = "getMldsa65CommitteeEvidence")]
     async fn get_mldsa65_committee_evidence(&self, epoch: U64)
@@ -562,6 +570,15 @@ impl VeraApiServer for VeraApiImpl {
         let _request = self.state.permission_read_permit()?;
         self.current_record_proof(module, &key, minimum_height.to())
             .await
+    }
+
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence> {
+        let _request = self.state.permission_read_permit()?;
+        self.current_hybrid_term_evidence(cut, devices).await
     }
 
     async fn get_mldsa65_committee_evidence(
