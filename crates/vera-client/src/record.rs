@@ -68,7 +68,13 @@ impl VeraClient {
         maximum_bytes: usize,
     ) -> Result<vera_permission::PrefixResponse, ClientError> {
         let (response, _) = self
-            .verified_prefix(module, prefix, minimum_height, trusted, maximum_bytes)
+            .verified_prefix(
+                module,
+                prefix,
+                minimum_height,
+                &self.established(trusted),
+                maximum_bytes,
+            )
             .await?;
         Ok(response)
     }
@@ -79,7 +85,7 @@ impl VeraClient {
         module: ModuleId,
         prefix: &[u8],
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         maximum_bytes: usize,
     ) -> Result<(vera_permission::PrefixResponse, PrefixEvidence), ClientError> {
         if prefix.len() > MAX_KEY_BYTES {
@@ -97,13 +103,7 @@ impl VeraClient {
                 vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + maximum_bytes + 1024,
             )
             .await?;
-        let evidence = response.verify(
-            module,
-            prefix,
-            minimum_height,
-            &self.established(trusted),
-            maximum_bytes,
-        )?;
+        let evidence = response.verify(module, prefix, minimum_height, trusted, maximum_bytes)?;
         Ok((response, evidence))
     }
 }

@@ -1,7 +1,6 @@
 //! The deployment's device list: the certified read and the unauthenticated query.
 
 use alloy_sol_types::SolCall as _;
-use vera_domain::FinalityTrust as _;
 use vera_modules::vera::abi::IVera;
 use vera_permission::{ModuleId, RECORD_PROOF_BYTES, TermDevices};
 
@@ -127,6 +126,16 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<DeviceList, ClientError> {
+        self.read_devices_with_trust(minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Read the complete device list under a provisioned finality policy.
+    pub async fn read_devices_with_trust(
+        &self,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<DeviceList, ClientError> {
         let (response, evidence) = self
             .verified_prefix(
                 ModuleId::Vera,
@@ -143,9 +152,7 @@ impl VeraClient {
                 .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
         )
         .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
-        let block = self
-            .established(trusted)
-            .finalized_block(&response.revision)?;
+        let block = trusted.finalized_block(&response.revision)?;
         Ok(DeviceList {
             revision: block.height,
             timestamp: block.timestamp,

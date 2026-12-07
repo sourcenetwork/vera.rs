@@ -425,3 +425,291 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     block_on(backup.stop()).unwrap();
     block_on(active.stop()).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
+    use std::num::NonZeroU64;
+
+    use commonware_cryptography::{Hasher as _, Sha256};
+    use vera_client::{
+        Secp256k1SigningKey, VeraClient,
+        administration::{
+            AdministrativeCommand, AdministrativeRequest, Mldsa65EvidenceStore,
+            Mldsa65ScheduleAnchor, PublishedCheckpoint, SignedAdministrativeRequest, ValidatorKey,
+            ValidatorKeyEnrollment, approve_administration,
+        },
+    };
+    use vera_crypto::mldsa65::SigningKey;
+    use vera_domain::{BlockId, FinalityTrust, Mldsa65Checkpoint};
+    use vera_genesis::{GenesisTransportKey, VeraGenesis};
+    use vera_node::{
+        DeviceTransportAnchor, HostTransport, Mldsa65ActivationPin, Mldsa65EvidenceArchive,
+        SoloDeployment, SoloPacing, TransportSeed,
+    };
+
+    async fn wait_for_height(client: &VeraClient, target: u64) -> anyhow::Result<u64> {
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let height = client.node_status().await?.finalized_height.unwrap_or(0);
+                if height >= target {
+                    return Ok(height);
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("waiting for finalized height {target}"))?
+    }
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let directory = tempfile::tempdir()?;
+    let follower_dir = tempfile::tempdir()?;
+    let evidence_dir = tempfile::tempdir()?;
+    let chain_id = 9_462;
+    let dealt = deployment(chain_id, 82);
+    let identity = dealt.keys().public_key();
+    let validator_seed = TransportSeed::generate()?;
+    let mut genesis: VeraGenesis = serde_json::from_slice(dealt.record())?;
+    genesis.validator_transport = Some(vec![GenesisTransportKey {
+        consensus_pubkey: hex::encode(identity.as_ref()),
+        mldsa65_public_key: hex::encode(validator_seed.public_key()),
+    }]);
+    let dealt = SoloDeployment::new(serde_json::to_vec(&genesis)?, dealt.keys().clone());
+    let mut active_settings = backup::active(directory.path(), &dealt, &[]);
+    active_settings.rpc_listen = Some("127.0.0.1:0".parse()?);
+    active_settings.transport = HostTransport {
+        validator: Some(validator_seed),
+        allow_backups: true,
+        ..Default::default()
+    };
+    let pacing = |idle| SoloPacing {
+        idle,
+        batch: SoloPacing::BATCH,
+        settled: SoloPacing::SETTLED,
+    };
+    active_settings.pacing = Some(pacing(Duration::from_millis(100)));
+
+    let active = EmbeddedNode::start(active_settings.clone()).await?;
+    let genesis_id = active.genesis_id();
+    let historical_key = *active.consensus_key();
+    let relayer = BlsSigner::new(70u64.into(), chain_id)?;
+    let mut secret = [0u8; 32];
+    secret[31] = 1;
+    let operator = Secp256k1SigningKey::from_bytes((&secret).into())?;
+    let submit = |sequence, command| -> anyhow::Result<SignedAdministrativeRequest> {
+        let request = AdministrativeRequest {
+            genesis_id: genesis_id.0,
+            sequence,
+            expires_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs()
+                + 300,
+            command,
+        };
+        let approvals = vec![approve_administration(&request, 0, &operator)?];
+        Ok(SignedAdministrativeRequest { request, approvals })
+    };
+    let initial = VeraClient::new(format!("http://{}", active.rpc_addr().unwrap()));
+    let voter_seed = [0x81; 32];
+    let voter = SigningKey::from_seed(&voter_seed);
+    let key = ValidatorKey {
+        identity: identity.as_ref().try_into()?,
+        public_key: voter.public_key(),
+    };
+    let enrollment = ValidatorKeyEnrollment::sign(
+        &genesis_id,
+        0,
+        vera_node::validator_address(&identity).into(),
+        key.identity,
+        0,
+        &voter,
+        &mut commonware_utils::sys_rng(),
+    )?;
+    initial
+        .native_apply_administration(
+            &relayer,
+            &submit(
+                0,
+                AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+            )?,
+        )
+        .await?;
+    let reached = wait_for_height(&initial, BLOCKS_PER_EPOCH - 1).await?;
+    let activation = (reached + 1) / BLOCKS_PER_EPOCH + 2;
+    let published = PublishedCheckpoint {
+        genesis_id: genesis_id.0,
+        epoch: activation,
+        validators: vec![key],
+    };
+    initial
+        .native_apply_administration(
+            &relayer,
+            &submit(
+                1,
+                AdministrativeCommand::PublishMldsa65Checkpoint {
+                    epoch: activation,
+                    checkpoint_digest: published.publication_digest()?,
+                },
+            )?,
+        )
+        .await?;
+    let commitment = Mldsa65Checkpoint {
+        genesis: BlockId(genesis_id),
+        epoch: activation,
+        validators: vec![(identity, voter.public_key())],
+    }
+    .commitment();
+    let voter_dir = directory.path().join("mldsa65-voters");
+    std::fs::create_dir(&voter_dir)?;
+    let key_id = hex::encode(Sha256::hash(&[&voter.public_key()]).0);
+    vera_cli::write_private(voter_dir.join(format!("{key_id}.seed")), &voter_seed)?;
+
+    let boundary = activation * BLOCKS_PER_EPOCH;
+    wait_for_height(&initial, boundary - 9).await?;
+    active.stop().await?;
+    let pin = Mldsa65ActivationPin {
+        epoch: NonZeroU64::new(activation).unwrap(),
+        commitment,
+        archive: None,
+    };
+    active_settings.finality_pin = Some(pin.clone());
+    active_settings.pacing = Some(pacing(Duration::from_secs(1)));
+    let active = EmbeddedNode::start(active_settings.clone()).await?;
+    let active_url = format!("http://{}", active.rpc_addr().unwrap());
+    let active_client = VeraClient::new(&active_url);
+    let activation_height = wait_for_height(&active_client, boundary).await?;
+    let schedule = active_client
+        .restore_mldsa65_from_archive(
+            &Mldsa65EvidenceStore::new(evidence_dir.path()),
+            &Mldsa65ScheduleAnchor {
+                genesis: BlockId(genesis_id),
+                epoch_length: NonZeroU64::new(BLOCKS_PER_EPOCH).unwrap(),
+                historical_key,
+                activation_commitment: commitment,
+            },
+            activation,
+            activation,
+        )
+        .await?;
+    assert!(
+        active_client
+            .read_finalized_revision(activation_height, &historical_key)
+            .await
+            .is_err()
+    );
+    let revision = active_client
+        .read_finalized_revision_with_trust(activation_height, &schedule)
+        .await?;
+    assert_eq!(revision.epoch, activation);
+
+    let device_key = DeviceKey::generate()?;
+    let device: [u8; 32] = device_key.public_key().as_ref().try_into()?;
+    active_client
+        .native_apply_administration(
+            &relayer,
+            &submit(2, AdministrativeCommand::AddDevice(device))?,
+        )
+        .await?;
+    let list = active_client
+        .read_devices_with_trust(activation_height, &schedule)
+        .await?;
+    let entry = list
+        .devices
+        .get(&device)
+        .expect("the new device is certified");
+    assert!(entry.removed.is_none());
+    let device_seed = TransportSeed::generate()?;
+    let enrollment = device_seed.device_enrollment(&genesis_id.0, 3, device, entry.admission)?;
+    let enrollment_receipt = active_client
+        .native_apply_administration(
+            &relayer,
+            &submit(
+                3,
+                AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+            )?,
+        )
+        .await?;
+    let (evidence, binding) = active_client
+        .read_device_transport_evidence(&genesis_id.0, &device, list.revision, &schedule)
+        .await?;
+    assert_eq!(binding, Some(enrollment.key));
+
+    let mut follower_settings =
+        backup::backup(follower_dir.path(), &dealt, &active_settings, &device_key);
+    follower_settings.catch_up_timeout = Duration::from_secs(25);
+    follower_settings.rpc_listen = Some("127.0.0.1:0".parse()?);
+    follower_settings.transport = HostTransport {
+        device: Some(device_seed),
+        proof_rpc: Some(active_url.clone()),
+        device_anchor: Some(DeviceTransportAnchor {
+            genesis_id: genesis_id.0,
+            device,
+            admission: entry.admission,
+            minimum_height: evidence.height(),
+        }),
+        ..Default::default()
+    };
+    follower_settings.finality_pin = Some(Mldsa65ActivationPin {
+        archive: Some(Mldsa65EvidenceArchive {
+            url: active_url,
+            through_epoch: pin.epoch,
+        }),
+        ..pin
+    });
+
+    for _ in 0..2 {
+        let follower = EmbeddedNode::start(follower_settings.clone()).await?;
+        let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
+        wait_for_height(&follower_client, evidence.height()).await?;
+        let proof = follower_client
+            .read_receipt(enrollment_receipt.transaction_hash, &schedule)
+            .await?
+            .expect("the backup serves the post-activation receipt");
+        assert!(
+            proof
+                .verify_with_finality(enrollment_receipt.transaction_hash, &schedule)?
+                .success()
+        );
+        assert_eq!(
+            schedule.finalized_block(&proof.revision)?.height,
+            proof.revision.height
+        );
+        follower.stop().await?;
+    }
+    active.stop().await?;
+    Ok(())
+}
+
+#[test]
+fn a_backup_joins_in_the_same_epoch_after_the_active_device_restarts() -> anyhow::Result<()> {
+    use vera_node::SoloPacing;
+    let active_dir = tempfile::tempdir()?;
+    let backup_dir = tempfile::tempdir()?;
+    let dealt = deployment(9_463, 83);
+    let key = DeviceKey::generate()?;
+    let mut settings = backup::active(active_dir.path(), &dealt, &[&key]);
+    let active = block_on(EmbeddedNode::start(settings.clone()))?;
+    run_until(&active, |height| height >= BLOCKS_PER_EPOCH + 1);
+    block_on(active.stop())?;
+
+    // Keep the same epoch for the whole join, so it must use the boundary
+    // finalized before the restart.
+    settings.pacing = Some(SoloPacing {
+        idle: Duration::from_secs(2),
+        batch: SoloPacing::BATCH,
+        settled: SoloPacing::SETTLED,
+    });
+    let mut follower = backup::backup(backup_dir.path(), &dealt, &settings, &key);
+    follower.catch_up_timeout = Duration::from_secs(10);
+    let active = block_on(EmbeddedNode::start(settings))?;
+    let start_height = height(&active);
+    assert_eq!(epoch(start_height), 1);
+    let follower = block_on(EmbeddedNode::start(follower))?;
+    assert_eq!(epoch(height(&follower)), 1);
+    block_on(follower.stop())?;
+    block_on(active.stop())?;
+    Ok(())
+}
