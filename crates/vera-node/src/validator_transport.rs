@@ -763,6 +763,23 @@ struct ActivationPin {
     capture_only: bool,
 }
 
+impl ActivationPin {
+    #[cfg(any(test, feature = "post-quantum"))]
+    fn local(
+        activation_epoch: NonZeroU64,
+        commitment: B256,
+        through_epoch: Option<NonZeroU64>,
+    ) -> Self {
+        Self {
+            activation_epoch,
+            through_epoch,
+            commitment,
+            archive_url: None,
+            capture_only: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ArchiveHead {
     directory: Option<TransportDirectory>,
@@ -1015,6 +1032,28 @@ fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<Activat
     }
 }
 
+#[cfg(feature = "post-quantum")]
+pub(crate) fn prepare_pin(
+    home: &Path,
+    activation_epoch: NonZeroU64,
+    commitment: B256,
+) -> anyhow::Result<()> {
+    let expected = ActivationPin::local(activation_epoch, commitment, None);
+    let evidence = home.join("transport-evidence");
+    if let Some(installed) = activation_pin(home, &evidence)? {
+        anyhow::ensure!(
+            installed == expected,
+            "the existing transport pin differs from the prepared pin"
+        );
+        return Ok(());
+    }
+    vera_cli::write_durable(
+        home.join("transport-activation.json"),
+        &serde_json::to_vec(&expected)?,
+    )?;
+    Ok(())
+}
+
 #[cfg(any(test, feature = "post-quantum"))]
 pub(crate) fn install_pin_bundle(
     home: &Path,
@@ -1034,13 +1073,7 @@ pub(crate) fn install_pin_bundle(
         proof_count == Some(proofs.len()),
         "transport proof bundle does not cover the specified epochs",
     );
-    let expected = ActivationPin {
-        activation_epoch,
-        through_epoch: Some(through_epoch),
-        commitment: anchor.commitment,
-        archive_url: None,
-        capture_only: false,
-    };
+    let expected = ActivationPin::local(activation_epoch, anchor.commitment, Some(through_epoch));
     let evidence = home.join("transport-evidence");
     let installed = activation_pin(home, &evidence)?;
     anyhow::ensure!(

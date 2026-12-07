@@ -43,7 +43,9 @@ pub use embedded::{
     migrate_legacy_solo_custody,
 };
 #[cfg(feature = "post-quantum")]
-pub use embedded::{install_solo_transport_pin, migrate_legacy_mldsa65_solo_custody};
+pub use embedded::{
+    install_solo_transport_pin, migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
+};
 
 mod term;
 pub use term::{Contest, Device, Switching, TermRefusal, TermSeat};

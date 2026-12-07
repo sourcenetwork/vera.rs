@@ -46,6 +46,30 @@ impl FinalizedHistory {
         Self::open_identified(path, genesis, memory)
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn stored_head_height(path: &Path, genesis: &B256) -> Result<u64> {
+        let db = DB::open_read_only(path)?;
+        format::check(
+            &db.get(FORMAT)?
+                .context("missing finalized history format")?,
+        )?;
+        ensure!(
+            db.get(GENESIS)?.as_deref() == Some(genesis.as_slice()),
+            "finalized history belongs to another genesis"
+        );
+        ensure!(
+            db.get(transfer::IMPORT)?.is_none(),
+            "history import is pending"
+        );
+        let (height, hash): (u64, [u8; 32]) =
+            borsh::from_slice(&db.get(HEAD)?.context("missing history head")?)?;
+        ensure!(
+            height != 0 || hash == genesis.0,
+            "invalid genesis history head"
+        );
+        Ok(height)
+    }
+
     /// Compare the store with the block `cut` at `height`, which `term` builds on.
     ///
     /// A term never decreases along a chain, so the first record above the

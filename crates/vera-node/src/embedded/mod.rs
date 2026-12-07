@@ -43,7 +43,7 @@ use rpc_socket::RpcSocket;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
 #[cfg(feature = "post-quantum")]
-pub use transport_pin::install_solo_transport_pin;
+pub use transport_pin::{install_solo_transport_pin, prepare_solo_transport_pin};
 
 use crate::{
     DiscardedSubmission, SoloDeployment, SoloError, SoloKeys, TermRefusal,
