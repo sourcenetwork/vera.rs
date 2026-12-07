@@ -463,3 +463,65 @@ fn markers_of_another_state_layout_are_refused_unchanged_with_a_typed_error() {
         }
     }
 }
+
+/// A directory written on Commonware 2026.10 carries state layout 2 and QMDB
+/// journals this build cannot decode. It is refused by its marker before any
+/// journal is opened, and nothing in it changes.
+#[test]
+fn a_directory_of_the_commonware_2026_10_layout_is_refused_before_its_journals_are_read() {
+    fn files(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    found.push((path, bytes));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    let genesis = configured_genesis();
+    let genesis = &genesis;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let runtime = tokio::Config::new().with_storage_directory(path.join("commonware"));
+    tokio::Runner::new(runtime.clone()).start(|context| async move {
+        let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
+        load_or_create(&context, path, genesis, &cache)
+            .await
+            .unwrap();
+    });
+    let marker = path.join("native-genesis.bin");
+    let mut record = fs::read(&marker).unwrap();
+    record[0] = 2;
+    vera_cli::write_durable(&marker, &record).unwrap();
+    let journals = files(&path.join("commonware"));
+    assert!(!journals.is_empty());
+    for (journal, bytes) in &journals {
+        fs::write(journal, vec![0xa5; bytes.len().max(1)]).unwrap();
+    }
+    let before = files(path);
+
+    let error = tokio::Runner::new(runtime).start(|context| async move {
+        let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
+        load_or_create(&context, path, genesis, &cache)
+            .await
+            .unwrap_err()
+    });
+    assert_eq!(
+        error.downcast_ref::<UnsupportedVersion>(),
+        Some(&UnsupportedVersion {
+            format: "state layout",
+            found: 2,
+            supported: 3,
+        })
+    );
+    assert_eq!(files(path), before);
+}
