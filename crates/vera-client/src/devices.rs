@@ -27,6 +27,12 @@ impl DeviceTransportEvidence {
         self.0.revision.height
     }
 
+    /// Finalized revision carrying this device transport proof.
+    #[must_use]
+    pub const fn revision(&self) -> &vera_domain::LightBlock {
+        &self.0.revision
+    }
+
     /// Authenticate the evidence before using it to open a device session.
     pub fn verify(
         &self,

@@ -1533,6 +1533,75 @@ async fn hybrid_backup_after_activation(
                 vec![json!(change.cut), json!([device])],
             )
             .await?;
+        if planned && !interrupt_follow {
+            let bytes = serde_json::to_vec(&evidence)?;
+            assert!(
+                follower_settings
+                    .install_stopped_backup_device_transport_proof(&change, &bytes)
+                    .is_err()
+            );
+            follower_settings.p2p_listen = follower.p2p_addr();
+            follower_settings.rpc_listen = follower.rpc_addr();
+            follower.stop().await?;
+
+            let journal = follower_dir.path().join("term.json");
+            let before = std::fs::read(&journal)?;
+            let cache = follower_dir.path().join("device-transport-proof.json");
+            let stale = std::fs::read(&cache)?;
+            let stale_proof: vera_client::devices::DeviceTransportEvidence =
+                serde_json::from_slice(&stale)?;
+            assert!(stale_proof.height() < change.cut.height);
+
+            let mut wrong_cut = change;
+            wrong_cut.cut.block = B256::ZERO;
+            assert!(
+                follower_settings
+                    .install_stopped_backup_device_transport_proof(&wrong_cut, &bytes)
+                    .is_err()
+            );
+            let mut extra_credential = evidence.clone();
+            extra_credential
+                .credentials
+                .push(evidence.credentials[0].clone());
+            assert!(
+                follower_settings
+                    .install_stopped_backup_device_transport_proof(
+                        &change,
+                        &serde_json::to_vec(&extra_credential)?,
+                    )
+                    .is_err()
+            );
+            let mut wrong_admission = follower_settings.clone();
+            wrong_admission
+                .transport
+                .device_anchor
+                .as_mut()
+                .unwrap()
+                .admission += 1;
+            assert!(
+                wrong_admission
+                    .install_stopped_backup_device_transport_proof(&change, &bytes)
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&journal)?, before);
+            assert_eq!(std::fs::read(&cache)?, stale);
+
+            follower_settings.install_stopped_backup_device_transport_proof(&change, &bytes)?;
+            let installed = std::fs::read(&cache)?;
+            let proof: vera_client::devices::DeviceTransportEvidence =
+                serde_json::from_slice(&installed)?;
+            assert_eq!(proof.height(), change.cut.height);
+            follower_settings.install_stopped_backup_device_transport_proof(&change, &bytes)?;
+            assert_eq!(std::fs::read(&cache)?, installed);
+            assert_eq!(std::fs::read(&journal)?, before);
+            assert!(!follower_settings.has_promoted_active_intent()?);
+
+            let mut offline = follower_settings.clone();
+            offline.transport.proof_rpc = None;
+            offline.finality_pin.as_mut().unwrap().archive = None;
+            follower = EmbeddedNode::start(offline).await?;
+            assert_eq!(follower.takeover_change().await?, change);
+        }
         let mut incomplete = evidence.clone();
         incomplete.credentials.clear();
         assert!(

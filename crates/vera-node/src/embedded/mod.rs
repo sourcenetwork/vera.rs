@@ -6,6 +6,8 @@
 
 mod active_address;
 mod approval;
+#[cfg(feature = "post-quantum")]
+mod backup_device_proof;
 mod config;
 mod custody;
 mod device_set;
