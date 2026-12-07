@@ -11,7 +11,9 @@ mod checkpoint_capture;
 pub use bootstrap::{
     BootstrapSettings, GenesisEpochInfo, epoch_info_hex, run_bootstrap, trusted_setup,
 };
-pub use checkpoint_capture::{Mldsa65ActivationPin, Mldsa65EvidenceArchive};
+pub use checkpoint_capture::{
+    Mldsa65ActivationPin, Mldsa65EvidenceArchive, read_mldsa65_activation_pin,
+};
 
 mod activation;
 mod config;

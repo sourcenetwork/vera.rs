@@ -430,6 +430,24 @@ impl Mldsa65TransitionTrust {
     }
 }
 
+/// Verify historical finality while a pinned activation is awaiting its checkpoint.
+/// A descendant certificate at or after activation always requires ML-DSA evidence.
+pub fn verify_before_mldsa65_activation(
+    light: &LightBlock,
+    key: &ConsensusPublicKey,
+    epoch_length: NonZeroU64,
+    activation_epoch: u64,
+) -> Result<Block, LightBlockError> {
+    let (block, hash, artifacts) = decode_light_block(light)?;
+    let target = checked_epoch_target(&block, hash, &artifacts, epoch_length)?;
+    let epoch = target.proposal.round.epoch().get();
+    if epoch >= activation_epoch {
+        return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
+    }
+    verify_bls_certificate(&target, &artifacts, key)?;
+    Ok(block)
+}
+
 impl FinalityTrust for Mldsa65TransitionTrust {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         let (block, hash, artifacts) = decode_light_block(light)?;

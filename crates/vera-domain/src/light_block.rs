@@ -34,6 +34,7 @@ mod mldsa;
 #[cfg(feature = "post-quantum")]
 pub use mldsa::{
     Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+    verify_before_mldsa65_activation,
 };
 
 /// Simplex namespace shared with validator nodes.

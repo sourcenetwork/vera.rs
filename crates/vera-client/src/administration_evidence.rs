@@ -261,10 +261,34 @@ const MAX_LIVE_ARCHIVE_STEPS: usize = 64;
 /// Every update extends the same verified deployment schedule. A claimed height
 /// can trigger bounded proof recovery and supplies no authority for the update.
 pub struct Mldsa65LiveFinality {
-    policy: Arc<RwLock<Mldsa65TransitionTrust>>,
-    archive: Arc<VeraClient>,
+    policy: Arc<RwLock<LiveSchedule>>,
+    archive: Option<Arc<VeraClient>>,
     store: Mldsa65EvidenceStore,
     refresh: Arc<tokio::sync::Mutex<()>>,
+}
+
+enum LiveSchedule {
+    Pending {
+        anchor: Mldsa65ScheduleAnchor,
+        activation_epoch: u64,
+    },
+    Certified(Mldsa65TransitionTrust),
+}
+
+impl LiveSchedule {
+    fn genesis(&self) -> BlockId {
+        match self {
+            Self::Pending { anchor, .. } => anchor.genesis,
+            Self::Certified(policy) => policy.genesis(),
+        }
+    }
+
+    fn latest_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Pending { .. } => None,
+            Self::Certified(policy) => Some(policy.latest_epoch()),
+        }
+    }
 }
 
 impl std::fmt::Debug for Mldsa65LiveFinality {
@@ -287,8 +311,27 @@ impl Mldsa65LiveFinality {
         store: Mldsa65EvidenceStore,
     ) -> Self {
         Self {
-            policy: Arc::new(RwLock::new(policy)),
-            archive,
+            policy: Arc::new(RwLock::new(LiveSchedule::Certified(policy))),
+            archive: Some(archive),
+            store,
+            refresh: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// Start with a trusted transition pin before its checkpoint has finalized.
+    /// Only historical BLS certificates can verify until the pinned checkpoint is installed.
+    #[must_use]
+    pub fn from_local_pin(
+        anchor: Mldsa65ScheduleAnchor,
+        activation_epoch: std::num::NonZeroU64,
+        store: Mldsa65EvidenceStore,
+    ) -> Self {
+        Self {
+            policy: Arc::new(RwLock::new(LiveSchedule::Pending {
+                anchor,
+                activation_epoch: activation_epoch.get(),
+            })),
+            archive: None,
             store,
             refresh: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -310,7 +353,11 @@ impl Mldsa65LiveFinality {
                 return Ok(true);
             }
         }
-        Ok(self.policy.read().latest_epoch() >= epoch)
+        Ok(self
+            .policy
+            .read()
+            .latest_epoch()
+            .is_some_and(|latest| latest >= epoch))
     }
 
     /// Fetch the next contiguous committee if it is needed through `epoch`.
@@ -319,18 +366,50 @@ impl Mldsa65LiveFinality {
     /// refreshes are serialized, including during the durable write.
     pub async fn refresh_one(&self, epoch: u64) -> Result<bool, Mldsa65EvidenceError> {
         let update = Arc::clone(&self.refresh).lock_owned().await;
-        let current = self.policy.read().latest_epoch();
-        if epoch <= current {
-            return Ok(false);
-        }
-        let next = current + 1;
-        let proof = self.archive.archived_mldsa65_proof(next).await?;
+        let (next, activation) = match &*self.policy.read() {
+            LiveSchedule::Pending {
+                anchor,
+                activation_epoch,
+            } if epoch >= *activation_epoch => (*activation_epoch, Some(*anchor)),
+            LiveSchedule::Certified(policy) if epoch > policy.latest_epoch() => {
+                (policy.latest_epoch() + 1, None)
+            }
+            _ => return Ok(false),
+        };
+        let archived = match &self.archive {
+            Some(archive) => Some(archive.archived_mldsa65_proof(next).await?),
+            None => None,
+        };
         let policy = Arc::clone(&self.policy);
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _update = update;
-            let committee = store.install_successor(&policy.read(), next, &proof)?;
-            policy.write().insert_successor(committee)?;
+            let proof = match archived {
+                Some(bytes) => bytes,
+                None if activation.is_some() => read_evidence(&store.activation_path())?,
+                None => read_evidence(&store.successor_path(next))?,
+            };
+            if let Some(anchor) = activation {
+                let committee = store.install_activation(&anchor, &proof, Some(next))?;
+                *policy.write() = LiveSchedule::Certified(Mldsa65TransitionTrust::new(
+                    anchor.historical_key,
+                    committee,
+                    anchor.epoch_length,
+                ));
+            } else {
+                let committee = {
+                    let policy = policy.read();
+                    let LiveSchedule::Certified(schedule) = &*policy else {
+                        unreachable!("the refresh guard prevents an activation change");
+                    };
+                    store.install_successor(schedule, next, &proof)?
+                };
+                let mut policy = policy.write();
+                let LiveSchedule::Certified(schedule) = &mut *policy else {
+                    unreachable!("the refresh guard prevents an activation change");
+                };
+                schedule.insert_successor(committee)?;
+            }
             Ok(true)
         })
         .await?
@@ -339,7 +418,18 @@ impl Mldsa65LiveFinality {
 
 impl FinalityTrust for Mldsa65LiveFinality {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
-        self.policy.read().finalized_block(light)
+        match &*self.policy.read() {
+            LiveSchedule::Pending {
+                anchor,
+                activation_epoch,
+            } => vera_domain::verify_before_mldsa65_activation(
+                light,
+                &anchor.historical_key,
+                anchor.epoch_length,
+                *activation_epoch,
+            ),
+            LiveSchedule::Certified(policy) => policy.finalized_block(light),
+        }
     }
 }
 

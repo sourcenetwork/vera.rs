@@ -435,8 +435,9 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         Secp256k1SigningKey, VeraClient,
         administration::{
             AdministrativeCommand, AdministrativeRequest, Mldsa65EvidenceStore,
-            Mldsa65ScheduleAnchor, PublishedCheckpoint, SignedAdministrativeRequest, ValidatorKey,
-            ValidatorKeyEnrollment, approve_administration,
+            Mldsa65LiveFinality, Mldsa65ScheduleAnchor, PublishedCheckpoint,
+            SignedAdministrativeRequest, ValidatorKey, ValidatorKeyEnrollment,
+            approve_administration,
         },
     };
     use vera_crypto::mldsa65::SigningKey;
@@ -562,6 +563,29 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         validators: vec![(identity, voter.public_key())],
     }
     .commitment();
+    let anchor = Mldsa65ScheduleAnchor {
+        genesis: BlockId(genesis_id),
+        epoch_length: NonZeroU64::new(BLOCKS_PER_EPOCH).unwrap(),
+        historical_key,
+        activation_commitment: commitment,
+    };
+    let active_finality = Mldsa65LiveFinality::from_local_pin(
+        anchor,
+        NonZeroU64::new(activation).unwrap(),
+        Mldsa65EvidenceStore::new(directory.path().join("committee-evidence")),
+    );
+    assert!(
+        initial
+            .read_finalized_revision_with_trust(reached, &active_finality)
+            .await
+            .is_ok()
+    );
+    assert!(
+        !directory
+            .path()
+            .join("committee-evidence/activation.json")
+            .exists()
+    );
     let voter_dir = directory.path().join("mldsa65-voters");
     std::fs::create_dir(&voter_dir)?;
     let key_id = hex::encode(Sha256::hash(&[&voter.public_key()]).0);
@@ -584,12 +608,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let schedule = active_client
         .restore_mldsa65_from_archive(
             &Mldsa65EvidenceStore::new(evidence_dir.path()),
-            &Mldsa65ScheduleAnchor {
-                genesis: BlockId(genesis_id),
-                epoch_length: NonZeroU64::new(BLOCKS_PER_EPOCH).unwrap(),
-                historical_key,
-                activation_commitment: commitment,
-            },
+            &anchor,
             activation,
             activation,
         )
@@ -604,6 +623,15 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         .read_finalized_revision_with_trust(activation_height, &schedule)
         .await?;
     assert_eq!(revision.epoch, activation);
+    assert!(matches!(
+        active_finality.finalized_block(&revision),
+        Err(vera_domain::LightBlockError::UntrustedFinalityEpoch(epoch)) if epoch == activation
+    ));
+    assert!(active_finality.refresh_through(activation).await?);
+    assert_eq!(
+        active_finality.finalized_block(&revision)?.height,
+        activation_height
+    );
 
     let device_key = DeviceKey::generate()?;
     let device: [u8; 32] = device_key.public_key().as_ref().try_into()?;
@@ -678,6 +706,52 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             proof.revision.height
         );
         follower.stop().await?;
+    }
+    if let Some(binary) = std::env::var_os("GENTS_PQ_BACKUP_TEST_BINARY") {
+        use commonware_codec::Encode as _;
+        use tokio::io::AsyncWriteExt as _;
+        let fixture = serde_json::to_vec(&json!({
+            "anchor": {
+                "host_node": "post-activation-fixture",
+                "group": "one-account",
+                "account": "did:key:z6MkeXBLjYiSvqnhFb6D7sHm8yKm4jV45wwBFRaatf1cfZ76",
+                "deployment": chain_id,
+                "consensus_key": hex::encode(historical_key.encode()),
+                "genesis_id": genesis_id.0,
+                "finality_transition": {
+                    "activation_commitment": commitment.0,
+                    "activation_epoch": activation,
+                    "epoch_length": BLOCKS_PER_EPOCH,
+                    "required_through": activation,
+                },
+            },
+            "backup": {
+                "record": dealt.record(),
+                "active": active.p2p_addr(),
+                "listen": "127.0.0.1:0",
+                "peers": [],
+                "proof_rpc": format!("http://{}", active.rpc_addr().unwrap()),
+                "device": device,
+                "admission": entry.admission,
+                "evidence": evidence,
+            },
+            "identity_seed": device_key.encode().as_slice(),
+            "transport_seed": follower_settings.transport.device.as_ref().unwrap().encode().as_slice(),
+        }))?;
+        let mut child = tokio::process::Command::new(binary)
+            .args([
+                "--ignored", "--exact",
+                "local::document_acp::device_transport::tests::transitioned_backup_relays_writes_reads_and_reopens",
+                "--nocapture",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().expect("fixture pipe");
+        input.write_all(&fixture).await?;
+        drop(input);
+        let status = tokio::time::timeout(Duration::from_secs(90), child.wait()).await??;
+        anyhow::ensure!(status.success(), "post-activation Gents backup test failed");
     }
     active.stop().await?;
     Ok(())

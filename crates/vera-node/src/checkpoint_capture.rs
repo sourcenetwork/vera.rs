@@ -73,6 +73,11 @@ fn resolve_pin(
     Ok(pin)
 }
 
+/// Read the activation pin installed by the validator operator.
+pub fn read_mldsa65_activation_pin(home: &Path) -> anyhow::Result<Option<Mldsa65ActivationPin>> {
+    Ok(resolve_pin(home, None)?)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CheckpointCapture {
     activation_epoch: NonZeroU64,

@@ -108,6 +108,8 @@ pub struct SoloPublicGenesis {
     pub genesis_id: [u8; 32],
     /// Deployed chain identifier.
     pub chain_id: u64,
+    /// Number of blocks in each epoch, as recorded in genesis.
+    pub blocks_per_epoch: std::num::NonZeroU64,
     /// Historical finality key.
     pub consensus_key: vera_domain::ConsensusPublicKey,
 }
@@ -127,6 +129,8 @@ pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, S
         record,
         genesis_id: genesis_id.0,
         chain_id: genesis.chain_id,
+        blocks_per_epoch: std::num::NonZeroU64::new(genesis.blocks_per_epoch)
+            .ok_or_else(|| SoloError::Genesis("genesis epoch length is zero".into()))?,
         consensus_key: *epoch.output.public().public(),
     })
 }
