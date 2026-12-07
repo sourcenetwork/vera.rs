@@ -1372,9 +1372,34 @@ async fn hybrid_backup_after_activation(
                     .is_err()
             );
             assert_eq!(std::fs::read(&journal).ok(), before);
-            let incumbent_approval = incumbent
-                .approve_retired_hybrid_term(&change, evidence.clone())
-                .await?;
+            let live = incumbent
+                .approve_hybrid_term(&change, evidence.clone())
+                .await;
+            assert!(matches!(
+                live,
+                Err(EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, .. }))
+                    if cut == change.cut
+            ));
+            assert!(
+                active_settings
+                    .approve_stopped_retired_hybrid_term(&change, evidence.clone())
+                    .is_err(),
+                "the stopped path refuses configuration containing validator material",
+            );
+            let mut stopped = active_settings.clone();
+            stopped.deployment = None;
+            stopped.transport.validator = None;
+            assert!(
+                stopped
+                    .approve_stopped_retired_hybrid_term(&wrong_cut, evidence.clone())
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&journal).ok(), before);
+            let retirement_file = active_dir.join("planned-voter-retirement.json");
+            let saved_cut = std::fs::read(&retirement_file)?;
+            let incumbent_approval =
+                stopped.approve_stopped_retired_hybrid_term(&change, evidence.clone())?;
+            assert_eq!(std::fs::read(&retirement_file)?, saved_cut);
             assert_eq!(incumbent_approval.device, incumbent_id);
             let approved = std::fs::read(&journal)?;
             let saved: serde_json::Value = serde_json::from_slice(&approved)?;

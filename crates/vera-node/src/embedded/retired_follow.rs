@@ -1,8 +1,14 @@
 //! Authenticate a replacement before reopening an outgoing voter as a backup.
 
-use std::{net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc, time::SystemTime};
+use std::{
+    net::SocketAddr,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
 
-use vera_domain::{HybridDeviceApproval, TermChange};
+use vera_domain::{HybridDeviceApproval, TermChange, TermCut};
 use vera_permission::HybridTermEvidence;
 use zeroize::Zeroizing;
 
@@ -16,7 +22,8 @@ use super::{
     Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement, directory,
 };
 use crate::{
-    DeviceTransportAnchor, DiscardedSubmission, HybridTermAuthorization, TermRefusal,
+    DeviceKey, DeviceTransportAnchor, DiscardedSubmission, HistoryMemory, HybridTermAuthorization,
+    Mldsa65ActivationPin, SoloGenesis, TermRefusal, TransportSeed,
     checkpoint_capture::CheckpointCapture,
     term::{Authorization, TermRecord, device_id},
     voter_retirement::VoterRetirement,
@@ -80,6 +87,28 @@ impl EmbeddedConfig {
         }));
         Ok(Some(config))
     }
+
+    /// Approve the nominated successor after the incumbent process has exited.
+    ///
+    /// Use the stopped incumbent's public genesis configuration, pinned finality and protected
+    /// device credentials. Omit validator material. This method acquires the node directory
+    /// claim, verifies the durably certified retirement, and records the approval before signing.
+    /// It opens no validator, network listener or worker.
+    pub fn approve_stopped_retired_hybrid_term(
+        &self,
+        change: &TermChange,
+        evidence: HybridTermEvidence,
+    ) -> Result<HybridDeviceApproval, EmbedError> {
+        if !matches!(self.role, DeviceRole::Active)
+            || self.deployment.is_some()
+            || self.transport.validator.is_some()
+        {
+            return Err(EmbedError::Config(
+                "stopped retirement approval takes the incumbent's public configuration without validator material",
+            ));
+        }
+        RetiredApproval::from_config(self)?.sign(None, change, &evidence)
+    }
 }
 
 impl EmbeddedNode {
@@ -99,117 +128,14 @@ impl EmbeddedNode {
         let retirement = self.retirement_watch().current().ok_or_else(|| {
             approval_refused("the incumbent has not completed a planned retirement")
         })?;
-        if change.genesis_id != self.genesis_id
-            || change.cut != retirement.cut
-            || retirement.term.checked_add(1) != Some(change.term)
-        {
-            return Err(approval_refused(
-                "the change is not the immediate successor at the exact retirement cut",
-            )
-            .into());
-        }
+        check_approval_change(retirement, self.genesis_id, change)?;
         self.reap_retirement(retirement).await?;
 
-        let config = &self.node.config;
-        let switching = config
-            .switching
-            .as_ref()
-            .ok_or(TermRefusal::NotConfigured)?;
-        let incumbent = device_id(&switching.device_key.public_key());
-        let ed25519_seed = Zeroizing::new(
-            switching
-                .device_key
-                .encode()
-                .as_slice()
-                .try_into()
-                .map_err(|_| approval_refused("the device key is not a 32-byte seed"))?,
-        );
-        let device_seed = config
-            .transport
-            .device
-            .clone()
-            .ok_or_else(|| approval_refused("the incumbent has no device transport seed"))?;
-        let home = self.node.data_dir.clone();
-        let genesis = self.genesis_id;
-        let epoch_length = NonZeroU64::new(self.node.genesis.blocks_per_epoch)
-            .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
-        let identity = self.node.identity.clone();
-        let historical_key = self.node.consensus_key;
-        let pin = config.finality_pin.clone();
-        let memory = config.history_memory;
+        let approval = RetiredApproval::from_config(&self.node.config)?;
         let change = *change;
-        tokio::task::spawn_blocking(move || {
-            let _claim = claim_retired_directory(&home)?;
-            let (intent, schedule) = CheckpointCapture::load(
-                &home,
-                vera_domain::BlockId(genesis),
-                epoch_length,
-                historical_key,
-                pin,
-            )
+        tokio::task::spawn_blocking(move || approval.sign(Some(retirement), &change, &evidence))
+            .await
             .map_err(approval_refused)?
-            .ok_or_else(|| approval_refused("retired approval requires a pinned ML-DSA schedule"))?
-            .retired_follow_trust(retirement, &identity, memory)
-            .map_err(approval_refused)?;
-            if intent.from.0 != incumbent || intent.to.0 != change.holder {
-                return Err(approval_refused(
-                    "the change names a different incumbent or nominated destination",
-                )
-                .into());
-            }
-
-            let mut admissions = [intent.from, intent.to];
-            admissions.sort_unstable_by_key(|(device, _)| *device);
-            let devices = admissions.map(|(device, _)| device);
-            let credentials = evidence
-                .verify_credentials(&change, &genesis, &devices, &schedule)
-                .map_err(approval_refused)?;
-            if credentials
-                .iter()
-                .zip(admissions)
-                .any(|(credential, (_, admission))| credential.admission != admission)
-            {
-                return Err(approval_refused("the certified device admissions changed").into());
-            }
-            let own = &credentials[usize::from(devices[0] != incumbent)];
-            let key = vera_crypto::mldsa65::SigningKey::from_seed(device_seed.bytes());
-            if key.public_key() != own.public_key {
-                return Err(
-                    approval_refused("the local seed differs from the certified key").into(),
-                );
-            }
-
-            let mut record = follow_record(&home, &change)?;
-            if let Some(prior) = record
-                .deciding()
-                .map(Authorization::change)
-                .filter(|prior| prior.term >= change.term)
-            {
-                return Err(TermRefusal::Stale {
-                    offered: change.term,
-                    held: prior.term,
-                }
-                .into());
-            }
-            if let Some(handover) = record
-                .handed_over
-                .filter(|prior| prior.term >= change.term && *prior != change)
-            {
-                return Err(TermRefusal::Approved(Box::new(handover)).into());
-            }
-            record.approved = Some(change);
-            record.store(&home)?;
-            HybridDeviceApproval::sign(
-                &ed25519_seed,
-                &change,
-                own.admission,
-                &key,
-                &mut commonware_utils::sys_rng(),
-            )
-            .map_err(|error| approval_refused(error).into())
-        })
-        .await
-        .map_err(approval_refused)?
     }
 
     /// Follow the nominated replacement from a completed planned retirement.
@@ -587,6 +513,159 @@ fn authenticate_retired_backup(
         holder: change.holder,
         rpc,
     })
+}
+
+struct RetiredApproval {
+    home: PathBuf,
+    genesis: SoloGenesis,
+    device: DeviceKey,
+    seed: TransportSeed,
+    pin: Option<Mldsa65ActivationPin>,
+    memory: HistoryMemory,
+}
+
+impl RetiredApproval {
+    fn from_config(config: &EmbeddedConfig) -> Result<Self, TermRefusal> {
+        let local = config
+            .switching
+            .as_ref()
+            .ok_or(TermRefusal::NotConfigured)?;
+        let seed = config
+            .transport
+            .device
+            .clone()
+            .ok_or_else(|| approval_refused("the incumbent has no device transport seed"))?;
+        Ok(Self {
+            home: config.data_dir.clone(),
+            genesis: config.genesis.clone(),
+            device: local.device_key.clone(),
+            seed,
+            pin: config.finality_pin.clone(),
+            memory: config.history_memory,
+        })
+    }
+
+    fn sign(
+        self,
+        observed: Option<PlannedVoterRetirement>,
+        change: &TermChange,
+        evidence: &HybridTermEvidence,
+    ) -> Result<HybridDeviceApproval, EmbedError> {
+        let home = &self.home;
+        let _claim = claim_retired_directory(home)?;
+        let installed = crate::read_solo_public_genesis(home)?;
+        let (_, identity) =
+            crate::solo::verify_solo_backup(home, &self.genesis, &installed.record)?;
+        let intent = VoterRetirement::load(home).map_err(approval_refused)?;
+        let (intent, block) = intent
+            .and_then(|intent| intent.boundary.map(|block| (intent, block)))
+            .ok_or_else(|| approval_refused("the incumbent has no durable completed retirement"))?;
+        let genesis = installed.genesis_id.into();
+        let epoch_length = installed.blocks_per_epoch;
+        let height = intent
+            .epoch
+            .checked_mul(epoch_length.get())
+            .and_then(|height| height.checked_sub(1))
+            .ok_or_else(|| approval_refused("invalid retired approval boundary height"))?;
+        let retirement = PlannedVoterRetirement {
+            term: intent.term,
+            cut: TermCut { height, block },
+            successor_epoch: intent.epoch,
+        };
+        if observed.is_some_and(|observed| observed != retirement) {
+            return Err(approval_refused("retirement differs from the completed thread").into());
+        }
+        check_approval_change(retirement, genesis, change)?;
+        let (intent, schedule) = CheckpointCapture::load(
+            home,
+            vera_domain::BlockId(genesis),
+            epoch_length,
+            installed.consensus_key,
+            self.pin,
+        )
+        .map_err(approval_refused)?
+        .ok_or_else(|| approval_refused("retired approval requires a pinned ML-DSA schedule"))?
+        .retired_follow_trust(retirement, &identity, self.memory)
+        .map_err(approval_refused)?;
+        let incumbent = device_id(&self.device.public_key());
+        if intent.from.0 != incumbent || intent.to.0 != change.holder {
+            return Err(approval_refused(
+                "the change names a different incumbent or nominated destination",
+            )
+            .into());
+        }
+
+        let mut admissions = [intent.from, intent.to];
+        admissions.sort_unstable_by_key(|(device, _)| *device);
+        let devices = admissions.map(|(device, _)| device);
+        let credentials = evidence
+            .verify_credentials(change, &genesis, &devices, &schedule)
+            .map_err(approval_refused)?;
+        if credentials
+            .iter()
+            .zip(admissions)
+            .any(|(credential, (_, admission))| credential.admission != admission)
+        {
+            return Err(approval_refused("the certified device admissions changed").into());
+        }
+        let own = &credentials[usize::from(devices[0] != incumbent)];
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(self.seed.bytes());
+        if key.public_key() != own.public_key {
+            return Err(approval_refused("the local seed differs from the certified key").into());
+        }
+        let ed25519_seed = Zeroizing::new(
+            self.device
+                .encode()
+                .as_slice()
+                .try_into()
+                .map_err(|_| approval_refused("the device key is not a 32-byte seed"))?,
+        );
+
+        let mut record = follow_record(home, change)?;
+        if let Some(prior) = record
+            .deciding()
+            .map(Authorization::change)
+            .filter(|prior| prior.term >= change.term)
+        {
+            return Err(TermRefusal::Stale {
+                offered: change.term,
+                held: prior.term,
+            }
+            .into());
+        }
+        if let Some(handover) = record
+            .handed_over
+            .filter(|prior| prior.term >= change.term && prior != change)
+        {
+            return Err(TermRefusal::Approved(Box::new(handover)).into());
+        }
+        record.approved = Some(*change);
+        record.store(home)?;
+        HybridDeviceApproval::sign(
+            &ed25519_seed,
+            change,
+            own.admission,
+            &key,
+            &mut commonware_utils::sys_rng(),
+        )
+        .map_err(|error| approval_refused(error).into())
+    }
+}
+
+fn check_approval_change(
+    retirement: PlannedVoterRetirement,
+    genesis: alloy_primitives::B256,
+    change: &TermChange,
+) -> Result<(), TermRefusal> {
+    if change.genesis_id != genesis
+        || change.cut != retirement.cut
+        || retirement.term.checked_add(1) != Some(change.term)
+    {
+        return Err(approval_refused(
+            "the change is not the immediate successor at the exact retirement cut",
+        ));
+    }
+    Ok(())
 }
 
 fn claim_retired_directory(home: &Path) -> Result<directory::Claim, EmbedError> {
