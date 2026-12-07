@@ -68,6 +68,27 @@ A node given other values stops before opening storage.
 rename, so an interrupted ceremony leaves the original document or the
 completed one.
 
+### Stage a validator finality key
+
+Run the staging command on the destination that will hold the ML-DSA-65
+voting key. Use the existing Vera data directory, the authenticated genesis
+identifier, and the validator identity and admission from the certified
+registry. The operator sequence is the one reserved for key enrollment.
+
+```sh
+verad --data-dir "$VERA_DATA_DIR" stage-voter-key \
+  --genesis "$GENESIS_ID" --identity "$VALIDATOR_IDENTITY" \
+  --admission "$VALIDATOR_ADMISSION" --operator-sequence "$OPERATOR_SEQUENCE"
+```
+
+The command creates an owner-only seed under
+`mldsa65-voters/<key-id>.seed` and prints the public key, key ID and
+enrollment proof. Send the proof to the operator for
+`EnrollMldsa65ValidatorKey` and keep the seed on the destination. If the
+operator sequence changes, repeat with the new sequence and `--key-id`
+to sign a fresh proof using the same seed. The operator still approves
+enrollment and publishes the successor checkpoint before the new key can vote.
+
 ### Hybrid transport from genesis
 
 For a fresh deployment that requires hybrid validator transport, generate a

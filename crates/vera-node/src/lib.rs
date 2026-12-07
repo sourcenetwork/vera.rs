@@ -16,6 +16,8 @@ pub use checkpoint_capture::{
 };
 
 mod activation;
+mod voter_key;
+pub use voter_key::{StagedVoterKey, VoterKeyError, stage_voter_key};
 mod config;
 mod connectivity;
 mod consensus_timeouts;

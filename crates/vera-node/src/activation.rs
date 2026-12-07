@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Arc};
 
 use alloy_primitives::B256;
-use commonware_codec::{Copying, DecodeExt as _, Encode as _};
+use commonware_codec::{Copying, DecodeExt as _};
 use commonware_consensus::{
     simplex::scheme::{either, ml_dsa as simplex_ml_dsa},
     types::Epoch,
@@ -60,6 +60,31 @@ struct Committee {
     commitment: B256,
     directory: BiMap<PublicKey, PublicSigningKey>,
     verifier: Arc<VotingScheme>,
+}
+
+pub(crate) fn voter_key_id(public_key: &[u8]) -> B256 {
+    B256::from(Sha256::hash(&[public_key]).0)
+}
+
+pub(crate) fn read_voter_seed(path: &Path) -> Result<Zeroizing<[u8; 32]>, ActivationError> {
+    let mut file = vera_cli::open_private(path).map_err(ActivationError::ReadSeed)?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    file.read_exact(seed.as_mut()).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            ActivationError::SeedLength
+        } else {
+            ActivationError::ReadSeed(error)
+        }
+    })?;
+    let mut trailing = Zeroizing::new([0u8; 1]);
+    if file
+        .read(trailing.as_mut())
+        .map_err(ActivationError::ReadSeed)?
+        != 0
+    {
+        return Err(ActivationError::SeedLength);
+    }
+    Ok(seed)
 }
 
 impl Activation {
@@ -121,7 +146,7 @@ impl Activation {
     pub(crate) fn voter_key_id(&self, epoch: Epoch, identity: &PublicKey) -> Option<String> {
         let committees = self.0.committees.read();
         let key = committees.get(&epoch)?.directory.get_value(identity)?;
-        Some(hex::encode(Sha256::hash(&[&key.encode()]).0))
+        Some(hex::encode(voter_key_id(key.as_ref())))
     }
 
     pub(crate) fn verifier_for_engine(&self, epoch: Epoch) -> Option<Arc<VotingScheme>> {
@@ -138,23 +163,7 @@ impl Activation {
         identity: &PublicKey,
         path: &Path,
     ) -> Result<VotingScheme, ActivationError> {
-        let mut file = vera_cli::open_private(path).map_err(ActivationError::ReadSeed)?;
-        let mut seed = Zeroizing::new([0u8; 32]);
-        file.read_exact(seed.as_mut()).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::UnexpectedEof {
-                ActivationError::SeedLength
-            } else {
-                ActivationError::ReadSeed(error)
-            }
-        })?;
-        let mut trailing = Zeroizing::new([0u8; 1]);
-        if file
-            .read(trailing.as_mut())
-            .map_err(ActivationError::ReadSeed)?
-            != 0
-        {
-            return Err(ActivationError::SeedLength);
-        }
+        let seed = read_voter_seed(path)?;
         let key = PrivateSigningKey::decode(Copying(seed.as_ref()))
             .map_err(|_| ActivationError::SeedLength)?;
         self.voter(epoch, identity, key)

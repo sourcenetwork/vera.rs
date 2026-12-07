@@ -1016,33 +1016,32 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
             }
         }));
         let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
-        let replacement_seed = [0x82; 32];
         let mut replacement_key_id = None;
         let successor_epoch = activation + 1;
         if planned {
-            let replacement = SigningKey::from_seed(&replacement_seed);
-            let key = ValidatorKey {
-                identity: identity.as_ref().try_into()?,
-                public_key: replacement.public_key(),
-            };
-            replacement_key_id = Some(hex::encode(Sha256::hash(&[&key.public_key]).0));
             let sequence = sequence + 2;
-            let enrollment = ValidatorKeyEnrollment::sign(
-                &genesis_id,
-                sequence,
-                vera_node::validator_address(&identity).into(),
-                key.identity,
+            let staged = vera_node::stage_voter_key(
+                follower_dir.path(),
+                genesis_id,
+                &identity,
                 0,
-                &replacement,
-                &mut commonware_utils::sys_rng(),
+                sequence,
+                None,
             )?;
+            let key = ValidatorKey {
+                identity: staged.enrollment.identity,
+                public_key: staged.enrollment.public_key,
+            };
+            replacement_key_id = Some(hex::encode(staged.key_id));
             assert!(
                 active_client
                     .native_apply_administration(
                         &relayer,
                         &submit(
                             sequence,
-                            AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+                            AdministrativeCommand::EnrollMldsa65ValidatorKey(
+                                staged.enrollment.encode(),
+                            ),
                         )?,
                     )
                     .await?
@@ -1156,8 +1155,11 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                 .is_err()
         );
         let destination = follower_dir.path().join("mldsa65-voters");
-        std::fs::create_dir(&destination)?;
+        std::fs::create_dir_all(&destination)?;
         if let Some(replacement_key_id) = replacement_key_id {
+            let seed_path = destination.join(format!("{replacement_key_id}.seed"));
+            let parked = destination.join(format!("{replacement_key_id}.parked"));
+            std::fs::rename(&seed_path, &parked)?;
             assert_eq!(change.cut.height, successor_epoch * BLOCKS_PER_EPOCH - 1);
             let journal = follower_dir.path().join("term.json");
             let previous_role = std::fs::read(&journal)?;
@@ -1178,7 +1180,6 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
             );
             assert_backup(&follower)?;
 
-            let seed_path = destination.join(format!("{replacement_key_id}.seed"));
             vera_cli::write_private(&seed_path, &voter_seed)?;
             let wrong = follower
                 .take_over_hybrid_planned(dealt.keys().clone(), authorization.clone())
@@ -1192,7 +1193,7 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
             );
             assert_backup(&follower)?;
             std::fs::remove_file(&seed_path)?;
-            vera_cli::write_private(seed_path, &replacement_seed)?;
+            std::fs::rename(parked, seed_path)?;
             follower
                 .take_over_hybrid_planned(dealt.keys().clone(), authorization)
                 .await?;
