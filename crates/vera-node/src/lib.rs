@@ -40,9 +40,9 @@ pub use embedded::{
 };
 
 mod term;
-#[cfg(feature = "post-quantum")]
-pub use term::HybridTermAuthorization;
 pub use term::{Contest, Device, Switching, TermRefusal, TermSeat};
+#[cfg(feature = "post-quantum")]
+pub use term::{HybridFollowRoute, HybridTermAuthorization};
 
 mod finalize;
 pub use finalize::index_finalized_block;

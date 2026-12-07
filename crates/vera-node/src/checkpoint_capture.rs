@@ -84,6 +84,7 @@ pub(crate) struct CheckpointCapture {
     anchor: Mldsa65ScheduleAnchor,
     store: Mldsa65EvidenceStore,
     archive: Option<Mldsa65EvidenceArchive>,
+    direct_archive: bool,
     runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
     verified: Arc<parking_lot::RwLock<Option<Arc<Mldsa65TransitionTrust>>>>,
 }
@@ -112,6 +113,7 @@ impl CheckpointCapture {
             },
             store: Mldsa65EvidenceStore::new(directory),
             archive: pin.archive,
+            direct_archive: false,
             runtime: None,
             verified: Arc::default(),
         }))
@@ -126,6 +128,23 @@ impl CheckpointCapture {
         self
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn local_only(&self) -> Self {
+        let mut capture = self.clone();
+        capture.archive = None;
+        capture
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn set_archive_url(&mut self, url: String) {
+        let through_epoch = self
+            .archive
+            .as_ref()
+            .map_or(self.activation_epoch, |archive| archive.through_epoch);
+        self.archive = Some(Mldsa65EvidenceArchive { url, through_epoch });
+        self.direct_archive = true;
+    }
+
     pub(crate) fn startup_epoch(&self, executed_height: u64) -> Result<u64, CaptureError> {
         let next_height = executed_height.checked_add(1).ok_or(CaptureError::Height)?;
         Ok(next_height / self.anchor.epoch_length.get())
@@ -136,7 +155,7 @@ impl CheckpointCapture {
         required_epoch: u64,
     ) -> Result<Option<Arc<Mldsa65TransitionTrust>>, CaptureError> {
         let schedule = if let Some(archive) = &self.archive {
-            let client = vera_client::VeraClient::new(&archive.url);
+            let client = self.archive_client(&archive.url)?;
             Some(
                 client
                     .restore_mldsa65_from_archive(
@@ -174,7 +193,8 @@ impl CheckpointCapture {
             return Ok(Some(policy.clone()));
         }
         let archive = self.archive.as_ref().ok_or(CaptureError::Boundary)?;
-        let policy = vera_client::VeraClient::new(&archive.url)
+        let policy = self
+            .archive_client(&archive.url)?
             .restore_mldsa65_from_archive(
                 &self.store,
                 &self.anchor,
@@ -183,6 +203,15 @@ impl CheckpointCapture {
             )
             .await?;
         Ok(Some(self.install_verified(policy)?))
+    }
+
+    fn archive_client(&self, url: &str) -> Result<vera_client::VeraClient, CaptureError> {
+        if self.direct_archive {
+            Ok(vera_client::VeraClient::new_direct(url)
+                .map_err(vera_client::administration::Mldsa65EvidenceError::from)?)
+        } else {
+            Ok(vera_client::VeraClient::new(url))
+        }
     }
 
     fn install_verified(

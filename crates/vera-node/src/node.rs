@@ -342,6 +342,63 @@ pub async fn run_node_with_options(
         checkpoint_capture.is_none(),
         "ML-DSA finality requires the post-quantum build feature",
     );
+    let direct_proof_rpc = {
+        #[cfg(feature = "post-quantum")]
+        {
+            is_backup
+                && matches!(&term_record.certificate, Some(crate::term::Authorization::Hybrid(authorization)) if authorization.rpc.is_some())
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        {
+            false
+        }
+    };
+    #[cfg(feature = "post-quantum")]
+    let mut transport = transport;
+    #[cfg(feature = "post-quantum")]
+    let checkpoint_capture = {
+        let mut capture = checkpoint_capture;
+        if is_backup
+            && let Some(crate::term::Authorization::Hybrid(authorization)) =
+                &term_record.certificate
+            && authorization.rpc.is_some()
+        {
+            // Reconstruct the cut's trust from verified local evidence before
+            // using a persisted socket as a recovery source.
+            let mut local = capture.as_ref().map(|capture| capture.local_only());
+            if let Some(local) = &mut local {
+                let end = local.startup_epoch(
+                    authorization
+                        .certificate
+                        .change
+                        .cut
+                        .height
+                        .saturating_sub(1),
+                )?;
+                local.restore_for_startup(end).await?;
+            }
+            let verifier = crate::validator_transport::TransportFinality {
+                committee: local,
+                historical: *sharing.public(),
+            };
+            if let Some(address) =
+                authorization.verified_recovery_rpc(&genesis_block.id().0, &verifier)?
+            {
+                let base = transport.proof_rpc.as_deref().unwrap_or("http://127.0.0.1");
+                let base = base
+                    .parse()
+                    .map_err(|_| crate::TermRefusal::Policy("invalid backup RPC URL".into()))?;
+                let url = vera_client::hybrid_rpc_url(base, address)
+                    .map_err(|error| crate::TermRefusal::Policy(error.to_string()))?
+                    .to_string();
+                if let Some(capture) = &mut capture {
+                    capture.set_archive_url(url.clone());
+                }
+                transport.proof_rpc = Some(url);
+            }
+        }
+        capture
+    };
     let runtime = RuntimeSchedule::new(
         checkpoint_capture
             .as_ref()
@@ -399,6 +456,7 @@ pub async fn run_node_with_options(
                 genesis_block.id(),
                 history.head_height(),
                 transport_verifier.as_ref(),
+                direct_proof_rpc,
             ),
         )
         .await??

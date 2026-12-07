@@ -12,10 +12,38 @@ pub struct HybridTermAuthorization {
     pub certificate: vera_domain::HybridTermCertificate,
     /// Certified credentials at the exact cut.
     pub evidence: vera_permission::HybridTermEvidence,
+    /// The holder's authenticated RPC endpoint when following remotely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc: Option<HybridFollowRoute>,
 }
 
 #[cfg(feature = "post-quantum")]
 impl HybridTermAuthorization {
+    pub(crate) fn verified_recovery_rpc(
+        &self,
+        genesis: &alloy_primitives::B256,
+        finality: &impl vera_domain::FinalityTrust,
+    ) -> Result<Option<std::net::SocketAddr>, TermRefusal> {
+        let holder = self
+            .evidence
+            .verify_holder(&self.certificate, genesis, finality)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        let Some(rpc) = &self.rpc else {
+            return Ok(None);
+        };
+        rpc.statement
+            .verify(
+                &self.certificate.change,
+                &rpc.challenge,
+                vera_domain::HybridTermDevice {
+                    admission: holder.admission,
+                    public_key: &holder.public_key,
+                },
+            )
+            .map(Some)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))
+    }
+
     /// Verify the holder’s RPC route for the caller’s independently accepted term.
     pub fn verify_rpc_route(
         &self,
@@ -44,6 +72,17 @@ impl HybridTermAuthorization {
             )
             .map_err(|error| TermRefusal::Policy(error.to_string()))
     }
+}
+
+/// The challenge and signed route accepted for a particular hybrid term.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HybridFollowRoute {
+    /// The receiver’s challenge when it selected the route.
+    pub challenge: alloy_primitives::B256,
+    /// The holder’s signed response.
+    pub statement: vera_domain::HybridRpcRoute,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,10 +127,7 @@ impl Authorization {
         finality: &impl vera_domain::FinalityTrust,
     ) -> Result<(), TermRefusal> {
         if let Self::Hybrid(authorization) = self {
-            authorization
-                .evidence
-                .verify(&authorization.certificate, genesis, finality)
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+            authorization.verified_recovery_rpc(genesis, finality)?;
         }
         Ok(())
     }

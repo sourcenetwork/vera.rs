@@ -63,7 +63,7 @@ mod hybrid_term;
 #[cfg(feature = "post-quantum")]
 mod rpc_endpoint;
 #[cfg(feature = "post-quantum")]
-pub use rpc_endpoint::HybridRpcEndpoint;
+pub use rpc_endpoint::{HybridRpcEndpoint, hybrid_rpc_url};
 
 #[cfg(all(test, feature = "post-quantum"))]
 mod hybrid_term_tests;

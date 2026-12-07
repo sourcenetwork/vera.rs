@@ -123,14 +123,29 @@ impl HybridRpcEndpoint {
                 "RPC route would regress the accepted term",
             ));
         }
-        let mut url = state.url.clone();
-        url.set_ip_host(address.ip())
-            .map_err(|_| ClientError::InvalidResponse("invalid certified RPC host"))?;
-        url.set_port(Some(address.port()))
-            .map_err(|_| ClientError::InvalidResponse("invalid certified RPC port"))?;
-        state.url = url;
+        state.url = hybrid_rpc_url(state.url.clone(), address)?;
         state.term = Some(*expected);
         state.challenge = None;
         Ok(())
     }
+}
+
+/// Replace the socket in a host-configured RPC URL while preserving its scheme and path.
+pub fn hybrid_rpc_url(
+    mut url: reqwest::Url,
+    address: std::net::SocketAddr,
+) -> Result<reqwest::Url, ClientError> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(ClientError::InvalidResponse(
+            "unsupported certified RPC URL",
+        ));
+    }
+    url.set_ip_host(address.ip())
+        .map_err(|_| ClientError::InvalidResponse("invalid certified RPC host"))?;
+    url.set_port(Some(address.port()))
+        .map_err(|_| ClientError::InvalidResponse("invalid certified RPC port"))?;
+    Ok(url)
 }

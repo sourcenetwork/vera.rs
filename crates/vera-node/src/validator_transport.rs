@@ -238,6 +238,7 @@ impl ValidatorUpgrader {
         genesis: BlockId,
         minimum: u64,
         trust: &(impl FinalityTrust + Sync),
+        direct_proof_rpc: bool,
     ) -> anyhow::Result<Self> {
         let device = self.identity.public_key();
         let identity = device.as_ref().try_into()?;
@@ -275,7 +276,12 @@ impl ValidatorUpgrader {
         };
         let certified = match (&self.host.proof_rpc, cached) {
             (Some(url), cached) if cached.as_ref().is_none_or(|proof| proof.height() < minimum) => {
-                let (proof, binding) = VeraClient::new(url)
+                let client = if direct_proof_rpc {
+                    VeraClient::new_direct(url)?
+                } else {
+                    VeraClient::new(url)
+                };
+                let (proof, binding) = client
                     .read_device_transport_evidence(&genesis.0.0, identity, minimum, trust)
                     .await?;
                 let binding = binding.ok_or_else(|| {

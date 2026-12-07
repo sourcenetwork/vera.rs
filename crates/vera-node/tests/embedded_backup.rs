@@ -943,6 +943,29 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        let witness_dir = tempfile::tempdir()?;
+        let mut witness_settings =
+            backup::backup(witness_dir.path(), &dealt, &active_settings, &witness_key);
+        witness_settings.finality_pin = follower_settings.finality_pin.clone();
+        witness_settings.transport = HostTransport {
+            device: Some(witness_seed.clone()),
+            proof_rpc: follower_settings.transport.proof_rpc.clone(),
+            device_anchor: Some(DeviceTransportAnchor {
+                genesis_id: genesis_id.0,
+                device: witness,
+                admission: witness_admission,
+                minimum_height: evidence.height(),
+            }),
+            ..Default::default()
+        };
+        witness_settings.switching = Some(vera_node::Switching::new(
+            witness_key.clone(),
+            vec![vera_node::Device {
+                key: device_key.public_key(),
+                address: follower.p2p_addr(),
+            }],
+        ));
+        let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
         active.stop().await?;
         let challenge = B256::repeat_byte(0x71);
         assert!(follower.announce_hybrid_rpc(challenge).await.is_err());
@@ -1010,6 +1033,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 devices: approvals,
             },
             evidence,
+            rpc: None,
         };
         let mut invalid = authorization.clone();
         invalid.evidence.credentials.reverse();
@@ -1086,6 +1110,34 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 activation,
             )
             .await?;
+        let mut following = authorization;
+        following.rpc = Some(vera_node::HybridFollowRoute {
+            challenge: next_challenge,
+            statement: route,
+        });
+        let cached = witness_dir.path().join("device-transport-proof.json");
+        std::fs::remove_file(&cached)?;
+        observing.follow_hybrid(following.clone()).await?;
+        assert!(cached.is_file());
+        assert_eq!(
+            observing.hybrid_term_authorization(),
+            Some(following.clone())
+        );
+        observing.stop().await?;
+        std::fs::remove_file(&cached)?;
+        let observer_config = witness_settings.following(&device_key.public_key())?;
+        let observing = EmbeddedNode::start(observer_config.clone()).await?;
+        assert!(cached.is_file());
+        assert_eq!(observing.hybrid_term_authorization(), Some(following));
+        assert_eq!(observing.term(), change.term);
+        observing.stop().await?;
+        let observer_journal = witness_dir.path().join("term.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&observer_journal)?)?;
+        record["certificate"]["rpc"]["challenge"] = json!(B256::repeat_byte(0x73));
+        std::fs::write(&observer_journal, serde_json::to_vec(&record)?)?;
+        let refused = EmbeddedNode::start(observer_config).await.unwrap_err();
+        assert!(format!("{refused:#}").contains("invalid Ed25519 RPC route signature"));
         reopened.stop().await?;
         let path = follower_dir.path().join("term.json");
         let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;

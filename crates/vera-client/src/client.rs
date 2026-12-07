@@ -37,6 +37,14 @@ const fn address_from_last_two_bytes(hi: u8, lo: u8) -> Address {
     Address::new(bytes)
 }
 
+#[cfg(feature = "post-quantum")]
+fn direct_http() -> Result<reqwest::Client, ClientError> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?)
+}
+
 /// Client for interacting with a vera node via JSON-RPC.
 ///
 /// Provides the node's `vera_*` methods, verified readers, native
@@ -74,12 +82,17 @@ impl VeraClient {
         mut self,
         endpoint: crate::HybridRpcEndpoint,
     ) -> Result<Self, ClientError> {
-        self.http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()?;
+        self.http = direct_http()?;
         self.endpoint = Some(endpoint);
         Ok(self)
+    }
+
+    /// Use a host-authenticated RPC URL without proxies or redirects.
+    #[cfg(feature = "post-quantum")]
+    pub fn new_direct(url: impl Into<String>) -> Result<Self, ClientError> {
+        let mut client = Self::new(url);
+        client.http = direct_http()?;
+        Ok(client)
     }
 
     /// Bound the verified revisions this client remembers (default:
