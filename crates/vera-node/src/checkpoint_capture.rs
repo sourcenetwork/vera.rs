@@ -312,10 +312,12 @@ impl FinalityTrust for CheckpointCapture {
         if let Some(trust) = self.verified.read().clone() {
             return trust.finalized_block(revision);
         }
-        if revision.epoch >= self.activation_epoch.get() {
-            return Err(LightBlockError::UntrustedFinalityEpoch(revision.epoch));
-        }
-        self.anchor.historical_key.finalized_block(revision)
+        vera_domain::verify_before_mldsa65_activation(
+            revision,
+            &self.anchor.historical_key,
+            self.anchor.epoch_length,
+            self.activation_epoch.get(),
+        )
     }
 }
 
@@ -350,6 +352,54 @@ pub(crate) enum CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_activation_rejects_a_classical_certificate_at_the_boundary() -> anyhow::Result<()> {
+        use commonware_codec::Encode as _;
+        use commonware_consensus::types::Round;
+        use vera_domain::testing::TestDeployment;
+
+        let home = tempfile::tempdir()?;
+        let deployment = TestDeployment::new(48);
+        let pin = Mldsa65ActivationPin {
+            epoch: NonZeroU64::MIN,
+            commitment: B256::repeat_byte(0x29),
+            archive: None,
+        };
+        let capture = CheckpointCapture::load(
+            home.path(),
+            BlockId(B256::repeat_byte(0x23)),
+            NonZeroU64::new(16).unwrap(),
+            deployment.key(),
+            Some(pin),
+        )?
+        .unwrap();
+
+        let cut = deployment.block(15, B256::ZERO, 0, B256::ZERO);
+        let direct = deployment.light_block(&cut);
+        assert_eq!(capture.finalized_block(&direct)?, cut);
+
+        let mut descendant = deployment.child(&cut, 0, B256::ZERO);
+        descendant.context.round = Round::new(Epoch::new(1), descendant.context.round.view());
+        let mut indirect = direct;
+        indirect.descendants = vec![format!("0x{}", hex::encode(descendant.encode()))];
+        indirect.finalization = deployment.light_block(&descendant).finalization;
+        assert_eq!(
+            capture.finalized_block(&indirect),
+            Err(LightBlockError::UntrustedFinalityEpoch(1)),
+        );
+
+        descendant.context.round = Round::new(Epoch::zero(), descendant.context.round.view());
+        assert_eq!(
+            capture.finalized_block(&deployment.light_block(&descendant)),
+            Err(LightBlockError::EpochAtHeight {
+                height: 16,
+                expected: 1,
+                actual: 0,
+            }),
+        );
+        Ok(())
+    }
 
     #[test]
     fn embedded_activation_pin_agrees_with_disk_and_survives_missing_file() -> anyhow::Result<()> {
