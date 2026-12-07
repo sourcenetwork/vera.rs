@@ -1931,6 +1931,7 @@ async fn hybrid_backup_after_activation(
                 let journal = active_dir.join("term.json");
                 let pending = active_dir.join("retired-follow-challenge.json");
                 let before = std::fs::read(&journal)?;
+                assert_eq!(stopped.verify_stopped_retired_hybrid_follow()?, None);
                 let first = stopped.prepare_stopped_retired_hybrid_follow()?;
                 let replaced = follower.discover_hybrid_term(first.clone()).await?;
                 let query = stopped.prepare_stopped_retired_hybrid_follow()?;
@@ -1973,6 +1974,7 @@ async fn hybrid_backup_after_activation(
                 let proof = std::fs::read(&proof_path)?;
                 let after = std::fs::read(&journal)?;
                 assert!(!pending.exists());
+                assert_eq!(stopped.verify_stopped_retired_hybrid_follow()?, Some(change));
                 assert_eq!(
                     stopped
                         .accept_stopped_retired_hybrid_follow(authorization.clone())
@@ -1980,6 +1982,7 @@ async fn hybrid_backup_after_activation(
                     change
                 );
                 std::fs::write(&proof_path, b"{")?;
+                assert!(stopped.verify_stopped_retired_hybrid_follow().is_err());
                 assert!(
                     stopped
                         .accept_stopped_retired_hybrid_follow(authorization)
