@@ -69,7 +69,13 @@ impl CommandKeyChange {
         borsh::to_vec(self).expect("fixed command key change fields always encode")
     }
 
-    fn verify(&self, genesis: &[u8; 32]) -> Result<()> {
+    /// Decode a complete command-key possession proof.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from_slice(bytes).map_err(invalid)
+    }
+
+    /// Verify possession for this signer, generation, and deployment.
+    pub fn verify(&self, genesis: &[u8; 32]) -> Result<()> {
         if genesis == &[0; 32] || self.public_key == [0; PUBLIC_KEY_BYTES] {
             return Err(invalid("invalid genesis or hybrid command key"));
         }
