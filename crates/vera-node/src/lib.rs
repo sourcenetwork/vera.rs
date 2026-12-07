@@ -38,7 +38,8 @@ mod finalization_metrics;
 
 mod embedded;
 pub use embedded::{
-    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, ThreadBudget, ThreadSetup,
+    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
+    RetirementWatch, ThreadBudget, ThreadSetup,
 };
 
 mod term;

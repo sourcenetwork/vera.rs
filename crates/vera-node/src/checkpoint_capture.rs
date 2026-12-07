@@ -291,7 +291,7 @@ impl CheckpointCapture {
         if history.head_height() < height {
             // The proof can be one block ahead of durable execution after a crash.
             // Bar the successor engine while replay rechecks the boundary admissions.
-            runtime.fence_retirement(Epoch::new(intent.epoch), cut);
+            runtime.fence_retirement(Epoch::new(intent.epoch), cut, intent.term);
             return Ok(());
         }
         let durable = history
@@ -306,6 +306,7 @@ impl CheckpointCapture {
             "planned retirement was interrupted before its admission checks completed"
         );
         Err(crate::TermRefusal::PlannedVoterRetirement {
+            term: intent.term,
             cut,
             epoch: intent.epoch,
         }
@@ -544,7 +545,7 @@ impl CheckpointCapture {
                     intent
                         .store(&capture.home)
                         .map_err(CaptureError::Retirement)?;
-                    runtime.fence_retirement(Epoch::new(epoch), cut);
+                    runtime.fence_retirement(Epoch::new(epoch), cut, intent.term);
                 }
                 capture.install_verified(schedule)?;
             }

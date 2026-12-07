@@ -75,6 +75,8 @@ pub enum TermRefusal {
     /// The active voter completed an explicitly planned retirement.
     #[error("planned ML-DSA voter retired at block {} before epoch {epoch}", cut.height)]
     PlannedVoterRetirement {
+        /// Term of the certified final predecessor block.
+        term: u64,
         /// Final predecessor block.
         cut: vera_domain::TermCut,
         /// First epoch the outgoing participant does not enter.

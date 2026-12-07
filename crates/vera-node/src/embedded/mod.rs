@@ -12,6 +12,7 @@ mod directory;
 mod error;
 mod launch;
 mod p2p_socket;
+mod retirement;
 mod role;
 mod rpc_socket;
 mod thread;
@@ -28,6 +29,7 @@ use vera_jsonrpc::LocalRpc;
 
 pub use config::EmbeddedConfig;
 pub use error::EmbedError;
+pub use retirement::{PlannedVoterRetirement, RetirementWatch};
 pub use role::{Backup, DeviceRole};
 use rpc_socket::RpcSocket;
 pub use thread_budget::ThreadBudget;
@@ -656,11 +658,22 @@ impl EmbeddedNode {
     }
 
     /// Refuse a call on a node that a switch stopped and did not start again.
-    const fn running(&self) -> Result<(), EmbedError> {
+    fn running(&self) -> Result<(), EmbedError> {
         if self.interrupted {
             return Err(EmbedError::Interrupted);
         }
+        if let Some(retirement) = self.node.retirement.current() {
+            return Err(EmbedError::Term(retirement.refusal()));
+        }
         Ok(())
+    }
+
+    /// Watch the authenticated result of a planned local voter retirement.
+    ///
+    /// This does not consume the thread result or borrow the node during a wait.
+    #[must_use]
+    pub fn retirement_watch(&self) -> RetirementWatch {
+        self.node.retirement.clone()
     }
 
     /// Wait until the node stops on its own, which is always an error.

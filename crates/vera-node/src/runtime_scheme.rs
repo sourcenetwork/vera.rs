@@ -19,7 +19,15 @@ pub(crate) struct RuntimeSchedule {
     activation: Option<Epoch>,
     schedule: Arc<watch::Sender<Option<Activation>>>,
     voter: Option<(PublicKey, PathBuf)>,
-    retirement: Arc<watch::Sender<Option<(Epoch, vera_domain::TermCut, bool)>>>,
+    retirement: Arc<watch::Sender<Option<Retirement>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Retirement {
+    epoch: Epoch,
+    cut: vera_domain::TermCut,
+    term: u64,
+    complete: bool,
 }
 
 impl RuntimeSchedule {
@@ -75,17 +83,24 @@ impl RuntimeSchedule {
     }
 
     pub(crate) fn retirement_cut(&self) -> Option<(Epoch, vera_domain::TermCut)> {
-        self.retirement.borrow().map(|(epoch, cut, _)| (epoch, cut))
+        self.retirement
+            .borrow()
+            .map(|state| (state.epoch, state.cut))
     }
 
-    pub(crate) fn fence_retirement(&self, epoch: Epoch, cut: vera_domain::TermCut) {
-        self.retirement.send_replace(Some((epoch, cut, false)));
+    pub(crate) fn fence_retirement(&self, epoch: Epoch, cut: vera_domain::TermCut, term: u64) {
+        self.retirement.send_replace(Some(Retirement {
+            epoch,
+            cut,
+            term,
+            complete: false,
+        }));
     }
 
     pub(crate) fn retire_at(&self, block: &vera_domain::Block) {
         self.retirement.send_if_modified(|value| match value {
-            Some((_, cut, done)) if cut.height == block.height && cut.block == block.id().0 => {
-                *done = true;
+            Some(state) if state.cut.height == block.height && state.cut.block == block.id().0 => {
+                state.complete = true;
                 true
             }
             _ => false,
@@ -95,13 +110,14 @@ impl RuntimeSchedule {
     pub(crate) async fn retired(&self) -> crate::TermRefusal {
         let mut receiver = self.retirement.subscribe();
         let ready = receiver
-            .wait_for(|state| state.is_some_and(|(_, _, done)| done))
+            .wait_for(|state| state.is_some_and(|state| state.complete))
             .await
             .expect("retirement sender is held by the runtime");
-        let (epoch, cut, _) = ready.expect("the retirement gate is complete");
+        let state = ready.expect("the retirement gate is complete");
         crate::TermRefusal::PlannedVoterRetirement {
-            cut,
-            epoch: epoch.get(),
+            term: state.term,
+            cut: state.cut,
+            epoch: state.epoch.get(),
         }
     }
 
@@ -117,7 +133,7 @@ impl RuntimeSchedule {
         if self
             .retirement
             .borrow()
-            .is_some_and(|(retired, _, _)| epoch >= retired)
+            .is_some_and(|state| epoch >= state.epoch)
         {
             std::future::pending::<()>().await;
         }
@@ -146,7 +162,7 @@ impl Provider for RuntimeSchedule {
         if self
             .retirement
             .borrow()
-            .is_some_and(|(retired, _, _)| epoch >= retired)
+            .is_some_and(|state| epoch >= state.epoch)
         {
             return None;
         }

@@ -1104,28 +1104,45 @@ async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
                     publication_bytes,
                 )
                 .await?;
+            let retirement = active.retirement_watch();
+            assert_eq!(retirement.current(), None);
             let successor_cut = successor_epoch * BLOCKS_PER_EPOCH - 1;
             assert_eq!(
                 wait_for_height(&follower_client, successor_cut).await?,
                 successor_cut
             );
+            let watched = tokio::time::timeout(Duration::from_secs(5), retirement.clone().wait())
+                .await?
+                .expect("immutable watch reports the certified retirement");
+            assert_eq!(watched.term, 0);
+            assert_eq!(watched.successor_epoch, successor_epoch);
+            assert_eq!(watched.cut.height, successor_cut);
+            let boundary = follower_client
+                .read_finalized_revision_with_trust(successor_cut, &schedule)
+                .await?;
+            assert_eq!(
+                watched.cut.block,
+                schedule.finalized_block(&boundary)?.id().0
+            );
             let retired = tokio::time::timeout(Duration::from_secs(5), active.failed()).await?;
             assert!(
                 matches!(
                     retired,
-                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch })
+                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch, .. })
                         if cut.height == successor_cut && epoch == successor_epoch
                 ),
                 "{retired}"
             );
             active.stop().await?;
+            assert_eq!(retirement.current(), Some(watched));
+            assert_eq!(retirement.wait().await, Some(watched));
             let reopened = EmbeddedNode::start(active_settings.clone())
                 .await
                 .expect_err("retired incumbent must not restart as active");
             assert!(
                 matches!(
                     reopened,
-                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch })
+                    EmbedError::Term(vera_node::TermRefusal::PlannedVoterRetirement { cut, epoch, .. })
                         if cut.height == successor_cut && epoch == successor_epoch
                 ),
                 "{reopened}"

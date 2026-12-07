@@ -46,6 +46,7 @@ pub(super) struct Launched {
     pub(super) config: Box<EmbeddedConfig>,
     pub(super) term: TermControl,
     pub(super) thread: NodeThread,
+    pub(super) retirement: super::RetirementWatch,
 }
 
 /// Check `config`, claim its directory and start the node's thread.
@@ -177,6 +178,7 @@ pub(super) fn launch(
     let (table_tx, table_rx) = oneshot::channel::<LocalRpc>();
     let (stop_tx, stop_rx) = oneshot::channel();
     let (exit_tx, exit_rx) = oneshot::channel();
+    let (retirement_tx, retirement) = super::RetirementWatch::channel();
     let hold = crate::ProposalHold::default();
     let (term, seat) = TermControl::new();
     // The list stays empty until the node has read its state, which may
@@ -288,6 +290,15 @@ pub(super) fn launch(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             let result = ended(run.is_ok(), decided);
+            if let Err(EmbedError::Term(TermRefusal::PlannedVoterRetirement { term, cut, epoch })) =
+                &result
+            {
+                retirement_tx.send_replace(Some(super::PlannedVoterRetirement {
+                    term: *term,
+                    cut: *cut,
+                    successor_epoch: *epoch,
+                }));
+            }
             // The table holds the node's state, and that state holds the directory.
             // A host's clone may outlive the node, so the directory is freed here.
             if let Some(rpc) = table.get() {
@@ -311,6 +322,7 @@ pub(super) fn launch(
         config: configured,
         term,
         thread: NodeThread::new(stop_tx, exit_rx, handle),
+        retirement,
     };
     Ok((launched, ready_rx))
 }
