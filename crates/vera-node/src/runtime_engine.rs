@@ -5,7 +5,7 @@ use commonware_consensus::{
         Config, Engine, Floor, Plan,
         elector::RoundRobin,
         scheme::either,
-        types::{Activity, Context, Finalization, Notarization},
+        types::{Activity, Context, Finalization, Notarization, Nullification},
     },
 };
 use commonware_cryptography::{
@@ -129,6 +129,12 @@ impl<S: Scheme, R: Reporter<Activity = Activity<RuntimeScheme, ConsensusDigest>>
             Activity::Certification(value) => Activity::Certification(lift_notarization(value)),
             Activity::Finalization(value) => Activity::Finalization(Finalization {
                 proposal: value.proposal,
+                certificate: (self.wrap)(value.certificate),
+            }),
+            // Marshal releases an earlier epoch on any activity of a later one, including a
+            // nullification, so a stalled first view of a new epoch still moves it on.
+            Activity::Nullification(value) => Activity::Nullification(Nullification {
+                round: value.round,
                 certificate: (self.wrap)(value.certificate),
             }),
             _ => return Feedback::Ok,
