@@ -48,6 +48,11 @@ impl FinalizedHistory {
 
     #[cfg(feature = "post-quantum")]
     pub(crate) fn stored_head_height(path: &Path, genesis: &B256) -> Result<u64> {
+        Ok(Self::stored_head(path, genesis)?.0)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn stored_head(path: &Path, genesis: &B256) -> Result<(u64, BlockId)> {
         let db = DB::open_read_only(path)?;
         format::check(
             &db.get(FORMAT)?
@@ -67,7 +72,7 @@ impl FinalizedHistory {
             height != 0 || hash == genesis.0,
             "invalid genesis history head"
         );
-        Ok(height)
+        Ok((height, BlockId(hash.into())))
     }
 
     /// Compare the store with the block `cut` at `height`, which `term` builds on.

@@ -44,7 +44,8 @@ pub use embedded::{
 };
 #[cfg(feature = "post-quantum")]
 pub use embedded::{
-    install_solo_transport_pin, migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
+    export_retired_solo_transport_proof, install_solo_transport_pin,
+    migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
 };
 
 mod term;

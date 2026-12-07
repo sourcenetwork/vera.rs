@@ -1033,6 +1033,43 @@ fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<Activat
 }
 
 #[cfg(feature = "post-quantum")]
+pub(crate) fn retired_boundary_proof(
+    home: &Path,
+    (genesis, epoch_length): (BlockId, NonZeroU64),
+    epoch: u64,
+    cut: vera_domain::TermCut,
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<RecordResponse> {
+    let evidence = home.join("transport-evidence");
+    let pin = activation_pin(home, &evidence)?
+        .ok_or_else(|| anyhow::anyhow!("the incumbent has no validator transport evidence pin"))?;
+    let anchor = TransportAnchor {
+        genesis,
+        epoch_length,
+        activation_epoch: pin.activation_epoch.get(),
+        commitment: pin.commitment,
+    };
+    let store = TransportEvidenceStore::new(evidence);
+    let proof = store.archived_evidence(&anchor, epoch)?.ok_or_else(|| {
+        anyhow::anyhow!("missing validator transport proof at the retired boundary")
+    })?;
+    let bytes = serde_json::to_vec(&proof)?;
+    if epoch == anchor.activation_epoch {
+        TransportDirectory::verify_activation(&bytes, &anchor, trust)?;
+    } else {
+        store
+            .restore(&anchor, epoch - 1, trust)?
+            .verify_successor(&bytes, trust)?;
+    }
+    let boundary = trust.finalized_block(&proof.revision)?;
+    anyhow::ensure!(
+        boundary.height == cut.height && boundary.id().0 == cut.block,
+        "validator transport proof differs from the certified retirement cut",
+    );
+    Ok(proof)
+}
+
+#[cfg(feature = "post-quantum")]
 pub(crate) fn prepare_pin(
     home: &Path,
     activation_epoch: NonZeroU64,
