@@ -282,8 +282,12 @@ where
                 let _ = reply.send(self.discover_hybrid_term(address, &query));
             }
             #[cfg(feature = "post-quantum")]
-            Command::RestoreRpcRoute { endpoint, reply } => {
-                let _ = reply.send(self.restore_rpc_route(&endpoint));
+            Command::RestoreRpcRoute {
+                endpoint,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(self.restore_rpc_route(&endpoint, address));
             }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));

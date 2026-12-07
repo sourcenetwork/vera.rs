@@ -290,7 +290,24 @@ impl EmbeddedNode {
         keys: SoloKeys,
         authorization: crate::HybridTermAuthorization,
     ) -> Result<(), EmbedError> {
+        self.take_over_hybrid_with_rpc(keys, authorization, None)
+            .await
+    }
+
+    /// Promote and authenticate the new active listener for shared host clients.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_with_rpc(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
         self.running()?;
+        if endpoint.is_some() && self.rpc_addr().is_none() {
+            return Err(
+                TermRefusal::Policy("the active device needs an RPC listener".into()).into(),
+            );
+        }
         let config = self.node.config.activated(keys)?;
         self.node
             .term
@@ -299,7 +316,7 @@ impl EmbeddedNode {
                 Accept::TakeOver,
             )
             .await?;
-        self.restart(config).await
+        self.restart_routed(config, endpoint).await
     }
 
     /// Arm this active validator to retire at its certified successor boundary.
@@ -394,6 +411,18 @@ impl EmbeddedNode {
         keys: SoloKeys,
         authorization: crate::HybridTermAuthorization,
     ) -> Result<(), EmbedError> {
+        self.take_over_hybrid_planned_with_rpc(keys, authorization, None)
+            .await
+    }
+
+    /// Promote at the planned boundary and authenticate the new RPC listener.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_planned_with_rpc(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
         self.running()?;
         let change = authorization.certificate.change;
         if change.genesis_id != self.genesis_id {
@@ -424,7 +453,8 @@ impl EmbeddedNode {
         .map_err(|error| {
             TermRefusal::Policy(format!("planned takeover preflight failed: {error:#}"))
         })?;
-        self.take_over_hybrid(keys, authorization).await
+        self.take_over_hybrid_with_rpc(keys, authorization, endpoint)
+            .await
     }
 
     /// Follow the holder under a hybrid certificate and its finalized cut.
@@ -473,14 +503,18 @@ impl EmbeddedNode {
         self.discarded()
     }
 
-    /// Rebind host clients to the authenticated route in the local term journal.
+    /// Rebind host clients to the authenticated route for the local term.
     #[cfg(feature = "post-quantum")]
     pub async fn restore_hybrid_rpc(
         &self,
         endpoint: vera_client::HybridRpcEndpoint,
     ) -> Result<(), EmbedError> {
         self.running()?;
-        Ok(self.node.term.restore_rpc_route(endpoint).await?)
+        Ok(self
+            .node
+            .term
+            .restore_rpc_route(endpoint, self.rpc_addr())
+            .await?)
     }
 
     /// The newest accepted term change, irrespective of its signature suite.
@@ -666,7 +700,12 @@ impl EmbeddedNode {
         switch.0.rpc = switch.0.node.thread.started(&mut ready).await?;
         #[cfg(feature = "post-quantum")]
         if let Some(endpoint) = route {
-            switch.0.node.term.restore_rpc_route(endpoint).await?;
+            switch
+                .0
+                .node
+                .term
+                .restore_rpc_route(endpoint, switch.0.rpc_addr())
+                .await?;
         }
         switch.0.interrupted = false;
         Ok(())

@@ -63,6 +63,7 @@ pub(crate) enum Command {
     #[cfg(feature = "post-quantum")]
     RestoreRpcRoute {
         endpoint: vera_client::HybridRpcEndpoint,
+        address: Option<std::net::SocketAddr>,
         reply: Reply<()>,
     },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
@@ -308,9 +309,14 @@ impl TermControl {
     pub(crate) async fn restore_rpc_route(
         &self,
         endpoint: vera_client::HybridRpcEndpoint,
+        address: Option<std::net::SocketAddr>,
     ) -> Result<(), TermRefusal> {
-        self.ask(|reply| Command::RestoreRpcRoute { endpoint, reply })
-            .await
+        self.ask(|reply| Command::RestoreRpcRoute {
+            endpoint,
+            address,
+            reply,
+        })
+        .await
     }
 
     /// Whether the stored term lets `devices` replace the host's address book.

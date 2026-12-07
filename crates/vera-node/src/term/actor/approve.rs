@@ -267,21 +267,41 @@ where
     pub(super) fn restore_rpc_route(
         &self,
         endpoint: &vera_client::HybridRpcEndpoint,
+        address: Option<std::net::SocketAddr>,
     ) -> Result<(), TermRefusal> {
-        if self.backup
-            && let Some(super::Authorization::Hybrid(authorization)) = &self.record.certificate
-            && let Some(rpc) = &authorization.rpc
-        {
+        let Some(super::Authorization::Hybrid(authorization)) = &self.record.certificate else {
+            return Ok(());
+        };
+        let change = &authorization.certificate.change;
+        let refused = |error: vera_client::ClientError| TermRefusal::Policy(error.to_string());
+        if self.backup {
+            if let Some(rpc) = &authorization.rpc {
+                endpoint
+                    .restore(
+                        change,
+                        &authorization.certificate,
+                        &authorization.evidence,
+                        &rpc.statement,
+                        &rpc.challenge,
+                        self.finality.as_ref(),
+                    )
+                    .map_err(refused)?;
+            }
+        } else {
+            let address = address.ok_or_else(|| {
+                TermRefusal::Policy("the active device has no RPC listener".into())
+            })?;
+            let challenge = endpoint.challenge().map_err(refused)?;
+            let statement = self.rpc_route(address, &challenge, None)?;
             endpoint
-                .restore(
-                    &authorization.certificate.change,
+                .install(
+                    change,
                     &authorization.certificate,
                     &authorization.evidence,
-                    &rpc.statement,
-                    &rpc.challenge,
+                    &statement,
                     self.finality.as_ref(),
                 )
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+                .map_err(refused)?;
         }
         Ok(())
     }

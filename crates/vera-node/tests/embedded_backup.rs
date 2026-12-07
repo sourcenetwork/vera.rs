@@ -1455,12 +1455,27 @@ async fn hybrid_backup_after_activation(
             assert_backup(&follower)?;
             std::fs::remove_file(&seed_path)?;
             std::fs::rename(parked, seed_path)?;
+            let old_rpc = follower_settings.transport.proof_rpc.as_deref().unwrap();
+            let endpoint = vera_client::HybridRpcEndpoint::new(old_rpc, genesis_id)?;
             follower
-                .take_over_hybrid_planned(dealt.keys().clone(), authorization.clone())
+                .take_over_hybrid_planned_with_rpc(
+                    dealt.keys().clone(),
+                    authorization.clone(),
+                    Some(endpoint.clone()),
+                )
                 .await?;
             assert_eq!(follower.identity(), &identity);
+            assert_eq!(
+                endpoint.url().port(),
+                follower.rpc_addr().map(|addr| addr.port())
+            );
+            let restored_endpoint = vera_client::HybridRpcEndpoint::new(old_rpc, genesis_id)?;
+            follower
+                .restore_hybrid_rpc(restored_endpoint.clone())
+                .await?;
+            assert_eq!(restored_endpoint.url(), endpoint.url());
             let target = change.cut.height + 1;
-            let client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
+            let client = VeraClient::new(old_rpc).with_hybrid_endpoint(endpoint)?;
             wait_for_height(&client, target).await?;
             let restored =
                 Mldsa65EvidenceStore::new(follower_dir.path().join("committee-evidence"))
