@@ -239,6 +239,18 @@ impl ValidatorUpgrader {
         minimum: u64,
         trust: &(impl FinalityTrust + Sync),
     ) -> anyhow::Result<Self> {
+        let device = self.identity.public_key();
+        let identity = device.as_ref().try_into()?;
+        let anchor = self.host.device_anchor;
+        let minimum = if let Some(anchor) = anchor {
+            anyhow::ensure!(
+                anchor.genesis_id == genesis.0.0 && &anchor.device == identity,
+                "backup does not match the host's certified transport identity"
+            );
+            minimum.max(anchor.minimum_height)
+        } else {
+            minimum
+        };
         let path = home.join("device-transport-proof.json");
         let maximum =
             vera_domain::LIGHT_BLOCK_RESPONSE_BYTES + vera_permission::RECORD_PROOF_BYTES + 1024;
@@ -247,8 +259,20 @@ impl ValidatorUpgrader {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let device = self.identity.public_key();
-        let identity = device.as_ref().try_into()?;
+        let check_binding = |binding: &DeviceTransportKey| {
+            anyhow::ensure!(
+                anchor.is_none_or(|anchor| anchor.admission == binding.admission),
+                "device transport proof has a different admission"
+            );
+            anyhow::ensure!(
+                self.host
+                    .device
+                    .as_ref()
+                    .is_none_or(|seed| seed.public_key() == binding.public_key),
+                "host device transport seed does not match the certified key"
+            );
+            Ok::<_, anyhow::Error>(())
+        };
         let certified = match (&self.host.proof_rpc, cached) {
             (Some(url), cached) if cached.as_ref().is_none_or(|proof| proof.height() < minimum) => {
                 let (proof, binding) = VeraClient::new(url)
@@ -257,6 +281,7 @@ impl ValidatorUpgrader {
                 let binding = binding.ok_or_else(|| {
                     anyhow::anyhow!("device transport proof certifies no active key")
                 })?;
+                check_binding(&binding)?;
                 vera_cli::write_durable(&path, &serde_json::to_vec(&proof)?)?;
                 Some((proof.height(), binding))
             }
@@ -266,9 +291,11 @@ impl ValidatorUpgrader {
                     .ok_or_else(|| {
                         anyhow::anyhow!("device transport proof certifies no active key")
                     })?;
+                check_binding(&binding)?;
                 Some((cached.height(), binding))
             }
-            (_, None) => None,
+            (_, None) if anchor.is_none() && self.host.device.is_none() => None,
+            (_, None) => anyhow::bail!("hosted backup requires a certified device transport key"),
         };
         let credential = certified.map(|(height, binding)| {
             Arc::new(LocalDeviceCredential {

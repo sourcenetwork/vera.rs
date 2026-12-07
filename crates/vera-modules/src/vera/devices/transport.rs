@@ -86,6 +86,25 @@ impl DeviceTransportEnrollment {
         borsh::to_vec(self).expect("fixed transport enrollment fields always encode")
     }
 
+    /// Decode the fixed-width enrollment carried by the joining device.
+    pub fn decode(bytes: &[u8]) -> std::io::Result<Self> {
+        if bytes.len() != ENROLLMENT_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid device transport enrollment length",
+            ));
+        }
+        borsh::from_slice(bytes)
+    }
+
+    /// Check that the proposed key signed the enrollment for this sequence.
+    pub fn verify_possession(
+        &self,
+        sequence: u64,
+    ) -> std::result::Result<(), mldsa65::SignatureError> {
+        mldsa65::verify(&self.key.public_key, &self.message(sequence), &self.proof)
+    }
+
     fn message(&self, sequence: u64) -> Vec<u8> {
         [
             POSSESSION_DOMAIN,
@@ -145,10 +164,7 @@ impl VeraModule {
         genesis: &[u8; 32],
         sequence: u64,
     ) -> Result<()> {
-        if bytes.len() != ENROLLMENT_BYTES {
-            return Err(invalid("invalid device transport enrollment length"));
-        }
-        let enrollment: DeviceTransportEnrollment = borsh::from_slice(bytes).map_err(invalid)?;
+        let enrollment = DeviceTransportEnrollment::decode(bytes).map_err(invalid)?;
         let membership_key = device_key(&enrollment.device);
         let member = self
             .store
@@ -166,12 +182,7 @@ impl VeraModule {
                 "transport enrollment must match an active device admission",
             ));
         }
-        mldsa65::verify(
-            &enrollment.key.public_key,
-            &enrollment.message(sequence),
-            &enrollment.proof,
-        )
-        .map_err(invalid)?;
+        enrollment.verify_possession(sequence).map_err(invalid)?;
         let encoded = borsh::to_vec(&enrollment.key)
             .map_err(|error| VeraError::Corrupt(error.to_string()))?;
         let binding = enrollment.key.binding(&enrollment.device);

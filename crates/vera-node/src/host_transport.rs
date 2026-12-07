@@ -74,6 +74,19 @@ impl TransportSeed {
     }
 }
 
+/// The device admission and proof floor already verified by an embedding host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceTransportAnchor {
+    /// The deployment whose authority admitted the device.
+    pub genesis_id: [u8; 32],
+    /// The Ed25519 name of the joining device.
+    pub device: [u8; 32],
+    /// The finalized admission a proof must still describe.
+    pub admission: u64,
+    /// Lowest proof height accepted when opening the backup.
+    pub minimum_height: u64,
+}
+
 /// Hybrid transport keys and proof retrieval configured by an embedding host.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HostTransport {
@@ -84,6 +97,8 @@ pub struct HostTransport {
     /// A host-selected Vera RPC endpoint serving finalized device credential proofs.
     /// On backup startup, Vera verifies each response against its own deployment trust.
     pub proof_rpc: Option<String>,
+    /// Require the authenticated pairing admission on every backup start.
+    pub device_anchor: Option<DeviceTransportAnchor>,
 }
 
 impl std::fmt::Debug for HostTransport {
