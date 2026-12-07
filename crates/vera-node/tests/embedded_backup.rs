@@ -694,6 +694,62 @@ async fn hybrid_backup_after_activation(
             )?,
         )
         .await?;
+    // The interrupted sibling also qualifies the genesis-only transport path.
+    #[cfg(feature = "post-quantum")]
+    let (transport_commitment, device_sequence) = if planned && !interrupt_follow {
+        let stable = identity.as_ref().try_into()?;
+        let key = SigningKey::from_seed(&validator_seed.encode());
+        let transport = ValidatorKeyEnrollment::sign_transport(
+            &genesis_id,
+            2,
+            vera_node::validator_address(&identity).into(),
+            stable,
+            0,
+            &key,
+            &mut commonware_utils::sys_rng(),
+        )?;
+        assert!(
+            initial
+                .native_apply_administration(
+                    &relayer,
+                    &submit(
+                        2,
+                        AdministrativeCommand::EnrollMldsa65TransportKey(transport.encode())
+                    )?,
+                )
+                .await?
+                .success
+        );
+        let directory = PublishedCheckpoint {
+            genesis_id: genesis_id.0,
+            epoch: activation,
+            validators: vec![ValidatorKey {
+                identity: stable,
+                public_key: key.public_key(),
+            }],
+        };
+        let digest = directory.transport_publication_digest()?;
+        assert!(
+            initial
+                .native_apply_administration(
+                    &relayer,
+                    &submit(
+                        3,
+                        AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+                            epoch: activation,
+                            checkpoint_digest: digest,
+                        }
+                    )?,
+                )
+                .await?
+                .success
+        );
+        (Some(B256::from(digest)), 4)
+    } else {
+        (None, 2)
+    };
+    #[cfg(not(feature = "post-quantum"))]
+    let device_sequence = 2;
     let commitment = Mldsa65Checkpoint {
         genesis: BlockId(genesis_id),
         epoch: activation,
@@ -730,6 +786,15 @@ async fn hybrid_backup_after_activation(
     let boundary = activation * BLOCKS_PER_EPOCH;
     wait_for_height(&initial, boundary - 9).await?;
     active.stop().await?;
+    #[cfg(feature = "post-quantum")]
+    if let Some(commitment) = transport_commitment {
+        vera_node::prepare_solo_transport_pin(
+            &active_dir,
+            genesis_id,
+            NonZeroU64::new(activation).unwrap(),
+            commitment,
+        )?;
+    }
     let pin = Mldsa65ActivationPin {
         epoch: NonZeroU64::new(activation).unwrap(),
         commitment,
@@ -849,7 +914,7 @@ async fn hybrid_backup_after_activation(
     active_client
         .native_apply_administration(
             &relayer,
-            &submit(2, AdministrativeCommand::AddDevice(device))?,
+            &submit(device_sequence, AdministrativeCommand::AddDevice(device))?,
         )
         .await?;
     let list = active_client
@@ -861,12 +926,17 @@ async fn hybrid_backup_after_activation(
         .expect("the new device is certified");
     assert!(entry.removed.is_none());
     let device_seed = TransportSeed::generate()?;
-    let enrollment = device_seed.device_enrollment(&genesis_id.0, 3, device, entry.admission)?;
+    let enrollment = device_seed.device_enrollment(
+        &genesis_id.0,
+        device_sequence + 1,
+        device,
+        entry.admission,
+    )?;
     let enrollment_receipt = active_client
         .native_apply_administration(
             &relayer,
             &submit(
-                3,
+                device_sequence + 1,
                 AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
             )?,
         )
@@ -976,6 +1046,23 @@ async fn hybrid_backup_after_activation(
         );
         follower.stop().await?;
     }
+    #[cfg(feature = "post-quantum")]
+    if let Some(commitment) = transport_commitment {
+        let proof = active_client
+            .fetch_archived_transport_evidence(activation)
+            .await?
+            .expect("the incumbent durably captured initial transport evidence");
+        let epoch = NonZeroU64::new(activation).unwrap();
+        vera_node::install_solo_transport_pin(
+            follower_dir.path(),
+            genesis_id,
+            epoch,
+            commitment,
+            epoch,
+            Some(pin.clone()),
+            &[serde_json::to_vec(&proof)?],
+        )?;
+    }
     if !planned && let Some(binary) = std::env::var_os("GENTS_PQ_BACKUP_TEST_BINARY") {
         use commonware_codec::Encode as _;
         let fixture = json!({
@@ -1075,7 +1162,19 @@ async fn hybrid_backup_after_activation(
             (Some(witness_admission), receipt.transaction_hash)
         };
         follower_settings.switching = Some(vera_node::Switching::new(device_key.clone(), vec![]));
-        follower_settings.transport.validator = Some(validator_seed);
+        let replacement_transport = if transport_commitment.is_some() {
+            let key = TransportSeed::generate()?;
+            assert_ne!(key.public_key(), validator_seed.public_key());
+            Some(key)
+        } else {
+            None
+        };
+        follower_settings.transport.validator = Some(
+            replacement_transport
+                .as_ref()
+                .unwrap_or(&validator_seed)
+                .clone(),
+        );
         let interrupt_promotion = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         if planned {
             follower_settings.thread_setup = Some(vera_node::ThreadSetup::new({
@@ -1147,6 +1246,7 @@ async fn hybrid_backup_after_activation(
             None
         };
         let mut replacement_key_id = None;
+        let mut retired_transport = None;
         let successor_epoch = activation + 1;
         let mut retired_incumbent;
         if planned {
@@ -1227,6 +1327,57 @@ async fn hybrid_backup_after_activation(
                     .await?
                     .success
             );
+            if let Some(replacement_transport) = &replacement_transport {
+                let transport_sequence = sequence + 2;
+                let stable = identity.as_ref().try_into()?;
+                let key = SigningKey::from_seed(&replacement_transport.encode());
+                let enrollment = ValidatorKeyEnrollment::sign_transport(
+                    &genesis_id,
+                    transport_sequence,
+                    vera_node::validator_address(&identity).into(),
+                    stable,
+                    0,
+                    &key,
+                    &mut commonware_utils::sys_rng(),
+                )?;
+                assert!(
+                    active_client
+                        .native_apply_administration(
+                            &relayer,
+                            &submit(
+                                transport_sequence,
+                                AdministrativeCommand::EnrollMldsa65TransportKey(
+                                    enrollment.encode()
+                                )
+                            )?,
+                        )
+                        .await?
+                        .success
+                );
+                let directory = PublishedCheckpoint {
+                    genesis_id: genesis_id.0,
+                    epoch: successor_epoch,
+                    validators: vec![ValidatorKey {
+                        identity: stable,
+                        public_key: key.public_key(),
+                    }],
+                };
+                assert!(
+                    active_client
+                        .native_apply_administration(
+                            &relayer,
+                            &submit(
+                                transport_sequence + 1,
+                                AdministrativeCommand::PublishMldsa65TransportSuccessor {
+                                    epoch: successor_epoch,
+                                    checkpoint_digest: directory.transport_publication_digest()?,
+                                }
+                            )?,
+                        )
+                        .await?
+                        .success
+                );
+            }
             let publication = active_client
                 .read_current_record_with_trust(
                     vera_domain::ModuleId::Vera,
@@ -1248,13 +1399,46 @@ async fn hybrid_backup_after_activation(
                     .is_err()
             );
             assert!(!active_dir.join("planned-voter-retirement.json").exists());
-            active
-                .arm_planned_voter_retirement(
-                    &device_key.public_key(),
-                    successor_epoch,
-                    publication_bytes,
-                )
-                .await?;
+            if transport_commitment.is_some() {
+                assert!(
+                    active
+                        .arm_planned_voter_retirement(
+                            &device_key.public_key(),
+                            successor_epoch,
+                            publication_bytes.clone(),
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(!active_dir.join("planned-voter-retirement.json").exists());
+                let transport_publication = active_client
+                    .read_current_record_with_trust(
+                        vera_domain::ModuleId::Vera,
+                        &vera_modules::vera::mldsa65::successor_transport_checkpoint_key(
+                            successor_epoch,
+                        ),
+                        activation_height,
+                        &schedule,
+                        vera_permission::RECORD_PROOF_BYTES,
+                    )
+                    .await?;
+                active
+                    .arm_planned_voter_retirement_with_transport(
+                        &device_key.public_key(),
+                        successor_epoch,
+                        publication_bytes,
+                        Some(serde_json::to_vec(&transport_publication)?),
+                    )
+                    .await?;
+            } else {
+                active
+                    .arm_planned_voter_retirement(
+                        &device_key.public_key(),
+                        successor_epoch,
+                        publication_bytes,
+                    )
+                    .await?;
+            }
             let retirement = active.retirement_watch();
             assert_eq!(retirement.current(), None);
             assert!(active_settings.recover_retired_backup()?.is_none());
@@ -1287,6 +1471,19 @@ async fn hybrid_backup_after_activation(
             );
             assert_eq!(retirement.current(), Some(watched));
             assert_eq!(retirement.wait().await, Some(watched));
+            if transport_commitment.is_some() {
+                let proof = vera_node::export_retired_solo_transport_proof(
+                    &active_dir,
+                    genesis_id,
+                    Some(pin.clone()),
+                )?;
+                assert_eq!(proof.revision.height, watched.cut.height);
+                assert_eq!(
+                    schedule.finalized_block(&proof.revision)?.id().0,
+                    watched.cut.block
+                );
+                retired_transport = Some(serde_json::to_vec(&proof)?);
+            }
             assert!(active_settings.recover_retired_backup().is_err());
             let reopened = EmbeddedNode::start(active_settings.clone())
                 .await
@@ -1529,6 +1726,27 @@ async fn hybrid_backup_after_activation(
             follower.stop().await?;
             assert!(follower_settings.has_promoted_active_intent()?);
             assert!(follower_settings.recover_promoted_active(None).is_err());
+            if let Some(commitment) = transport_commitment {
+                let proof =
+                    retired_transport.expect("the retired incumbent exported its boundary proof");
+                let archive = follower_dir.path().join("transport-evidence");
+                let successor_path = archive.join(format!("epoch-{successor_epoch:020}.json"));
+                std::fs::remove_file(&successor_path)?;
+                assert!(
+                    follower_settings
+                        .recover_promoted_active(Some(dealt.keys().clone()))
+                        .is_err()
+                );
+                vera_node::install_solo_transport_pin(
+                    follower_dir.path(),
+                    genesis_id,
+                    NonZeroU64::new(activation).unwrap(),
+                    commitment,
+                    NonZeroU64::new(successor_epoch).unwrap(),
+                    Some(pin.clone()),
+                    &[proof],
+                )?;
+            }
             let pending = follower_settings
                 .recover_promoted_active(Some(dealt.keys().clone()))?
                 .expect("the durable pending takeover can cold start at its certified cut");
@@ -1713,9 +1931,9 @@ async fn hybrid_backup_after_activation(
             let follower = EmbeddedNode::start(settled).await?;
             assert_eq!(follower.term(), change.term);
             let newest = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
-            let height = wait_for_height(&newest, later_height).await?;
+            wait_for_height(&newest, later_height).await?;
             let resumed = newest
-                .read_finalized_revision_with_trust(height, &continued)
+                .read_finalized_revision_with_trust(later_height, &continued)
                 .await?;
             assert_eq!(continued.finalized_block(&resumed)?.term, change.term);
             follower.stop().await?;
