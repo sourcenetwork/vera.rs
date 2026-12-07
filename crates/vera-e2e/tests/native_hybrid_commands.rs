@@ -1773,8 +1773,6 @@ resources:
         }
 
         let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
-        let current = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, current / epoch_length).unwrap();
         let publication = || Publication {
             deployment_id: DEPLOYMENT,
             genesis_id: genesis.0,
@@ -1782,42 +1780,41 @@ resources:
             publisher: relayer.did(),
         };
         let plaintext = b"verified after cold recovery";
-        let envelope = joined
-            .prepare_sealed_bulletin_post_with_trust(
-                publication(),
-                &[device],
-                current,
-                &trust,
-                plaintext,
-            )
-            .await
-            .unwrap();
-        let pending = joined
-            .prepare_sealed_bulletin_post_with_trust(
-                publication(),
-                &[device],
-                current,
-                &trust,
-                b"queued before reader revocation",
-            )
-            .await
-            .unwrap();
+        let seal = async |current, trust: &_, plaintext: &[u8]| {
+            joined
+                .prepare_sealed_bulletin_post_with_trust(
+                    publication(),
+                    &[device],
+                    current,
+                    trust,
+                    plaintext,
+                )
+                .await
+        };
+        let (_, envelope) = at_head(&joined, &store, &anchor, async |current, trust| {
+            seal(current, trust, plaintext).await
+        })
+        .await;
+        let (_, pending) = at_head(&joined, &store, &anchor, async |current, trust| {
+            seal(current, trust, b"queued before reader revocation").await
+        })
+        .await;
         let id = keys::generate_post_id(namespace, &envelope.encode().unwrap());
         submit_bulletin(encode_publish(&envelope).unwrap()).await;
         let current = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, current / epoch_length).unwrap();
         assert!(
             joined
                 .read_sealed_bulletin_post(namespace, &id, current, &trusted)
                 .await
                 .is_err()
         );
-        let post = joined
-            .read_sealed_bulletin_post_with_trust(namespace, &id, current, &trust)
-            .await
-            .unwrap()
-            .value
-            .unwrap();
+        let (_, post) = at_head(&joined, &store, &anchor, async |current, trust| {
+            joined
+                .read_sealed_bulletin_post_with_trust(namespace, &id, current, trust)
+                .await
+        })
+        .await;
+        let post = post.value.unwrap();
         let verified = SealedPost::decode(&post.payload).unwrap();
         assert_eq!(
             key.open(
@@ -1832,20 +1829,16 @@ resources:
             plaintext,
         );
         submit_bulletin(encode_set_reader(namespace, device, None)).await;
-        let revoked_at = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, revoked_at / epoch_length).unwrap();
-        assert!(matches!(
-            joined
-                .prepare_sealed_bulletin_post_with_trust(
-                    publication(),
-                    &[device],
-                    revoked_at,
-                    &trust,
-                    plaintext,
-                )
-                .await,
-            Err(vera_client::bulletin::sealed::SealedPostError::RecipientKeys)
-        ));
+        let (revoked_at, ()) = at_head(
+            &joined,
+            &store,
+            &anchor,
+            async |current, trust| match seal(current, trust, plaintext).await {
+                Err(vera_client::bulletin::sealed::SealedPostError::RecipientKeys) => Ok(()),
+                other => Err(other.map(|_| "sealed for a revoked reader")),
+            },
+        )
+        .await;
 
         let stale_id = keys::generate_post_id(namespace, &pending.encode().unwrap());
         let wire = relayer
@@ -1859,32 +1852,64 @@ resources:
                 .unwrap()
                 .success
         );
-        let tip = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, tip / epoch_length).unwrap();
-        let evidence = joined
-            .read_receipt_after(submitted, revoked_at, &trust)
-            .await
-            .unwrap()
-            .expect("authenticate the rejection against the rotated committee");
-        let receipt = evidence.verify_with_finality(submitted, &trust).unwrap();
+        let (tip, refusal) = at_head(&joined, &store, &anchor, async |_, trust| {
+            joined
+                .read_receipt_after(submitted, revoked_at, trust)
+                .await
+                .map(|evidence| {
+                    evidence
+                        .expect("authenticate the rejection against the rotated committee")
+                        .verify_with_finality(submitted, trust)
+                        .unwrap()
+                        .refusal
+                        .as_ref()
+                        .map(|refusal| (refusal.module, refusal.kind))
+                })
+        })
+        .await;
         assert_eq!(
-            receipt
-                .refusal
-                .as_ref()
-                .map(|refusal| (refusal.module, refusal.kind)),
+            refusal,
             Some((
                 vera_domain::RefusingModule::Bulletin,
                 vera_domain::RefusalKind::Unauthorized,
             ))
         );
-        assert!(
+        let (_, stale) = at_head(&joined, &store, &anchor, async |current, trust| {
             joined
-                .read_sealed_bulletin_post_with_trust(namespace, &stale_id, tip, &trust)
+                .read_sealed_bulletin_post_with_trust(namespace, &stale_id, current.max(tip), trust)
                 .await
-                .unwrap()
-                .value
-                .is_none()
+        })
+        .await;
+        assert!(stale.value.is_none());
+    }
+}
+
+/// Run `read` at the head under the committees `store` holds through the
+/// head's epoch, again at a new head while it fails. A read at or above the
+/// head can select a revision of the next epoch, and proofs read one after
+/// the other can select roots that a block finalized between them changed.
+#[cfg(feature = "sealed-bulletin")]
+async fn at_head<T, E: std::fmt::Debug>(
+    client: &VeraClient,
+    store: &vera_client::administration::Mldsa65EvidenceStore,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+    mut read: impl AsyncFnMut(u64, &vera_domain::Mldsa65TransitionTrust) -> Result<T, E>,
+) -> (u64, T) {
+    let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
+    loop {
+        let current = client.block_number().await.unwrap();
+        let failure = match store.restore(anchor, current / anchor.epoch_length.get()) {
+            Ok(trust) => match read(current, &trust).await {
+                Ok(value) => return (current, value),
+                Err(error) => format!("{error:?}"),
+            },
+            Err(error) => format!("{error:?}"),
+        };
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "read at the head at {current}: {failure}"
         );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
