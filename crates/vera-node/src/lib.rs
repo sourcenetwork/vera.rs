@@ -37,6 +37,8 @@ mod finalization_diagnostics;
 mod finalization_metrics;
 
 mod embedded;
+#[cfg(feature = "post-quantum")]
+pub use embedded::migrate_legacy_mldsa65_solo_custody;
 pub use embedded::{
     Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
     RetirementWatch, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,

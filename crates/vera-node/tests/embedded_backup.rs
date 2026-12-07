@@ -741,7 +741,7 @@ async fn hybrid_backup_after_activation(
     )?;
     active_settings.finality_pin = Some(pin.clone());
     active_settings.pacing = Some(pacing(Duration::from_secs(1)));
-    let mut active = EmbeddedNode::start(active_settings.clone()).await?;
+    let active = EmbeddedNode::start(active_settings.clone()).await?;
     let active_url = format!("http://{}", active.rpc_addr().unwrap());
     let active_client = VeraClient::new(&active_url);
     let activation_height = wait_for_height(&active_client, boundary).await?;
@@ -772,6 +772,64 @@ async fn hybrid_backup_after_activation(
         active_finality.finalized_block(&revision)?.height,
         activation_height
     );
+
+    #[cfg(feature = "post-quantum")]
+    let (active, active_url, active_client) = if planned {
+        use commonware_codec::DecodeExt as _;
+
+        active.stop().await?;
+        let validator_file = active_dir.join("validator.key");
+        let secrets_file = active_dir.join("secrets.json");
+        vera_cli::write_private(&validator_file, &dealt.keys().validator_key())?;
+        let share = commonware_cryptography::bls12381::primitives::group::Share::decode(
+            commonware_codec::Copying(&dealt.keys().share()),
+        )?;
+        vera_node::FileSecretStore::load(&secrets_file)?
+            .put_initial_share(commonware_consensus::types::Epoch::zero(), share)?;
+
+        let path = voter_dir.join(format!("{key_id}.seed"));
+        std::fs::remove_file(&path)?;
+        assert!(matches!(
+            vera_node::migrate_legacy_mldsa65_solo_custody(
+                &active_dir,
+                genesis_id,
+                pin.clone(),
+                |_, _| { panic!("migration called custody with no certified voter seed") }
+            ),
+            Err(vera_node::EmbedError::CustodyPreflight(_))
+        ));
+        assert!(validator_file.is_file());
+        assert!(secrets_file.is_file());
+        vera_cli::write_private(&path, &voter_seed)?;
+        let adopted = vera_node::migrate_legacy_mldsa65_solo_custody(
+            &active_dir,
+            genesis_id,
+            pin.clone(),
+            |_, legacy| {
+                Ok(legacy
+                    .expect("migration still has both source files")
+                    .clone())
+            },
+        )?;
+        assert!(vera_node::has_migrated_legacy_solo_custody(
+            &active_dir,
+            genesis_id
+        )?);
+        active_settings.deployment = Some(adopted);
+        let active = EmbeddedNode::start(active_settings.clone()).await?;
+        let active_url = format!("http://{}", active.rpc_addr().unwrap());
+        let client = VeraClient::new(&active_url);
+        assert_eq!(
+            client
+                .read_finalized_revision_with_trust(activation_height, &schedule)
+                .await?,
+            revision
+        );
+        (active, active_url, client)
+    } else {
+        (active, active_url, active_client)
+    };
+    let mut active = active;
 
     let device_key = DeviceKey::generate()?;
     let device: [u8; 32] = device_key.public_key().as_ref().try_into()?;

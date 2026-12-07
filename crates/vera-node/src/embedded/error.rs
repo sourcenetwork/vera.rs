@@ -15,6 +15,9 @@ pub enum EmbedError {
     /// The legacy validator could not move into protected host custody.
     #[error("cannot migrate solo validator custody: {0}")]
     CustodyMigration(&'static str),
+    /// The validator cannot safely reopen after migration.
+    #[error("solo validator custody preflight: {0}")]
+    CustodyPreflight(#[source] anyhow::Error),
     /// A running node refused a new set of devices.
     #[error(transparent)]
     Devices(#[from] crate::DeviceRefusal),

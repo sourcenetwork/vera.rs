@@ -31,6 +31,8 @@ use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
 pub use config::EmbeddedConfig;
+#[cfg(feature = "post-quantum")]
+pub use custody::migrate_legacy_mldsa65_solo_custody;
 pub use custody::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
 pub use error::EmbedError;
 pub use retirement::{PlannedVoterRetirement, RetirementWatch};

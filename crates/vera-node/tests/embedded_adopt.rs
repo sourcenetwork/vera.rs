@@ -164,6 +164,26 @@ fn legacy_custody_moves_only_verified_keys_and_reopens_after_partial_removal() {
         Err(EmbedError::DirectoryInUse(_))
     ));
     drop(storage);
+    #[cfg(feature = "post-quantum")]
+    {
+        let pin = vera_node::Mldsa65ActivationPin {
+            epoch: u64::MAX.try_into().unwrap(),
+            commitment: B256::repeat_byte(1),
+            archive: None,
+        };
+        let error =
+            vera_node::migrate_legacy_mldsa65_solo_custody(home.path(), genesis, pin, |_, _| {
+                panic!("custody ran before validating the current ML-DSA voter")
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            EmbedError::CustodyPreflight(source) if source.to_string() == "ML-DSA finality is not yet active"
+        ));
+        assert_eq!(fs::read(&validator).unwrap(), *legacy_validator);
+        assert_eq!(fs::read(&secrets).unwrap(), *legacy_secrets);
+        assert!(!marker.exists());
+    }
     let expected = SoloDeployment::create(&settings.genesis, settings.p2p_listen).unwrap();
     assert!(
         migrate_legacy_solo_custody(home.path(), B256::ZERO, |_, _| panic!("foreign genesis"))
