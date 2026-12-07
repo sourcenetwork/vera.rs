@@ -192,14 +192,16 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
-    /// Serve archived ML-DSA committee evidence.
+    /// Serve archived ML-DSA committee evidence; without it
+    /// `vera_getMldsa65CommitteeEvidence` answers null.
     #[must_use]
     pub fn with_vera_mldsa65_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
         self.vera_mldsa65_evidence_lookup = Some(lookup);
         self
     }
 
-    /// Serve archived validator transport evidence.
+    /// Serve archived validator transport evidence; without it
+    /// `vera_getMldsa65TransportEvidence` answers null.
     #[must_use]
     pub fn with_vera_transport_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
         self.vera_transport_evidence_lookup = Some(lookup);

@@ -103,7 +103,12 @@ impl VeraClient {
             limit: limit.clamp(1, MAX_PAGE_RECORDS),
         };
         let (response, page) = self
-            .verified_prefix_page(&request, minimum_height, trusted, PAGE_PROOF_BYTES)
+            .verified_prefix_page(
+                &request,
+                minimum_height,
+                &self.established(trusted),
+                PAGE_PROOF_BYTES,
+            )
             .await?;
         let entries = page
             .entries

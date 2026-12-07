@@ -82,7 +82,12 @@ impl VeraClient {
             limit,
         };
         let (response, page) = self
-            .verified_prefix_page(&request, minimum, trusted, PAGE_PROOF_BYTES)
+            .verified_prefix_page(
+                &request,
+                minimum,
+                &self.established(trusted),
+                PAGE_PROOF_BYTES,
+            )
             .await?;
         let ids = page
             .entries

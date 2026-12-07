@@ -205,6 +205,7 @@ impl AcpTransport for DeviceTransport {
                     message: "revision not found".into(),
                 }),
             "vera_getTermCertificate" => Ok(serde_json::to_value(&device.certificate).unwrap()),
+            "vera_getHybridTermCertificate" => Ok(serde_json::Value::Null),
             "vera_getCurrentRecordProof" => {
                 let record = if params[0] == serde_json::to_value(ModuleId::Vera).unwrap() {
                     device.administration.clone()

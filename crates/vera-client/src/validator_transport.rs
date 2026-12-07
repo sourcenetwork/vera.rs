@@ -380,6 +380,8 @@ impl VeraClient {
     /// The configured horizon and pin are independent of the archive. Every
     /// verified proof is synced before proceeding. An invalid local proof
     /// stops recovery instead of being replaced with material from the network.
+    /// A node that retains no transport archive serves no transport evidence,
+    /// so a proof missing locally ends recovery from it with `MissingArchivedEpoch`.
     pub async fn restore_transport_from_archive(
         &self,
         store: &TransportEvidenceStore,
