@@ -992,6 +992,17 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 address: follower.p2p_addr(),
             }],
         ));
+        let interrupt_start = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        witness_settings.thread_setup = Some(vera_node::ThreadSetup::new({
+            let interrupt_start = interrupt_start.clone();
+            move || {
+                if interrupt_start.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    Err(std::io::Error::other("interrupted observer start"))
+                } else {
+                    Ok(())
+                }
+            }
+        }));
         let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
         active.stop().await?;
         let challenge = B256::repeat_byte(0x71);
@@ -1270,8 +1281,25 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             serde_json::to_vec(&following)?.len()
                 <= vera_node::HybridTermAuthorization::RPC_RESPONSE_BYTES
         );
-        observing
+        interrupt_start.store(true, std::sync::atomic::Ordering::Release);
+        let failed = observing
             .follow_hybrid_routed(following.clone(), observer_endpoint.clone())
+            .await
+            .expect_err("the restarted backup's thread setup fails");
+        assert!(matches!(failed, EmbedError::ThreadSetup(_)), "{failed}");
+        assert!(matches!(observing.failed().await, EmbedError::Interrupted));
+        assert_eq!(observer_endpoint.url(), old_url);
+        assert!(!cached.exists());
+        observing.stop().await?;
+        let observer_config = witness_settings.following(&device_key.public_key())?;
+        let mut observing = EmbeddedNode::start(observer_config.clone()).await?;
+        assert!(cached.is_file());
+        assert_eq!(
+            observing.hybrid_term_authorization(),
+            Some(following.clone())
+        );
+        observing
+            .restore_hybrid_rpc(observer_endpoint.clone())
             .await?;
         assert_ne!(observer_endpoint.url(), old_url);
         assert_eq!(observer_endpoint.url(), endpoint.url());
@@ -1290,7 +1318,6 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         );
         observing.stop().await?;
         std::fs::remove_file(&cached)?;
-        let observer_config = witness_settings.following(&device_key.public_key())?;
         let observing = EmbeddedNode::start(observer_config.clone()).await?;
         assert!(cached.is_file());
         assert_eq!(observing.hybrid_term_authorization(), Some(following));
