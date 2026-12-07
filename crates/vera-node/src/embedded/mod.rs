@@ -429,6 +429,57 @@ impl EmbeddedNode {
         Ok(())
     }
 
+    /// Install the public transport proof for a live backup's exact takeover cut.
+    /// The proof updates the archive only. An authenticated term certificate
+    /// and the replacement keys are still required to promote.
+    #[cfg(feature = "post-quantum")]
+    pub async fn install_transport_proof_for_takeover(
+        &mut self,
+        evidence: Vec<u8>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        let DeviceRole::Backup(backup) = &self.node.config.role else {
+            return Err(
+                TermRefusal::Policy("transport proof import requires a backup".into()).into(),
+            );
+        };
+        let (_, participant) = crate::solo::verify_solo_backup(
+            &self.node.data_dir,
+            &self.node.config.genesis,
+            &backup.record,
+        )?;
+        let change = self.takeover_change().await?;
+        let home = self.node.data_dir.clone();
+        let anchor = (
+            vera_domain::BlockId(self.genesis_id),
+            std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+                .ok_or(EmbedError::Config("epoch length must be nonzero"))?,
+            self.node.consensus_key,
+        );
+        let pin = self.node.config.finality_pin.clone();
+        tokio::task::spawn_blocking(move || {
+            let capture = crate::checkpoint_capture::CheckpointCapture::load(
+                &home, anchor.0, anchor.1, anchor.2, pin,
+            )?
+            .ok_or_else(|| anyhow::anyhow!("transport proof import requires pinned finality"))?;
+            let (trust, epoch) = capture.planned_transition(change.cut, &participant)?;
+            crate::validator_transport::install_takeover_boundary_proof(
+                &home,
+                (anchor.0, anchor.1),
+                epoch.get(),
+                change.cut,
+                &evidence,
+                &trust,
+            )
+        })
+        .await
+        .map_err(|error| TermRefusal::Policy(format!("transport proof import stopped: {error}")))?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("transport proof import refused: {error:#}"))
+        })?;
+        Ok(())
+    }
+
     /// Promote at a certified ML-DSA successor boundary using a rotated local voter key.
     ///
     /// The destination must already hold the successor evidence and the certified

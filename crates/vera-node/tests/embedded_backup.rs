@@ -1482,7 +1482,29 @@ async fn hybrid_backup_after_activation(
                     schedule.finalized_block(&proof.revision)?.id().0,
                     watched.cut.block
                 );
-                retired_transport = Some(serde_json::to_vec(&proof)?);
+                let bytes = serde_json::to_vec(&proof)?;
+                let local_proof = follower_dir
+                    .path()
+                    .join("transport-evidence")
+                    .join(format!("epoch-{:020}.json", watched.successor_epoch));
+                std::fs::remove_file(&local_proof)?;
+                let mut wrong = proof;
+                wrong.revision.height -= 1;
+                assert!(
+                    follower
+                        .install_transport_proof_for_takeover(serde_json::to_vec(&wrong)?)
+                        .await
+                        .is_err()
+                );
+                assert!(!local_proof.exists());
+                follower
+                    .install_transport_proof_for_takeover(bytes.clone())
+                    .await?;
+                follower
+                    .install_transport_proof_for_takeover(bytes.clone())
+                    .await?;
+                assert!(local_proof.is_file());
+                retired_transport = Some(bytes);
             }
             assert!(active_settings.recover_retired_backup().is_err());
             let reopened = EmbeddedNode::start(active_settings.clone())

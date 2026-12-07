@@ -1033,6 +1033,52 @@ fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<Activat
 }
 
 #[cfg(feature = "post-quantum")]
+pub(crate) fn install_takeover_boundary_proof(
+    home: &Path,
+    (genesis, epoch_length): (BlockId, NonZeroU64),
+    epoch: u64,
+    cut: vera_domain::TermCut,
+    proof: &[u8],
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        proof.len() <= vera_permission::RECORD_RESPONSE_BYTES,
+        "transport proof exceeds its size limit"
+    );
+    let response: RecordResponse = serde_json::from_slice(proof)?;
+    let boundary = trust.finalized_block(&response.revision)?;
+    anyhow::ensure!(
+        boundary.height == cut.height && boundary.id().0 == cut.block,
+        "the certified transport proof differs from the takeover cut"
+    );
+    let directory = home.join("transport-evidence");
+    let pin = activation_pin(home, &directory)?
+        .ok_or_else(|| anyhow::anyhow!("the backup has no validator transport evidence pin"))?;
+    anyhow::ensure!(
+        !pin.capture_only && epoch > pin.activation_epoch.get(),
+        "transport proof import requires a live successor directory"
+    );
+    let anchor = TransportAnchor {
+        genesis,
+        epoch_length,
+        activation_epoch: pin.activation_epoch.get(),
+        commitment: pin.commitment,
+    };
+    let store = TransportEvidenceStore::new(directory);
+    let predecessor = store.restore(&anchor, epoch - 1, trust)?;
+    store.store_successor(&predecessor, proof, trust)?;
+    let archived = store
+        .archived_evidence(&anchor, epoch)?
+        .ok_or_else(|| anyhow::anyhow!("the transport successor is absent after import"))?;
+    let archived = trust.finalized_block(&archived.revision)?;
+    anyhow::ensure!(
+        archived.height == cut.height && archived.id().0 == cut.block,
+        "the installed transport proof differs from the takeover cut"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "post-quantum")]
 pub(crate) fn retired_boundary_proof(
     home: &Path,
     (genesis, epoch_length): (BlockId, NonZeroU64),
