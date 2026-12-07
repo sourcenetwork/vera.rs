@@ -65,6 +65,29 @@ fn assert_no_key_material(directory: &Path, keys: &SoloKeys) {
 }
 
 #[test]
+fn custody_checks_the_validator_identity_and_share_before_adoption() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = config(directory.path(), 9_420);
+    let original = SoloDeployment::create(&settings.genesis, settings.p2p_listen).unwrap();
+    let other = SoloDeployment::create(&settings.genesis, settings.p2p_listen).unwrap();
+    original.verify_custody().unwrap();
+
+    let wrong_identity =
+        SoloKeys::decode(&other.keys().validator_key(), &original.keys().share()).unwrap();
+    assert!(matches!(
+        SoloDeployment::new(original.record(), wrong_identity).verify_custody(),
+        Err(SoloError::Mismatch("validator key"))
+    ));
+
+    let wrong_share =
+        SoloKeys::decode(&original.keys().validator_key(), &other.keys().share()).unwrap();
+    assert!(matches!(
+        SoloDeployment::new(original.record(), wrong_share).verify_custody(),
+        Err(SoloError::ShareMismatch)
+    ));
+}
+
+#[test]
 fn a_second_directory_opens_the_exported_deployment_from_its_genesis() {
     let first = tempfile::tempdir().unwrap();
     let chain_id = 9_421;

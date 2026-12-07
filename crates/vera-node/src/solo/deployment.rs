@@ -30,7 +30,7 @@ impl std::fmt::Debug for SoloDeployment {
 impl SoloDeployment {
     /// Pair a genesis record, the content of `solo-genesis.json`, with its key material.
     ///
-    /// Nothing is checked until a node opens the deployment.
+    /// Use [Self::verify_custody] to check the keys before storing them.
     #[must_use]
     pub fn new(record: impl Into<Vec<u8>>, keys: SoloKeys) -> Self {
         Self {
@@ -83,6 +83,11 @@ impl SoloDeployment {
     #[must_use]
     pub const fn keys(&self) -> &SoloKeys {
         &self.keys
+    }
+
+    /// Check the validator identity and historical share against the genesis record.
+    pub fn verify_custody(&self) -> Result<(), SoloError> {
+        super::verify_solo_custody(&self.record, &self.keys)
     }
 
     /// The identity the record describes.
