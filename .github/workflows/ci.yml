@@ -509,7 +509,6 @@ jobs:
             tests: >-
               --test native_permission
               --test native_signed_operation
-              --test native_hybrid_commands
               --test delegated_policy
               --test owed_operation
               --test actor_key_types
@@ -527,6 +526,14 @@ jobs:
               --test native_nodes
               --test native_refusals
               --test parent_baby_anchoring
+          - suite: post-quantum
+            exact: ""
+            binary-features: ""
+            test-features: "--features sealed-bulletin,post-quantum"
+            tests: >-
+              --test native_hybrid_commands
+              --test hybrid_genesis
+              --test validator_bootstrap
           - suite: snapshot-catchup
             exact: ""
             binary-features: ""
