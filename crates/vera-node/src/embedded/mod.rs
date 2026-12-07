@@ -289,6 +289,51 @@ impl EmbeddedNode {
         self.restart(config).await
     }
 
+    /// Promote at a certified ML-DSA successor boundary using a rotated local voter key.
+    ///
+    /// The destination must already hold the successor evidence and the certified
+    /// seed in its local voter directory. The predecessor and successor retain the
+    /// stable validator identity in `keys`. The supplied term authorization must
+    /// name the exact boundary block. Preflight runs before accepting the term.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_planned(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        let change = authorization.certificate.change;
+        if change.genesis_id != self.genesis_id {
+            return Err(TermRefusal::Policy(
+                "planned takeover belongs to another deployment".into(),
+            )
+            .into());
+        }
+        let epoch_length = std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+            .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
+        let anchor = (
+            vera_domain::BlockId(self.genesis_id),
+            epoch_length,
+            self.node.consensus_key,
+        );
+        let directory = self.node.data_dir.clone();
+        let pin = self.node.config.finality_pin.clone();
+        let identity = keys.public_key();
+        tokio::task::spawn_blocking(move || {
+            crate::checkpoint_capture::CheckpointCapture::verify_planned_voter(
+                &directory, anchor, pin, change.cut, &identity,
+            )
+        })
+        .await
+        .map_err(|error| {
+            TermRefusal::Policy(format!("planned takeover preflight stopped: {error}"))
+        })?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("planned takeover preflight failed: {error:#}"))
+        })?;
+        self.take_over_hybrid(keys, authorization).await
+    }
+
     /// Follow the holder under a hybrid certificate and its finalized cut.
     #[cfg(feature = "post-quantum")]
     pub async fn follow_hybrid(

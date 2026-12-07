@@ -428,6 +428,16 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
+    hybrid_backup_after_activation(false).await
+}
+
+#[cfg(feature = "post-quantum")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
+    hybrid_backup_after_activation(true).await
+}
+
+async fn hybrid_backup_after_activation(planned: bool) -> anyhow::Result<()> {
     use std::num::NonZeroU64;
 
     use commonware_cryptography::{Hasher as _, Sha256};
@@ -490,7 +500,9 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let directory = tempfile::tempdir()?;
     let active_dir = directory.path().join("data/vera/node");
     std::fs::create_dir_all(&active_dir)?;
-    let issuer = std::env::var_os("GENTS_PQ_ISSUER_TEST_BINARY");
+    let issuer = (!planned)
+        .then(|| std::env::var_os("GENTS_PQ_ISSUER_TEST_BINARY"))
+        .flatten();
     let follower_dir = tempfile::tempdir()?;
     let evidence_dir = tempfile::tempdir()?;
     let chain_id = 9_462;
@@ -652,7 +664,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
     let commitment = Mldsa65Checkpoint {
         genesis: BlockId(genesis_id),
         epoch: activation,
-        validators: vec![(identity, voter.public_key())],
+        validators: vec![(identity.clone(), voter.public_key())],
     }
     .commitment();
     let anchor = Mldsa65ScheduleAnchor {
@@ -860,7 +872,7 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         );
         follower.stop().await?;
     }
-    if let Some(binary) = std::env::var_os("GENTS_PQ_BACKUP_TEST_BINARY") {
+    if !planned && let Some(binary) = std::env::var_os("GENTS_PQ_BACKUP_TEST_BINARY") {
         use commonware_codec::Encode as _;
         let fixture = json!({
             "anchor": {
@@ -1004,7 +1016,69 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             }
         }));
         let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
-        active.stop().await?;
+        let replacement_seed = [0x82; 32];
+        let mut replacement_key_id = None;
+        let successor_epoch = activation + 1;
+        if planned {
+            let replacement = SigningKey::from_seed(&replacement_seed);
+            let key = ValidatorKey {
+                identity: identity.as_ref().try_into()?,
+                public_key: replacement.public_key(),
+            };
+            replacement_key_id = Some(hex::encode(Sha256::hash(&[&key.public_key]).0));
+            let sequence = sequence + 2;
+            let enrollment = ValidatorKeyEnrollment::sign(
+                &genesis_id,
+                sequence,
+                vera_node::validator_address(&identity).into(),
+                key.identity,
+                0,
+                &replacement,
+                &mut commonware_utils::sys_rng(),
+            )?;
+            assert!(
+                active_client
+                    .native_apply_administration(
+                        &relayer,
+                        &submit(
+                            sequence,
+                            AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+                        )?,
+                    )
+                    .await?
+                    .success
+            );
+            let successor = PublishedCheckpoint {
+                genesis_id: genesis_id.0,
+                epoch: successor_epoch,
+                validators: vec![key],
+            };
+            assert!(
+                active_client
+                    .native_apply_administration(
+                        &relayer,
+                        &submit(
+                            sequence + 1,
+                            AdministrativeCommand::PublishMldsa65Successor {
+                                epoch: successor_epoch,
+                                checkpoint_digest: successor.publication_digest()?,
+                            },
+                        )?,
+                    )
+                    .await?
+                    .success
+            );
+            let successor_cut = successor_epoch * BLOCKS_PER_EPOCH - 1;
+            assert_eq!(
+                wait_for_height(&follower_client, successor_cut).await?,
+                successor_cut
+            );
+            // The incumbent has no successor seed. It may have already stopped
+            // while entering that epoch.
+            let _ = active.stop().await;
+        } else {
+            active.stop().await?;
+        }
         let challenge = B256::repeat_byte(0x71);
         assert!(follower.announce_hybrid_rpc(challenge).await.is_err());
         let change = follower.takeover_change().await?;
@@ -1083,6 +1157,64 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         );
         let destination = follower_dir.path().join("mldsa65-voters");
         std::fs::create_dir(&destination)?;
+        if let Some(replacement_key_id) = replacement_key_id {
+            assert_eq!(change.cut.height, successor_epoch * BLOCKS_PER_EPOCH - 1);
+            let journal = follower_dir.path().join("term.json");
+            let previous_role = std::fs::read(&journal)?;
+            let assert_backup = |follower: &EmbeddedNode| -> anyhow::Result<()> {
+                assert_eq!(follower.identity(), &device_key.public_key());
+                assert_eq!(std::fs::read(&journal)?, previous_role);
+                Ok(())
+            };
+            let missing = follower
+                .take_over_hybrid_planned(dealt.keys().clone(), authorization.clone())
+                .await
+                .expect_err("a missing successor seed must leave the backup in place");
+            assert!(
+                missing
+                    .to_string()
+                    .contains("cannot read the ML-DSA validator seed"),
+                "{missing}"
+            );
+            assert_backup(&follower)?;
+
+            let seed_path = destination.join(format!("{replacement_key_id}.seed"));
+            vera_cli::write_private(&seed_path, &voter_seed)?;
+            let wrong = follower
+                .take_over_hybrid_planned(dealt.keys().clone(), authorization.clone())
+                .await
+                .expect_err("the incumbent seed must leave the backup in place");
+            assert!(
+                wrong
+                    .to_string()
+                    .contains("key differs from the certified validator key"),
+                "{wrong}"
+            );
+            assert_backup(&follower)?;
+            std::fs::remove_file(&seed_path)?;
+            vera_cli::write_private(seed_path, &replacement_seed)?;
+            follower
+                .take_over_hybrid_planned(dealt.keys().clone(), authorization)
+                .await?;
+            assert_eq!(follower.identity(), &identity);
+            let target = change.cut.height + 1;
+            let client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
+            wait_for_height(&client, target).await?;
+            let restored =
+                Mldsa65EvidenceStore::new(follower_dir.path().join("committee-evidence"))
+                    .restore(&anchor, successor_epoch)?;
+            let next = client
+                .read_finalized_revision_with_trust(target, &restored)
+                .await?;
+            assert_eq!(next.epoch, successor_epoch);
+            let old = client
+                .read_finalized_revision_with_trust(change.cut.height, &restored)
+                .await?;
+            assert_eq!(restored.finalized_block(&old)?.id().0, change.cut.block);
+            follower.stop().await?;
+            observing.stop().await?;
+            return Ok(());
+        }
         vera_cli::write_private(destination.join(format!("{key_id}.seed")), &voter_seed)?;
         follower
             .take_over_hybrid(dealt.keys().clone(), authorization.clone())

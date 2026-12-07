@@ -119,6 +119,74 @@ impl CheckpointCapture {
         }))
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn verify_planned_voter(
+        home: &Path,
+        anchor: (BlockId, NonZeroU64, ConsensusPublicKey),
+        configured: Option<Mldsa65ActivationPin>,
+        cut: vera_domain::TermCut,
+        identity: &vera_domain::PublicKey,
+    ) -> anyhow::Result<()> {
+        let (genesis, epoch_length, historical_key) = anchor;
+        let next_height = cut.height.checked_add(1).ok_or(CaptureError::Height)?;
+        anyhow::ensure!(
+            next_height % epoch_length.get() == 0,
+            "planned takeover requires the final block of an epoch",
+        );
+        let epoch = next_height / epoch_length.get();
+        let pin = resolve_pin(home, configured)?
+            .ok_or_else(|| anyhow::anyhow!("planned takeover requires a pinned ML-DSA schedule"))?;
+        anyhow::ensure!(
+            epoch > pin.epoch.get(),
+            "planned takeover requires a successor ML-DSA epoch",
+        );
+        let anchor = Mldsa65ScheduleAnchor {
+            genesis,
+            epoch_length,
+            historical_key,
+            activation_commitment: pin.commitment,
+        };
+        let store = Mldsa65EvidenceStore::new(home.join("committee-evidence"));
+        let trust = store.restore(&anchor, epoch - 1)?;
+        anyhow::ensure!(
+            trust.activation_epoch() == pin.epoch.get(),
+            "the archived ML-DSA activation differs from its pin",
+        );
+        let evidence = store
+            .archived_evidence(pin.epoch.get(), epoch)?
+            .ok_or(CaptureError::Boundary)?;
+        let boundary = trust.finalized_for_successor(&evidence.revision, epoch)?;
+        anyhow::ensure!(
+            boundary.height == cut.height && boundary.id().0 == cut.block,
+            "the certified successor boundary differs from the takeover cut",
+        );
+
+        let successor = vera_client::administration::verify_mldsa65_successor(
+            &serde_json::to_vec(&evidence)?,
+            &trust,
+            epoch,
+        )?;
+        let trust = trust.with_successor(successor)?;
+        let activation = crate::activation::Activation::from_verified_schedule(&trust)?;
+        let successor = Epoch::new(epoch);
+        let key_id = activation
+            .voter_key_id(successor, identity)
+            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
+        let previous_key_id = activation
+            .voter_key_id(Epoch::new(epoch - 1), identity)
+            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
+        anyhow::ensure!(
+            key_id != previous_key_id,
+            "the successor directory retains the incumbent ML-DSA voter key",
+        );
+        activation.load_voter(
+            successor,
+            identity,
+            &home.join("mldsa65-voters").join(format!("{key_id}.seed")),
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn activation_epoch(&self) -> Epoch {
         Epoch::new(self.activation_epoch.get())
     }
