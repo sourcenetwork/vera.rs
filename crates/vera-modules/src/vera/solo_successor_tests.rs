@@ -135,7 +135,7 @@ fn every_scope_field_and_the_current_device_credential_are_required() {
 
     let rotated = DeviceTransportKey {
         public_key: SigningKey::from_seed(&[21; 32]).public_key(),
-        ..credential.clone()
+        ..credential
     };
     assert!(matches!(
         payload.verify(&scope, &rotated),

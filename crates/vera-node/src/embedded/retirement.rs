@@ -14,7 +14,7 @@ pub struct PlannedVoterRetirement {
 }
 
 impl PlannedVoterRetirement {
-    pub(super) fn refusal(self) -> crate::TermRefusal {
+    pub(super) const fn refusal(self) -> crate::TermRefusal {
         crate::TermRefusal::PlannedVoterRetirement {
             term: self.term,
             cut: self.cut,

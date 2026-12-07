@@ -300,10 +300,7 @@ fn hybrid_device_enrollment_binds_the_deployment_sequence_identity_and_admission
     module
         .enroll_device_transport(&first.encode(), &genesis, 7)
         .unwrap();
-    assert_eq!(
-        module.device_transport(&device).unwrap(),
-        Some(first.key.clone())
-    );
+    assert_eq!(module.device_transport(&device).unwrap(), Some(first.key));
     module.validate_restored_device_transport().unwrap();
 
     let replacement = SigningKey::from_seed(&[17; 32]);

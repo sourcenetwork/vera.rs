@@ -97,7 +97,7 @@ impl LightBlockIndex {
 
     /// Select the first epoch whose certificates carry their own individual signers.
     #[must_use]
-    pub fn with_mldsa65_activation(mut self, epoch: Option<u64>) -> Self {
+    pub const fn with_mldsa65_activation(mut self, epoch: Option<u64>) -> Self {
         self.mldsa65_activation = epoch;
         self
     }

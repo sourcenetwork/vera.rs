@@ -155,10 +155,10 @@ impl VeraClient {
         debug!(method, "JSON-RPC request");
         let id = self.next_id();
         #[cfg(feature = "post-quantum")]
-        let request = match &self.endpoint {
-            Some(endpoint) => self.http.post(endpoint.url()),
-            None => self.http.post(&self.rpc_url),
-        };
+        let request = self.endpoint.as_ref().map_or_else(
+            || self.http.post(&self.rpc_url),
+            |endpoint| self.http.post(endpoint.url()),
+        );
         #[cfg(not(feature = "post-quantum"))]
         let request = self.http.post(&self.rpc_url);
         let mut response = request

@@ -87,7 +87,7 @@ fn capture(directory: PathBuf) {
                 futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
             let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
             let root = B256::from(combine_module_roots(&roots));
-            let point = native::record_proof_at([&a, &b, &h, &n], root.into(), ModuleId::Acp, KEY)
+            let point = native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Acp, KEY)
                 .await
                 .unwrap();
             drop((a, b, h, n));

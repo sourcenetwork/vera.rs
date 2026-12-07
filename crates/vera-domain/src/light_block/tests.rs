@@ -971,7 +971,7 @@ mod mldsa {
             })
         );
 
-        let mut later = descendant.clone();
+        let mut later = descendant;
         later.height = 125;
         later.ancestry = crate::testing::ancestry(125);
         later.context.round = Round::new(Epoch::new(5), View::new(20));

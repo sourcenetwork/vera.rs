@@ -2038,7 +2038,7 @@ async fn hybrid_backup_after_activation(
             );
             assert_eq!(std::fs::read(&journal).ok(), before);
             assert_eq!(endpoint.url(), previous_route);
-            fn sendable<T: Send>(future: T) -> T {
+            const fn sendable<T: Send>(future: T) -> T {
                 future
             }
             if interrupt_follow {
@@ -2442,7 +2442,7 @@ fn a_backup_joins_in_the_same_epoch_after_the_active_device_restarts() -> anyhow
     let key = DeviceKey::generate()?;
     let mut settings = backup::active(active_dir.path(), &dealt, &[&key]);
     let active = block_on(EmbeddedNode::start(settings.clone()))?;
-    run_until(&active, |height| height >= BLOCKS_PER_EPOCH + 1);
+    run_until(&active, |height| height > BLOCKS_PER_EPOCH);
     block_on(active.stop())?;
 
     // Keep the same epoch for the whole join, so it must use the boundary

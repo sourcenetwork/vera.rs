@@ -115,7 +115,7 @@ impl Authorization {
         }
     }
 
-    pub(crate) fn classical(&self) -> Option<&TermCertificate> {
+    pub(crate) const fn classical(&self) -> Option<&TermCertificate> {
         match self {
             Self::Classical(certificate) => Some(certificate),
             #[cfg(feature = "post-quantum")]

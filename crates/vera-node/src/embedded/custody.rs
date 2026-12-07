@@ -399,6 +399,6 @@ fn io(path: &Path, source: io::Error) -> EmbedError {
     .into()
 }
 
-fn refused(reason: &'static str) -> EmbedError {
+const fn refused(reason: &'static str) -> EmbedError {
     EmbedError::CustodyMigration(reason)
 }

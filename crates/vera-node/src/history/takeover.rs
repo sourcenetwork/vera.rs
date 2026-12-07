@@ -8,7 +8,7 @@ const TAKEOVER_PROOF: &[u8] = b"takeover_proof";
 const BATCH_IDS: u64 = 512;
 
 impl FinalizedHistory {
-    pub(crate) fn with_takeover_cut(mut self, cut: TermCut) -> Self {
+    pub(crate) const fn with_takeover_cut(mut self, cut: TermCut) -> Self {
         self.takeover_cut = Some(cut);
         self
     }

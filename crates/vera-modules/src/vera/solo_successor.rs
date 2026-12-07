@@ -221,7 +221,7 @@ impl SoloSuccessor {
             .map_err(SoloSuccessorError::DeviceProof)
     }
 
-    fn check_version(&self) -> Result<(), SoloSuccessorError> {
+    const fn check_version(&self) -> Result<(), SoloSuccessorError> {
         if self.version != VERSION {
             return Err(SoloSuccessorError::Version(self.version));
         }

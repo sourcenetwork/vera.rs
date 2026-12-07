@@ -482,7 +482,7 @@ impl CheckpointCapture {
         Ok(())
     }
 
-    pub(crate) fn activation_epoch(&self) -> Epoch {
+    pub(crate) const fn activation_epoch(&self) -> Epoch {
         Epoch::new(self.activation_epoch.get())
     }
 
@@ -924,7 +924,7 @@ mod tests {
                     url: "http://offline.invalid".into(),
                     through_epoch: pin.epoch,
                 }),
-                ..pin.clone()
+                ..pin
             };
             assert_eq!(
                 resolve_offline_pin(home.path(), Some(external.clone()))?,

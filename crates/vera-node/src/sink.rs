@@ -341,10 +341,10 @@ impl FinalizedSink for NodeSink {
         {
             upgrader.refresh_device_transports(self.executor.modules(), block.height);
         }
-        if !block.txs.is_empty() {
-            if let Some(devices) = &self.devices {
-                devices.read(self.executor.modules());
-            }
+        if !block.txs.is_empty()
+            && let Some(devices) = &self.devices
+        {
+            devices.read(self.executor.modules());
         }
 
         let gas_used = receipts.iter().map(|r| r.gas_used).sum();

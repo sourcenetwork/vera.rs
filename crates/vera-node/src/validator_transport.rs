@@ -811,7 +811,7 @@ struct ActivationPin {
 
 impl ActivationPin {
     #[cfg(any(test, feature = "post-quantum"))]
-    fn local(
+    const fn local(
         activation_epoch: NonZeroU64,
         commitment: B256,
         through_epoch: Option<NonZeroU64>,
@@ -850,10 +850,10 @@ pub(crate) struct TransportFinality {
 
 impl FinalityTrust for TransportFinality {
     fn finalized_block(&self, revision: &LightBlock) -> Result<Block, LightBlockError> {
-        match &self.committee {
-            Some(committee) => committee.finalized_block(revision),
-            None => self.historical.finalized_block(revision),
-        }
+        self.committee.as_ref().map_or_else(
+            || self.historical.finalized_block(revision),
+            |committee| committee.finalized_block(revision),
+        )
     }
 }
 

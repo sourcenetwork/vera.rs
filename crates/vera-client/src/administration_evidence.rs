@@ -277,7 +277,7 @@ enum LiveSchedule {
 }
 
 impl LiveSchedule {
-    fn genesis(&self) -> BlockId {
+    const fn genesis(&self) -> BlockId {
         match self {
             Self::Pending { anchor, .. } => anchor.genesis,
             Self::Certified(policy) => policy.genesis(),
