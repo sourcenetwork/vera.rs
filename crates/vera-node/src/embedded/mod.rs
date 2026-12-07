@@ -7,6 +7,7 @@
 mod active_address;
 mod approval;
 mod config;
+mod custody;
 mod device_set;
 mod directory;
 mod error;
@@ -30,6 +31,7 @@ use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
 pub use config::EmbeddedConfig;
+pub use custody::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
 pub use error::EmbedError;
 pub use retirement::{PlannedVoterRetirement, RetirementWatch};
 pub use role::{Backup, DeviceRole};

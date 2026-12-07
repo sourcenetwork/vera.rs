@@ -209,7 +209,10 @@ pub async fn run_node_with_options(
     let signing_key = match (&backup, &keys) {
         (Some(device), _) => device.signer(),
         (None, Some(keys)) => keys.signer(),
-        (None, None) => config.validator_key()?,
+        (None, None) => {
+            crate::solo::require_file_custody(&config.data_dir)?;
+            config.validator_key()?
+        }
     };
     let local = signing_key.public_key();
     let validator_index = match peers.participants.iter().position(|pk| *pk == local) {

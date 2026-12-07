@@ -12,6 +12,9 @@ pub enum EmbedError {
     /// The configuration cannot run.
     #[error("invalid configuration: {0}")]
     Config(&'static str),
+    /// The legacy validator could not move into protected host custody.
+    #[error("cannot migrate solo validator custody: {0}")]
+    CustodyMigration(&'static str),
     /// A running node refused a new set of devices.
     #[error(transparent)]
     Devices(#[from] crate::DeviceRefusal),

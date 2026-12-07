@@ -123,6 +123,42 @@ impl FileSecretStore {
         Some(decode_secret(&raw).expect("validated stored DKG share"))
     }
 
+    /// Check that every legacy persisted secret is compatible with the
+    /// single-share store used by a host-held solo validator.
+    pub(crate) fn solo_custody_share(&self, local: &impl PublicKey) -> anyhow::Result<Share> {
+        use commonware_cryptography::bls12381::primitives::variant::MinSig;
+        use commonware_math::algebra::CryptoGroup as _;
+
+        let data = self.inner.lock();
+        let Some(latest) = data.shares.values().next_back() else {
+            anyhow::bail!("consensus share is missing");
+        };
+        let share = decode_secret::<Share>(latest)?;
+        for raw in data.shares.values() {
+            anyhow::ensure!(
+                decode_secret::<Share>(raw)? == share,
+                "solo consensus shares differ"
+            );
+        }
+        let dealer = hex::encode(local.encode());
+        let (commitment, private) = share.private.expose(|scalar| {
+            let point = <MinSig as Variant>::Public::generator() * scalar;
+            let commitment = Sha256::hash(&[&vec![point].encode()]);
+            let private =
+                zeroize::Zeroizing::new(DealerPrivMsg::new(scalar.clone()).encode().to_vec());
+            (hex::encode(commitment.0), private)
+        });
+        let suffix = format!(":{dealer}:{commitment}");
+        for (key, raw) in &data.dealings {
+            let value = zeroize::Zeroizing::new(hex::decode(raw)?);
+            anyhow::ensure!(
+                key.ends_with(&suffix) && value.as_slice() == private.as_slice(),
+                "legacy DKG dealing cannot be reconstructed from the solo share",
+            );
+        }
+        Ok(share)
+    }
+
     /// Seed the store with a trusted-setup share for `epoch`.
     pub fn put_initial_share(&self, epoch: Epoch, share: Share) -> anyhow::Result<()> {
         self.update(|data| {

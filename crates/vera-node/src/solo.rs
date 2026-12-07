@@ -19,6 +19,8 @@ mod follow;
 mod keys;
 mod record;
 
+pub(crate) const CUSTODY_MARKER: &str = "solo-custody-migration.json";
+
 pub(crate) use adopt::{adopt_solo, export_solo};
 pub use deployment::SoloDeployment;
 pub use device_key::DeviceKey;
@@ -135,6 +137,18 @@ pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, S
     })
 }
 
+/// Check host-held keys against the only validator and its genesis share.
+pub(crate) fn verify_solo_custody(record: &[u8], keys: &SoloKeys) -> Result<(), SoloError> {
+    let genesis = record::decode(record)?;
+    let public = keys.public_key();
+    if !matches!(genesis.validators.as_slice(), [only]
+        if only.consensus_pubkey == consensus_pubkey(&public) && only.address == address(&public))
+    {
+        return Err(SoloError::Mismatch("validator key"));
+    }
+    adopt::check_share(&genesis, keys)
+}
+
 /// Create the deployment in `config.data_dir`, or reopen the one already there.
 ///
 /// The first call deals the consensus share from operating-system randomness and
@@ -153,6 +167,7 @@ pub(crate) fn prepare_solo_with_transport(
     transport: Option<&crate::TransportSeed>,
 ) -> Result<(VeraGenesis, PeerSet), SoloError> {
     let directory = &config.data_dir;
+    require_file_custody(directory)?;
     std::fs::create_dir_all(directory).map_err(|source| io(directory, source))?;
     let key = config.validator_key()?;
     let local = key.public_key();
@@ -191,6 +206,18 @@ pub(crate) fn prepare_solo_with_transport(
         vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
     }
     Ok((genesis, lone_peer(local, listen)))
+}
+
+/// A committed custody marker fences the old file-backed validator path.
+pub(crate) fn require_file_custody(directory: &Path) -> Result<(), SoloError> {
+    let marker = directory.join(CUSTODY_MARKER);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Err(SoloError::Incomplete(
+            "validator keys have moved to protected host custody",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io(&marker, error)),
+    }
 }
 
 /// Refuse a genesis that is not `identity`'s deployment validated by `local`.

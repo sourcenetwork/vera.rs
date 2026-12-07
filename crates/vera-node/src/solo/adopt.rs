@@ -102,7 +102,7 @@ pub(crate) fn export_solo(directory: &Path) -> Result<SoloDeployment, SoloError>
 ///
 /// A committee of one reshares to itself with a constant polynomial, so this is
 /// also the share of every later epoch the lone validator runs.
-fn check_share(genesis: &VeraGenesis, keys: &SoloKeys) -> Result<(), SoloError> {
+pub(super) fn check_share(genesis: &VeraGenesis, keys: &SoloKeys) -> Result<(), SoloError> {
     let output = genesis
         .decode_epoch_info()
         .map_err(|error| SoloError::Genesis(error.to_string()))?

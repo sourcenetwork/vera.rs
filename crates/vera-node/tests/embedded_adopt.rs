@@ -125,6 +125,178 @@ fn a_second_directory_opens_the_exported_deployment_from_its_genesis() {
 }
 
 #[test]
+fn legacy_custody_moves_only_verified_keys_and_reopens_after_partial_removal() {
+    use alloy_primitives::B256;
+    use std::fs;
+    use vera_node::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
+    use zeroize::Zeroizing;
+
+    let home = tempfile::tempdir().unwrap();
+    let custody = tempfile::tempdir().unwrap();
+    assert!(!has_migrated_legacy_solo_custody(home.path(), B256::ZERO).unwrap());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    let chain_id = 9_431;
+    let settings = config(home.path(), chain_id);
+    let original = block_on(EmbeddedNode::start(settings.clone())).unwrap();
+    let genesis = original.genesis_id();
+    assert!(!has_migrated_legacy_solo_custody(home.path(), genesis).unwrap());
+    let submission = finalize_a_write(&original, &BlsSigner::new(60u64.into(), chain_id).unwrap());
+    assert!(matches!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, _| panic!("live custody")),
+        Err(EmbedError::DirectoryInUse(_))
+    ));
+    block_on(original.stop()).unwrap();
+
+    let validator = home.path().join("validator.key");
+    let secrets = home.path().join("secrets.json");
+    let marker = home.path().join("solo-custody-migration.json");
+    let legacy_validator = Zeroizing::new(fs::read(&validator).unwrap());
+    let legacy_secrets = Zeroizing::new(fs::read(&secrets).unwrap());
+    let storage = fs::OpenOptions::new()
+        .write(true)
+        .open(home.path().join("commonware/.hold"))
+        .unwrap();
+    storage.try_lock().unwrap();
+    assert!(matches!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, _| panic!(
+            "live Commonware storage"
+        )),
+        Err(EmbedError::DirectoryInUse(_))
+    ));
+    drop(storage);
+    let expected = SoloDeployment::create(&settings.genesis, settings.p2p_listen).unwrap();
+    assert!(
+        migrate_legacy_solo_custody(home.path(), B256::ZERO, |_, _| panic!("foreign genesis"))
+            .is_err()
+    );
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, legacy| {
+            assert!(legacy.is_some());
+            anyhow::bail!("protected write failed");
+        })
+        .is_err()
+    );
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, _| Ok(expected.keys().clone()))
+            .is_err()
+    );
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, legacy| {
+            Ok(SoloKeys::decode(
+                legacy.unwrap().validator_key().as_slice(),
+                expected.keys().share().as_slice(),
+            )?)
+        })
+        .is_err()
+    );
+    assert!(validator.exists() && secrets.exists());
+    assert!(!marker.exists());
+
+    let protected = custody.path().join("custody-fixture");
+    let load = || -> anyhow::Result<SoloKeys> {
+        let raw = Zeroizing::new(fs::read(&protected)?);
+        let (private, share) = raw.split_at(32);
+        Ok(SoloKeys::decode(private, share)?)
+    };
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |scope, legacy| {
+            assert_eq!(scope, genesis);
+            let keys = legacy.expect("first attempt exports only validated keys");
+            let mut record = keys.validator_key();
+            record.extend_from_slice(keys.share().as_slice());
+            vera_cli::write_private(&protected, record.as_slice())?;
+            anyhow::bail!("interrupted before returning the protected read-back");
+        })
+        .is_err()
+    );
+    assert!(validator.exists() && secrets.exists());
+    assert!(!marker.exists());
+    let deployment = migrate_legacy_solo_custody(home.path(), genesis, |scope, legacy| {
+        assert_eq!(scope, genesis);
+        assert!(legacy.is_some());
+        load()
+    })
+    .unwrap();
+    assert!(marker.is_file());
+    assert!(!validator.exists() && !secrets.exists());
+    assert!(has_migrated_legacy_solo_custody(home.path(), genesis).unwrap());
+    assert!(has_migrated_legacy_solo_custody(home.path(), B256::ZERO).is_err());
+
+    // A crash immediately after the marker leaves both files in place.
+    vera_cli::write_private(&validator, legacy_validator.as_slice()).unwrap();
+    vera_cli::write_private(&secrets, legacy_secrets.as_slice()).unwrap();
+    assert!(has_migrated_legacy_solo_custody(home.path(), genesis).is_err());
+    let fenced = block_on(EmbeddedNode::start(settings.clone())).unwrap_err();
+    assert!(
+        fenced.to_string().contains("protected host custody"),
+        "{fenced}"
+    );
+    assert!(validator.exists() && secrets.exists());
+
+    // A crash after the first unlink leaves just the verified share file.
+    // An unexpected file at that name must be left untouched.
+    fs::remove_file(&validator).unwrap();
+    fs::remove_file(&secrets).unwrap();
+    vera_cli::write_private(&secrets, b"replacement").unwrap();
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, _| panic!(
+            "changed legacy share file"
+        ))
+        .is_err()
+    );
+    assert_eq!(fs::read(&secrets).unwrap(), b"replacement");
+    fs::remove_file(&secrets).unwrap();
+    vera_cli::write_private(&secrets, legacy_secrets.as_slice()).unwrap();
+    let saved_marker = fs::read(&marker).unwrap();
+    assert!(
+        migrate_legacy_solo_custody(home.path(), genesis, |_, legacy| {
+            assert!(legacy.is_none());
+            anyhow::bail!("protected read failed");
+        })
+        .is_err()
+    );
+    assert!(secrets.exists());
+    assert!(has_migrated_legacy_solo_custody(home.path(), genesis).is_err());
+    assert!(block_on(EmbeddedNode::start(settings.clone())).is_err());
+    assert!(
+        !validator.exists(),
+        "an interrupted migration also fences file-backed startup"
+    );
+    let reopened = migrate_legacy_solo_custody(home.path(), genesis, |_, legacy| {
+        assert!(legacy.is_none());
+        load()
+    })
+    .unwrap();
+    assert_eq!(reopened.keys().public_key(), deployment.keys().public_key());
+    assert_eq!(fs::read(&marker).unwrap(), saved_marker);
+    assert!(has_migrated_legacy_solo_custody(home.path(), genesis).unwrap());
+    assert!(!validator.exists() && !secrets.exists());
+    assert!(
+        block_on(EmbeddedNode::start(settings)).is_err(),
+        "file-backed start cannot regenerate the old identity"
+    );
+    assert!(!validator.exists());
+
+    let held = block_on(EmbeddedNode::start(adopt(home.path(), reopened))).unwrap();
+    assert_eq!(held.genesis_id(), genesis);
+    let receipt: Option<ReceiptResponse> = block_on(
+        held.rpc()
+            .request("vera_getReceiptProof", vec![json!(submission)]),
+    )
+    .unwrap();
+    assert!(
+        receipt
+            .expect("the migrated validator retains legacy history")
+            .verify(submission, held.consensus_key())
+            .unwrap()
+            .success()
+    );
+    finalize_a_write(&held, &BlsSigner::new(61u64.into(), chain_id).unwrap());
+    block_on(held.stop()).unwrap();
+    assert_no_key_material(home.path(), deployment.keys());
+}
+
+#[test]
 fn a_deployment_dealt_in_memory_runs_without_key_files() {
     let directory = tempfile::tempdir().unwrap();
     let chain_id = 9_422;
