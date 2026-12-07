@@ -17,7 +17,9 @@ use vera_permission::{RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordResponse}
 
 use crate::{
     ClientError, VeraClient,
-    administration_evidence::{Mldsa65EvidenceError, persist_evidence, read_evidence},
+    administration_evidence::{
+        Mldsa65EvidenceError, persist_evidence, read_evidence, validate_epoch_height,
+    },
 };
 
 /// Deployment configuration used to verify the initial hybrid transport directory.
@@ -459,5 +461,5 @@ const fn validate_horizon(anchor: &TransportAnchor, through_epoch: u64) -> Resul
             "invalid transport proof horizon",
         ));
     }
-    Ok(())
+    validate_epoch_height(anchor.epoch_length, through_epoch)
 }

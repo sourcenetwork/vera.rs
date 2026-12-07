@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File},
     io::{self, Read as _, Write as _},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -460,6 +461,12 @@ impl VeraClient {
         activation_epoch: u64,
         required_through: u64,
     ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
+        if activation_epoch == 0 {
+            return Err(
+                ClientError::InvalidResponse("ML-DSA activation cannot start at genesis").into(),
+            );
+        }
+        validate_epoch_height(anchor.epoch_length, required_through.max(activation_epoch))?;
         let (store, anchor) = (store.clone(), *anchor);
         let local = store.clone();
         let existing = tokio::task::spawn_blocking(move || {
@@ -503,6 +510,18 @@ impl VeraClient {
         let response = response.ok_or(Mldsa65EvidenceError::MissingArchivedEpoch(epoch))?;
         Ok(serde_json::to_vec(&response).map_err(ClientError::from)?)
     }
+}
+
+pub(crate) const fn validate_epoch_height(
+    epoch_length: NonZeroU64,
+    epoch: u64,
+) -> Result<(), ClientError> {
+    if epoch.checked_mul(epoch_length.get()).is_none() {
+        return Err(ClientError::InvalidResponse(
+            "required epoch exceeds the block height range",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn persist_evidence(
