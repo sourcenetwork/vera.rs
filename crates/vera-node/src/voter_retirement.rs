@@ -107,6 +107,10 @@ impl VoterRetirement {
     }
 
     #[cfg(feature = "post-quantum")]
+    #[expect(
+        dead_code,
+        reason = "the keyless replacement nomination does not call it yet"
+    )]
     pub(crate) fn replacing(mut self, replacement: &PublicKey) -> anyhow::Result<Self> {
         let replacement = crate::term::device_id(replacement);
         anyhow::ensure!(

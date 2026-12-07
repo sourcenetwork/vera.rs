@@ -72,22 +72,26 @@ vera-genesis = { path = "crates/vera-genesis", version = "=0.2.0" }
 vera-harness = { path = "crates/vera-harness", version = "=0.2.0" }
 vera-test-infra = { path = "crates/vera-test-infra", version = "=0.2.0" }
 
-# Commonware (calver 2026.9.0)
-commonware-actor = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-p2p = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-utils = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-codec = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-runtime = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-consensus = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-cryptography = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-math = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-parallel = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-storage = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-broadcast = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-resolver = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-macros = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-glue = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
-commonware-stream = { git = "https://github.com/commonwarexyz/monorepo", rev = "27b5591cfd95e080d26031513f2539ee3148a1c1" }
+# Commonware: Commonware's post-quantum stack (head of commonwarexyz/monorepo#5999,
+# 27b5591cfd) plus the Glue entry points Vera needs (per-epoch engine, per-epoch probe
+# verification, plan certificate codecs, boundary from marshal), on the temporary fork
+# branch iverc/commonware-upstream `vera/pq-glue`. Temporary until upstream carries the
+# Glue changes; a release depends only on a published Commonware.
+commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
 
 orbis-reporting = "=0.0.3"
 
