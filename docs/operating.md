@@ -119,10 +119,27 @@ and the directory must match the ceremony roster. A missing or mismatched
 seed stops the node before discovery.
 
 Bootstrap handshakes authenticate the launch configuration before the DKG
-output exists. Validator handshakes after DKG use the genesis block ID
-under a separate domain. Omitting the field selects the existing
+output exists. Validator handshakes after DKG bind the genesis block ID,
+under either suite. Omitting the field selects the existing
 classical bootstrap path. The setting does not change the BLS DKG or the
 epoch-zero finality signature suite.
+
+### Moving a running deployment to hybrid transport
+
+1. Each validator generates its transport key with
+   `verad generate-transport-key` and keeps the seed in its data directory.
+2. Operators approve each binding with `EnrollMldsa65TransportKey`, then
+   publish `PublishMldsa65TransportCheckpoint` for a frozen epoch `A`.
+3. Validators that hold their seed and the certified directory register
+   each other under the hybrid suite from epoch `A` and connect hybrid.
+
+The upgrade does not need every validator at once. During epoch `A` a
+validator still without its seed or the directory is reached over the
+classical suite, so a rolling restart that stages one seed at a time keeps
+finalizing. From epoch `A + 1` its peers refuse its classical connections:
+it is cut off until it installs its seed (a restart, or the archive refresh
+of a pin with an `archive` source) and the directory. A validator the
+directory does not name stays classical.
 
 A backup on a hybrid deployment needs a certified device transport binding
 before opening its first connection. Pair the device under its Ed25519

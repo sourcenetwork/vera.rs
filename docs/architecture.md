@@ -280,8 +280,9 @@ epoch and ML-DSA-65 attributable certificates after it; marshal holds both
 and each epoch's Simplex runs on its own scheme. Committees after activation
 are published in state and verified one epoch at a time from an
 independently provisioned pin. Peers authenticate with SAKE V2 in a
-classical (X25519, Ed25519) or hybrid (X-Wing, ML-DSA-65) suite chosen per
-peer from the certified transport directory; devices use their own enrolled
+classical (X25519, Ed25519) or hybrid (X-Wing, ML-DSA-65) suite that each
+tracked peer set registers per peer from the certified transport directory
+of its epoch, so the suites change one epoch at a time; devices use their own enrolled
 ML-DSA-65 transport keys. The line runs on a temporary Commonware fork pin
 whose storage formats differ from Commonware 2026.10. See
 [post-quantum](post-quantum.md).

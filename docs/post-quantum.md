@@ -97,14 +97,46 @@ before its transport key is certified.
 
 A fresh deployment selects hybrid transport from genesis: each validator runs
 `verad generate-transport-key`, and the public bindings go into genesis
-`validator_transport`. The bootstrap handshake binds the launch
-configuration; runtime handshakes bind the genesis block ID under
-`/xwing-mldsa65/v1/`. Without the field the deployment stays classical. A
+`validator_transport`. Without the field the deployment starts classical. A
 running deployment moves to hybrid by operator commands:
 `EnrollMldsa65TransportKey`, then `PublishMldsa65TransportCheckpoint` for a
-frozen epoch, with `PublishMldsa65TransportSuccessor` for replacements. Each
-node picks a peer's suite from the certified directory of the epoch. See
-[operating](operating.md#hybrid-transport-from-genesis).
+frozen epoch, with `PublishMldsa65TransportSuccessor` for replacements.
+
+Both suites of a network run under one namespace that binds the genesis
+block ID (`/runtime/v1/`), or the launch configuration during the genesis
+ceremony (`/bootstrap/v1/`); SAKE V2 commits each suite's scheme byte, which
+separates them, and a listener accepts either under the one namespace.
+
+### Suites per peer
+
+Every tracked peer set registers a suite per peer with Commonware's
+`track_suites` (`transport_suites.rs`, `ValidatorUpgrader::suites`). The set
+of an epoch registers:
+
+| Peer | Suite |
+| --- | --- |
+| Named by the certified directory in effect at the epoch | Hybrid, under its directory key |
+| A validator the directory does not name, or any peer before the first directory | Classical |
+| A device with a certified transport binding, under a directory | Hybrid, under its device key |
+| A device without one, under a directory | Not admitted |
+| Any peer, while this node cannot sign the hybrid suite (no seed) | Classical |
+
+Discovery dials a peer under the suite of the newest set that names it and
+accepts it under any suite a tracked set still registers; a newer set's
+suite replaces an existing connection. When the suites change, the set of
+the epoch before the change stays tracked for one epoch and is evicted with
+the next epoch's set (`DeviceList::refresh`), and Commonware closes the
+connections made under it. So during the activation epoch a validator that
+has not installed its seed or the directory is still reached over the
+classical suite; from the epoch after it, a classical dial is refused and the
+validator is cut off until it installs both. A peer that offers the classical
+suite where only its hybrid suite is registered is refused.
+
+Installing a directory or the node's own key registers the retained sets
+again; no session is cancelled. A node signs the classical suite with its
+Ed25519 identity from the start and adds its ML-DSA-65 key once a directory
+names it and its seed is present. See
+[operating](operating.md#moving-a-running-deployment-to-hybrid-transport).
 
 ## Device credentials
 
@@ -166,9 +198,12 @@ revision together, on fresh state.
 
 ## Limits
 
-- A peer's suite is chosen inside Vera's upgrader; Commonware's per-peer
-  suites and connection replacement are not used yet, so there is no staged
-  classical-to-hybrid upgrade test on a running cluster.
+- The staged classical-to-hybrid upgrade has unit and handshake coverage
+  (`upgrader_tests.rs`, `devices_tests.rs`); the four-validator and
+  embedded-device scenarios of a rolling upgrade are not written yet.
+- A validator whose own key changes keeps one ML-DSA-65 signer: a peer that
+  still registers the old key reaches it only after installing the successor
+  directory.
 - Falcon-512 is not selectable: records and pins carry the scheme byte, but
   enrollment, staging and verification exist for ML-DSA-65 only.
 - The keyless handoff (nomination to live committee publication, start on
