@@ -361,6 +361,7 @@ fn respond(f: &Fixture, method: &str, params: &serde_json::Value) -> serde_json:
             .unwrap()
         }
         "vera_getReceiptProof" => serde_json::to_value(&f.receipts).unwrap(),
+        "vera_getMldsa65CommitteeEvidence" => serde_json::Value::Null,
         method => panic!("unexpected RPC: {method}"),
     }
 }
@@ -1138,6 +1139,78 @@ impl AcpTransport for FixtureTransport {
             .boxed())
         })
     }
+}
+
+#[cfg(feature = "post-quantum")]
+#[tokio::test]
+async fn receipt_requests_the_successor_committee_before_any_header_is_seen() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_client::administration::{
+        Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65LiveFinality,
+    };
+    use vera_domain::{Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust};
+
+    const SEED: u64 = 42;
+    const SUCCESSOR: u64 = 4;
+    let mut fixture = fixture(SEED);
+    let trusted = ConsensusPublicKey::decode(Copying(&hex::decode(&fixture.key).unwrap())).unwrap();
+    let mut block = vera_domain::verify_finalized_block(&fixture.light, &trusted).unwrap();
+    block.height = SUCCESSOR * (HEIGHT + 1);
+    block.ancestry = ancestry(block.height);
+    block.context.round = Round::new(Epoch::new(SUCCESSOR), View::new(block.height));
+    let (revision, _) = certify(SEED, &block);
+    fixture.receipts = Some(ReceiptResponse {
+        revision,
+        gas_limit: 0,
+        receipts: Vec::new(),
+    });
+    let server = Server::start(fixture).await;
+    let transport = Arc::new(FixtureTransport {
+        fixture: server.fixture.clone(),
+        headers: parking_lot::Mutex::new(None),
+        failure: parking_lot::Mutex::new(None),
+    });
+    let schedule = || {
+        let checkpoint = Mldsa65Checkpoint {
+            genesis: BlockId(B256::repeat_byte(0x55)),
+            epoch: SUCCESSOR - 1,
+            validators: vec![(ed25519::PrivateKey::from_seed(SEED).public_key(), [1; 1952])],
+        };
+        let activation = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        Mldsa65TransitionTrust::new(
+            trusted,
+            activation,
+            std::num::NonZeroU64::new(HEIGHT + 1).unwrap(),
+        )
+    };
+
+    let submission = B256::repeat_byte(0x21);
+    let fixed = ProofClient::with_transition(transport.clone(), schedule());
+    let error = fixed
+        .fetch_and_verify_receipt(submission)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_domain::ReceiptResponseError>(),
+        Some(vera_domain::ReceiptResponseError::Finality(
+            vera_domain::LightBlockError::UntrustedFinalityEpoch(SUCCESSOR),
+        ))
+    ));
+
+    let directory = tempfile::tempdir().unwrap();
+    let live = ProofClient::with_live_finality(
+        transport,
+        Arc::new(Mldsa65LiveFinality::new(
+            schedule(),
+            Arc::new(vera_client::VeraClient::new(&server.url)),
+            Mldsa65EvidenceStore::new(directory.path()),
+        )),
+    );
+    let error = live.fetch_and_verify_receipt(submission).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Mldsa65EvidenceError>(),
+        Some(Mldsa65EvidenceError::MissingArchivedEpoch(SUCCESSOR))
+    ));
 }
 
 #[cfg(feature = "post-quantum")]

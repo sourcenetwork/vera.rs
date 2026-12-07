@@ -9,7 +9,7 @@ use std::sync::Arc;
 use alloy_primitives::B256;
 use commonware_codec::DecodeExt as _;
 use eyre::{WrapErr, ensure};
-use vera_domain::{Block, FinalityTrust, LightBlockError};
+use vera_domain::{Block, ExecutionReceipt, FinalityTrust, LightBlockError, ReceiptResponse};
 use vera_permission::ObjectRegistration;
 
 use crate::header_sync::SyncState;
@@ -107,6 +107,39 @@ impl ProofClient {
         rpc::light_block(self.transport.as_ref(), height).await
     }
 
+    /// Verify a supplied revision, extending live trust if its committee is missing.
+    pub async fn verify_finalized_block(&self, light: &LightBlock) -> eyre::Result<Block> {
+        let result = self.finality.finalized_block(light);
+        #[cfg(feature = "post-quantum")]
+        if let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) = &result
+            && self.finality.refresh_committee(*epoch).await?
+        {
+            return Ok(self.finality.finalized_block(light)?);
+        }
+        Ok(result?)
+    }
+
+    /// Verify a supplied receipt under the configured finality and receipt commitment.
+    ///
+    /// A live verifier can authenticate the receipt's committee before the
+    /// header stream has observed that epoch.
+    pub async fn verify_receipt_response<'a>(
+        &self,
+        submission: B256,
+        response: &'a ReceiptResponse,
+    ) -> eyre::Result<&'a ExecutionReceipt> {
+        let result = response.verify_with_finality(submission, &self.finality);
+        #[cfg(feature = "post-quantum")]
+        if let Err(vera_domain::ReceiptResponseError::Finality(
+            LightBlockError::UntrustedFinalityEpoch(epoch),
+        )) = &result
+            && self.finality.refresh_committee(*epoch).await?
+        {
+            return Ok(response.verify_with_finality(submission, &self.finality)?);
+        }
+        Ok(result?)
+    }
+
     /// Authenticate the requested revision using the configured consensus key.
     pub async fn verified_state(&self, height: u64) -> eyre::Result<SyncState> {
         let light = self
@@ -117,22 +150,7 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = match (self.finality.finalized_block(&light), &self.finality) {
-            #[cfg(feature = "post-quantum")]
-            (
-                Err(LightBlockError::UntrustedFinalityEpoch(epoch)),
-                ConfiguredFinality::Live(trust),
-            ) => {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    trust.refresh_through(epoch),
-                )
-                .await
-                .wrap_err("recovering the finality schedule timed out")??;
-                trust.finalized_block(&light)?
-            }
-            (result, _) => result?,
-        };
+        let block = self.verify_finalized_block(&light).await?;
         Ok(SyncState {
             height,
             timestamp: block.timestamp,
@@ -258,8 +276,9 @@ impl ProofClient {
         let Some(response) = rpc::receipt_proof(self.transport.as_ref(), submission).await? else {
             return Ok(None);
         };
-        let receipt = response
-            .verify_with_finality(submission, &self.finality)?
+        let receipt = self
+            .verify_receipt_response(submission, &response)
+            .await?
             .clone();
         Ok(Some(VerifiedReceipt {
             receipt,
@@ -304,6 +323,22 @@ enum ConfiguredFinality {
     Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
     #[cfg(feature = "post-quantum")]
     Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
+}
+
+#[cfg(feature = "post-quantum")]
+impl ConfiguredFinality {
+    async fn refresh_committee(&self, epoch: u64) -> eyre::Result<bool> {
+        let Self::Live(trust) = self else {
+            return Ok(false);
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            trust.refresh_through(epoch),
+        )
+        .await
+        .wrap_err("recovering the finality schedule timed out")??;
+        Ok(true)
+    }
 }
 
 impl FinalityTrust for ConfiguredFinality {
