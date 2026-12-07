@@ -78,17 +78,18 @@ pub fn migrate_legacy_solo_custody(
 /// Move a running deployment's legacy custody offline after checking that it
 /// can resume with the locally certified ML-DSA voter for its next block.
 ///
-/// This requires the pinned schedule and the matching voter seed to be present
-/// locally. A recorded validator retirement prevents this active-mode migration.
+/// This requires the pinned schedule, voter seed and certified validator
+/// transport seed to be present locally. A recorded validator retirement prevents this active-mode migration.
 #[cfg(feature = "post-quantum")]
 pub fn migrate_legacy_mldsa65_solo_custody(
     home: &Path,
     expected_genesis: B256,
     pin: crate::Mldsa65ActivationPin,
+    transport: &crate::TransportSeed,
     custody: impl FnOnce(B256, Option<&SoloKeys>) -> anyhow::Result<SoloKeys>,
 ) -> Result<SoloDeployment, EmbedError> {
     migrate(home, expected_genesis, custody, |public, keys| {
-        verify_active_voter(home, public, &pin, keys)
+        verify_active_voter(home, public, &pin, transport, keys)
     })
 }
 
@@ -199,6 +200,7 @@ fn verify_active_voter(
     home: &Path,
     public: &crate::SoloPublicGenesis,
     pin: &crate::Mldsa65ActivationPin,
+    transport: &crate::TransportSeed,
     keys: &SoloKeys,
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
@@ -215,8 +217,8 @@ fn verify_active_voter(
         installed.as_ref().is_none_or(|installed| installed == pin),
         "the supplied ML-DSA pin differs from the installed pin"
     );
-    let genesis = B256::from(public.genesis_id);
-    let history = crate::FinalizedHistory::open_stored(&home.join("history"), &genesis, None)?;
+    let genesis_id = B256::from(public.genesis_id);
+    let history = crate::FinalizedHistory::open_stored(&home.join("history"), &genesis_id, None)?;
     let height = history
         .head_height()
         .checked_add(1)
@@ -231,7 +233,7 @@ fn verify_active_voter(
         .as_ref()
         .map_or(epoch, |archive| epoch.max(archive.through_epoch.get()));
     let anchor = Mldsa65ScheduleAnchor {
-        genesis: BlockId(genesis),
+        genesis: BlockId(genesis_id),
         epoch_length: public.blocks_per_epoch,
         historical_key: public.consensus_key,
         activation_commitment: pin.commitment,
@@ -243,17 +245,26 @@ fn verify_active_voter(
         "the archived ML-DSA activation differs from its pin"
     );
     let activation = crate::activation::Activation::from_verified_schedule(&schedule)?;
-    let epoch = Epoch::new(epoch);
+    let next_epoch = Epoch::new(epoch);
     let identity = keys.public_key();
     let key_id = activation
-        .voter_key_id(epoch, &identity)
+        .voter_key_id(next_epoch, &identity)
         .context("the local validator has no certified ML-DSA voter for its next block")?;
     activation.load_voter(
-        epoch,
+        next_epoch,
         &identity,
         &home.join("mldsa65-voters").join(format!("{key_id}.seed")),
     )?;
-    Ok(())
+    let genesis = serde_json::from_slice(&public.record)?;
+    crate::validator_transport::verify_active_custody(
+        home,
+        (BlockId(genesis_id), public.blocks_per_epoch),
+        epoch,
+        &genesis,
+        &identity,
+        transport,
+        &schedule,
+    )
 }
 
 fn check_marker(record: &Migration, genesis: B256) -> Result<(), EmbedError> {

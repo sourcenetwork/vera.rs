@@ -794,6 +794,7 @@ async fn hybrid_backup_after_activation(
                 &active_dir,
                 genesis_id,
                 pin.clone(),
+                &validator_seed,
                 |_, _| { panic!("migration called custody with no certified voter seed") }
             ),
             Err(vera_node::EmbedError::CustodyPreflight(_))
@@ -801,10 +802,22 @@ async fn hybrid_backup_after_activation(
         assert!(validator_file.is_file());
         assert!(secrets_file.is_file());
         vera_cli::write_private(&path, &voter_seed)?;
+        let wrong_transport = TransportSeed::generate()?;
+        assert!(matches!(
+            vera_node::migrate_legacy_mldsa65_solo_custody(
+                &active_dir,
+                genesis_id,
+                pin.clone(),
+                &wrong_transport,
+                |_, _| panic!("migration called custody with the wrong validator transport key")
+            ),
+            Err(vera_node::EmbedError::CustodyPreflight(_))
+        ));
         let adopted = vera_node::migrate_legacy_mldsa65_solo_custody(
             &active_dir,
             genesis_id,
             pin.clone(),
+            &validator_seed,
             |_, legacy| {
                 Ok(legacy
                     .expect("migration still has both source files")

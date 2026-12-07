@@ -1015,6 +1015,62 @@ fn activation_pin(home: &Path, evidence: &Path) -> anyhow::Result<Option<Activat
     }
 }
 
+#[cfg(feature = "post-quantum")]
+pub(crate) fn verify_active_custody(
+    home: &Path,
+    anchor: (BlockId, NonZeroU64),
+    next_epoch: u64,
+    genesis: &vera_genesis::VeraGenesis,
+    identity: &PublicKey,
+    seed: &crate::TransportSeed,
+    trust: &impl FinalityTrust,
+) -> anyhow::Result<()> {
+    let evidence = home.join("transport-evidence");
+    let Some(pin) = activation_pin(home, &evidence)? else {
+        return verify_genesis_transport_custody(home, genesis, identity, seed);
+    };
+    let activation = pin.activation_epoch.get();
+    if pin.capture_only {
+        anyhow::ensure!(
+            next_epoch < activation,
+            "transport capture mode cannot reopen at or after activation"
+        );
+        return verify_genesis_transport_custody(home, genesis, identity, seed);
+    }
+    if pin.through_epoch.is_none()
+        && next_epoch < activation
+        && !evidence.join("activation.json").try_exists()?
+    {
+        return verify_genesis_transport_custody(home, genesis, identity, seed);
+    }
+    let anchor = TransportAnchor {
+        genesis: anchor.0,
+        epoch_length: anchor.1,
+        activation_epoch: activation,
+        commitment: pin.commitment,
+    };
+    let epoch = next_epoch.max(pin.through_epoch.map_or(activation, NonZeroU64::get));
+    let store = TransportEvidenceStore::new(evidence);
+    let directory = store.restore(&anchor, epoch, trust)?;
+    let directory = store.restore_local_successors(directory, trust)?;
+    verify_directory_transport_custody(home, &directory, identity, seed)
+}
+
+#[cfg(feature = "post-quantum")]
+fn verify_genesis_transport_custody(
+    home: &Path,
+    genesis: &vera_genesis::VeraGenesis,
+    identity: &PublicKey,
+    seed: &crate::TransportSeed,
+) -> anyhow::Result<()> {
+    let key = genesis
+        .validator_transport_keys()?
+        .and_then(|mut keys| keys.remove(identity))
+        .ok_or_else(|| anyhow::anyhow!("no genesis transport key for this validator"))?;
+    ValidatorUpgrader::load_transport_seed(home, &key, Some(seed))?;
+    Ok(())
+}
+
 pub(crate) fn verify_planned_promotion(
     home: &Path,
     (genesis, epoch_length): (BlockId, NonZeroU64),
@@ -1071,6 +1127,15 @@ pub(crate) fn verify_planned_promotion(
         directory.epoch() == epoch,
         "the local transport archive has advanced beyond the planned takeover cut",
     );
+    verify_directory_transport_custody(home, &directory, identity, seed)
+}
+
+fn verify_directory_transport_custody(
+    home: &Path,
+    directory: &TransportDirectory,
+    identity: &PublicKey,
+    seed: &crate::TransportSeed,
+) -> anyhow::Result<()> {
     let (_, key) = directory
         .identities()
         .iter()

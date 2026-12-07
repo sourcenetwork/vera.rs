@@ -171,11 +171,14 @@ fn legacy_custody_moves_only_verified_keys_and_reopens_after_partial_removal() {
             commitment: B256::repeat_byte(1),
             archive: None,
         };
-        let error =
-            vera_node::migrate_legacy_mldsa65_solo_custody(home.path(), genesis, pin, |_, _| {
-                panic!("custody ran before validating the current ML-DSA voter")
-            })
-            .unwrap_err();
+        let error = vera_node::migrate_legacy_mldsa65_solo_custody(
+            home.path(),
+            genesis,
+            pin,
+            &vera_node::TransportSeed::generate().unwrap(),
+            |_, _| panic!("custody ran before validating the current ML-DSA voter"),
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             EmbedError::CustodyPreflight(source) if source.to_string() == "ML-DSA finality is not yet active"
