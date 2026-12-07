@@ -1071,16 +1071,26 @@ fn verify_genesis_transport_custody(
     Ok(())
 }
 
+#[cfg(any(test, feature = "post-quantum"))]
 pub(crate) fn verify_planned_promotion(
     home: &Path,
     (genesis, epoch_length): (BlockId, NonZeroU64),
     cut: vera_domain::TermCut,
     identity: &PublicKey,
+    genesis_key: Option<&TransportPublicKey>,
     seed: Option<&crate::TransportSeed>,
     trust: &impl FinalityTrust,
 ) -> anyhow::Result<()> {
     let evidence = home.join("transport-evidence");
     let Some(pin) = activation_pin(home, &evidence)? else {
+        if let Some(key) = genesis_key {
+            ValidatorUpgrader::load_transport_seed(home, key, seed)?;
+        } else {
+            anyhow::ensure!(
+                seed.is_none(),
+                "a staged validator transport seed requires a certified transport directory"
+            );
+        }
         return Ok(());
     };
     let next_height = cut
@@ -1130,6 +1140,7 @@ pub(crate) fn verify_planned_promotion(
     verify_directory_transport_custody(home, &directory, identity, seed)
 }
 
+#[cfg(any(test, feature = "post-quantum"))]
 fn verify_directory_transport_custody(
     home: &Path,
     directory: &TransportDirectory,

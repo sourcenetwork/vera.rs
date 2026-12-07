@@ -304,11 +304,30 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
             (anchor.genesis, anchor.epoch_length),
             cut,
             local,
+            None,
             seed,
             &restored,
         )
     };
     assert!(preflight(cut, None).is_ok());
+    assert!(preflight(cut, Some(&transport_seeds[0])).is_err());
+    let genesis_key = ml_dsa::PublicKey::<ml_dsa::MlDsa65>::decode(Copying(
+        &prior_transport_seeds[0].public_key(),
+    ))
+    .unwrap();
+    let genesis_preflight = |seed| {
+        crate::validator_transport::verify_planned_promotion(
+            transport_home.path(),
+            (anchor.genesis, anchor.epoch_length),
+            cut,
+            local,
+            Some(&genesis_key),
+            Some(seed),
+            &restored,
+        )
+    };
+    assert!(genesis_preflight(&prior_transport_seeds[0]).is_ok());
+    assert!(genesis_preflight(&transport_seeds[0]).is_err());
     std::fs::write(
         transport_home.path().join("transport-activation.json"),
         serde_json::to_vec(&serde_json::json!({

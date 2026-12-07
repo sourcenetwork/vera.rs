@@ -442,6 +442,12 @@ impl EmbeddedNode {
         let pin = self.node.config.finality_pin.clone();
         let identity = keys.public_key();
         let transport_seed = self.node.config.transport.validator.clone();
+        let genesis_key = self
+            .node
+            .genesis
+            .validator_transport_keys()
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?
+            .and_then(|mut directory| directory.remove(&identity));
         tokio::task::spawn_blocking(move || {
             let trust = crate::checkpoint_capture::CheckpointCapture::verify_planned_voter(
                 &directory, anchor, pin, change.cut, &identity,
@@ -451,6 +457,7 @@ impl EmbeddedNode {
                 (anchor.0, epoch_length),
                 change.cut,
                 &identity,
+                genesis_key.as_ref(),
                 transport_seed.as_ref(),
                 &trust,
             )
