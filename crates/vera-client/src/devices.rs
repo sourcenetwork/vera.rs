@@ -142,6 +142,17 @@ impl VeraClient {
         minimum: u64,
         trusted: &(impl vera_domain::FinalityTrust + Sync),
     ) -> Result<DeviceList, ClientError> {
+        self.read_devices_revision_with_trust(minimum, trusted)
+            .await
+            .map(|(devices, _)| devices)
+    }
+
+    /// Read the complete device list and identify the certified block that commits to it.
+    pub async fn read_devices_revision_with_trust(
+        &self,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<(DeviceList, vera_domain::BlockId), ClientError> {
         let (response, evidence) = self
             .verified_prefix(
                 ModuleId::Vera,
@@ -159,12 +170,15 @@ impl VeraClient {
         )
         .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
         let block = trusted.finalized_block(&response.revision)?;
-        Ok(DeviceList {
-            revision: block.height,
-            timestamp: block.timestamp,
-            term: block.term,
-            devices,
-        })
+        Ok((
+            DeviceList {
+                revision: block.height,
+                timestamp: block.timestamp,
+                term: block.term,
+                devices,
+            },
+            block.id(),
+        ))
     }
 
     /// Fetch every device record, removed ones included.

@@ -1,6 +1,7 @@
 //! Authenticate a replacement before reopening an outgoing voter as a backup.
 
 use std::{
+    io::Read as _,
     net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -8,13 +9,16 @@ use std::{
     time::SystemTime,
 };
 
-use vera_domain::{HybridDeviceApproval, TermChange, TermCut};
+use alloy_primitives::B256;
+use rand::RngCore as _;
+use vera_domain::{FinalityTrust, HybridDeviceApproval, HybridTermQuery, TermChange, TermCut};
 use vera_permission::HybridTermEvidence;
 use zeroize::Zeroizing;
 
 use vera_client::{
     HybridRpcEndpoint, VeraClient,
     administration::{Mldsa65EvidenceStore, Mldsa65LiveFinality},
+    devices::{DeviceList, DeviceTransportEvidence, DeviceTransportKey},
     hybrid_rpc_url,
 };
 
@@ -23,7 +27,7 @@ use super::{
 };
 use crate::{
     DeviceKey, DeviceTransportAnchor, DiscardedSubmission, HistoryMemory, HybridTermAuthorization,
-    Mldsa65ActivationPin, SoloGenesis, TermRefusal, TransportSeed,
+    Mldsa65ActivationPin, SoloGenesis, SoloPublicGenesis, TermRefusal, TransportSeed,
     checkpoint_capture::CheckpointCapture,
     term::{Authorization, TermRecord, device_id},
     voter_retirement::VoterRetirement,
@@ -71,13 +75,7 @@ impl EmbeddedConfig {
             .find(|device| device_id(&device.key) == authority.holder)
             .ok_or_else(|| refused("the certified holder has no configured consensus address"))?
             .address;
-        let base = self
-            .transport
-            .proof_rpc
-            .as_deref()
-            .unwrap_or("http://127.0.0.1");
-        let url = hybrid_rpc_url(base.parse().map_err(refused)?, authority.rpc).map_err(refused)?;
-        config.transport.proof_rpc = Some(url.to_string());
+        config.transport.proof_rpc = Some(follow_rpc_url(self, authority.rpc)?);
         config.transport.validator = None;
         config.deployment = None;
         config.role = DeviceRole::Backup(Box::new(Backup {
@@ -108,6 +106,173 @@ impl EmbeddedConfig {
             ));
         }
         RetiredApproval::from_config(self)?.sign(None, change, &evidence)
+    }
+
+    /// Record a fresh route challenge for the stopped incumbent's nominated successor.
+    ///
+    /// Supply the incumbent's public Active configuration, pinned finality and protected device
+    /// credentials. Send the returned query to the successor's term discovery service and pass
+    /// its response to [Self::accept_stopped_retired_hybrid_follow] within 30 seconds. Preparing
+    /// again replaces the outstanding challenge.
+    pub fn prepare_stopped_retired_hybrid_follow(&self) -> Result<HybridTermQuery, EmbedError> {
+        let (device, seed) = stopped_follow_credentials(self)?;
+        let home = &self.data_dir;
+        let _claims = stopped_follow_claims(home)?;
+        let (installed, participant, intent, retirement) =
+            installed_retirement(home, &self.genesis)?;
+        let genesis = B256::from(installed.genesis_id);
+        let change = TermChange {
+            genesis_id: genesis,
+            term: retirement
+                .term
+                .checked_add(1)
+                .ok_or(TermRefusal::TermExhausted)?,
+            cut: retirement.cut,
+            holder: intent.to.0,
+        };
+        let own = verify_stopped_follow_devices(self, device, &intent)?;
+        follow_minimum_height(self, &change, &intent)?;
+        let record = stopped_follow_record(home, &change)?;
+        if record
+            .change()
+            .is_some_and(|prior| prior.term == change.term)
+        {
+            return Err(refused("the retired successor already has a durable Follow").into());
+        }
+        installed_retirement_capture(home, &installed, self.finality_pin.clone())?
+            .retired_follow_trust(retirement, &participant, self.history_memory)
+            .map_err(refused)?;
+
+        let mut challenge = B256::ZERO;
+        rand::rngs::OsRng
+            .try_fill_bytes(challenge.as_mut_slice())
+            .map_err(refused)?;
+        let query = seed
+            .sign_term_query(genesis, retirement.term, challenge, intent.from.1, device)
+            .map_err(refused)?;
+        let pending = PendingFollow {
+            change,
+            device: own,
+            challenge,
+            issued_at: unix_seconds().map_err(refused)?,
+        };
+        vera_cli::write_durable(
+            home.join(PENDING_FOLLOW),
+            &serde_json::to_vec(&pending).map_err(refused)?,
+        )
+        .map_err(refused)?;
+        Ok(query)
+    }
+
+    /// Accept the nominated successor while the incumbent remains stopped.
+    ///
+    /// The response must answer the independently persisted discovery challenge. The signed
+    /// successor RPC supplies fresh finalized evidence of both admissions before the Follow
+    /// becomes durable. Use [Self::recover_retired_backup] to start the accepted role.
+    pub async fn accept_stopped_retired_hybrid_follow(
+        &self,
+        authorization: HybridTermAuthorization,
+    ) -> Result<TermChange, EmbedError> {
+        let (device, seed) = stopped_follow_credentials(self)?;
+        let home = &self.data_dir;
+        let _claims = stopped_follow_claims(home)?;
+        let (installed, participant, intent, retirement) =
+            installed_retirement(home, &self.genesis)?;
+        let change = authorization.certificate.change;
+        let genesis = B256::from(installed.genesis_id);
+        if change.genesis_id != genesis
+            || change.cut != retirement.cut
+            || retirement.term.checked_add(1) != Some(change.term)
+            || change.holder != intent.to.0
+        {
+            return Err(refused(
+                "Follow is not the nominated immediate successor at the retirement cut",
+            )
+            .into());
+        }
+        let own = verify_stopped_follow_devices(self, device, &intent)?;
+        let minimum = follow_minimum_height(self, &change, &intent)?;
+        let record = stopped_follow_record(home, &change)?;
+        if let Some(prior) = record
+            .certificate
+            .as_ref()
+            .filter(|prior| prior.change().term == change.term)
+        {
+            if !matches!(prior, Authorization::Hybrid(prior) if **prior == authorization) {
+                return Err(refused(
+                    "a different authorization is already durable for the successor",
+                )
+                .into());
+            }
+            let authority = authenticate_retired_backup(
+                &mut self.clone(),
+                &intent,
+                genesis,
+                installed.blocks_per_epoch,
+                installed.consensus_key,
+                &device.public_key(),
+            )?;
+            follow_rpc_url(self, authority.rpc)?;
+            if authority.proof_height < minimum {
+                return Err(refused(
+                    "durable transport proof precedes the required admission floor",
+                )
+                .into());
+            }
+            vera_cli::sync_parent(home.join("term.json")).map_err(refused)?;
+            clear_pending_follow(home);
+            return Ok(change);
+        }
+        let pending = PendingFollow::load(home)?;
+        let route = authorization
+            .rpc
+            .as_ref()
+            .ok_or_else(|| refused("Follow requires a signed RPC route"))?;
+        pending.verify(&change, own, &route.challenge)?;
+        let (intent, schedule) =
+            installed_retirement_capture(home, &installed, self.finality_pin.clone())?
+                .retired_follow_trust(retirement, &participant, self.history_memory)
+                .map_err(refused)?;
+        let address =
+            verify_first_retired_follow_route(&authorization, &genesis, own, &intent, &schedule)?;
+        let url = follow_rpc_url(self, address)?;
+        let client = Arc::new(VeraClient::new_direct(url).map_err(refused)?);
+        let live = Mldsa65LiveFinality::new(
+            schedule,
+            client.clone(),
+            Mldsa65EvidenceStore::new(home.join("committee-evidence")),
+        );
+        let expected_key = seed.public_key();
+        let proof = tokio::time::timeout(self.catch_up_timeout, async {
+            for _ in 0..4 {
+                refresh_follow_schedule(&client, &live).await?;
+                let ((proof, binding), (current, revision)) = tokio::try_join!(
+                    client.read_device_transport_evidence(&genesis.0, &own.0, minimum, &live),
+                    client.read_devices_revision_with_trust(minimum, &live),
+                )?;
+                let block = live.finalized_block(proof.revision())?;
+                if revision != block.id() {
+                    // The head may advance between current-state proof requests.
+                    continue;
+                }
+                verify_current_follow_admissions(&current, &intent, change.term)?;
+                verify_follow_binding(binding, intent.from.1, &expected_key)?;
+                return Ok(proof);
+            }
+            anyhow::bail!("successor did not serve both proofs at the same finalized revision")
+        })
+        .await
+        .map_err(refused)?
+        .map_err(refused)?;
+        pending.verify(&change, own, &route.challenge)?;
+        match persist_retired_follow(home, record, authorization, &proof) {
+            Ok(()) => {
+                clear_pending_follow(home);
+                Ok(change)
+            }
+            // A retry revalidates the durable authorization and proof if the rename succeeded.
+            Err(error) => Err(error.cause.into()),
+        }
     }
 }
 
@@ -207,27 +372,13 @@ impl EmbeddedNode {
         })?
         .retired_follow_trust(retirement, &self.node.identity, config.history_memory)
         .map_err(refused)?;
-        if intent.from.0 != own_device || intent.to.0 != change.holder {
-            return Err(TermRefusal::Policy(
-                "retired follow names a different incumbent or nominated destination".into(),
-            )
-            .into());
-        }
-        let holder_key = authorization
-            .evidence
-            .verify_holder(&authorization.certificate, &self.genesis_id, &schedule)
-            .map_err(refused)?;
-        if holder_key.admission != intent.to.1 {
-            return Err(TermRefusal::Policy(
-                "the holder has a different certified admission".into(),
-            )
-            .into());
-        }
-        let address = authorization
-            .verified_recovery_rpc(&self.genesis_id, &schedule)?
-            .ok_or_else(|| {
-                TermRefusal::Policy("retired follow requires a certified RPC address".into())
-            })?;
+        let address = verify_first_retired_follow_route(
+            &authorization,
+            &self.genesis_id,
+            own_device,
+            &intent,
+            &schedule,
+        )?;
         let url = hybrid_rpc_url(endpoint.url(), address).map_err(refused)?;
         let client = Arc::new(VeraClient::new_direct(url.as_str()).map_err(refused)?);
         let live = Mldsa65LiveFinality::new(
@@ -235,7 +386,7 @@ impl EmbeddedNode {
             client.clone(),
             Mldsa65EvidenceStore::new(home.join("committee-evidence")),
         );
-        let mut record = follow_record(home, &change)?;
+        let record = follow_record(home, &change)?;
         endpoint
             .claim_for(&change, &route.challenge)
             .map_err(refused)?;
@@ -246,48 +397,15 @@ impl EmbeddedNode {
             .checked_add(1)
             .ok_or_else(|| TermRefusal::Policy("retirement height overflow".into()))?;
         let transport_proof = tokio::time::timeout(config.catch_up_timeout, async {
-            // The advertised epoch is only a bounded fetch hint. The committee
-            // chain and all returned state still have to verify locally.
-            let advertised_epoch = client
-                .node_status()
-                .await?
-                .finalized_epoch
-                .ok_or_else(|| anyhow::anyhow!("replacement RPC has not finalized"))?;
-            anyhow::ensure!(
-                live.refresh_through(advertised_epoch).await?,
-                "replacement finality is beyond the verified schedule",
-            );
+            refresh_follow_schedule(&client, &live).await?;
             let (proof, binding) = client
                 .read_device_transport_evidence(&self.genesis_id.0, &own_device.0, minimum, &live)
                 .await?;
-            let binding = binding
-                .ok_or_else(|| anyhow::anyhow!("incumbent has no current certified device key"))?;
-            anyhow::ensure!(
-                binding.admission == intent.from.1 && binding.public_key == expected_key,
-                "incumbent device key does not match the current certified binding",
-            );
+            verify_follow_binding(binding, intent.from.1, &expected_key)?;
             let current = client
                 .read_devices_with_trust(proof.height(), &live)
                 .await?;
-            anyhow::ensure!(
-                current.term == change.term,
-                "replacement is serving a different finalized term"
-            );
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_secs();
-            anyhow::ensure!(
-                now.saturating_sub(current.timestamp) <= crate::Switching::FRESHNESS.as_secs(),
-                "replacement finalized device state is stale",
-            );
-            for (device, admission) in [intent.from, intent.to] {
-                anyhow::ensure!(
-                    current.devices.get(&device.0).is_some_and(
-                        |entry| entry.removed.is_none() && entry.admission == admission
-                    ),
-                    "retired follow device admission is no longer current"
-                );
-            }
+            verify_current_follow_admissions(&current, &intent, change.term)?;
             Ok::<_, anyhow::Error>(proof)
         })
         .await
@@ -302,25 +420,12 @@ impl EmbeddedNode {
             minimum_height: transport_proof.height(),
         });
 
-        let accepted = Authorization::Hybrid(Box::new(authorization));
-        record.approved = record.approved_above(change.term);
-        record.certificate = Some(accepted);
-        record.handed_over = None;
-        record.taking_over = None;
-        record.common = None;
-        vera_cli::write_durable(
-            home.join("device-transport-proof.json"),
-            &serde_json::to_vec(&transport_proof).map_err(refused)?,
-        )
-        .map_err(refused)?;
-        if let Err(error) = record.store(home) {
-            // A directory sync failure can arrive after the rename. If the
-            // new record is visible, keep the host headed toward backup.
-            if TermRecord::load(home).is_ok_and(|found| found == record) {
+        if let Err(error) = persist_retired_follow(home, record, authorization, &transport_proof) {
+            if error.accepted {
                 self.committed_retired_follow = Some(change);
                 self.interrupted = true;
             }
-            return Err(error.into());
+            return Err(error.cause.into());
         }
         // No suspension point after the durable write and before publishing
         // the accepted change to the host's switch settlement.
@@ -375,6 +480,305 @@ pub(super) fn verify_retired_backup(
     Ok(())
 }
 
+fn verify_first_retired_follow_route(
+    authorization: &HybridTermAuthorization,
+    genesis: &B256,
+    own_device: B256,
+    intent: &VoterRetirement,
+    schedule: &impl FinalityTrust,
+) -> Result<SocketAddr, TermRefusal> {
+    if intent.from.0 != own_device || intent.to.0 != authorization.certificate.change.holder {
+        return Err(TermRefusal::Policy(
+            "retired follow names a different incumbent or nominated destination".into(),
+        ));
+    }
+    let holder = authorization
+        .evidence
+        .verify_holder(&authorization.certificate, genesis, schedule)
+        .map_err(refused)?;
+    if holder.admission != intent.to.1 {
+        return Err(TermRefusal::Policy(
+            "the holder has a different certified admission".into(),
+        ));
+    }
+    let route = authorization
+        .rpc
+        .as_ref()
+        .ok_or_else(|| refused("retired follow requires a certified RPC address"))?;
+    route
+        .statement
+        .verify(
+            &authorization.certificate.change,
+            &route.challenge,
+            vera_domain::HybridTermDevice {
+                admission: holder.admission,
+                public_key: &holder.public_key,
+            },
+        )
+        .map_err(refused)
+}
+
+fn verify_current_follow_admissions(
+    current: &DeviceList,
+    intent: &VoterRetirement,
+    term: u64,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        current.term == term,
+        "replacement is serving a different finalized term"
+    );
+    let now = unix_seconds()?;
+    anyhow::ensure!(
+        now.saturating_sub(current.timestamp) <= crate::Switching::FRESHNESS.as_secs(),
+        "replacement finalized device state is stale",
+    );
+    for (device, admission) in [intent.from, intent.to] {
+        anyhow::ensure!(
+            current
+                .devices
+                .get(&device.0)
+                .is_some_and(|entry| { entry.removed.is_none() && entry.admission == admission }),
+            "retired follow device admission is no longer current",
+        );
+    }
+    Ok(())
+}
+
+async fn refresh_follow_schedule(
+    client: &VeraClient,
+    live: &Mldsa65LiveFinality,
+) -> anyhow::Result<()> {
+    // The advertised epoch is only a bounded fetch hint. The committee chain verifies locally.
+    let advertised_epoch = client
+        .node_status()
+        .await?
+        .finalized_epoch
+        .ok_or_else(|| anyhow::anyhow!("replacement RPC has not finalized"))?;
+    anyhow::ensure!(
+        live.refresh_through(advertised_epoch).await?,
+        "replacement finality is beyond the verified schedule",
+    );
+    Ok(())
+}
+
+fn verify_follow_binding(
+    binding: Option<DeviceTransportKey>,
+    admission: u64,
+    expected_key: &[u8; vera_crypto::mldsa65::PUBLIC_KEY_BYTES],
+) -> anyhow::Result<()> {
+    let binding =
+        binding.ok_or_else(|| anyhow::anyhow!("incumbent has no current certified device key"))?;
+    anyhow::ensure!(
+        binding.admission == admission && &binding.public_key == expected_key,
+        "incumbent device key does not match the current certified binding",
+    );
+    Ok(())
+}
+
+fn unix_seconds() -> Result<u64, std::time::SystemTimeError> {
+    Ok(SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_secs())
+}
+
+const PENDING_FOLLOW: &str = "retired-follow-challenge.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingFollow {
+    change: TermChange,
+    device: B256,
+    challenge: B256,
+    issued_at: u64,
+}
+
+impl PendingFollow {
+    fn load(home: &Path) -> Result<Self, TermRefusal> {
+        const MAX_BYTES: u64 = 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(home.join(PENDING_FOLLOW))
+            .map_err(refused)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(refused)?;
+        if bytes.len() > MAX_BYTES as usize {
+            return Err(refused("pending Follow challenge exceeds its size limit"));
+        }
+        serde_json::from_slice(&bytes).map_err(refused)
+    }
+
+    fn verify(
+        &self,
+        change: &TermChange,
+        device: B256,
+        challenge: &B256,
+    ) -> Result<(), TermRefusal> {
+        let age = unix_seconds().map_err(refused)?.checked_sub(self.issued_at);
+        if self.change != *change
+            || self.device != device
+            || self.challenge.is_zero()
+            || self.challenge != *challenge
+            || !age.is_some_and(|age| age <= crate::Switching::FRESHNESS.as_secs())
+        {
+            return Err(refused(
+                "Follow challenge is expired or does not match the pending request",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn clear_pending_follow(home: &Path) {
+    // The durable term takes precedence even if challenge cleanup is interrupted.
+    let path = home.join(PENDING_FOLLOW);
+    if std::fs::remove_file(&path).is_ok() {
+        let _ = vera_cli::sync_parent(&path);
+    }
+}
+
+fn stopped_follow_credentials(
+    config: &EmbeddedConfig,
+) -> Result<(&DeviceKey, &TransportSeed), EmbedError> {
+    if !matches!(config.role, DeviceRole::Active)
+        || config.deployment.is_some()
+        || config.transport.validator.is_some()
+    {
+        return Err(EmbedError::Config(
+            "stopped retirement Follow requires the incumbent's public configuration without validator material",
+        ));
+    }
+    let switching = config
+        .switching
+        .as_ref()
+        .ok_or(TermRefusal::NotConfigured)?;
+    let seed = config.transport.device.as_ref().ok_or_else(|| {
+        refused("stopped retirement Follow requires the protected device transport seed")
+    })?;
+    Ok((&switching.device_key, seed))
+}
+
+fn stopped_follow_claims(
+    home: &Path,
+) -> Result<(directory::Claim, Option<directory::Claim>), EmbedError> {
+    let node = directory::claim(home)?;
+    let storage = home.join("commonware");
+    let commonware = storage
+        .is_dir()
+        .then(|| directory::claim_storage(&storage))
+        .transpose()?;
+    Ok((node, commonware))
+}
+
+fn verify_stopped_follow_devices(
+    config: &EmbeddedConfig,
+    device: &DeviceKey,
+    intent: &VoterRetirement,
+) -> Result<B256, TermRefusal> {
+    let own = device_id(&device.public_key());
+    let switching = config
+        .switching
+        .as_ref()
+        .ok_or(TermRefusal::NotConfigured)?;
+    if own != intent.from.0
+        || !switching
+            .devices
+            .iter()
+            .any(|peer| device_id(&peer.key) == intent.to.0)
+    {
+        return Err(refused(
+            "the signed mode must name the retired incumbent and its nominated consensus peer",
+        ));
+    }
+    Ok(own)
+}
+
+fn stopped_follow_record(home: &Path, change: &TermChange) -> Result<TermRecord, TermRefusal> {
+    let record = follow_record(home, change)?;
+    if record.taking_over.is_some() {
+        return Err(refused("the journal contains a pending active role"));
+    }
+    if record.common.is_some_and(|common| common != change.cut) {
+        return Err(refused(
+            "the journal contains a conflicting common ancestor",
+        ));
+    }
+    if let Some(handover) = record
+        .handed_over
+        .filter(|prior| prior.term >= change.term && prior != change)
+    {
+        return Err(TermRefusal::Approved(Box::new(handover)));
+    }
+    Ok(record)
+}
+
+fn follow_minimum_height(
+    config: &EmbeddedConfig,
+    change: &TermChange,
+    intent: &VoterRetirement,
+) -> Result<u64, TermRefusal> {
+    let mut minimum = change
+        .cut
+        .height
+        .checked_add(1)
+        .ok_or_else(|| refused("retirement height overflow"))?;
+    if let Some(anchor) = config.transport.device_anchor {
+        if (anchor.genesis_id, anchor.device, anchor.admission)
+            != (change.genesis_id.0, intent.from.0.0, intent.from.1)
+        {
+            return Err(refused(
+                "the device transport anchor changes the incumbent's certified admission",
+            ));
+        }
+        minimum = minimum.max(anchor.minimum_height);
+    }
+    Ok(minimum)
+}
+
+fn follow_rpc_url(config: &EmbeddedConfig, address: SocketAddr) -> Result<String, TermRefusal> {
+    let base = config
+        .transport
+        .proof_rpc
+        .as_deref()
+        .unwrap_or("http://127.0.0.1");
+    let url = hybrid_rpc_url(base.parse().map_err(refused)?, address).map_err(refused)?;
+    Ok(url.to_string())
+}
+
+struct FollowCommitError {
+    cause: TermRefusal,
+    accepted: bool,
+}
+
+/// Commit only after authenticating the exact cut, fresh route challenge and current proof.
+fn persist_retired_follow(
+    home: &Path,
+    mut record: TermRecord,
+    authorization: HybridTermAuthorization,
+    proof: &DeviceTransportEvidence,
+) -> Result<(), FollowCommitError> {
+    let term = authorization.certificate.change.term;
+    record.approved = record.approved_above(term);
+    record.certificate = Some(Authorization::Hybrid(Box::new(authorization)));
+    record.handed_over = None;
+    record.taking_over = None;
+    record.common = None;
+    let bytes = serde_json::to_vec(proof).map_err(|error| FollowCommitError {
+        cause: refused(error),
+        accepted: false,
+    })?;
+    vera_cli::write_durable(home.join("device-transport-proof.json"), &bytes).map_err(|error| {
+        FollowCommitError {
+            cause: refused(error),
+            accepted: false,
+        }
+    })?;
+    record.store(home).map_err(|cause| {
+        // A directory sync can fail after the final journal rename.
+        let accepted = TermRecord::load(home).is_ok_and(|found| found == record);
+        FollowCommitError { cause, accepted }
+    })
+}
+
 fn completed_retirement(home: &Path) -> Result<Option<VoterRetirement>, EmbedError> {
     Ok(VoterRetirement::load(home)
         .map_err(refused)?
@@ -384,6 +788,7 @@ fn completed_retirement(home: &Path) -> Result<Option<VoterRetirement>, EmbedErr
 struct RetiredBackupAuthority {
     holder: alloy_primitives::B256,
     rpc: SocketAddr,
+    proof_height: u64,
 }
 
 fn authenticate_retired_backup(
@@ -512,7 +917,55 @@ fn authenticate_retired_backup(
     Ok(RetiredBackupAuthority {
         holder: change.holder,
         rpc,
+        proof_height: proof.height(),
     })
+}
+
+fn installed_retirement(
+    home: &Path,
+    genesis: &SoloGenesis,
+) -> Result<
+    (
+        SoloPublicGenesis,
+        vera_domain::PublicKey,
+        VoterRetirement,
+        PlannedVoterRetirement,
+    ),
+    EmbedError,
+> {
+    let installed = crate::read_solo_public_genesis(home)?;
+    let (_, participant) = crate::solo::verify_solo_backup(home, genesis, &installed.record)?;
+    let (intent, block) = VoterRetirement::load(home)
+        .map_err(refused)?
+        .and_then(|intent| intent.boundary.map(|block| (intent, block)))
+        .ok_or_else(|| refused("the incumbent has no durable completed retirement"))?;
+    let height = intent
+        .epoch
+        .checked_mul(installed.blocks_per_epoch.get())
+        .and_then(|height| height.checked_sub(1))
+        .ok_or_else(|| refused("invalid retirement boundary height"))?;
+    let retirement = PlannedVoterRetirement {
+        term: intent.term,
+        cut: TermCut { height, block },
+        successor_epoch: intent.epoch,
+    };
+    Ok((installed, participant, intent, retirement))
+}
+
+fn installed_retirement_capture(
+    home: &Path,
+    installed: &SoloPublicGenesis,
+    pin: Option<Mldsa65ActivationPin>,
+) -> Result<CheckpointCapture, TermRefusal> {
+    CheckpointCapture::load(
+        home,
+        vera_domain::BlockId(installed.genesis_id.into()),
+        installed.blocks_per_epoch,
+        installed.consensus_key,
+        pin,
+    )
+    .map_err(refused)?
+    .ok_or_else(|| refused("retirement requires a pinned ML-DSA schedule"))
 }
 
 struct RetiredApproval {
@@ -553,40 +1006,15 @@ impl RetiredApproval {
     ) -> Result<HybridDeviceApproval, EmbedError> {
         let home = &self.home;
         let _claim = claim_retired_directory(home)?;
-        let installed = crate::read_solo_public_genesis(home)?;
-        let (_, identity) =
-            crate::solo::verify_solo_backup(home, &self.genesis, &installed.record)?;
-        let intent = VoterRetirement::load(home).map_err(approval_refused)?;
-        let (intent, block) = intent
-            .and_then(|intent| intent.boundary.map(|block| (intent, block)))
-            .ok_or_else(|| approval_refused("the incumbent has no durable completed retirement"))?;
+        let (installed, identity, _, retirement) = installed_retirement(home, &self.genesis)?;
         let genesis = installed.genesis_id.into();
-        let epoch_length = installed.blocks_per_epoch;
-        let height = intent
-            .epoch
-            .checked_mul(epoch_length.get())
-            .and_then(|height| height.checked_sub(1))
-            .ok_or_else(|| approval_refused("invalid retired approval boundary height"))?;
-        let retirement = PlannedVoterRetirement {
-            term: intent.term,
-            cut: TermCut { height, block },
-            successor_epoch: intent.epoch,
-        };
         if observed.is_some_and(|observed| observed != retirement) {
             return Err(approval_refused("retirement differs from the completed thread").into());
         }
         check_approval_change(retirement, genesis, change)?;
-        let (intent, schedule) = CheckpointCapture::load(
-            home,
-            vera_domain::BlockId(genesis),
-            epoch_length,
-            installed.consensus_key,
-            self.pin,
-        )
-        .map_err(approval_refused)?
-        .ok_or_else(|| approval_refused("retired approval requires a pinned ML-DSA schedule"))?
-        .retired_follow_trust(retirement, &identity, self.memory)
-        .map_err(approval_refused)?;
+        let (intent, schedule) = installed_retirement_capture(home, &installed, self.pin)?
+            .retired_follow_trust(retirement, &identity, self.memory)
+            .map_err(approval_refused)?;
         let incumbent = device_id(&self.device.public_key());
         if intent.from.0 != incumbent || intent.to.0 != change.holder {
             return Err(approval_refused(
