@@ -377,6 +377,8 @@ pub async fn run_node_with_options(
         ),
     )
     .await??;
+    let device_transport =
+        (genesis_transport.is_some() || transport_archive.is_some()).then(|| upgrader.clone());
     if let Some(directory) = genesis_transport
         && !upgrader.is_hybrid()?
     {
@@ -909,6 +911,7 @@ pub async fn run_node_with_options(
     .with_metrics(finalization_metrics)
     .with_checkpoint_capture(checkpoint_capture.clone())
     .with_transport_archive(transport_archive.clone())
+    .with_device_transport(device_transport.clone())
     .with_history_retention(history_retention)
     .with_devices(roster.clone());
     #[cfg(feature = "fault-injection")]
@@ -1376,6 +1379,9 @@ pub async fn run_node_with_options(
             MempoolValidator::new(execution_config.clone()).with_committed_modules(modules.clone());
         admission.reset(recovered_modules.nonces.clone());
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
+    }
+    if let Some(upgrader) = &device_transport {
+        upgrader.refresh_device_transports(&modules);
     }
     if let Some(roster) = &roster {
         roster.read(&modules);

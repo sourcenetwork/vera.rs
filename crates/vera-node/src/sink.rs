@@ -60,6 +60,7 @@ pub struct NodeSink {
     devices: Option<crate::DeviceRoster>,
     checkpoint_capture: Option<CheckpointCapture>,
     transport_archive: Option<crate::validator_transport::TransportArchive>,
+    device_transport: Option<crate::validator_transport::ValidatorUpgrader>,
     #[cfg(feature = "fault-injection")]
     crash_directory: Option<std::path::PathBuf>,
 }
@@ -125,6 +126,14 @@ impl NodeSink {
         self
     }
 
+    pub(crate) fn with_device_transport(
+        mut self,
+        upgrader: Option<crate::validator_transport::ValidatorUpgrader>,
+    ) -> Self {
+        self.device_transport = upgrader;
+        self
+    }
+
     pub(crate) fn with_metrics(
         mut self,
         metrics: Option<Arc<crate::finalization_metrics::FinalizationMetrics>>,
@@ -170,6 +179,7 @@ impl NodeSink {
             devices: None,
             checkpoint_capture: None,
             transport_archive: None,
+            device_transport: None,
             #[cfg(feature = "fault-injection")]
             crash_directory: None,
         }
@@ -310,10 +320,13 @@ impl FinalizedSink for NodeSink {
         self.node_state.inc_finalized();
         // Before the receipt is served: a host that saw a device change
         // finalize finds it applied.
-        if let Some(devices) = &self.devices
-            && !block.txs.is_empty()
-        {
-            devices.read(self.executor.modules());
+        if !block.txs.is_empty() {
+            if let Some(upgrader) = &self.device_transport {
+                upgrader.refresh_device_transports(self.executor.modules());
+            }
+            if let Some(devices) = &self.devices {
+                devices.read(self.executor.modules());
+            }
         }
 
         let gas_used = receipts.iter().map(|r| r.gas_used).sum();

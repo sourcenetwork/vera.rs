@@ -34,6 +34,7 @@ use vera_client::{
 use vera_domain::{
     Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError, PublicKey,
 };
+use vera_modules::SharedModuleState;
 use vera_modules::vera::mldsa65::{TRANSPORT_CHECKPOINT_KEY, successor_transport_checkpoint_key};
 use vera_permission::{RecordProof, RecordResponse};
 use zeroize::Zeroizing;
@@ -72,6 +73,51 @@ struct Generation {
     retired: CancellationToken,
 }
 
+struct DevicePeer {
+    admission: u64,
+    key: TransportPublicKey,
+    retired: CancellationToken,
+}
+
+type DevicePeers = BTreeMap<PublicKey, Arc<DevicePeer>>;
+
+#[derive(Clone)]
+struct SessionLease {
+    generation: CancellationToken,
+    device: Option<Arc<DevicePeer>>,
+}
+
+impl SessionLease {
+    fn is_retired(&self) -> bool {
+        self.generation.is_cancelled()
+            || self
+                .device
+                .as_ref()
+                .is_some_and(|peer| peer.retired.is_cancelled())
+    }
+
+    async fn retired(&self) {
+        if let Some(peer) = &self.device {
+            tokio::select! {
+                () = self.generation.cancelled() => {},
+                () = peer.retired.cancelled() => {},
+            }
+        } else {
+            self.generation.cancelled().await;
+        }
+    }
+
+    fn session<T>(&self, io: T) -> Result<TransportSession<T>, HandshakeError> {
+        if self.is_retired() {
+            return Err(HandshakeError::Retired);
+        }
+        Ok(TransportSession {
+            io,
+            lease: self.clone(),
+        })
+    }
+}
+
 impl Generation {
     fn namespace<'a>(&self, base: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
         self.hybrid.as_ref().map_or_else(
@@ -86,16 +132,35 @@ impl Generation {
         )
     }
 
-    fn suite(&self, peer: &PublicKey) -> Option<WireSuite> {
+    fn suite(&self, peer: &PublicKey, devices: &DevicePeers) -> Option<(WireSuite, SessionLease)> {
         let version = Some(sake::Version::V1);
+        let mut lease = SessionLease {
+            generation: self.retired.clone(),
+            device: None,
+        };
         let handshake = match &self.hybrid {
-            Some(policy) => multi::Suite::new(policy.peers.get(peer)?.clone(), &HybridKem, version),
+            Some(policy) => {
+                let key = match policy.peers.get(peer) {
+                    Some(key) => key,
+                    None if matches!(policy.scope, TransportScope::Runtime(_)) => {
+                        let device = devices.get(peer)?;
+                        lease.device = Some(device.clone());
+                        &device.key
+                    }
+                    None => return None,
+                };
+                multi::Suite::new(key.clone(), &HybridKem, version)
+            }
             None => multi::Suite::new(peer.clone(), &sake::X25519, version),
         };
-        Some(cups::Suite {
+        if lease.is_retired() {
+            return None;
+        }
+        let suite = cups::Suite {
             handshake,
             version: Some(cups::Version::V1),
-        })
+        };
+        Some((suite, lease))
     }
 }
 
@@ -103,6 +168,7 @@ impl Generation {
 pub(crate) struct ValidatorUpgrader {
     identity: ed25519::PrivateKey,
     generation: Arc<parking_lot::RwLock<Option<Arc<Generation>>>>,
+    devices: Arc<parking_lot::RwLock<Arc<DevicePeers>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,7 +194,48 @@ impl ValidatorUpgrader {
                 hybrid: None,
                 retired: CancellationToken::new(),
             })))),
+            devices: Arc::default(),
         }
+    }
+
+    pub(crate) fn refresh_device_transports(&self, modules: &SharedModuleState) {
+        let mut known = self.devices.write();
+        let read = || -> anyhow::Result<_> {
+            let modules = modules
+                .read()
+                .map_err(|_| anyhow::anyhow!("module state lock poisoned"))?;
+            let mut next = DevicePeers::new();
+            for identity in modules.vera.devices()?.listed() {
+                let Some(binding) = modules.vera.device_transport(&identity)? else {
+                    continue;
+                };
+                let name = PublicKey::decode(Copying(identity.as_slice()))?;
+                let key = TransportPublicKey::decode(Copying(binding.public_key.as_slice()))?;
+                let peer = known
+                    .get(&name)
+                    .filter(|peer| peer.admission == binding.admission && peer.key == key)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Arc::new(DevicePeer {
+                            admission: binding.admission,
+                            key,
+                            retired: CancellationToken::new(),
+                        })
+                    });
+                next.insert(name, peer);
+            }
+            Ok(next)
+        };
+        let next = read().unwrap_or_else(|error| {
+            tracing::error!(%error, "discarding unreadable hybrid device transport credentials");
+            DevicePeers::new()
+        });
+        for (name, old) in known.iter() {
+            if next.get(name).is_none_or(|peer| !Arc::ptr_eq(old, peer)) {
+                old.retired.cancel();
+            }
+        }
+        *known = Arc::new(next);
     }
 
     fn handshake(identity: &ed25519::PrivateKey) -> Multi<PublicKey> {
@@ -232,7 +339,7 @@ impl ValidatorUpgrader {
 
 pub(crate) struct TransportSession<T> {
     io: T,
-    retired: CancellationToken,
+    lease: SessionLease,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -249,7 +356,7 @@ impl<T: Sender<Error = cups::Error>> Sender for TransportSession<T> {
     async fn send(&mut self, message: impl Into<IoBufs> + Send) -> Result<(), Self::Error> {
         tokio::select! {
             biased;
-            () = self.retired.cancelled() => Err(SessionError::Retired),
+            () = self.lease.retired() => Err(SessionError::Retired),
             result = self.io.send(message) => Ok(result?),
         }
     }
@@ -262,7 +369,7 @@ impl<T: Sender<Error = cups::Error>> Sender for TransportSession<T> {
     {
         tokio::select! {
             biased;
-            () = self.retired.cancelled() => Err(SessionError::Retired),
+            () = self.lease.retired() => Err(SessionError::Retired),
             result = self.io.send_many(messages) => Ok(result?),
         }
     }
@@ -274,27 +381,15 @@ impl<T: Receiver<Error = cups::Error>> Receiver for TransportSession<T> {
     async fn recv(&mut self) -> Result<IoBufs, Self::Error> {
         tokio::select! {
             biased;
-            () = self.retired.cancelled() => Err(SessionError::Retired),
+            () = self.lease.retired() => Err(SessionError::Retired),
             result = self.io.recv() => {
                 let message = result?;
-                if self.retired.is_cancelled() {
+                if self.lease.is_retired() {
                     return Err(SessionError::Retired);
                 }
                 Ok(message)
             },
         }
-    }
-}
-
-impl Generation {
-    fn session<T>(&self, io: T) -> Result<TransportSession<T>, HandshakeError> {
-        if self.retired.is_cancelled() {
-            return Err(HandshakeError::Retired);
-        }
-        Ok(TransportSession {
-            io,
-            retired: self.retired.clone(),
-        })
     }
 }
 
@@ -329,7 +424,9 @@ impl Upgrader for ValidatorUpgrader {
             return Err(HandshakeError::UnknownPeer);
         }
         let generation = self.current()?;
-        let suite = generation.suite(&peer).ok_or(HandshakeError::UnknownPeer)?;
+        let (suite, lease) = generation
+            .suite(&peer, &self.devices.read())
+            .ok_or(HandshakeError::UnknownPeer)?;
         let namespace = generation.namespace(namespace);
         let (sender, receiver) = generation
             .wire
@@ -344,7 +441,7 @@ impl Upgrader for ValidatorUpgrader {
                 sink,
             )
             .await?;
-        Ok((generation.session(sender)?, generation.session(receiver)?))
+        Ok((lease.session(sender)?, lease.session(receiver)?))
     }
 
     async fn listen<C, I, O, B, F>(
@@ -374,6 +471,8 @@ impl Upgrader for ValidatorUpgrader {
         let generation = self.current()?;
         let namespace = generation.namespace(namespace);
         let listen = generation.clone();
+        let devices = self.devices.read().clone();
+        let listening_devices = devices.clone();
         let (peer, _, sender, receiver) = generation
             .wire
             .clone()
@@ -386,17 +485,21 @@ impl Upgrader for ValidatorUpgrader {
                     if !accepted.iter().any(|name| name.0 == peer) {
                         return None;
                     }
-                    Some(NonEmptyVec::new(listen.suite(&peer)?))
+                    let (suite, _) = listen.suite(&peer, &listening_devices)?;
+                    Some(NonEmptyVec::new(suite))
                 },
                 stream,
                 sink,
             )
             .await?;
+        let (_, lease) = generation
+            .suite(&peer, &devices)
+            .ok_or(HandshakeError::Retired)?;
         Ok((
             peer.clone(),
             PeerName(peer),
-            generation.session(sender)?,
-            generation.session(receiver)?,
+            lease.session(sender)?,
+            lease.session(receiver)?,
         ))
     }
 }
@@ -764,7 +867,10 @@ mod tests {
     async fn rotation_retires_an_idle_session_and_rejects_the_next_receive() {
         let upgrader = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(0));
         let generation = upgrader.current().unwrap();
-        let mut stream = generation.session(PendingRead).unwrap();
+        let (_, lease) = generation
+            .suite(&upgrader.name(), &DevicePeers::new())
+            .unwrap();
+        let mut stream = lease.session(PendingRead).unwrap();
         {
             let receive = stream.recv();
             tokio::pin!(receive);
@@ -774,5 +880,180 @@ mod tests {
         }
         assert!(matches!(upgrader.current(), Err(HandshakeError::Retired)));
         assert!(matches!(stream.recv().await, Err(SessionError::Retired)));
+    }
+
+    #[test]
+    fn finalized_device_removal_retires_only_its_authenticated_sessions() {
+        use commonware_runtime::{Runner as _, Supervisor as _, deterministic, mocks};
+        use ed25519_dalek::Signer as _;
+        use vera_crypto::mldsa65::SigningKey;
+        use vera_modules::{
+            types::Timestamp,
+            vera::{
+                administration::{
+                    AdministrativeCommand, AdministrativeRequest, OperatorApproval, OperatorPolicy,
+                    SignedAdministrativeRequest,
+                },
+                devices::DeviceTransportEnrollment,
+            },
+        };
+
+        let runtime = deterministic::Runner::new(
+            deterministic::Config::default().with_timeout(Some(Duration::from_secs(20))),
+        );
+        runtime.start(|context| async move {
+            let genesis = BlockId(B256::repeat_byte(7));
+            let scope = TransportScope::Runtime(genesis);
+            let validator = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(21));
+            let peer = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(22));
+            let device = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(23));
+            let device_name: [u8; 32] = device.name().as_ref().try_into().unwrap();
+
+            let provisioned = |upgrader: &ValidatorUpgrader, seed: [u8; 32]| {
+                let home = tempfile::tempdir().unwrap();
+                let directory = home.path().join("mldsa65-transport");
+                fs::create_dir(&directory).unwrap();
+                let key = TransportKey::decode(Copying(seed.as_slice()))
+                    .unwrap()
+                    .public_key();
+                let id = hex::encode(Sha256::hash(&[key.as_ref()]).0);
+                vera_cli::write_private(directory.join(format!("{id}.seed")), &seed).unwrap();
+                (home, (upgrader.name(), key))
+            };
+            let (validator_home, validator_binding) = provisioned(&validator, [31; 32]);
+            let (peer_home, peer_binding) = provisioned(&peer, [32; 32]);
+            let (device_home, device_binding) = provisioned(&device, [33; 32]);
+            let directory = BTreeMap::from([validator_binding, peer_binding]);
+            validator
+                .install_hybrid(validator_home.path(), scope, directory.clone())
+                .unwrap();
+            peer.install_hybrid(peer_home.path(), scope, directory.clone())
+                .unwrap();
+            let mut device_directory = directory;
+            device_directory.insert(device_binding.0, device_binding.1);
+            device
+                .install_hybrid(device_home.path(), scope, device_directory)
+                .unwrap();
+
+            let operator = ed25519_dalek::SigningKey::from_bytes(&[50; 32]);
+            let modules = SharedModuleState::default();
+            modules
+                .write()
+                .unwrap()
+                .vera
+                .initialize_administration(OperatorPolicy {
+                    threshold: 1,
+                    keys: vec![
+                        vera_crypto::actor::ed25519_did(&operator.verifying_key().to_bytes())
+                            .unwrap(),
+                    ],
+                })
+                .unwrap();
+            let apply = |sequence, command| {
+                let request = AdministrativeRequest {
+                    genesis_id: genesis.0.0,
+                    sequence,
+                    expires_at: 100,
+                    command,
+                };
+                let signature = operator.sign(&request.signing_digest().unwrap()).to_bytes();
+                let approved = SignedAdministrativeRequest {
+                    request,
+                    approvals: vec![OperatorApproval {
+                        signer: 0,
+                        signature: hex::encode(signature),
+                        webauthn: None,
+                    }],
+                };
+                let mut modules = modules.write().unwrap();
+                let modules = &mut *modules;
+                modules
+                    .vera
+                    .apply_administrative_request(
+                        &mut modules.acp,
+                        genesis.0.0,
+                        &Timestamp {
+                            seconds: sequence + 10,
+                            block_height: sequence + 1,
+                        },
+                        &approved,
+                    )
+                    .unwrap();
+            };
+            apply(0, AdministrativeCommand::AddDevice(device_name));
+            let mut rng = context.child("enrollment");
+            let enrollment = DeviceTransportEnrollment::sign(
+                &genesis.0.0,
+                1,
+                device_name,
+                0,
+                &SigningKey::from_seed(&[33; 32]),
+                &mut rng,
+            )
+            .unwrap();
+            apply(
+                1,
+                AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+            );
+            validator.refresh_device_transports(&modules);
+
+            let connect = |dialer: ValidatorUpgrader, label: &'static str| {
+                let server = validator.clone();
+                let server_name = server.name();
+                let expected = dialer.name();
+                let ctx = context.child(label);
+                async move {
+                    let (dial_sink, listen_stream) = mocks::Channel::init();
+                    let (listen_sink, dial_stream) = mocks::Channel::init();
+                    futures::join!(
+                        dialer.dial(
+                            ctx.child("dial"),
+                            b"transport",
+                            64,
+                            server_name.clone(),
+                            PeerName(server_name),
+                            dial_stream,
+                            dial_sink,
+                        ),
+                        server.listen(
+                            ctx.child("listen"),
+                            b"transport",
+                            64,
+                            |name| async move {
+                                (name == expected).then(|| NonEmptyVec::new(PeerName(name)))
+                            },
+                            listen_stream,
+                            listen_sink,
+                        ),
+                    )
+                }
+            };
+            let (dial, listen) = connect(device.clone(), "device").await;
+            let (mut device_sender, _) = dial.unwrap();
+            let (_, _, _, mut device_receiver) = listen.unwrap();
+            let (dial, listen) = connect(peer.clone(), "validator").await;
+            let (mut validator_sender, _) = dial.unwrap();
+            let (_, _, _, mut validator_receiver) = listen.unwrap();
+
+            device_sender.send(b"before removal").await.unwrap();
+            assert_eq!(
+                device_receiver.recv().await.unwrap().coalesce(),
+                b"before removal"
+            );
+
+            apply(2, AdministrativeCommand::RemoveDevice(device_name));
+            validator.refresh_device_transports(&modules);
+            assert!(matches!(
+                device_receiver.recv().await,
+                Err(SessionError::Retired)
+            ));
+            let (_, reconnect) = connect(device, "revoked").await;
+            assert!(reconnect.is_err());
+            validator_sender.send(b"still connected").await.unwrap();
+            assert_eq!(
+                validator_receiver.recv().await.unwrap().coalesce(),
+                b"still connected"
+            );
+        });
     }
 }
