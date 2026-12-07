@@ -214,6 +214,7 @@ pub(super) fn launch(
         backup,
         switching: config.switching,
         transport: config.transport,
+        finality_pin: config.finality_pin,
         term: Some(seat),
     };
     let thread_setup = config.thread_setup;

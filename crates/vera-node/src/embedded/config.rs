@@ -42,6 +42,8 @@ pub struct EmbeddedConfig {
     pub switching: Option<Switching>,
     /// In-memory hybrid keys and the endpoint for refreshing backup evidence.
     pub transport: crate::HostTransport,
+    /// The host's authenticated finality configuration for this deployment.
+    pub finality_pin: Option<crate::Mldsa65ActivationPin>,
     /// Finality stall, in whole seconds, after which the node stops with an error.
     /// Less than a second never stops it.
     ///
@@ -144,6 +146,7 @@ impl EmbeddedConfig {
             backups: Vec::new(),
             switching: None,
             transport: crate::HostTransport::default(),
+            finality_pin: None,
             watchdog_stall: Duration::from_secs(NodeConfig::default().watchdog_stall_seconds),
             catch_up_timeout: Duration::from_millis(
                 SnapshotConfig::default().initialization_timeout_ms,

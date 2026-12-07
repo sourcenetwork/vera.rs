@@ -19,19 +19,58 @@ use vera_indexer::StoredEpochMaterial;
 use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
 use vera_permission::{RecordProof, RecordResponse};
 
-#[derive(Debug, serde::Deserialize)]
+/// Trust pin for the first ML-DSA finality committee of a deployment.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActivationPin {
-    epoch: NonZeroU64,
-    commitment: B256,
-    archive: Option<EvidenceArchive>,
+pub struct Mldsa65ActivationPin {
+    /// Epoch whose first block requires ML-DSA finality.
+    pub epoch: NonZeroU64,
+    /// Independently provisioned commitment to the activation checkpoint.
+    pub commitment: B256,
+    /// Optional network source of checkpoint evidence for a joining node.
+    pub archive: Option<Mldsa65EvidenceArchive>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+/// Source and minimum coverage of checkpoint evidence needed at startup.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EvidenceArchive {
-    url: String,
-    through_epoch: NonZeroU64,
+pub struct Mldsa65EvidenceArchive {
+    /// Vera JSON-RPC endpoint serving checkpoint evidence.
+    pub url: String,
+    /// Last epoch whose committee must be verified before startup completes.
+    pub through_epoch: NonZeroU64,
+}
+
+fn resolve_pin(
+    home: &Path,
+    configured: Option<Mldsa65ActivationPin>,
+) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
+    let disk = match File::open(home.join("mldsa65-activation.json")) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(4097).read_to_end(&mut bytes)?;
+            if bytes.len() > 4096 {
+                return Err(CaptureError::PinSize);
+            }
+            Some(serde_json::from_slice(&bytes)?)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let (Some(configured), Some(disk)) = (&configured, &disk)
+        && configured != disk
+    {
+        return Err(CaptureError::ConflictingPin);
+    }
+    let pin = configured.or(disk);
+    if pin.is_none()
+        && home
+            .join("committee-evidence/activation.json")
+            .try_exists()?
+    {
+        return Err(CaptureError::MissingPin);
+    }
+    Ok(pin)
 }
 
 #[derive(Clone, Debug)]
@@ -39,7 +78,7 @@ pub(crate) struct CheckpointCapture {
     activation_epoch: NonZeroU64,
     anchor: Mldsa65ScheduleAnchor,
     store: Mldsa65EvidenceStore,
-    archive: Option<EvidenceArchive>,
+    archive: Option<Mldsa65EvidenceArchive>,
     runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
     verified: Arc<parking_lot::RwLock<Option<Arc<Mldsa65TransitionTrust>>>>,
 }
@@ -50,24 +89,12 @@ impl CheckpointCapture {
         genesis: BlockId,
         epoch_length: NonZeroU64,
         historical_key: ConsensusPublicKey,
+        configured: Option<Mldsa65ActivationPin>,
     ) -> Result<Option<Self>, CaptureError> {
-        let directory = home.join("committee-evidence");
-        let file = match File::open(home.join("mldsa65-activation.json")) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if directory.join("activation.json").try_exists()? {
-                    return Err(CaptureError::MissingPin);
-                }
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
+        let Some(pin) = resolve_pin(home, configured)? else {
+            return Ok(None);
         };
-        let mut bytes = Vec::new();
-        file.take(4097).read_to_end(&mut bytes)?;
-        if bytes.len() > 4096 {
-            return Err(CaptureError::PinSize);
-        }
-        let pin: ActivationPin = serde_json::from_slice(&bytes)?;
+        let directory = home.join("committee-evidence");
         fs::create_dir_all(&directory)?;
         File::open(home)?.sync_all()?;
         Ok(Some(Self {
@@ -262,6 +289,8 @@ impl FinalityTrust for CheckpointCapture {
 pub(crate) enum CaptureError {
     #[error("the ML-DSA activation pin is missing while its evidence exists")]
     MissingPin,
+    #[error("the embedded ML-DSA activation pin conflicts with the deployment file")]
+    ConflictingPin,
     #[error("cannot advance beyond the maximum finalized height")]
     Height,
     #[error("the ML-DSA activation pin exceeds 4096 bytes")]
@@ -282,4 +311,52 @@ pub(crate) enum CaptureError {
     Schedule(#[from] crate::activation::ActivationError),
     #[error(transparent)]
     Worker(#[from] tokio::task::JoinError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_activation_pin_agrees_with_disk_and_survives_missing_file() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let pin = Mldsa65ActivationPin {
+            epoch: NonZeroU64::new(3).unwrap(),
+            commitment: B256::repeat_byte(0x87),
+            archive: None,
+        };
+        let directory = home.path().join("committee-evidence");
+        fs::create_dir(&directory)?;
+        fs::write(directory.join("activation.json"), b"cached checkpoint")?;
+        assert!(matches!(
+            resolve_pin(home.path(), None),
+            Err(CaptureError::MissingPin)
+        ));
+        assert_eq!(
+            resolve_pin(home.path(), Some(pin.clone()))?,
+            Some(pin.clone())
+        );
+
+        fs::write(
+            home.path().join("mldsa65-activation.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "epoch": pin.epoch,
+                "commitment": pin.commitment,
+            }))?,
+        )?;
+        assert_eq!(resolve_pin(home.path(), None)?, Some(pin.clone()));
+        assert_eq!(
+            resolve_pin(home.path(), Some(pin.clone()))?,
+            Some(pin.clone())
+        );
+        let different = Mldsa65ActivationPin {
+            commitment: B256::repeat_byte(0x42),
+            ..pin
+        };
+        assert!(matches!(
+            resolve_pin(home.path(), Some(different)),
+            Err(CaptureError::ConflictingPin)
+        ));
+        Ok(())
+    }
 }

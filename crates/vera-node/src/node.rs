@@ -116,6 +116,7 @@ pub async fn run_node_with_options(
         roster,
         switching,
         transport,
+        finality_pin,
         term: seat,
     } = options;
     let hold = hold.unwrap_or_default();
@@ -332,6 +333,7 @@ pub async fn run_node_with_options(
         genesis_block.id(),
         blocks_per_epoch,
         *sharing.public(),
+        finality_pin,
     )?;
     let runtime = RuntimeSchedule::new(
         checkpoint_capture

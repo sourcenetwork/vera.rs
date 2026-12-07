@@ -87,3 +87,40 @@ async fn an_occupied_rpc_address_fails_the_start_and_frees_the_directory() {
     let node = start(directory.path()).await.unwrap();
     node.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_start_refuses_a_conflicting_finality_pin() -> anyhow::Result<()> {
+    use std::num::NonZeroU64;
+
+    use alloy_primitives::B256;
+    use vera_node::Mldsa65ActivationPin;
+
+    let directory = tempfile::tempdir()?;
+    let mut configured = config(directory.path());
+    let epoch = NonZeroU64::new(3).unwrap();
+    configured.finality_pin = Some(Mldsa65ActivationPin {
+        epoch,
+        commitment: B256::repeat_byte(0x87),
+        archive: None,
+    });
+    std::fs::write(
+        directory.path().join("mldsa65-activation.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "epoch": epoch,
+            "commitment": B256::repeat_byte(0x42),
+        }))?,
+    )?;
+
+    let result =
+        tokio::time::timeout(Duration::from_secs(60), EmbeddedNode::start(configured)).await?;
+    let Err(EmbedError::Stopped(reason)) = result else {
+        anyhow::bail!("embedded startup must refuse a conflicting pin");
+    };
+    assert!(
+        reason.contains("the embedded ML-DSA activation pin conflicts with the deployment file"),
+        "{reason}"
+    );
+    let reopened = start(directory.path()).await?;
+    reopened.stop().await?;
+    Ok(())
+}
