@@ -164,6 +164,62 @@ impl EmbeddedConfig {
         Ok(query)
     }
 
+    /// Verify an already recorded stopped-incumbent Follow and finish syncing its journal.
+    ///
+    /// Returns `None` if the nominated successor has yet to be recorded. A recorded
+    /// change must match the retirement, and its cached admission proof remains required.
+    pub fn verify_stopped_retired_hybrid_follow(&self) -> Result<Option<TermChange>, EmbedError> {
+        let (device, _) = stopped_follow_credentials(self)?;
+        let home = &self.data_dir;
+        let _claims = stopped_follow_claims(home)?;
+        let (installed, _, intent, retirement) = installed_retirement(home, &self.genesis)?;
+        let change = TermChange {
+            genesis_id: installed.genesis_id.into(),
+            term: retirement
+                .term
+                .checked_add(1)
+                .ok_or(TermRefusal::TermExhausted)?,
+            cut: retirement.cut,
+            holder: intent.to.0,
+        };
+        verify_stopped_follow_devices(self, device, &intent)?;
+        let minimum = follow_minimum_height(self, &change, &intent)?;
+        let record = stopped_follow_record(home, &change)?;
+        if !matches!(record.certificate, Some(Authorization::Hybrid(prior)) if prior.certificate.change == change)
+        {
+            return Ok(None);
+        }
+        self.verify_durable_stopped_follow(&installed, &intent, device, minimum)?;
+        Ok(Some(change))
+    }
+
+    fn verify_durable_stopped_follow(
+        &self,
+        installed: &SoloPublicGenesis,
+        intent: &VoterRetirement,
+        device: &DeviceKey,
+        minimum: u64,
+    ) -> Result<(), EmbedError> {
+        let authority = authenticate_retired_backup(
+            &mut self.clone(),
+            intent,
+            installed.genesis_id.into(),
+            installed.blocks_per_epoch,
+            installed.consensus_key,
+            &device.public_key(),
+        )?;
+        follow_rpc_url(self, authority.rpc)?;
+        if authority.proof_height < minimum {
+            return Err(refused(
+                "durable transport proof precedes the required admission floor",
+            )
+            .into());
+        }
+        vera_cli::sync_parent(self.data_dir.join("term.json")).map_err(refused)?;
+        clear_pending_follow(&self.data_dir);
+        Ok(())
+    }
+
     /// Accept the nominated successor while the incumbent remains stopped.
     ///
     /// The response must answer the independently persisted discovery challenge. The signed
@@ -204,23 +260,7 @@ impl EmbeddedConfig {
                 )
                 .into());
             }
-            let authority = authenticate_retired_backup(
-                &mut self.clone(),
-                &intent,
-                genesis,
-                installed.blocks_per_epoch,
-                installed.consensus_key,
-                &device.public_key(),
-            )?;
-            follow_rpc_url(self, authority.rpc)?;
-            if authority.proof_height < minimum {
-                return Err(refused(
-                    "durable transport proof precedes the required admission floor",
-                )
-                .into());
-            }
-            vera_cli::sync_parent(home.join("term.json")).map_err(refused)?;
-            clear_pending_follow(home);
+            self.verify_durable_stopped_follow(&installed, &intent, device, minimum)?;
             return Ok(change);
         }
         let pending = PendingFollow::load(home)?;
