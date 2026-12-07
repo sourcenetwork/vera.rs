@@ -700,6 +700,7 @@ async fn recover_mldsa65_snapshot(
             let published = PublishedCheckpoint {
                 genesis_id: genesis.0,
                 epoch,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 validators: validators.clone(),
             };
             let request = administration::approve(
@@ -733,6 +734,7 @@ async fn recover_mldsa65_snapshot(
         let transport_directory = PublishedCheckpoint {
             genesis_id: genesis.0,
             epoch: published.epoch,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: transport_validators,
         };
         let digest = transport_directory.transport_publication_digest().unwrap();
@@ -778,6 +780,7 @@ async fn recover_mldsa65_snapshot(
     let pinned = Mldsa65Checkpoint {
         genesis: BlockId(genesis),
         epoch: published.epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: keys
             .participants()
             .iter()
@@ -792,6 +795,7 @@ async fn recover_mldsa65_snapshot(
     let mut successor = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: Vec::new(),
     };
     for (index, identity) in keys.participants().iter().enumerate() {
@@ -836,6 +840,7 @@ async fn recover_mldsa65_snapshot(
     let mut transport_successor = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: Vec::new(),
     };
     if hybrid_transport {
@@ -880,7 +885,7 @@ async fn recover_mldsa65_snapshot(
     let successor_publish_sequence =
         successor_enrollment_sequence + (VALIDATORS + transport_successor.validators.len()) as u64;
     let pin =
-        serde_json::to_vec(&serde_json::json!({ "epoch": published.epoch, "commitment": pinned }))
+        serde_json::to_vec(&serde_json::json!({ "epoch": published.epoch, "scheme": "ml-dsa-65", "commitment": pinned }))
             .unwrap();
     for index in 0..VALIDATORS {
         let directory = &cluster.node(index).data_dir;
@@ -1167,6 +1172,7 @@ async fn recover_mldsa65_snapshot(
                 .join("mldsa65-activation.json"),
             serde_json::to_vec(&serde_json::json!({
                 "epoch": published.epoch,
+                "scheme": "ml-dsa-65",
                 "commitment": pinned,
                 "archive": {
                     "url": cluster.node(1).rpc_url(),
@@ -1437,6 +1443,7 @@ async fn recover_mldsa65_snapshot(
     assert_eq!(rotated.epoch, successor_epoch);
     let previous_keys = Mldsa65Checkpoint {
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         genesis: old_committee.genesis,
         validators: old_committee.validators.clone(),
     };
@@ -1647,6 +1654,7 @@ resources:
         joining.join("mldsa65-activation.json"),
         serde_json::to_vec(&serde_json::json!({
             "epoch": published.epoch,
+            "scheme": "ml-dsa-65",
             "commitment": pinned,
             "archive": {
                 "url": cluster.node(node_index).rpc_url(),
@@ -1950,6 +1958,7 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     let directory = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: ACTIVATION,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators,
     };
     let digest = directory.transport_publication_digest().unwrap();

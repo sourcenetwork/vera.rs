@@ -100,6 +100,7 @@ async fn embedded_start_refuses_a_conflicting_finality_pin() -> anyhow::Result<(
     let epoch = NonZeroU64::new(3).unwrap();
     configured.finality_pin = Some(Mldsa65ActivationPin {
         epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         commitment: B256::repeat_byte(0x87),
         archive: None,
     });
@@ -107,6 +108,7 @@ async fn embedded_start_refuses_a_conflicting_finality_pin() -> anyhow::Result<(
         directory.path().join("mldsa65-activation.json"),
         serde_json::to_vec(&serde_json::json!({
             "epoch": epoch,
+            "scheme": "ml-dsa-65",
             "commitment": B256::repeat_byte(0x42),
         }))?,
     )?;

@@ -631,6 +631,7 @@ mod mldsa {
             Mldsa65Checkpoint {
                 genesis: BlockId(B256::repeat_byte(0x31)),
                 epoch: 4,
+                scheme: crate::CommitteeScheme::MlDsa65,
                 validators,
             },
             signing_keys,
@@ -708,6 +709,7 @@ mod mldsa {
             let successor = Mldsa65Checkpoint {
                 genesis: predecessor.genesis,
                 epoch,
+                scheme: crate::CommitteeScheme::MlDsa65,
                 validators,
             };
             Mldsa65TransitionTrust::post_quantum_only(
@@ -776,6 +778,7 @@ mod mldsa {
 
         let mut successor = Mldsa65Checkpoint {
             epoch: predecessor.epoch + 1,
+            scheme: crate::CommitteeScheme::MlDsa65,
             genesis: predecessor.genesis,
             validators: predecessor.validators.clone(),
         };
@@ -808,6 +811,7 @@ mod mldsa {
 
         let continued_predecessor = Mldsa65Checkpoint {
             epoch: successor.epoch,
+            scheme: crate::CommitteeScheme::MlDsa65,
             genesis: predecessor.genesis,
             validators: predecessor.validators.clone(),
         };

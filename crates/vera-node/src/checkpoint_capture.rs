@@ -32,6 +32,9 @@ use crate::{
 pub struct Mldsa65ActivationPin {
     /// Epoch whose first block requires ML-DSA finality.
     pub epoch: NonZeroU64,
+    /// Signature scheme of the activation committee, which its commitment
+    /// also binds.
+    pub scheme: vera_domain::CommitteeScheme,
     /// Independently provisioned commitment to the activation checkpoint.
     pub commitment: B256,
     /// Optional network source of checkpoint evidence for a joining node.
@@ -112,6 +115,7 @@ struct BackupDeviceCapture {
 #[derive(Clone, Debug)]
 pub(crate) struct CheckpointCapture {
     activation_epoch: NonZeroU64,
+    scheme: vera_domain::CommitteeScheme,
     anchor: Mldsa65ScheduleAnchor,
     store: Mldsa65EvidenceStore,
     home: std::path::PathBuf,
@@ -139,6 +143,7 @@ impl CheckpointCapture {
         File::open(home)?.sync_all()?;
         Ok(Some(Self {
             activation_epoch: pin.epoch,
+            scheme: pin.scheme,
             anchor: Mldsa65ScheduleAnchor {
                 genesis,
                 epoch_length,
@@ -544,6 +549,9 @@ impl CheckpointCapture {
             .await??
         }
         .map(Arc::new);
+        if let Some(schedule) = &schedule {
+            self.check_scheme(schedule)?;
+        }
         self.verified.write().clone_from(&schedule);
         Ok(schedule)
     }
@@ -631,6 +639,20 @@ impl CheckpointCapture {
         attempt().await
     }
 
+    /// The activation committee must sign with the scheme the pin names.
+    fn check_scheme(&self, schedule: &Mldsa65TransitionTrust) -> Result<(), CaptureError> {
+        let certified = schedule
+            .checkpoint_at(schedule.activation_epoch())
+            .map(|checkpoint| checkpoint.scheme);
+        match certified {
+            Some(certified) if certified != self.scheme => Err(CaptureError::Scheme {
+                pinned: self.scheme,
+                certified,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     fn archive_client(&self, url: &str) -> Result<vera_client::VeraClient, CaptureError> {
         if self.direct_archive {
             Ok(vera_client::VeraClient::new_direct(url)
@@ -644,6 +666,7 @@ impl CheckpointCapture {
         &self,
         schedule: Mldsa65TransitionTrust,
     ) -> Result<Arc<Mldsa65TransitionTrust>, CaptureError> {
+        self.check_scheme(&schedule)?;
         let mut verified = self.verified.write();
         if let Some(current) = verified.as_ref()
             && current.latest_epoch() >= schedule.latest_epoch()
@@ -948,6 +971,13 @@ impl CaptureError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CaptureError {
+    #[error(
+        "the pin names the {pinned:?} scheme but the activation committee signs with {certified:?}"
+    )]
+    Scheme {
+        pinned: vera_domain::CommitteeScheme,
+        certified: vera_domain::CommitteeScheme,
+    },
     #[error("cannot obtain the ML-DSA committee of epoch {epoch}: {source:#}")]
     MissingCommittee {
         epoch: u64,
@@ -1002,6 +1032,7 @@ mod tests {
             deployment.key(),
             Some(Mldsa65ActivationPin {
                 epoch: NonZeroU64::MIN,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 commitment: B256::repeat_byte(0x29),
                 archive: None,
             }),
@@ -1022,6 +1053,41 @@ mod tests {
         Ok(())
     }
 
+    /// A pin names its committee's scheme; one this build does not know, or
+    /// none at all, is refused.
+    #[test]
+    fn an_activation_pin_names_a_known_scheme() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let write = |pin: serde_json::Value| {
+            fs::write(
+                home.path().join("mldsa65-activation.json"),
+                serde_json::to_vec(&pin).unwrap(),
+            )
+        };
+        write(serde_json::json!({
+            "epoch": 2, "scheme": "ml-dsa-65", "commitment": B256::repeat_byte(3),
+        }))?;
+        assert_eq!(
+            resolve_pin(home.path(), None)?.map(|pin| pin.scheme),
+            Some(vera_domain::CommitteeScheme::MlDsa65)
+        );
+        for scheme in [serde_json::json!("falcon-512"), serde_json::json!(1)] {
+            write(serde_json::json!({
+                "epoch": 2, "scheme": scheme, "commitment": B256::repeat_byte(3),
+            }))?;
+            assert!(matches!(
+                resolve_pin(home.path(), None),
+                Err(CaptureError::Json(_))
+            ));
+        }
+        write(serde_json::json!({"epoch": 2, "commitment": B256::repeat_byte(3)}))?;
+        assert!(matches!(
+            resolve_pin(home.path(), None),
+            Err(CaptureError::Json(_))
+        ));
+        Ok(())
+    }
+
     /// An attempt refused for a later epoch's committee is retried once that committee is
     /// fetched; a committee that cannot be obtained stops it with an error naming the epoch.
     #[tokio::test]
@@ -1035,6 +1101,7 @@ mod tests {
             deployment.key(),
             Some(Mldsa65ActivationPin {
                 epoch: NonZeroU64::MIN,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 commitment: B256::repeat_byte(0x29),
                 archive: None,
             }),
@@ -1100,6 +1167,7 @@ mod tests {
         let deployment = TestDeployment::new(48);
         let pin = Mldsa65ActivationPin {
             epoch: NonZeroU64::MIN,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             commitment: B256::repeat_byte(0x29),
             archive: None,
         };
@@ -1143,6 +1211,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let pin = Mldsa65ActivationPin {
             epoch: NonZeroU64::new(3).unwrap(),
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             commitment: B256::repeat_byte(0x87),
             archive: None,
         };
@@ -1162,6 +1231,7 @@ mod tests {
             home.path().join("mldsa65-activation.json"),
             serde_json::to_vec(&serde_json::json!({
                 "epoch": pin.epoch,
+                "scheme": pin.scheme,
                 "commitment": pin.commitment,
             }))?,
         )?;
@@ -1185,6 +1255,7 @@ mod tests {
             );
             let different = Mldsa65ActivationPin {
                 epoch: NonZeroU64::new(4).unwrap(),
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 ..pin.clone()
             };
             assert!(matches!(

@@ -762,6 +762,7 @@ async fn hybrid_backup_after_activation(
     let published = PublishedCheckpoint {
         genesis_id: genesis_id.0,
         epoch: activation,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: vec![key],
     };
     initial
@@ -805,6 +806,7 @@ async fn hybrid_backup_after_activation(
         let directory = PublishedCheckpoint {
             genesis_id: genesis_id.0,
             epoch: activation,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![ValidatorKey {
                 identity: stable,
                 public_key: key.public_key(),
@@ -835,6 +837,7 @@ async fn hybrid_backup_after_activation(
     let commitment = Mldsa65Checkpoint {
         genesis: BlockId(genesis_id),
         epoch: activation,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: vec![(identity.clone(), voter.public_key())],
     }
     .commitment();
@@ -879,12 +882,15 @@ async fn hybrid_backup_after_activation(
     }
     let pin = Mldsa65ActivationPin {
         epoch: NonZeroU64::new(activation).unwrap(),
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         commitment,
         archive: None,
     };
     std::fs::write(
         active_dir.join("mldsa65-activation.json"),
-        serde_json::to_vec(&json!({"epoch": pin.epoch, "commitment": pin.commitment}))?,
+        serde_json::to_vec(
+            &json!({"epoch": pin.epoch, "scheme": pin.scheme, "commitment": pin.commitment}),
+        )?,
     )?;
     active_settings.finality_pin = Some(pin.clone());
     active_settings.pacing = Some(pacing(Duration::from_secs(1)));
@@ -1422,6 +1428,7 @@ async fn hybrid_backup_after_activation(
             let successor = PublishedCheckpoint {
                 genesis_id: genesis_id.0,
                 epoch: successor_epoch,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 validators: vec![key],
             };
             assert!(
@@ -1469,6 +1476,7 @@ async fn hybrid_backup_after_activation(
                 let directory = PublishedCheckpoint {
                     genesis_id: genesis_id.0,
                     epoch: successor_epoch,
+                    scheme: vera_domain::CommitteeScheme::MlDsa65,
                     validators: vec![ValidatorKey {
                         identity: stable,
                         public_key: key.public_key(),
