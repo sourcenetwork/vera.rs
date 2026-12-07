@@ -322,6 +322,20 @@ impl CheckpointCapture {
         Ok(schedule)
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn stored_follow_schedule(
+        &self,
+        cut_height: u64,
+    ) -> anyhow::Result<Mldsa65TransitionTrust> {
+        self.store
+            .restore_for_startup(
+                &self.anchor,
+                self.activation_epoch.get(),
+                cut_height / self.anchor.epoch_length.get(),
+            )?
+            .ok_or_else(|| CaptureError::Boundary.into())
+    }
+
     pub(crate) fn recover_retirement(
         &self,
         local: &vera_domain::PublicKey,

@@ -270,17 +270,15 @@ pub(super) fn verify_retired_backup(
         .into());
     };
     let change = authorization.certificate.change;
-    if change.cut.height > height {
-        // Later ordinary hybrid follows can build above the preserved boundary.
-        return Ok(());
-    }
-    if change.cut != (vera_domain::TermCut { height, block })
-        || change.genesis_id != genesis_id
-        || change.holder != intent.to.0
+    let cut = vera_domain::TermCut { height, block };
+    let first_follow = change.cut == cut;
+    if change.genesis_id != genesis_id
         || change.term <= intent.term
+        || (!first_follow && change.cut.height <= height)
+        || (first_follow && change.holder != intent.to.0)
     {
         return Err(TermRefusal::Policy(
-            "stored Follow does not match the retired boundary and destination".into(),
+            "stored Follow does not match the retired deployment or certified cut".into(),
         )
         .into());
     }
@@ -293,14 +291,20 @@ pub(super) fn verify_retired_backup(
     )
     .map_err(refused)?
     .ok_or_else(|| TermRefusal::Policy("retired backup requires pinned ML-DSA finality".into()))?;
-    let schedule = capture
-        .retired_follow_schedule(&intent, change.cut)
+    let mut schedule = capture
+        .retired_follow_schedule(&intent, cut)
         .map_err(refused)?;
+    if !first_follow {
+        // Authenticate later role journals before their cut can affect local history.
+        schedule = capture
+            .stored_follow_schedule(change.cut.height)
+            .map_err(refused)?;
+    }
     let holder = authorization
         .evidence
         .verify_holder(&authorization.certificate, &genesis_id, &schedule)
         .map_err(refused)?;
-    if holder.admission != intent.to.1
+    if (first_follow && holder.admission != intent.to.1)
         || authorization
             .verified_recovery_rpc(&genesis_id, &schedule)?
             .is_none()
