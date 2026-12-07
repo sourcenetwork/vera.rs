@@ -53,6 +53,11 @@ pub(crate) enum Command {
         challenge: alloy_primitives::B256,
         reply: Reply<vera_domain::HybridRpcRoute>,
     },
+    #[cfg(feature = "post-quantum")]
+    RestoreRpcRoute {
+        endpoint: vera_client::HybridRpcEndpoint,
+        reply: Reply<()>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
     /// Check that the account's other devices may be replaced by these.
@@ -113,6 +118,8 @@ impl std::fmt::Debug for Command {
             Self::ApproveHybrid { .. } => "ApproveHybrid",
             #[cfg(feature = "post-quantum")]
             Self::RpcRoute { .. } => "RpcRoute",
+            #[cfg(feature = "post-quantum")]
+            Self::RestoreRpcRoute { .. } => "RestoreRpcRoute",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -138,6 +145,14 @@ impl TermControl {
 
     pub(crate) fn term(&self) -> u64 {
         self.view.guard.term()
+    }
+
+    pub(crate) fn accepted_change(&self) -> Option<TermChange> {
+        self.view
+            .certificate
+            .read()
+            .as_ref()
+            .map(|authorization| *authorization.change())
     }
 
     pub(crate) fn certificate(&self) -> Option<TermCertificate> {
@@ -256,6 +271,15 @@ impl TermControl {
             reply,
         })
         .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn restore_rpc_route(
+        &self,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> Result<(), TermRefusal> {
+        self.ask(|reply| Command::RestoreRpcRoute { endpoint, reply })
+            .await
     }
 
     /// Whether the stored term lets `devices` replace the host's address book.

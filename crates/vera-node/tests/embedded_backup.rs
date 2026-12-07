@@ -1117,7 +1117,33 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         });
         let cached = witness_dir.path().join("device-transport-proof.json");
         std::fs::remove_file(&cached)?;
-        observing.follow_hybrid(following.clone()).await?;
+        let observer_endpoint =
+            vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1", genesis_id)?;
+        assert!(
+            observing
+                .follow_hybrid_routed(following.clone(), observer_endpoint.clone())
+                .await
+                .is_err()
+        );
+        let old_url = observer_endpoint.url();
+        let challenge = observer_endpoint.challenge()?;
+        following.rpc = Some(vera_node::HybridFollowRoute {
+            challenge,
+            statement: reopened.announce_hybrid_rpc(challenge).await?,
+        });
+        observing
+            .follow_hybrid_routed(following.clone(), observer_endpoint.clone())
+            .await?;
+        assert_ne!(observer_endpoint.url(), old_url);
+        assert_eq!(observer_endpoint.url(), endpoint.url());
+        let challenge = observer_endpoint.challenge()?;
+        following.rpc = Some(vera_node::HybridFollowRoute {
+            challenge,
+            statement: reopened.announce_hybrid_rpc(challenge).await?,
+        });
+        observing
+            .follow_hybrid_routed(following.clone(), observer_endpoint.clone())
+            .await?;
         assert!(cached.is_file());
         assert_eq!(
             observing.hybrid_term_authorization(),
@@ -1130,6 +1156,9 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         assert!(cached.is_file());
         assert_eq!(observing.hybrid_term_authorization(), Some(following));
         assert_eq!(observing.term(), change.term);
+        let restored = vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1", genesis_id)?;
+        observing.restore_hybrid_rpc(restored.clone()).await?;
+        assert_eq!(restored.url(), observer_endpoint.url());
         observing.stop().await?;
         let observer_journal = witness_dir.path().join("term.json");
         let mut record: serde_json::Value =

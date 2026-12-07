@@ -272,6 +272,10 @@ where
             } => {
                 let _ = reply.send(self.rpc_route(address, &challenge));
             }
+            #[cfg(feature = "post-quantum")]
+            Command::RestoreRpcRoute { endpoint, reply } => {
+                let _ = reply.send(self.restore_rpc_route(&endpoint));
+            }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));
             }
@@ -650,6 +654,16 @@ where
                     // given the certificate of the term its newest blocks are in.
                     let stored = self.record.change().map_or(0, |held| held.term);
                     let seen = self.seen();
+                    let refresh = self.backup
+                        && certificate.replaces_route_of(self.record.certificate.as_ref());
+                    if refresh && change.term >= seen {
+                        let mut record = self.record.clone();
+                        record.certificate = Some(certificate.clone());
+                        record.store(&self.data_dir)?;
+                        self.record = record;
+                        *self.view.certificate.write() = Some(certificate);
+                        return Ok(());
+                    }
                     if change.term <= stored || change.term < seen {
                         return Err(TermRefusal::Stale {
                             offered: change.term,

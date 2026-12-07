@@ -295,6 +295,32 @@ impl EmbeddedNode {
         &mut self,
         authorization: crate::HybridTermAuthorization,
     ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.follow_hybrid_to(authorization, None).await
+    }
+
+    /// Follow a certified hybrid holder and migrate the host's shared clients.
+    #[cfg(feature = "post-quantum")]
+    pub async fn follow_hybrid_routed(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.running()?;
+        let rpc = authorization.rpc.as_ref().ok_or_else(|| {
+            TermRefusal::Policy("hybrid follower requires a signed RPC endpoint".into())
+        })?;
+        endpoint
+            .claim(&rpc.challenge)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        self.follow_hybrid_to(authorization, Some(endpoint)).await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn follow_hybrid_to(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
         self.running()?;
         let holder = self.followed(&authorization.certificate.change)?;
         let config = self.node.config.following(&holder.key)?;
@@ -305,8 +331,24 @@ impl EmbeddedNode {
                 Accept::Follow,
             )
             .await?;
-        self.restart(config).await?;
+        self.restart_routed(config, endpoint).await?;
         self.discarded()
+    }
+
+    /// Rebind host clients to the authenticated route in the local term journal.
+    #[cfg(feature = "post-quantum")]
+    pub async fn restore_hybrid_rpc(
+        &self,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        Ok(self.node.term.restore_rpc_route(endpoint).await?)
+    }
+
+    /// The newest accepted term change, irrespective of its signature suite.
+    #[must_use]
+    pub fn accepted_term_change(&self) -> Option<TermChange> {
+        self.node.term.accepted_change()
     }
 
     /// Authenticate the current listener for another device’s fresh challenge.
@@ -430,6 +472,19 @@ impl EmbeddedNode {
     /// waits for either, so a caller dropped during a wait leaves both to
     /// [`Self::stop`].
     async fn restart(&mut self, config: EmbeddedConfig) -> Result<(), EmbedError> {
+        self.restart_routed(
+            config,
+            #[cfg(feature = "post-quantum")]
+            None,
+        )
+        .await
+    }
+
+    async fn restart_routed(
+        &mut self,
+        config: EmbeddedConfig,
+        #[cfg(feature = "post-quantum")] route: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
         self.interrupted = true;
         let switch = Switch(self);
         switch.0.node.thread.halt().await?;
@@ -437,6 +492,10 @@ impl EmbeddedNode {
         let (node, mut ready) = launch::launch(config, rpc_socket)?;
         switch.0.node = node;
         switch.0.rpc = switch.0.node.thread.started(&mut ready).await?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(endpoint) = route {
+            switch.0.node.term.restore_rpc_route(endpoint).await?;
+        }
         switch.0.interrupted = false;
         Ok(())
     }

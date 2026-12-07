@@ -94,6 +94,16 @@ pub(crate) enum Authorization {
 }
 
 impl Authorization {
+    pub(crate) fn replaces_route_of(&self, previous: Option<&Self>) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if let (Self::Hybrid(new), Some(Self::Hybrid(old))) = (self, previous) {
+            return new.rpc.is_some() && new.certificate.change == old.certificate.change;
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = previous;
+        false
+    }
+
     pub(crate) fn change(&self) -> &TermChange {
         match self {
             Self::Classical(certificate) => &certificate.change,

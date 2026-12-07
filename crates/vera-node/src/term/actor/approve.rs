@@ -179,6 +179,29 @@ where
         .map_err(|error| TermRefusal::Policy(error.to_string()))
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn restore_rpc_route(
+        &self,
+        endpoint: &vera_client::HybridRpcEndpoint,
+    ) -> Result<(), TermRefusal> {
+        if self.backup
+            && let Some(super::Authorization::Hybrid(authorization)) = &self.record.certificate
+            && let Some(rpc) = &authorization.rpc
+        {
+            endpoint
+                .restore(
+                    &authorization.certificate.change,
+                    &authorization.certificate,
+                    &authorization.evidence,
+                    &rpc.statement,
+                    &rpc.challenge,
+                    self.finality.as_ref(),
+                )
+                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn stands_behind(&self, change: &TermChange) -> Result<(), TermRefusal> {
         if !self.lists(&change.holder)? {
             return Err(TermRefusal::unknown_device(&change.holder));
