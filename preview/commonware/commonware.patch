@@ -1,0 +1,631 @@
+diff --git a/glue/src/dkg/orchestrator/actor.rs b/glue/src/dkg/orchestrator/actor.rs
+index 5e94f1a..52364ba 100644
+--- a/glue/src/dkg/orchestrator/actor.rs
++++ b/glue/src/dkg/orchestrator/actor.rs
+@@ -28,7 +28,7 @@ use commonware_cryptography::{
+ use commonware_macros::{select, select_loop};
+ use commonware_p2p::{
+     Blocker, Channel, Message as P2pMessage, Receiver, Sender,
+-    utils::mux::{Builder, MuxHandle, Muxer},
++    utils::mux::{Builder, MuxHandle, Muxer, SubReceiver, SubSender},
+ };
+ use commonware_parallel::Strategy;
+ use commonware_runtime::{
+@@ -47,6 +47,10 @@ use std::{
+ };
+ use tracing::{debug, error, info, warn};
+ 
++type EpochChannel<S> = (SubSender<S>, SubReceiver<<S as commonware_p2p::LimitedSender>::PublicKey>);
++type EngineConfig<P, MV, A, L, B, T> =
++    simplex::Config<<P as Provider>::Scheme, L, B, <MV as MarshalVariant>::Commitment, A, A, A, T>;
++
+ struct Channels<S: Sender> {
+     vote: MuxHandle<S>,
+     vote_backup: mpsc::Receiver<(Channel, P2pMessage<S::PublicKey>)>,
+@@ -291,29 +295,69 @@ where
+     ///
+     /// See [Failures](crate::dkg::orchestrator#failures) for when the returned
+     /// task exits or panics.
+-    pub fn start<S, R>(
++    pub fn start<S, R>(self, votes: (S, R), certificates: (S, R), resolver: (S, R)) -> Handle<()>
++    where
++        S: Sender<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++        R: Receiver<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++    {
++        self.start_with_engine(
++            votes,
++            certificates,
++            resolver,
++            |context, config, vote, certificate, resolver| {
++                simplex::Engine::new(context, config).start(vote, certificate, resolver)
++            },
++        )
++    }
++
++    /// Spawns the orchestrator with an application-defined epoch engine.
++    pub fn start_with_engine<S, R, F>(
+         mut self,
+         votes: (S, R),
+         certificates: (S, R),
+         resolver: (S, R),
++        start_engine: F,
+     ) -> Handle<()>
+     where
+         S: Sender<PublicKey = <P::Scheme as Verifier>::PublicKey>,
+         R: Receiver<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++        F: Fn(
++                E,
++                EngineConfig<P, MV, A, L, B, T>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++            ) -> Handle<()>
++            + Send
++            + Sync
++            + 'static,
+     {
+-        spawn_cell!(self.context, self.run(votes, certificates, resolver,))
++        spawn_cell!(
++            self.context,
++            self.run(votes, certificates, resolver, start_engine)
++        )
+     }
+ 
+     /// Drives epoch consensus from finalized blocks and future-epoch traffic
+     /// until shutdown.
+-    async fn run<S, R>(
++    async fn run<S, R, F>(
+         mut self,
+         (vote_sender, vote_receiver): (S, R),
+         (certificate_sender, certificate_receiver): (S, R),
+         (resolver_sender, resolver_receiver): (S, R),
++        start_engine: F,
+     ) where
+         S: Sender<PublicKey = <P::Scheme as Verifier>::PublicKey>,
+         R: Receiver<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++        F: Fn(
++                E,
++                EngineConfig<P, MV, A, L, B, T>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++            ) -> Handle<()>
++            + Send
++            + Sync,
+     {
+         let mut channels = self.create_channels(
+             (vote_sender, vote_receiver),
+@@ -326,7 +370,13 @@ where
+             return;
+         };
+         let mut active = match self
+-            .enter_epoch(start.epoch, start.floor, &start.info, &mut channels)
++            .enter_epoch(
++                start.epoch,
++                start.floor,
++                &start.info,
++                &mut channels,
++                &start_engine,
++            )
+             .await
+         {
+             Ok(active) => active,
+@@ -395,6 +445,7 @@ where
+                             block.height(),
+                             acknowledgement,
+                             &mut channels,
++                            &start_engine,
+                         )
+                         .await;
+                     if !keep_running {
+@@ -598,16 +649,26 @@ where
+     /// next epoch cannot be entered. Panics if the block is above the active
+     /// epoch's final block (marshal skipped the final block) or if the final
+     /// block does not carry the next epoch's [`EpochInfo`].
+-    async fn handle_finalized<S>(
++    async fn handle_finalized<S, F>(
+         &mut self,
+         epocher: &FixedEpocher,
+         active: &mut ActiveEpoch,
+         height: Height,
+         acknowledgement: ACK,
+         channels: &mut Channels<S>,
++        start_engine: &F,
+     ) -> bool
+     where
+         S: Sender<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++        F: Fn(
++                E,
++                EngineConfig<P, MV, A, L, B, T>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++            ) -> Handle<()>
++            + Send
++            + Sync,
+     {
+         let current = active.epoch;
+         let last = epocher
+@@ -627,7 +688,7 @@ where
+             return false;
+         };
+         let next = self
+-            .enter_epoch(next_epoch, start.floor, &start.info, channels)
++            .enter_epoch(next_epoch, start.floor, &start.info, channels, start_engine)
+             .await;
+         let next = match next {
+             Ok(next) => next,
+@@ -661,7 +722,7 @@ where
+     /// reaches `epoch`, if peer activation fails, or if a muxer has stopped.
+     /// Panics if the provider has no scheme for `epoch`. The previous engine
+     /// keeps running until the caller drops its [`ActiveEpoch`].
+-    async fn enter_epoch<S>(
++    async fn enter_epoch<S, F>(
+         &mut self,
+         epoch: Epoch,
+         floor: Floor<P::Scheme, MV::Commitment>,
+@@ -671,9 +732,19 @@ where
+             <MV::ApplicationBlock as ReshareBlock>::Directory,
+         >,
+         channels: &mut Channels<S>,
++        start_engine: &F,
+     ) -> Result<ActiveEpoch, EnterEpochError<M::Error>>
+     where
+         S: Sender<PublicKey = <P::Scheme as Verifier>::PublicKey>,
++        F: Fn(
++                E,
++                EngineConfig<P, MV, A, L, B, T>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++                EpochChannel<S>,
++            ) -> Handle<()>
++            + Send
++            + Sync,
+     {
+         // Shutdown is polled first so a stop signal wins over an
+         // already-marked gate.
+@@ -701,34 +772,31 @@ where
+             .context
+             .child("consensus_engine")
+             .with_attribute("epoch", epoch);
+-        let engine = simplex::Engine::new(
+-            context,
+-            simplex::Config {
+-                scheme: scheme.as_ref().clone(),
+-                elector: self.simplex.elector.clone(),
+-                blocker: self.oracle.clone(),
+-                automaton: self.application.clone(),
+-                relay: self.application.clone(),
+-                reporter: self.application.clone(),
+-                strategy: self.strategy.clone(),
+-                partition: format!("{}_consensus_{epoch}", self.partition_prefix),
+-                mailbox_size: self.simplex.mailbox_size,
+-                epoch,
+-                floor,
+-                replay_buffer: self.simplex.replay_buffer,
+-                write_buffer: self.simplex.write_buffer,
+-                page_cache: self.simplex.page_cache.clone(),
+-                leader_timeout: self.simplex.leader_timeout,
+-                certification_timeout: self.simplex.certification_timeout,
+-                timeout_retry: self.simplex.timeout_retry,
+-                fetch_timeout: self.simplex.fetch_timeout,
+-                fetch_retry_delay: self.simplex.fetch_retry_delay,
+-                view_retention: self.simplex.view_retention,
+-                skip: self.simplex.skip,
+-                forward: self.simplex.forward,
+-                track_historical_votes: self.simplex.track_historical_votes,
+-            },
+-        );
++        let config = simplex::Config {
++            scheme: scheme.as_ref().clone(),
++            elector: self.simplex.elector.clone(),
++            blocker: self.oracle.clone(),
++            automaton: self.application.clone(),
++            relay: self.application.clone(),
++            reporter: self.application.clone(),
++            strategy: self.strategy.clone(),
++            partition: format!("{}_consensus_{epoch}", self.partition_prefix),
++            mailbox_size: self.simplex.mailbox_size,
++            epoch,
++            floor,
++            replay_buffer: self.simplex.replay_buffer,
++            write_buffer: self.simplex.write_buffer,
++            page_cache: self.simplex.page_cache.clone(),
++            leader_timeout: self.simplex.leader_timeout,
++            certification_timeout: self.simplex.certification_timeout,
++            timeout_retry: self.simplex.timeout_retry,
++            fetch_timeout: self.simplex.fetch_timeout,
++            fetch_retry_delay: self.simplex.fetch_retry_delay,
++            view_retention: self.simplex.view_retention,
++            skip: self.simplex.skip,
++            forward: self.simplex.forward,
++            track_historical_votes: self.simplex.track_historical_votes,
++        };
+ 
+         // Each epoch registers once, so a registration failure means the muxers
+         // stopped with this context.
+@@ -741,7 +809,7 @@ where
+         let Ok(resolver) = channels.resolver.register(epoch.get()).await else {
+             return Err(EnterEpochError::MuxClosed);
+         };
+-        let handle = engine.start(vote, certificate, resolver);
++        let handle = start_engine(context, config, vote, certificate, resolver);
+         let _ = self.latest_epoch.try_set(epoch.get());
+ 
+         info!(%epoch, "entered epoch");
+diff --git a/glue/src/dkg/probe/actor/discovery.rs b/glue/src/dkg/probe/actor/discovery.rs
+index 26c4969..04aee52 100644
+--- a/glue/src/dkg/probe/actor/discovery.rs
++++ b/glue/src/dkg/probe/actor/discovery.rs
+@@ -1,3 +1,5 @@
++use commonware_cryptography::certificate::Verifier as _;
++
+ use super::service::Service;
+ use crate::{
+     dkg::{
+@@ -140,7 +142,9 @@ where
+     pub(super) mailbox: ActorReceiver<Message<S, V>>,
+     pub(super) manager: M,
+     pub(super) bootstrap: Bootstrap<S::PublicKey, <V::ApplicationBlock as ReshareBlock>::Directory>,
+-    pub(super) verifier: S,
++    pub(super) verifier: std::sync::Arc<
++        dyn Fn(Epoch) -> Option<commonware_cryptography::certificate::Scoped<S>> + Send + Sync,
++    >,
+     pub(super) genesis: EpochInfo<
+         <V::ApplicationBlock as ReshareBlock>::Variant,
+         S::PublicKey,
+@@ -326,10 +330,9 @@ where
+         message: impl Buf,
+         boundary_sender: &mut impl Sender<PublicKey = S::PublicKey>,
+     ) {
+-        let response = match wire::read_response::<S, V, _>(
+-            message,
+-            &self.verifier.certificate_codec_config(),
+-        ) {
++        let response = match wire::read_response_scoped::<S, V, _>(message, |epoch| {
++            (self.verifier)(epoch).map(|scoped| scoped.certificate_codec_config())
++        }) {
+             Ok(Some(response)) => response,
+             Ok(None) => return,
+             Err(err) => {
+@@ -388,11 +391,10 @@ where
+             );
+             return;
+         }
+-        if !finalization.verify(
+-            self.context.as_present_mut(),
+-            &self.verifier,
+-            &self.strategy,
+-        ) {
++        let Some(verifier) = (self.verifier)(finalization.epoch()) else {
++            return;
++        };
++        if !finalization.verify(self.context.as_present_mut(), &verifier, &self.strategy) {
+             commonware_p2p::block!(self.blocker, peer, "invalid latest finalization");
+             return;
+         }
+@@ -483,11 +485,10 @@ where
+             return;
+         }
+ 
+-        if !finalization.verify(
+-            self.context.as_present_mut(),
+-            &self.verifier,
+-            &self.strategy,
+-        ) {
++        let Some(verifier) = (self.verifier)(finalization.epoch()) else {
++            return;
++        };
++        if !finalization.verify(self.context.as_present_mut(), &verifier, &self.strategy) {
+             commonware_p2p::block!(self.blocker, peer, "invalid bootstrap boundary response");
+             return;
+         }
+diff --git a/glue/src/dkg/probe/actor/mod.rs b/glue/src/dkg/probe/actor/mod.rs
+index f45b3a8..76e16c8 100644
+--- a/glue/src/dkg/probe/actor/mod.rs
++++ b/glue/src/dkg/probe/actor/mod.rs
+@@ -9,21 +9,25 @@ use commonware_consensus::{
+     Epochable as _,
+     marshal::core::Variant,
+     simplex::{scheme::Scheme, types::Finalization},
+-    types::FixedEpocher,
++    types::{Epoch, FixedEpocher},
+ };
++use commonware_cryptography::certificate::{ConstantProvider, Provider, Scoped};
+ use commonware_p2p::{Blocker, Receiver, Sender};
+ use commonware_parallel::Strategy;
+ use commonware_runtime::{Clock, ContextCell, Handle, Metrics, Spawner, spawn_cell};
+ use commonware_utils::NonZeroDuration;
+ use discovery::Discovery;
+ use rand_core::CryptoRng;
+-use std::num::{NonZeroU64, NonZeroUsize};
++use std::{
++    num::{NonZeroU64, NonZeroUsize},
++    sync::Arc,
++};
+ 
+ mod discovery;
+ mod service;
+ 
+ /// Configuration for the DKG probe actor.
+-pub struct Config<E, M, S, V, T, B>
++pub struct Config<E, M, S, V, T, B, P = S>
+ where
+     E: Spawner + CryptoRng + Clock + Metrics,
+     M: Manager<
+@@ -50,7 +54,7 @@ where
+     /// on a floor paired with info from an older epoch.
+     pub floor: Option<Finalization<S, V::Commitment>>,
+     /// All-epoch certificate verifier built from the constant BLS identity.
+-    pub verifier: S,
++    pub verifier: P,
+     /// Public epoch information carried by genesis.
+     pub genesis: EpochInfo<
+         <V::ApplicationBlock as ReshareBlock>::Variant,
+@@ -91,7 +95,7 @@ where
+     manager: M,
+     bootstrap: Bootstrap<S::PublicKey, <V::ApplicationBlock as ReshareBlock>::Directory>,
+     floor: Option<Finalization<S, V::Commitment>>,
+-    verifier: S,
++    verifier: Arc<dyn Fn(Epoch) -> Option<Scoped<S>> + Send + Sync>,
+     genesis: EpochInfo<
+         <V::ApplicationBlock as ReshareBlock>::Variant,
+         S::PublicKey,
+@@ -119,6 +123,23 @@ where
+ {
+     /// Creates a probe actor and its mailbox.
+     pub fn new(config: Config<E, M, S, V, T, B>) -> (Self, Mailbox<S, V>) {
++        let provider = ConstantProvider::new(config.verifier.clone());
++        Self::with_lookup(config, move |epoch| provider.scoped(epoch))
++    }
++
++    /// Creates a probe whose certificate verification is scoped by the finalized epoch.
++    pub fn new_with_provider<P>(config: Config<E, M, S, V, T, B, P>) -> (Self, Mailbox<S, V>)
++    where
++        P: Provider<Scope = Epoch, Scheme = S>,
++    {
++        let provider = config.verifier.clone();
++        Self::with_lookup(config, move |epoch| provider.scoped(epoch))
++    }
++
++    fn with_lookup<P>(
++        config: Config<E, M, S, V, T, B, P>,
++        verifier: impl Fn(Epoch) -> Option<Scoped<S>> + Send + Sync + 'static,
++    ) -> (Self, Mailbox<S, V>) {
+         let (sender, mailbox) =
+             actor_mailbox::new(config.context.child("mailbox"), config.mailbox_size);
+         let mailbox_handle = Mailbox::new(sender);
+@@ -129,7 +150,7 @@ where
+                 manager: config.manager,
+                 bootstrap: config.bootstrap,
+                 floor: config.floor,
+-                verifier: config.verifier,
++                verifier: Arc::new(verifier),
+                 genesis: config.genesis,
+                 strategy: config.strategy,
+                 blocker: config.blocker,
+diff --git a/glue/src/dkg/probe/wire.rs b/glue/src/dkg/probe/wire.rs
+index 97bee03..aa42937 100644
+--- a/glue/src/dkg/probe/wire.rs
++++ b/glue/src/dkg/probe/wire.rs
+@@ -5,8 +5,12 @@ use commonware_codec::{
+     Buf, Decode, DecodeExt, EncodeSize, Error, FixedSize, MaxEncodeSize, Read, ReadExt, Write,
+ };
+ use commonware_consensus::{
++    Epochable as _,
+     marshal::core::{ExpectedCommitment, Variant},
+-    simplex::{scheme::Scheme, types::Finalization},
++    simplex::{
++        scheme::Scheme,
++        types::{Finalization, Proposal},
++    },
+     types::Epoch,
+ };
+ use commonware_parallel::Strategy;
+@@ -225,10 +229,25 @@ pub(crate) fn read_request(mut reader: impl Buf) -> Result<Option<Request>, Erro
+ /// Decodes a response, returning `Ok(None)` if the tag names a request.
+ ///
+ /// A block response's body stays encoded (see [`read_block`]).
++#[cfg(test)]
+ pub(crate) fn read_response<S, V, R>(
+-    mut reader: R,
++    reader: R,
+     certificate_cfg: &<S::Certificate as Read>::Cfg,
+ ) -> Result<Option<Response<S, V, R>>, Error>
++where
++    S: Scheme<V::Commitment>,
++    V: Variant,
++    R: Buf,
++{
++    read_response_scoped::<S, V, _>(reader, |_| Some(certificate_cfg.clone()))
++}
++
++/// Decodes finality with the claimed epoch's configuration. Unavailable
++/// committee evidence causes the response to be ignored without blaming the peer.
++pub(crate) fn read_response_scoped<S, V, R>(
++    mut reader: R,
++    certificate_cfg: impl FnOnce(Epoch) -> Option<<S::Certificate as Read>::Cfg>,
++) -> Result<Option<Response<S, V, R>>, Error>
+ where
+     S: Scheme<V::Commitment>,
+     V: Variant,
+@@ -236,18 +255,26 @@ where
+ {
+     let tag = Tag::read(&mut reader)?;
+     match tag {
+-        Tag::BoundaryResponse => Ok(Some(Response::Boundary(Finalization::decode_cfg(
+-            reader,
+-            certificate_cfg,
+-        )?))),
++        Tag::BoundaryResponse | Tag::LatestResponse => {
++            let proposal = Proposal::<V::Commitment>::read(&mut reader)?;
++            let Some(config) = certificate_cfg(proposal.epoch()) else {
++                return Ok(None);
++            };
++            let certificate = S::Certificate::decode_cfg(reader, &config)?;
++            let finalization = Finalization {
++                proposal,
++                certificate,
++            };
++            Ok(Some(if tag == Tag::BoundaryResponse {
++                Response::Boundary(finalization)
++            } else {
++                Response::Latest(finalization)
++            }))
++        }
+         Tag::BlockResponse => Ok(Some(Response::Block {
+             epoch: Epoch::read(&mut reader)?,
+             body: reader,
+         })),
+-        Tag::LatestResponse => Ok(Some(Response::Latest(Finalization::decode_cfg(
+-            reader,
+-            certificate_cfg,
+-        )?))),
+         Tag::BoundaryRequest | Tag::BlockRequest | Tag::LatestRequest => Ok(None),
+     }
+ }
+diff --git a/glue/src/dkg/state_sync.rs b/glue/src/dkg/state_sync.rs
+index ed1e3ea..8ae7bf4 100644
+--- a/glue/src/dkg/state_sync.rs
++++ b/glue/src/dkg/state_sync.rs
+@@ -520,10 +520,11 @@ where
+ 
+ /// Partition prefix and codec limits shared by the plan's records.
+ #[derive(Clone)]
+-struct Storage<C> {
++struct Storage<C, F> {
+     partition_prefix: String,
+     codec_config: EpochInfoCodecConfig,
+     block_codec_config: C,
++    certificate_codec_config: F,
+ }
+ 
+ enum MaterialState<S, MV>
+@@ -570,7 +571,7 @@ where
+     MV::ApplicationBlock: ReshareBlock<PublicKey = S::PublicKey>,
+ {
+     state: Arc<AsyncMutex<PlanState<S, MV>>>,
+-    storage: Option<Storage<BlockCfg<MV>>>,
++    storage: Option<Storage<BlockCfg<MV>, <S::Certificate as Read>::Cfg>>,
+ }
+ 
+ impl<S, MV> Clone for Plan<S, MV>
+@@ -620,15 +621,32 @@ where
+         context: E,
+         config: Config<BlockCfg<MV>>,
+         provided: Option<Material<S, MV>>,
++    ) -> Self {
++        Self::init_with_certificate_codec(
++            context,
++            config,
++            provided,
++            S::certificate_codec_config_unbounded(),
++        )
++        .await
++    }
++
++    /// Opens the recovery plan with an epoch-aware certificate codec.
++    pub async fn init_with_certificate_codec<E: Context>(
++        context: E,
++        config: Config<BlockCfg<MV>>,
++        provided: Option<Material<S, MV>>,
++        certificate_codec_config: <S::Certificate as Read>::Cfg,
+     ) -> Self {
+         let codec_config = (config.max_participants, config.max_supported_mode);
+         if let Some(provided) = &provided {
+-            assert_provided(provided, codec_config);
++            assert_provided(provided, codec_config, &certificate_codec_config);
+         }
+         let storage = Storage {
+             partition_prefix: config.partition_prefix,
+             codec_config,
+             block_codec_config: config.block_codec_config,
++            certificate_codec_config,
+         };
+         let checkpoints_context = context.child("checkpoints");
+         let mut store = open_state_sync::<E, S, MV>(context, &storage).await;
+@@ -810,7 +828,7 @@ where
+ 
+ async fn open_state_sync<E, S, MV>(
+     context: E,
+-    storage: &Storage<BlockCfg<MV>>,
++    storage: &Storage<BlockCfg<MV>, <S::Certificate as Read>::Cfg>,
+ ) -> Metadata<E, FixedBytes<1>, Stored<S, MV>>
+ where
+     E: Context,
+@@ -824,7 +842,7 @@ where
+             partition: format!("{}{STATE_SYNC_SUFFIX}", storage.partition_prefix),
+             codec_config: (
+                 storage.codec_config,
+-                S::certificate_codec_config_unbounded(),
++                storage.certificate_codec_config.clone(),
+             ),
+         },
+     )
+@@ -834,7 +852,7 @@ where
+ 
+ async fn open_checkpoints<E, S, MV>(
+     context: E,
+-    storage: &Storage<BlockCfg<MV>>,
++    storage: &Storage<BlockCfg<MV>, <S::Certificate as Read>::Cfg>,
+ ) -> Metadata<E, U64, Checkpoint<S, MV>>
+ where
+     E: Context,
+@@ -848,7 +866,7 @@ where
+             partition: format!("{}{CHECKPOINT_SUFFIX}", storage.partition_prefix),
+             codec_config: (
+                 storage.block_codec_config.clone(),
+-                S::certificate_codec_config_unbounded(),
++                storage.certificate_codec_config.clone(),
+             ),
+         },
+     )
+@@ -859,6 +877,7 @@ where
+ fn assert_provided<S, D, V, Dir>(
+     state_sync: &StateSync<S, D, V, Dir>,
+     codec_config: EpochInfoCodecConfig,
++    certificate_codec_config: &<S::Certificate as Read>::Cfg,
+ ) where
+     S: Scheme<D>,
+     D: Digest,
+@@ -868,7 +887,7 @@ fn assert_provided<S, D, V, Dir>(
+     assert_epoch(state_sync);
+     StateSync::<S, D, V, Dir>::decode_cfg(
+         state_sync.encode(),
+-        &(codec_config, S::certificate_codec_config_unbounded()),
++        &(codec_config, certificate_codec_config.clone()),
+     )
+     .expect("provided state sync material must satisfy codec config");
+ }
+diff --git a/glue/src/stateful/actor/syncer/plan.rs b/glue/src/stateful/actor/syncer/plan.rs
+index e9f11e9..038ccd8 100644
+--- a/glue/src/stateful/actor/syncer/plan.rs
++++ b/glue/src/stateful/actor/syncer/plan.rs
+@@ -45,12 +45,26 @@ where
+     /// determine whether state sync already completed cannot safely choose a
+     /// startup path.
+     pub async fn init(context: E, partition_prefix: impl AsRef<str>) -> Self {
++        Self::init_with_certificate_codec(
++            context,
++            partition_prefix,
++            S::certificate_codec_config_unbounded(),
++        )
++        .await
++    }
++
++    /// Opens sync metadata with an epoch-aware certificate codec.
++    pub async fn init_with_certificate_codec(
++        context: E,
++        partition_prefix: impl AsRef<str>,
++        certificate_codec_config: <S::Certificate as commonware_codec::Read>::Cfg,
++    ) -> Self {
+         let partition_prefix = partition_prefix.as_ref();
+         let metadata = Metadata::init(
+             context.child("metadata"),
+             metadata::Config {
+                 partition: format!("{partition_prefix}{SYNC_METADATA_SUFFIX}"),
+-                codec_config: S::certificate_codec_config_unbounded(),
++                codec_config: certificate_codec_config,
+             },
+         )
+         .await
