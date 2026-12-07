@@ -68,6 +68,10 @@ pub(crate) struct Parts<S, R> {
     pub blocks: Blocks,
     pub history_floor: HistoryFloor,
     pub modules: SharedModuleState,
+    #[cfg(feature = "post-quantum")]
+    pub device_seed: Option<crate::TransportSeed>,
+    #[cfg(feature = "post-quantum")]
+    pub finality: Arc<crate::validator_transport::TransportFinality>,
     pub status: NodeState,
     pub network: (S, R),
     /// What a wake check dials the other devices with.
@@ -93,6 +97,10 @@ struct Actor<S, R> {
     blocks: Blocks,
     history_floor: HistoryFloor,
     modules: SharedModuleState,
+    #[cfg(feature = "post-quantum")]
+    device_seed: Option<crate::TransportSeed>,
+    #[cfg(feature = "post-quantum")]
+    finality: Arc<crate::validator_transport::TransportFinality>,
     status: NodeState,
     sender: S,
     receiver: R,
@@ -149,6 +157,10 @@ where
         blocks: parts.blocks,
         history_floor: parts.history_floor,
         modules: parts.modules,
+        #[cfg(feature = "post-quantum")]
+        device_seed: parts.device_seed,
+        #[cfg(feature = "post-quantum")]
+        finality: parts.finality,
         status: parts.status,
         sender: parts.network.0,
         receiver: parts.network.1,
@@ -243,6 +255,14 @@ where
             }
             Command::Approve { change, reply } => {
                 let _ = reply.send(self.approve(&change));
+            }
+            #[cfg(feature = "post-quantum")]
+            Command::ApproveHybrid {
+                change,
+                evidence,
+                reply,
+            } => {
+                let _ = reply.send(self.approve_hybrid(&change, &evidence));
             }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));

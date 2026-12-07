@@ -9,7 +9,7 @@ description = "Vera validator node assembly on commonware glue"
 
 [features]
 default = ["post-quantum"]
-post-quantum = ["vera-domain/post-quantum"]
+post-quantum = ["vera-domain/post-quantum", "vera-permission/post-quantum"]
 nuclei-rpc = ["vera-jsonrpc/nuclei-rpc"]
 fault-injection = ["vera-app/fault-injection"]
 

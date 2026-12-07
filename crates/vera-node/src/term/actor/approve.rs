@@ -23,7 +23,23 @@ where
     /// when it runs again. Asked for the stored change again, it signs
     /// again; the signature is deterministic.
     pub(super) fn approve(&mut self, change: &TermChange) -> Result<DeviceApproval, TermRefusal> {
-        let key = self.switching()?.device_key.clone();
+        let seed = self.approval_seed()?;
+        self.record_approval(change)?;
+        Ok(DeviceApproval::sign(&seed, change))
+    }
+
+    fn approval_seed(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, TermRefusal> {
+        let seed = self
+            .switching()?
+            .device_key
+            .encode()
+            .as_slice()
+            .try_into()
+            .map_err(|_| TermRefusal::Policy("transport key is not a 32-byte seed".into()))?;
+        Ok(zeroize::Zeroizing::new(seed))
+    }
+
+    fn record_approval(&mut self, change: &TermChange) -> Result<(), TermRefusal> {
         if change.genesis_id != self.genesis_id {
             return Err(TermError::Deployment.into());
         }
@@ -52,13 +68,54 @@ where
         }
         #[cfg(feature = "fault-injection")]
         crate::crash::point(&self.data_dir, "term-approved");
-        let seed: [u8; 32] = key
-            .encode()
-            .as_slice()
-            .try_into()
-            .map_err(|_| TermRefusal::Policy("transport key is not a 32-byte seed".into()))?;
-        let seed = zeroize::Zeroizing::new(seed);
-        Ok(DeviceApproval::sign(&seed, change))
+        Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn approve_hybrid(
+        &mut self,
+        change: &TermChange,
+        evidence: &vera_permission::HybridTermEvidence,
+    ) -> Result<vera_domain::HybridDeviceApproval, TermRefusal> {
+        let device = self.this_device()?;
+        let seed = self.approval_seed()?;
+        let pq = self.device_seed.as_ref().ok_or_else(|| {
+            TermRefusal::Policy("hybrid term approval needs an enrolled device key".into())
+        })?;
+        let head = self.head();
+        if head.height != change.cut.height {
+            return Err(TermRefusal::NotAtCut {
+                head: head.height,
+                cut: change.cut.height,
+            });
+        }
+        if head.block != change.cut.block {
+            return Err(TermRefusal::Diverged {
+                height: head.height,
+            });
+        }
+        let mut devices = vec![device, change.holder];
+        devices.sort_unstable();
+        devices.dedup();
+        let credentials = evidence
+            .verify_credentials(change, &self.genesis_id, &devices, self.finality.as_ref())
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        let credential = &credentials[usize::from(devices[0] != device)];
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(pq.bytes());
+        if key.public_key() != credential.public_key {
+            return Err(TermRefusal::Policy(
+                "local device key differs from the certified term credential".into(),
+            ));
+        }
+        self.record_approval(change)?;
+        vera_domain::HybridDeviceApproval::sign(
+            &seed,
+            change,
+            credential.admission,
+            &key,
+            &mut commonware_utils::sys_rng(),
+        )
+        .map_err(|error| TermRefusal::Policy(error.to_string()))
     }
 
     fn stands_behind(&self, change: &TermChange) -> Result<(), TermRefusal> {

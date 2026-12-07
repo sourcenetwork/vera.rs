@@ -53,7 +53,9 @@ impl HybridDeviceApproval {
         })
     }
 
-    fn verifies(&self, change: &TermChange, credential: HybridTermDevice<'_>) -> bool {
+    /// Verify the approval against the device credential authenticated at the cut.
+    #[must_use]
+    pub fn verifies(&self, change: &TermChange, credential: HybridTermDevice<'_>) -> bool {
         if credential.admission != self.admission {
             return false;
         }

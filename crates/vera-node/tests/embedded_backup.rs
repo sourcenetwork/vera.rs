@@ -882,7 +882,54 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
         )
         .await?;
     }
+    #[cfg(not(feature = "post-quantum"))]
     active.stop().await?;
+    #[cfg(feature = "post-quantum")]
+    {
+        follower_settings.switching = Some(vera_node::Switching::new(device_key.clone(), vec![]));
+        let follower = EmbeddedNode::start(follower_settings).await?;
+        active.stop().await?;
+        let change = follower.takeover_change().await?;
+        let evidence: vera_permission::HybridTermEvidence = follower
+            .rpc()
+            .request(
+                "vera_getHybridTermEvidence",
+                vec![json!(change.cut), json!([device])],
+            )
+            .await?;
+        let mut incomplete = evidence.clone();
+        incomplete.credentials.clear();
+        assert!(
+            follower
+                .approve_hybrid_term(&change, incomplete)
+                .await
+                .is_err()
+        );
+        let approval = follower
+            .approve_hybrid_term(&change, evidence.clone())
+            .await?;
+        assert_eq!(approval.device.0, device);
+        assert!(approval.verifies(
+            &change,
+            vera_domain::HybridTermDevice {
+                admission: enrollment.key.admission,
+                public_key: &enrollment.key.public_key,
+            },
+        ));
+        let previous = vera_domain::TermChange {
+            cut: vera_domain::TermCut {
+                height: change.cut.height - 1,
+                ..change.cut
+            },
+            ..change
+        };
+        let conflict = follower.approve_term(&previous).await.unwrap_err();
+        assert!(matches!(
+            conflict,
+            EmbedError::Term(vera_node::TermRefusal::Approved(_))
+        ));
+        follower.stop().await?;
+    }
     Ok(())
 }
 

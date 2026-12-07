@@ -41,6 +41,12 @@ pub(crate) enum Command {
         change: TermChange,
         reply: Reply<vera_domain::DeviceApproval>,
     },
+    #[cfg(feature = "post-quantum")]
+    ApproveHybrid {
+        change: TermChange,
+        evidence: Box<vera_permission::HybridTermEvidence>,
+        reply: Reply<vera_domain::HybridDeviceApproval>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
     /// Check that the account's other devices may be replaced by these.
@@ -97,6 +103,8 @@ impl std::fmt::Debug for Command {
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
             Self::Approve { .. } => "Approve",
+            #[cfg(feature = "post-quantum")]
+            Self::ApproveHybrid { .. } => "ApproveHybrid",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -199,6 +207,20 @@ impl TermControl {
         change: TermChange,
     ) -> Result<vera_domain::DeviceApproval, TermRefusal> {
         self.ask(|reply| Command::Approve { change, reply }).await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn approve_hybrid(
+        &self,
+        change: TermChange,
+        evidence: vera_permission::HybridTermEvidence,
+    ) -> Result<vera_domain::HybridDeviceApproval, TermRefusal> {
+        self.ask(|reply| Command::ApproveHybrid {
+            change,
+            evidence: Box::new(evidence),
+            reply,
+        })
+        .await
     }
 
     /// Whether the stored term lets `devices` replace the host's address book.

@@ -322,12 +322,14 @@ pub async fn run_node_with_options(
             &context.child("finalization"),
         ))
     });
-    let mut history = crate::FinalizedHistory::open_with(
+    let history = crate::FinalizedHistory::open_with(
         config.data_dir.join("history"),
         &genesis_block,
         history_memory,
     )?
     .with_metrics(finalization_metrics.clone());
+    #[cfg(feature = "post-quantum")]
+    let mut history = history;
     let checkpoint_capture = crate::checkpoint_capture::CheckpointCapture::load(
         &config.data_dir,
         genesis_block.id(),
@@ -335,6 +337,11 @@ pub async fn run_node_with_options(
         *sharing.public(),
         finality_pin,
     )?;
+    #[cfg(not(feature = "post-quantum"))]
+    anyhow::ensure!(
+        checkpoint_capture.is_none(),
+        "ML-DSA finality requires the post-quantum build feature",
+    );
     let runtime = RuntimeSchedule::new(
         checkpoint_capture
             .as_ref()
@@ -355,7 +362,10 @@ pub async fn run_node_with_options(
         {
             verified_epoch = Some(schedule.latest_epoch());
             runtime.install(&schedule)?;
-            history = history.with_transition_finality(schedule)?;
+            #[cfg(feature = "post-quantum")]
+            {
+                history = history.with_transition_finality(schedule)?;
+            }
             if restarting_with_mldsa65 {
                 anyhow::ensure!(
                     runtime.scheme(Epoch::new(required_epoch)).is_some(),
@@ -370,6 +380,8 @@ pub async fn run_node_with_options(
         committee: checkpoint_capture.clone(),
         historical: *sharing.public(),
     });
+    #[cfg(feature = "post-quantum")]
+    let term_device_seed = transport.device.clone();
     let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
         .with_host_transport(transport);
     let upgrader = if is_backup {
@@ -394,7 +406,7 @@ pub async fn run_node_with_options(
             genesis_block.id(),
             blocks_per_epoch,
             history.head_height(),
-            transport_verifier,
+            transport_verifier.clone(),
         ),
     )
     .await??;
@@ -1563,6 +1575,10 @@ pub async fn run_node_with_options(
                 Arc::new(move || history.floor_height())
             },
             modules: modules.clone(),
+            #[cfg(feature = "post-quantum")]
+            device_seed: term_device_seed,
+            #[cfg(feature = "post-quantum")]
+            finality: transport_verifier,
             status: node_state.clone(),
             network: term_network,
             probe,

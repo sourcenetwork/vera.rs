@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "post-quantum")]
 use vera_domain::{
     FinalityTrust, HybridTermCertificate, HybridTermDevice, MAX_HYBRID_APPROVALS, ModuleId,
-    TermError,
+    TermChange, TermError,
 };
 use vera_domain::{LIGHT_BLOCK_RESPONSE_BYTES, LightBlock};
 #[cfg(feature = "post-quantum")]
@@ -56,12 +56,7 @@ impl HybridTermEvidence {
         genesis: &B256,
         trust: &impl FinalityTrust,
     ) -> Result<(), HybridTermProofError> {
-        if certificate.change.genesis_id != *genesis {
-            return Err(TermError::Deployment.into());
-        }
-        if certificate.devices.len() > MAX_HYBRID_APPROVALS
-            || self.credentials.len() > MAX_HYBRID_APPROVALS + 1
-        {
+        if certificate.devices.len() > MAX_HYBRID_APPROVALS {
             return Err(PermissionError::Limit.into());
         }
         let mut devices: Vec<_> = certificate
@@ -72,7 +67,34 @@ impl HybridTermEvidence {
         devices.push(certificate.change.holder);
         devices.sort_unstable();
         devices.dedup();
-        if self.credentials.len() != devices.len() {
+        let credentials = self.verify_credentials(&certificate.change, genesis, &devices, trust)?;
+        certificate.verify(genesis, |device| {
+            let key = &credentials[devices.binary_search(device).ok()?];
+            Some(HybridTermDevice {
+                admission: key.admission,
+                public_key: &key.public_key,
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Verify credentials at the exact cut, in ascending order of device identity.
+    pub fn verify_credentials(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        devices: &[B256],
+        trust: &impl FinalityTrust,
+    ) -> Result<Vec<DeviceTransportKey>, HybridTermProofError> {
+        if change.genesis_id != *genesis {
+            return Err(TermError::Deployment.into());
+        }
+        if devices.is_empty() || devices.len() > MAX_HYBRID_APPROVALS + 1 {
+            return Err(PermissionError::Limit.into());
+        }
+        if self.credentials.len() != devices.len()
+            || devices.windows(2).any(|pair| pair[0] >= pair[1])
+        {
             return Err(PermissionError::Invalid("incomplete term credential proofs").into());
         }
 
@@ -80,11 +102,8 @@ impl HybridTermEvidence {
         let block = trust
             .finalized_block(&self.revision)
             .map_err(PermissionError::from)?;
-        let cut = certificate.change.cut;
-        if block.height != cut.height
-            || block.id().0 != cut.block
-            || block.term >= certificate.change.term
-        {
+        let cut = change.cut;
+        if block.height != cut.height || block.id().0 != cut.block || block.term >= change.term {
             return Err(PermissionError::Invalid("revision differs from term cut").into());
         }
 
@@ -107,13 +126,6 @@ impl HybridTermEvidence {
                 .ok_or(PermissionError::Invalid("missing enrolled term credential"))?;
             credentials.push(credential);
         }
-        certificate.verify(genesis, |device| {
-            let key = &credentials[devices.binary_search(device).ok()?];
-            Some(HybridTermDevice {
-                admission: key.admission,
-                public_key: &key.public_key,
-            })
-        })?;
-        Ok(())
+        Ok(credentials)
     }
 }
