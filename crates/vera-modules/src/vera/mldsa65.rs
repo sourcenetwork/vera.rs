@@ -1,5 +1,7 @@
 //! Operator-approved ML-DSA-65 finality and transport directories.
 
+mod current;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use alloy_primitives::Address;

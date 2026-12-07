@@ -210,10 +210,9 @@ impl EmbeddedConfig {
         )?;
         follow_rpc_url(self, authority.rpc)?;
         if authority.proof_height < minimum {
-            return Err(refused(
-                "durable transport proof precedes the required admission floor",
-            )
-            .into());
+            return Err(
+                refused("durable transport proof precedes the required admission floor").into(),
+            );
         }
         vera_cli::sync_parent(self.data_dir.join("term.json")).map_err(refused)?;
         clear_pending_follow(&self.data_dir);
@@ -511,15 +510,15 @@ pub(super) fn verify_retired_backup(
     genesis: &vera_genesis::VeraGenesis,
     historical_key: vera_domain::ConsensusPublicKey,
     source: &vera_domain::PublicKey,
-) -> Result<(), EmbedError> {
+) -> Result<Option<vera_domain::PublicKey>, EmbedError> {
     let Some(intent) = completed_retirement(&config.data_dir)? else {
-        return Ok(());
+        return Ok(None);
     };
     let genesis_id =
         crate::native_genesis::stored_id(&config.data_dir, genesis).map_err(refused)?;
     let epoch_length = NonZeroU64::new(genesis.blocks_per_epoch)
         .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
-    authenticate_retired_backup(
+    let authority = authenticate_retired_backup(
         config,
         &intent,
         genesis_id,
@@ -527,7 +526,7 @@ pub(super) fn verify_retired_backup(
         historical_key,
         source,
     )?;
-    Ok(())
+    Ok(authority.consensus_peer)
 }
 
 fn verify_first_retired_follow_route(
@@ -837,6 +836,7 @@ fn completed_retirement(home: &Path) -> Result<Option<VoterRetirement>, EmbedErr
 
 struct RetiredBackupAuthority {
     holder: alloy_primitives::B256,
+    consensus_peer: Option<vera_domain::PublicKey>,
     rpc: SocketAddr,
     proof_height: u64,
 }
@@ -963,9 +963,26 @@ fn authenticate_retired_backup(
             binding.admission == anchor.admission && binding.public_key == seed.public_key()
         })
         .ok_or_else(|| refused("the protected device key differs from its certified admission"))?;
+    let consensus_peer = if intent.successor_participant.is_some() {
+        let next_height =
+            change.cut.height.checked_add(1).ok_or_else(|| {
+                refused("the certified follow cut overflows the successor height")
+            })?;
+        let epoch = next_height / epoch_length.get();
+        let checkpoint = schedule
+            .checkpoint_at(epoch)
+            .ok_or_else(|| refused("the followed holder has no certified committee"))?;
+        let [(peer, _)] = checkpoint.validators.as_slice() else {
+            return Err(refused("retired backup requires a certified solo peer").into());
+        };
+        Some(peer.clone())
+    } else {
+        None
+    };
     config.transport.device_anchor = Some(anchor);
     Ok(RetiredBackupAuthority {
         holder: change.holder,
+        consensus_peer,
         rpc,
         proof_height: proof.height(),
     })

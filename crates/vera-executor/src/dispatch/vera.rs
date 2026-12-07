@@ -9,6 +9,7 @@ use vera_modules::vera::VeraModule;
 use vera_modules::vera::abi::IVera;
 use vera_modules::vera::administration::SignedAdministrativeRequest;
 use vera_modules::vera::error::VeraError;
+use vera_modules::vera::solo_successor::SoloSuccessorContext;
 
 use super::{
     DispatchReturn, VERA_ADDRESS, decode_error, did_from_signer, err_dispatch, event_log,
@@ -28,6 +29,7 @@ pub(super) fn dispatch(
     tx_ctx: &TxExecCtx,
     input: &[u8],
     gas_limit: u64,
+    solo: Option<&SoloSuccessorContext>,
 ) -> DispatchReturn {
     if input.len() < 4 {
         return Ok(super::short_input());
@@ -239,11 +241,12 @@ pub(super) fn dispatch(
                         error,
                     )
                 })?;
-            match module.apply_administrative_request(
+            match module.apply_administrative_request_with_solo_context(
                 acp,
                 block_ctx.genesis_id,
                 &block_ctx.timestamp,
                 &signed,
+                solo,
             ) {
                 Ok(()) => Ok(ok_dispatch(500_000, Vec::new(), vec![])),
                 Err(VeraError::Corrupt(reason)) => Err(super::internal_fault(reason)),

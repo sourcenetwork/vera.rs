@@ -19,7 +19,7 @@ use vera_modules::bulletin::BulletinModule;
 use vera_modules::module_state::{ModuleState, SharedModuleState};
 use vera_modules::native_account::NativeNonceStore;
 use vera_modules::types::{BlockExecCtx, Timestamp, TxExecCtx};
-use vera_modules::vera::VeraModule;
+use vera_modules::vera::{VeraModule, solo_successor::SoloSuccessorContext};
 
 mod gas_budget;
 pub(crate) mod native_authentication;
@@ -159,6 +159,7 @@ impl VeraExecutor {
     ) -> Result<ExecutionReceipt, ExecutionError> {
         self.execute_authenticated_native_tx(
             authenticate_native_tx(&self.config, tx_bytes, |signer| command_key(vera, signer))?,
+            None,
             block_ctx,
             acp,
             bulletin,
@@ -171,6 +172,7 @@ impl VeraExecutor {
     fn execute_authenticated_native_tx(
         &self,
         authenticated: AuthenticatedNativeTx,
+        solo: Option<&SoloSuccessorContext>,
         block_ctx: &BlockExecCtx,
         acp: &mut AcpModule,
         bulletin: &mut BulletinModule,
@@ -196,6 +198,7 @@ impl VeraExecutor {
                 target: native_tx.target,
                 calldata: &native_tx.calldata,
                 limits: self.config.membership_limits(),
+                solo,
                 gas_limit: NATIVE_TX_GAS_LIMIT,
             },
             block_ctx,
@@ -252,6 +255,22 @@ impl VeraExecutor {
             },
         };
 
+        let solo = match (self.config.membership_epoch_length, context.term) {
+            (Some(blocks_per_epoch), Some(holder_term)) => {
+                let epoch = context.height / blocks_per_epoch.get();
+                modules
+                    .vera
+                    .current_solo_mldsa65_identity(self.config.genesis_id, epoch)
+                    .map_err(|error| ExecutionError::TxExecution(error.to_string()))?
+                    .map(|outgoing_identity| SoloSuccessorContext {
+                        blocks_per_epoch,
+                        holder_term,
+                        outgoing_identity,
+                    })
+            }
+            _ => None,
+        };
+
         let mut outcome = ExecutionOutcome::new();
         let mut gas_budget = BlockGasBudget::new(context.gas_limit);
         let building = !context.is_verification;
@@ -300,6 +319,7 @@ impl VeraExecutor {
             let execution = authenticated.and_then(|authenticated| {
                 self.execute_authenticated_native_tx(
                     authenticated.expect("non-native requests are handled above"),
+                    solo.as_ref(),
                     &block_ctx,
                     &mut modules.acp,
                     &mut modules.bulletin,

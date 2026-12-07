@@ -118,15 +118,28 @@ pub(super) fn launch(
         .public()
         .public();
     #[cfg(feature = "post-quantum")]
-    if let Some(device) = &backup {
-        super::retired_follow::verify_retired_backup(
-            &mut config,
-            &genesis,
-            consensus_key,
-            &device.public_key(),
-        )?;
-        configured.transport.clone_from(&config.transport);
-    }
+    let peers = {
+        let mut peers = peers;
+        if let Some(device) = &backup {
+            let successor = super::retired_follow::verify_retired_backup(
+                &mut config,
+                &genesis,
+                consensus_key,
+                &device.public_key(),
+            )?;
+            if let Some(successor) = successor {
+                let [(peer, _)] = peers.bootstrappers.as_mut_slice() else {
+                    return Err(EmbedError::Config(
+                        "retired backup must have one bootstrap route",
+                    ));
+                };
+                *peer = successor.clone();
+                peers.participants = vec![successor];
+            }
+            configured.transport.clone_from(&config.transport);
+        }
+        peers
+    };
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config

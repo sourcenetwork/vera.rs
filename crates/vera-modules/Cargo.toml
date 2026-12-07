@@ -18,9 +18,11 @@ orbis-reporting.workspace = true
 
 alloy-sol-types.workspace = true
 alloy-primitives = { workspace = true, features = ["serde"] }
+base64.workspace = true
 borsh.workspace = true
 bytes.workspace = true
 bs58 = "0.5"
+ed25519-dalek.workspace = true
 futures.workspace = true
 hex.workspace = true
 # Versions 6 and 7 skip changed keys in ordered diffs across shared leaves.
@@ -37,10 +39,8 @@ vera-crypto = { workspace = true, features = ["testing"] }
 jubjub.workspace = true
 group.workspace = true
 blst = "0.3"
-base64.workspace = true
 k256.workspace = true
 p256.workspace = true
-ed25519-dalek.workspace = true
 
 [lints]
 workspace = true

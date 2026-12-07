@@ -16,6 +16,8 @@ pub(crate) struct VoterRetirement {
     version: u8,
     pub genesis: B256,
     pub participant: B256,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_participant: Option<B256>,
     pub from: (B256, u64),
     pub to: (B256, u64),
     pub term: u64,
@@ -40,8 +42,11 @@ impl VoterRetirement {
         );
         let intent: Self = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
-            intent.version == 1,
-            "unknown voter retirement intent version"
+            matches!(
+                (intent.version, intent.successor_participant),
+                (1, None) | (2, Some(_))
+            ),
+            "invalid voter retirement intent version or successor identity"
         );
         Ok(Some(intent))
     }
@@ -90,6 +95,7 @@ impl VoterRetirement {
             version: 1,
             genesis: genesis.0,
             participant: crate::term::device_id(&participant),
+            successor_participant: None,
             from: (from, admission(from)?),
             to: (to, admission(to)?),
             term,
@@ -98,6 +104,18 @@ impl VoterRetirement {
             successor: commitments.1,
             boundary: None,
         })
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn replacing(mut self, replacement: &PublicKey) -> anyhow::Result<Self> {
+        let replacement = crate::term::device_id(replacement);
+        anyhow::ensure!(
+            replacement != self.participant,
+            "validator replacement retains the outgoing identity",
+        );
+        self.version = 2;
+        self.successor_participant = Some(replacement);
+        Ok(self)
     }
 
     pub(crate) fn check(
@@ -114,25 +132,38 @@ impl VoterRetirement {
         let next = schedule
             .checkpoint_at(self.epoch)
             .ok_or_else(|| anyhow::anyhow!("retiring voter has no authenticated successor"))?;
-        let key = |checkpoint: &vera_domain::Mldsa65Checkpoint| {
-            checkpoint
-                .validators
-                .iter()
-                .find(|(identity, _)| crate::term::device_id(identity) == self.participant)
-                .map(|(_, key)| *key)
-        };
         let block = boundary.id().0;
         anyhow::ensure!(
             schedule.genesis().0 == self.genesis
                 && previous.commitment() == self.predecessor
                 && next.commitment() == self.successor
-                && key(previous).is_some()
-                && key(next).is_some()
-                && key(previous) != key(next)
                 && boundary.term == self.term
                 && self.boundary.is_none_or(|expected| expected == block),
             "certified boundary differs from the armed voter retirement",
         );
+        let outgoing = previous
+            .validators
+            .iter()
+            .find(|(identity, _)| crate::term::device_id(identity) == self.participant)
+            .ok_or_else(|| anyhow::anyhow!("retiring voter is absent from the predecessor"))?;
+        if let Some(successor) = self.successor_participant {
+            if let Some((identity, _)) = next
+                .validators
+                .iter()
+                .find(|(identity, _)| crate::term::device_id(identity) == successor)
+            {
+                schedule.verify_validator_replacement(self.epoch, &outgoing.0, identity)?;
+            } else {
+                anyhow::bail!("replacement voter is absent from the successor");
+            }
+        } else {
+            anyhow::ensure!(
+                next.validators
+                    .iter()
+                    .any(|(identity, key)| { identity == &outgoing.0 && key != &outgoing.1 }),
+                "successor does not rotate the retiring voter's key",
+            );
+        }
         if let Some(devices) = devices {
             for (device, admission) in [self.from, self.to] {
                 anyhow::ensure!(

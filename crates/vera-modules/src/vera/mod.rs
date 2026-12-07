@@ -30,6 +30,8 @@ pub mod relay;
 mod restoration;
 /// Ring lifecycle and participant attestations.
 pub mod rings;
+/// Device-bound proof of possession for a solo validator successor.
+pub mod solo_successor;
 mod token_expiry;
 mod token_queries;
 /// Vera domain types.
