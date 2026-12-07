@@ -9,6 +9,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use sha2::{Digest as _, Sha256};
 use vera_crypto::mldsa65::{self, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, SigningKey, TryCryptoRng};
 
+pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
+
 use super::{Result, VeraError, VeraModule};
 use crate::{kv_store::ModuleKvStore as _, validator_registry::error::ValidatorRegistryError};
 
@@ -134,6 +136,9 @@ pub struct PublishedCheckpoint {
     pub genesis_id: [u8; 32],
     /// Frozen epoch whose identities the directory follows.
     pub epoch: u64,
+    /// Signature scheme of the validator keys, one byte that a reader refuses
+    /// when it does not know it.
+    pub scheme: CommitteeScheme,
     /// Validator keys in ascending consensus-identity order.
     pub validators: Vec<ValidatorKey>,
 }
@@ -141,14 +146,18 @@ pub struct PublishedCheckpoint {
 impl PublishedCheckpoint {
     /// Decode a published record with the same bounds and ordering used on write.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let scheme = bytes
+            .get(40)
+            .ok_or_else(|| invalid("invalid ML-DSA checkpoint length"))?;
+        CommitteeScheme::try_from(*scheme).map_err(invalid)?;
         let count = bytes
-            .get(40..44)
+            .get(41..45)
             .and_then(|bytes| bytes.try_into().ok())
             .map(u32::from_le_bytes)
             .filter(|&count| (1..=MAX_VALIDATORS as u32).contains(&count))
             .ok_or_else(|| invalid("invalid ML-DSA checkpoint committee size"))?
             as usize;
-        if bytes.len() != 44 + count * (32 + PUBLIC_KEY_BYTES) {
+        if bytes.len() != 45 + count * (32 + PUBLIC_KEY_BYTES) {
             return Err(invalid("invalid ML-DSA checkpoint length"));
         }
         let record: Self = borsh::from_slice(bytes).map_err(invalid)?;
@@ -623,6 +632,7 @@ impl VeraModule {
         let checkpoint = PublishedCheckpoint {
             genesis_id,
             epoch,
+            scheme: crate::vera::mldsa65::CommitteeScheme::MlDsa65,
             validators,
         };
         checkpoint.validate()?;

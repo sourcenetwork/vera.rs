@@ -241,11 +241,19 @@ pub trait VeraApi {
     ) -> RpcResult<vera_permission::HybridTermEvidence>;
 
     /// Return a retained ML-DSA proof for an exact committee epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// committee evidence. `verad` serves the committee evidence it retains once
+    /// it runs ML-DSA-65 finality.
     #[method(name = "getMldsa65CommitteeEvidence")]
     async fn get_mldsa65_committee_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;
 
     /// Return a retained proof for the exact validator transport epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// transport evidence. `verad` serves the transport evidence it retains once
+    /// it runs ML-DSA-65 finality.
     #[method(name = "getMldsa65TransportEvidence")]
     async fn get_mldsa65_transport_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;

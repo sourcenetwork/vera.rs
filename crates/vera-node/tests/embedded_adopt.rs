@@ -191,6 +191,7 @@ fn legacy_custody_moves_only_verified_keys_and_reopens_after_partial_removal() {
     {
         let pin = vera_node::Mldsa65ActivationPin {
             epoch: u64::MAX.try_into().unwrap(),
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             commitment: B256::repeat_byte(1),
             archive: None,
         };

@@ -8,7 +8,7 @@ use std::{
 
 use commonware_runtime::Runner as _;
 use tokio::sync::oneshot;
-use vera_domain::{ConsensusPublicKey, PublicKey};
+use vera_domain::{ConsensusPublicKey, PublicKey, UnsupportedVersion};
 use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
@@ -286,7 +286,10 @@ pub(super) fn launch(
                             Ok(()) => EmbedError::Stopped("node actors exited".into()),
                             Err(error) => match error.downcast::<TermRefusal>() {
                                 Ok(refusal) => EmbedError::Term(refusal),
-                                Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                Err(error) => match error.downcast::<UnsupportedVersion>() {
+                                    Ok(version) => EmbedError::UnsupportedVersion(version),
+                                    Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                },
                             },
                         })
                     };

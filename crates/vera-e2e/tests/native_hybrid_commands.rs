@@ -700,6 +700,7 @@ async fn recover_mldsa65_snapshot(
             let published = PublishedCheckpoint {
                 genesis_id: genesis.0,
                 epoch,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 validators: validators.clone(),
             };
             let request = administration::approve(
@@ -733,6 +734,7 @@ async fn recover_mldsa65_snapshot(
         let transport_directory = PublishedCheckpoint {
             genesis_id: genesis.0,
             epoch: published.epoch,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: transport_validators,
         };
         let digest = transport_directory.transport_publication_digest().unwrap();
@@ -778,6 +780,7 @@ async fn recover_mldsa65_snapshot(
     let pinned = Mldsa65Checkpoint {
         genesis: BlockId(genesis),
         epoch: published.epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: keys
             .participants()
             .iter()
@@ -792,6 +795,7 @@ async fn recover_mldsa65_snapshot(
     let mut successor = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: Vec::new(),
     };
     for (index, identity) in keys.participants().iter().enumerate() {
@@ -836,6 +840,7 @@ async fn recover_mldsa65_snapshot(
     let mut transport_successor = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: Vec::new(),
     };
     if hybrid_transport {
@@ -880,7 +885,7 @@ async fn recover_mldsa65_snapshot(
     let successor_publish_sequence =
         successor_enrollment_sequence + (VALIDATORS + transport_successor.validators.len()) as u64;
     let pin =
-        serde_json::to_vec(&serde_json::json!({ "epoch": published.epoch, "commitment": pinned }))
+        serde_json::to_vec(&serde_json::json!({ "epoch": published.epoch, "scheme": "ml-dsa-65", "commitment": pinned }))
             .unwrap();
     for index in 0..VALIDATORS {
         let directory = &cluster.node(index).data_dir;
@@ -980,8 +985,7 @@ async fn recover_mldsa65_snapshot(
     assert_eq!(proof.revision.epoch, published.epoch - 1);
 
     let validator = VeraClient::new(cluster.node(node_index).rpc_url());
-    let first_mldsa = validator
-        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+    let first_mldsa = finalized_with_trust(&validator, boundary + 1, &schedule)
         .await
         .expect("verify an actual ML-DSA certificate against the authenticated directory");
     assert_eq!(first_mldsa.epoch, published.epoch);
@@ -1168,6 +1172,7 @@ async fn recover_mldsa65_snapshot(
                 .join("mldsa65-activation.json"),
             serde_json::to_vec(&serde_json::json!({
                 "epoch": published.epoch,
+                "scheme": "ml-dsa-65",
                 "commitment": pinned,
                 "archive": {
                     "url": cluster.node(1).rpc_url(),
@@ -1190,13 +1195,11 @@ async fn recover_mldsa65_snapshot(
     })
     .await
     .expect("the restarted validator must resume finalizing with ML-DSA");
-    let after_restart = validator
-        .read_finalized_revision_with_trust(next, &schedule)
+    let after_restart = finalized_with_trust(&validator, next, &schedule)
         .await
         .expect("verify a revision applied after restart");
     assert_eq!(after_restart.epoch, published.epoch);
-    validator
-        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+    finalized_with_trust(&validator, boundary + 1, &schedule)
         .await
         .expect("verify the first retained ML-DSA revision after reopening the archive");
 
@@ -1332,15 +1335,25 @@ async fn recover_mldsa65_snapshot(
                     &[node_index as u8 + 41; 32],
                 );
             }
+            // The first directory it missed reaches the paused validator
+            // only through the archive: its peers dropped its old transport
+            // key at that boundary. A later one may also arrive with the
+            // finalized boundary block once it reaches its peers again.
             let path = cluster.node(node_index).log_dir.join("stdout.log");
+            let logged = |message: &str, epoch: u64| {
+                let field = format!("epoch={epoch}");
+                fs::read_to_string(&path).unwrap().lines().any(|line| {
+                    line.contains(message) && line.split_whitespace().any(|word| word == field)
+                })
+            };
             tokio::time::timeout(deadline, async {
-                loop {
-                    if fs::read_to_string(&path).unwrap().lines().any(|line| {
-                        line.contains("recovered validator transport credentials from archive")
-                            && line.contains(&format!("epoch={catch_up_epoch}"))
-                    }) {
-                        break;
-                    }
+                while !(logged(
+                    "recovered validator transport credentials from archive",
+                    published.epoch + 1,
+                ) && logged(
+                    "installed certified hybrid validator transport credentials",
+                    catch_up_epoch,
+                )) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             })
@@ -1357,6 +1370,10 @@ async fn recover_mldsa65_snapshot(
     // A four-member deployment needs three signatures. With another validator
     // stopped, the restarted validator is required for the successor quorum.
     cluster.kill_node(0);
+    // A block finalized before the kill may lack the restarted validator's vote,
+    // so its signature is checked on a height certified after it.
+    let minimum_recovered_height =
+        minimum_recovered_height.max(validator.block_number().await.unwrap() + 3);
     let rotated_height = successor_boundary + 2;
     tokio::time::timeout(deadline, async {
         while validator.block_number().await.unwrap() < minimum_recovered_height {
@@ -1378,8 +1395,7 @@ async fn recover_mldsa65_snapshot(
             )
             .unwrap()
             .unwrap();
-        let revision = validator
-            .read_finalized_revision_with_trust(minimum_recovered_height, &schedule)
+        let revision = finalized_with_trust(&validator, minimum_recovered_height, &schedule)
             .await
             .unwrap();
         let artifacts = revision.artifacts().unwrap();
@@ -1431,25 +1447,23 @@ async fn recover_mldsa65_snapshot(
         assert_eq!(new_identity, old_identity);
         assert_ne!(public_key, old_key);
     }
-    let rotated = validator
-        .read_finalized_revision_with_trust(rotated_height, &restored)
+    let rotated = finalized_with_trust(&validator, rotated_height, &restored)
         .await
         .expect("verify finality certified by the rotated committee");
     assert_eq!(rotated.epoch, successor_epoch);
     let previous_keys = Mldsa65Checkpoint {
         epoch: successor_epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         genesis: old_committee.genesis,
         validators: old_committee.validators.clone(),
     };
     let previous_keys = Mldsa65EpochTrust::new(previous_keys.commitment(), previous_keys).unwrap();
     assert!(
-        validator
-            .read_finalized_revision_with_trust(rotated_height, &previous_keys)
+        finalized_with_trust(&validator, rotated_height, &previous_keys)
             .await
             .is_err()
     );
-    validator
-        .read_finalized_revision_with_trust(boundary + 1, &restored)
+    finalized_with_trust(&validator, boundary + 1, &restored)
         .await
         .expect("the successor policy still authenticates the prior era");
 
@@ -1541,8 +1555,7 @@ resources:
     assert_eq!(proof.revision.height, continued_epoch * epoch_length - 1);
     assert_eq!(proof.record.value.as_ref().unwrap().len(), 32);
     assert_eq!(
-        validator
-            .read_finalized_revision_with_trust(continued_height, &extended)
+        finalized_with_trust(&validator, continued_height, &extended)
             .await
             .unwrap()
             .epoch,
@@ -1651,6 +1664,7 @@ resources:
         joining.join("mldsa65-activation.json"),
         serde_json::to_vec(&serde_json::json!({
             "epoch": published.epoch,
+            "scheme": "ml-dsa-65",
             "commitment": pinned,
             "archive": {
                 "url": cluster.node(node_index).rpc_url(),
@@ -1678,8 +1692,7 @@ resources:
             .join(format!("epoch-{continued_epoch:020}.json"));
         assert!(path.is_file());
     }
-    let applied = joined
-        .read_finalized_revision_with_trust(imported, &extended)
+    let applied = finalized_with_trust(&joined, imported, &extended)
         .await
         .expect("verify the imported snapshot revision under ML-DSA");
     assert_eq!(applied.epoch, continued_epoch);
@@ -1699,8 +1712,7 @@ resources:
     let recovered = Mldsa65EvidenceStore::new(joining.join("committee-evidence"))
         .restore(&anchor, required_epoch)
         .unwrap();
-    joined
-        .read_finalized_revision_with_trust(next, &recovered)
+    finalized_with_trust(&joined, next, &recovered)
         .await
         .expect("verify the quorum reached with the cold validator");
     #[cfg(feature = "sealed-bulletin")]
@@ -1761,8 +1773,6 @@ resources:
         }
 
         let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
-        let current = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, current / epoch_length).unwrap();
         let publication = || Publication {
             deployment_id: DEPLOYMENT,
             genesis_id: genesis.0,
@@ -1770,42 +1780,41 @@ resources:
             publisher: relayer.did(),
         };
         let plaintext = b"verified after cold recovery";
-        let envelope = joined
-            .prepare_sealed_bulletin_post_with_trust(
-                publication(),
-                &[device],
-                current,
-                &trust,
-                plaintext,
-            )
-            .await
-            .unwrap();
-        let pending = joined
-            .prepare_sealed_bulletin_post_with_trust(
-                publication(),
-                &[device],
-                current,
-                &trust,
-                b"queued before reader revocation",
-            )
-            .await
-            .unwrap();
+        let seal = async |current, trust: &_, plaintext: &[u8]| {
+            joined
+                .prepare_sealed_bulletin_post_with_trust(
+                    publication(),
+                    &[device],
+                    current,
+                    trust,
+                    plaintext,
+                )
+                .await
+        };
+        let (_, envelope) = at_head(&joined, &store, &anchor, async |current, trust| {
+            seal(current, trust, plaintext).await
+        })
+        .await;
+        let (_, pending) = at_head(&joined, &store, &anchor, async |current, trust| {
+            seal(current, trust, b"queued before reader revocation").await
+        })
+        .await;
         let id = keys::generate_post_id(namespace, &envelope.encode().unwrap());
         submit_bulletin(encode_publish(&envelope).unwrap()).await;
         let current = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, current / epoch_length).unwrap();
         assert!(
             joined
                 .read_sealed_bulletin_post(namespace, &id, current, &trusted)
                 .await
                 .is_err()
         );
-        let post = joined
-            .read_sealed_bulletin_post_with_trust(namespace, &id, current, &trust)
-            .await
-            .unwrap()
-            .value
-            .unwrap();
+        let (_, post) = at_head(&joined, &store, &anchor, async |current, trust| {
+            joined
+                .read_sealed_bulletin_post_with_trust(namespace, &id, current, trust)
+                .await
+        })
+        .await;
+        let post = post.value.unwrap();
         let verified = SealedPost::decode(&post.payload).unwrap();
         assert_eq!(
             key.open(
@@ -1820,20 +1829,16 @@ resources:
             plaintext,
         );
         submit_bulletin(encode_set_reader(namespace, device, None)).await;
-        let revoked_at = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, revoked_at / epoch_length).unwrap();
-        assert!(matches!(
-            joined
-                .prepare_sealed_bulletin_post_with_trust(
-                    publication(),
-                    &[device],
-                    revoked_at,
-                    &trust,
-                    plaintext,
-                )
-                .await,
-            Err(vera_client::bulletin::sealed::SealedPostError::RecipientKeys)
-        ));
+        let (revoked_at, ()) = at_head(
+            &joined,
+            &store,
+            &anchor,
+            async |current, trust| match seal(current, trust, plaintext).await {
+                Err(vera_client::bulletin::sealed::SealedPostError::RecipientKeys) => Ok(()),
+                other => Err(other.map(|_| "sealed for a revoked reader")),
+            },
+        )
+        .await;
 
         let stale_id = keys::generate_post_id(namespace, &pending.encode().unwrap());
         let wire = relayer
@@ -1847,32 +1852,64 @@ resources:
                 .unwrap()
                 .success
         );
-        let tip = joined.block_number().await.unwrap();
-        let trust = store.restore(&anchor, tip / epoch_length).unwrap();
-        let evidence = joined
-            .read_receipt_after(submitted, revoked_at, &trust)
-            .await
-            .unwrap()
-            .expect("authenticate the rejection against the rotated committee");
-        let receipt = evidence.verify_with_finality(submitted, &trust).unwrap();
+        let (tip, refusal) = at_head(&joined, &store, &anchor, async |_, trust| {
+            joined
+                .read_receipt_after(submitted, revoked_at, trust)
+                .await
+                .map(|evidence| {
+                    evidence
+                        .expect("authenticate the rejection against the rotated committee")
+                        .verify_with_finality(submitted, trust)
+                        .unwrap()
+                        .refusal
+                        .as_ref()
+                        .map(|refusal| (refusal.module, refusal.kind))
+                })
+        })
+        .await;
         assert_eq!(
-            receipt
-                .refusal
-                .as_ref()
-                .map(|refusal| (refusal.module, refusal.kind)),
+            refusal,
             Some((
                 vera_domain::RefusingModule::Bulletin,
                 vera_domain::RefusalKind::Unauthorized,
             ))
         );
-        assert!(
+        let (_, stale) = at_head(&joined, &store, &anchor, async |current, trust| {
             joined
-                .read_sealed_bulletin_post_with_trust(namespace, &stale_id, tip, &trust)
+                .read_sealed_bulletin_post_with_trust(namespace, &stale_id, current.max(tip), trust)
                 .await
-                .unwrap()
-                .value
-                .is_none()
+        })
+        .await;
+        assert!(stale.value.is_none());
+    }
+}
+
+/// Run `read` at the head under the committees `store` holds through the
+/// head's epoch, again at a new head while it fails. A read at or above the
+/// head can select a revision of the next epoch, and proofs read one after
+/// the other can select roots that a block finalized between them changed.
+#[cfg(feature = "sealed-bulletin")]
+async fn at_head<T, E: std::fmt::Debug>(
+    client: &VeraClient,
+    store: &vera_client::administration::Mldsa65EvidenceStore,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+    mut read: impl AsyncFnMut(u64, &vera_domain::Mldsa65TransitionTrust) -> Result<T, E>,
+) -> (u64, T) {
+    let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
+    loop {
+        let current = client.block_number().await.unwrap();
+        let failure = match store.restore(anchor, current / anchor.epoch_length.get()) {
+            Ok(trust) => match read(current, &trust).await {
+                Ok(value) => return (current, value),
+                Err(error) => format!("{error:?}"),
+            },
+            Err(error) => format!("{error:?}"),
+        };
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "read at the head at {current}: {failure}"
         );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -1956,6 +1993,7 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     let directory = PublishedCheckpoint {
         genesis_id: genesis.0,
         epoch: ACTIVATION,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators,
     };
     let digest = directory.transport_publication_digest().unwrap();
@@ -2213,4 +2251,24 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
         .await
         .unwrap();
     assert_eq!(restored, Some(replacement.key));
+}
+
+/// Read a finalized revision, waiting while its certificate is only pending.
+async fn finalized_with_trust(
+    client: &VeraClient,
+    height: u64,
+    trust: &impl vera_domain::FinalityTrust,
+) -> Result<vera_domain::LightBlock, ClientError> {
+    let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
+    loop {
+        match client
+            .read_finalized_revision_with_trust(height, trust)
+            .await
+        {
+            Err(ClientError::FinalityPending(_)) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
 }

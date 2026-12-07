@@ -17,7 +17,7 @@ use super::{
     CertificationTarget, FinalityTrust, FinalizedArtifacts, LIGHT_BLOCK_MAX_PARTICIPANTS,
     LightBlock, LightBlockError, decode_block, decode_light_block, verify_bls_certificate,
 };
-use crate::{Block, BlockId, ConsensusDigest, ConsensusPublicKey, PublicKey};
+use crate::{Block, BlockId, CommitteeScheme, ConsensusDigest, ConsensusPublicKey, PublicKey};
 
 /// One ML-DSA-65 committee, scoped to an epoch of a specific deployment.
 #[derive(Debug)]
@@ -26,6 +26,8 @@ pub struct Mldsa65Checkpoint {
     pub genesis: BlockId,
     /// Epoch the committee may finalize.
     pub epoch: u64,
+    /// Signature scheme of the committee's keys and of the epoch's certificates.
+    pub scheme: CommitteeScheme,
     /// Validator identities and their signing keys in ascending identity order.
     pub validators: Vec<(PublicKey, [u8; PUBLIC_KEY_BYTES])>,
 }
@@ -38,9 +40,10 @@ impl Mldsa65Checkpoint {
     #[must_use]
     pub fn commitment(&self) -> B256 {
         let mut hasher = Keccak256::new();
-        hasher.update(b"vera/ml-dsa-65-finality-checkpoint/v1");
+        hasher.update(b"vera/pq-finality-checkpoint/v2");
         hasher.update(self.genesis.0);
         hasher.update(self.epoch.to_be_bytes());
+        hasher.update([self.scheme.byte()]);
         hasher.update((self.validators.len() as u64).to_be_bytes());
         for (identity, signing_key) in &self.validators {
             hasher.update(identity.as_ref());
@@ -208,7 +211,18 @@ impl Mldsa65EpochTrust {
                 "ML-DSA-65 finality uses the trusted checkpoint's committee".into(),
             ));
         }
+        match self.checkpoint.scheme {
+            CommitteeScheme::MlDsa65 => self.verify_mldsa65_certificate(target, artifacts),
+        }
+    }
 
+    /// Decode and verify an ML-DSA-65 certificate: the signer bitmap and one
+    /// signature per signer over the finalize message.
+    fn verify_mldsa65_certificate(
+        &self,
+        target: &CertificationTarget,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(), LightBlockError> {
         let mut input = Copying(&artifacts.finalization);
         let proposal = Proposal::<ConsensusDigest>::read(&mut input)?;
         target.bind_proposal(&proposal)?;
@@ -431,6 +445,27 @@ impl Mldsa65TransitionTrust {
         for successor in self.successors.values() {
             hasher.update(successor.checkpoint.commitment());
         }
+        hasher.finalize()
+    }
+
+    /// Stable identifier of the policy's root: the epoch length, the historical
+    /// key and the activation committee.
+    ///
+    /// Successors authenticated from the root leave it unchanged, so a durable
+    /// cursor bound to it survives a schedule that follows later epochs.
+    #[must_use]
+    pub fn root_commitment(&self) -> B256 {
+        let mut hasher = Keccak256::new();
+        hasher.update(b"vera/ml-dsa-65-finality-root/v1");
+        hasher.update(self.epoch_length.get().to_be_bytes());
+        match &self.historical_key {
+            Some(key) => {
+                hasher.update([1]);
+                hasher.update(key.encode());
+            }
+            None => hasher.update([0]),
+        }
+        hasher.update(self.activation.checkpoint.commitment());
         hasher.finalize()
     }
 

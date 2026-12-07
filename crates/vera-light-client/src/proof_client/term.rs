@@ -71,9 +71,6 @@ impl ProofClient {
 
     #[cfg(feature = "post-quantum")]
     async fn verify_hybrid_term(&self, term: u64) -> eyre::Result<Option<vera_domain::TermChange>> {
-        use vera_domain::LightBlockError;
-        use vera_permission::{HybridTermProofError, PermissionError};
-
         let genesis = self.term_genesis(term)?;
         let certified = match rpc::hybrid_term_certificate(self.transport.as_ref()).await {
             Ok(Some(certified)) => certified,
@@ -87,21 +84,12 @@ impl ProofClient {
             "node holds the hybrid certificate of term {}, not of term {term}",
             change.term
         );
-        let verify = || {
+        self.following(&certified.evidence.revision, |finality| {
             certified
                 .evidence
-                .verify(&certified.certificate, &genesis, &self.finality)
-        };
-        let result = verify();
-        if let Err(HybridTermProofError::Evidence(PermissionError::Finalization(
-            LightBlockError::UntrustedFinalityEpoch(epoch),
-        ))) = &result
-            && self.finality.refresh_committee(*epoch).await?
-        {
-            verify()?;
-        } else {
-            result?;
-        }
+                .verify(&certified.certificate, &genesis, finality)
+        })
+        .await??;
         Ok(Some(change))
     }
 
@@ -157,13 +145,17 @@ impl ProofClient {
             minimum_height,
         )
         .await?;
-        let evidence = response.verify(
-            ModuleId::Vera,
-            devices::DEVICE_PREFIX,
-            minimum_height,
-            &self.finality,
-            RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    ModuleId::Vera,
+                    devices::DEVICE_PREFIX,
+                    minimum_height,
+                    finality,
+                    RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let devices = devices::DeviceSet::decode_records(
             evidence
                 .entries

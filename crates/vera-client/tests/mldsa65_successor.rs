@@ -60,6 +60,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let activation = Mldsa65Checkpoint {
                 genesis,
                 epoch: 1,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 validators: vec![(identity.clone(), first.public_key())],
             };
             let namespace = Namespace::new(&activation.simplex_namespace());
@@ -75,6 +76,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let published = |epoch, signing_key: &SigningKey| PublishedCheckpoint {
                 genesis_id: genesis.0.0,
                 epoch,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
                 validators: vec![ValidatorKey {
                     identity: identity.as_ref().try_into().unwrap(),
                     public_key: signing_key.public_key(),

@@ -109,14 +109,9 @@ impl ProofClient {
 
     /// Verify a supplied revision, extending live trust if its committee is missing.
     pub async fn verify_finalized_block(&self, light: &LightBlock) -> eyre::Result<Block> {
-        let result = self.finality.finalized_block(light);
-        #[cfg(feature = "post-quantum")]
-        if let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) = &result
-            && self.finality.refresh_committee(*epoch).await?
-        {
-            return Ok(self.finality.finalized_block(light)?);
-        }
-        Ok(result?)
+        Ok(self
+            .following(light, |finality| finality.finalized_block(light))
+            .await??)
     }
 
     /// Verify a supplied receipt under the configured finality and receipt commitment.
@@ -128,16 +123,11 @@ impl ProofClient {
         submission: B256,
         response: &'a ReceiptResponse,
     ) -> eyre::Result<&'a ExecutionReceipt> {
-        let result = response.verify_with_finality(submission, &self.finality);
-        #[cfg(feature = "post-quantum")]
-        if let Err(vera_domain::ReceiptResponseError::Finality(
-            LightBlockError::UntrustedFinalityEpoch(epoch),
-        )) = &result
-            && self.finality.refresh_committee(*epoch).await?
-        {
-            return Ok(response.verify_with_finality(submission, &self.finality)?);
-        }
-        Ok(result?)
+        Ok(self
+            .following(&response.revision, |finality| {
+                response.verify_with_finality(submission, finality)
+            })
+            .await??)
     }
 
     /// Authenticate the requested revision using the configured consensus key.
@@ -160,6 +150,44 @@ impl ProofClient {
         })
     }
 
+    /// Verify `light` with `verify`, again after following a live schedule into
+    /// an epoch it does not trust yet.
+    ///
+    /// The outer error is a failed schedule refresh, the inner one the verification's.
+    async fn following<T, E>(
+        &self,
+        light: &LightBlock,
+        verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
+    ) -> eyre::Result<Result<T, E>> {
+        let result = verify(&self.finality);
+        if result.is_ok() || !self.follow_schedule(light).await? {
+            return Ok(result);
+        }
+        Ok(verify(&self.finality))
+    }
+
+    /// Fetch the committees a live schedule lacks for `light`'s epoch, within
+    /// 15 seconds. Returns whether it fetched any.
+    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
+    async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
+        #[cfg(feature = "post-quantum")]
+        if let ConfiguredFinality::Live(trust) = &self.finality
+            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
+                trust.finalized_block(light)
+        {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                trust.refresh_through(epoch),
+            )
+            .await
+            .wrap_err("recovering the finality schedule timed out")??;
+            return Ok(true);
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = light;
+        Ok(false)
+    }
+
     /// Verify a current permission response against independently configured trust.
     pub async fn verify_current_permission(
         &self,
@@ -170,13 +198,17 @@ impl ProofClient {
         vera_permission::validate_request(policy, request, vera_permission::PERMISSION_LIMITS)?;
         let response =
             rpc::permission_proof(self.transport.as_ref(), policy, request, minimum_height).await?;
-        let allowed = response.verify(
-            policy,
-            request,
-            minimum_height,
-            &self.finality,
-            vera_permission::PERMISSION_LIMITS,
-        )?;
+        let allowed = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    request,
+                    minimum_height,
+                    finality,
+                    vera_permission::PERMISSION_LIMITS,
+                )
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, allowed))
     }
 
@@ -213,8 +245,11 @@ impl ProofClient {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, &prefix, minimum_height)
                 .await?;
-        let registration =
-            response.verify_object_registration(policy, object, minimum_height, &self.finality)?;
+        let registration = self
+            .following(&response.revision, |finality| {
+                response.verify_object_registration(policy, object, minimum_height, finality)
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, registration))
     }
 
@@ -228,13 +263,17 @@ impl ProofClient {
     ) -> eyre::Result<(SyncState, VerifiedRecord)> {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, key, minimum_height).await?;
-        let evidence = response.verify(
-            policy,
-            key,
-            minimum_height,
-            &self.finality,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    key,
+                    minimum_height,
+                    finality,
+                    vera_permission::RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let value = match evidence {
             None => None,
             Some(evidence) => {
@@ -299,13 +338,16 @@ impl ProofClient {
         );
         let response =
             rpc::record_proof(self.transport.as_ref(), module, key, minimum_height).await?;
-        response.verify(
-            module,
-            key,
-            minimum_height,
-            &self.finality,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        self.following(&response.revision, |finality| {
+            response.verify(
+                module,
+                key,
+                minimum_height,
+                finality,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+        })
+        .await??;
         Ok(response)
     }
 }
@@ -323,22 +365,6 @@ enum ConfiguredFinality {
     Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
     #[cfg(feature = "post-quantum")]
     Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
-}
-
-#[cfg(feature = "post-quantum")]
-impl ConfiguredFinality {
-    async fn refresh_committee(&self, epoch: u64) -> eyre::Result<bool> {
-        let Self::Live(trust) = self else {
-            return Ok(false);
-        };
-        tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            trust.refresh_through(epoch),
-        )
-        .await
-        .wrap_err("recovering the finality schedule timed out")??;
-        Ok(true)
-    }
 }
 
 impl FinalityTrust for ConfiguredFinality {

@@ -1174,6 +1174,7 @@ async fn receipt_requests_the_successor_committee_before_any_header_is_seen() {
         let checkpoint = Mldsa65Checkpoint {
             genesis: BlockId(B256::repeat_byte(0x55)),
             epoch: SUCCESSOR - 1,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![(ed25519::PrivateKey::from_seed(SEED).public_key(), [1; 1952])],
         };
         let activation = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
@@ -1227,6 +1228,7 @@ async fn transition_client_rejects_legacy_proofs_at_the_activation_epoch() {
     let checkpoint = Mldsa65Checkpoint {
         genesis: BlockId(B256::repeat_byte(0x55)),
         epoch: 1,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: vec![(ed25519::PrivateKey::from_seed(42).public_key(), [1; 1952])],
     };
     let trust = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();

@@ -114,6 +114,7 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
         let directory = PublishedCheckpoint {
             genesis_id: GENESIS,
             epoch,
+            scheme: vera_modules::vera::mldsa65::CommitteeScheme::MlDsa65,
             validators: roster
                 .iter()
                 .map(|&identity| ValidatorKey {

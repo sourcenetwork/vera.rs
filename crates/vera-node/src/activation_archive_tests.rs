@@ -97,6 +97,7 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let checkpoint = Mldsa65Checkpoint {
         genesis: BlockId(B256::repeat_byte(31)),
         epoch: 4,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: info
             .players
             .iter()
@@ -116,6 +117,7 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let successor = Mldsa65Checkpoint {
         genesis: checkpoint.genesis,
         epoch: successor_epoch.get(),
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: info
             .players
             .iter()
@@ -139,6 +141,7 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let published = |checkpoint: Mldsa65Checkpoint| PublishedCheckpoint {
         genesis_id: checkpoint.genesis.0.0,
         epoch: checkpoint.epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: checkpoint
             .validators
             .into_iter()
@@ -166,11 +169,13 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     let transport_checkpoint = PublishedCheckpoint {
         genesis_id: anchor.genesis.0.0,
         epoch: activation.get(),
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: transport_keys(&prior_transport_seeds),
     };
     let transport_successor = PublishedCheckpoint {
         genesis_id: anchor.genesis.0.0,
         epoch: successor_epoch.get(),
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: transport_keys(&transport_seeds),
     };
     let transport_anchor = TransportAnchor {

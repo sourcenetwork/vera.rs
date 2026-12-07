@@ -29,8 +29,9 @@ Activation is operator-approved and authenticated end to end:
 2. Operators publish the directory of the newest frozen roster with
    `PublishMldsa65Checkpoint` (digest of the exact directory), certified by
    the BLS quorum before activation.
-3. Every node and verifier holds an `Mldsa65ActivationPin` (activation epoch
-   and the checkpoint commitment) from an independent channel, as
+3. Every node and verifier holds an `Mldsa65ActivationPin` (activation epoch,
+   committee scheme and the checkpoint commitment) from an independent
+   channel, as
    `mldsa65-activation.json` in the data directory or
    `EmbeddedConfig::finality_pin`. A pin that differs from the one on disk
    stops startup; evidence on disk without a pin stops it too.
@@ -40,9 +41,28 @@ Activation is operator-approved and authenticated end to end:
 
 A joining or restarting node that needs committees it has not executed
 fetches the checkpoint evidence from the pin's `archive` RPC source and
-verifies it against the pin; the source establishes no trust. Retirement of
+verifies it against the pin; the source establishes no trust. The pin's
+`through_epoch` is only the minimum fetched at startup: a node that meets
+evidence certified in a later epoch (a backup's device proof, a snapshot
+taken after the deployment moved on, a snapshot of an epoch's last block)
+fetches the missing committees from the archive source, or a backup's proof
+RPC, and retries. It waits up to 30 seconds for a source that has not
+archived the epoch yet, and stops only when the committee cannot be obtained
+or does not verify, with an error naming the epoch. History recovery binds
+its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
+so it stays valid as later committees are added. Retirement of
 an outgoing voter is armed explicitly and takes effect at a certified
 successor boundary (`voter_retirement.rs`).
+
+Every checkpoint names the signature scheme of its committee
+(`CommitteeScheme`, one byte in the checkpoint and successor records and in
+the committee commitment; `"scheme": "ml-dsa-65"` in the pin). ML-DSA-65 is
+the only value this release knows; a record, pin or certificate of another
+value is refused (`UnknownCommitteeScheme`). An unchanged successor (a
+32-byte digest) keeps its predecessor's scheme, so a later scheme such as
+Falcon-512 is activated by a full successor directory naming it, without
+another format change. The portable verifier and the node's per-epoch engine
+both dispatch on the checkpoint's scheme.
 
 ML-DSA epochs keep the epoch's DKG and resharing: the BLS share still exists
 but no longer signs finality. Certificates grow with the committee (3,309
@@ -151,7 +171,8 @@ revision together, on fresh state.
 - A peer's suite is chosen inside Vera's upgrader; Commonware's per-peer
   suites and connection replacement are not used yet, so there is no staged
   classical-to-hybrid upgrade test on a running cluster.
-- Falcon-512 is not selectable.
+- Falcon-512 is not selectable: records and pins carry the scheme byte, but
+  enrollment, staging and verification exist for ML-DSA-65 only.
 - The keyless handoff (nomination to live committee publication, start on
   local keys) is not complete.
 - A device-approved term change needs any two listed devices, not a

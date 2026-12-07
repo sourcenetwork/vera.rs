@@ -6496,6 +6496,7 @@ dependencies = [
  "hex",
  "k256 0.14.0",
  "parking_lot 0.12.5",
+ "rand 0.10.2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6506,6 +6507,7 @@ dependencies = [
  "tracing",
  "vera-backend",
  "vera-client",
+ "vera-crypto",
  "vera-domain",
  "vera-modules",
  "vera-permission",
@@ -6608,6 +6610,7 @@ name = "vera-permission"
 version = "0.2.0"
 dependencies = [
  "alloy-primitives",
+ "borsh",
  "bytes",
  "commonware-codec",
  "commonware-cryptography",

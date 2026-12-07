@@ -230,6 +230,9 @@ impl Committee {
         checkpoint: &Mldsa65Checkpoint,
         namespace: &[u8],
     ) -> Result<Self, ActivationError> {
+        // Each epoch's engine runs on the scheme its checkpoint names; this
+        // build runs ML-DSA-65 only.
+        let vera_domain::CommitteeScheme::MlDsa65 = checkpoint.scheme;
         let bindings = checkpoint
             .validators
             .iter()

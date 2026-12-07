@@ -45,6 +45,9 @@ commonware-runtime.workspace = true
 commonware-utils.workspace = true
 axum.workspace = true
 borsh.workspace = true
+vera-crypto = { workspace = true, features = ["testing"] }
+vera-domain = { workspace = true, features = ["testing"] }
+rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 k256 = { workspace = true, features = ["ecdsa"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }

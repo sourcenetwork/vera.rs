@@ -18,6 +18,7 @@ fn checkpoint(epoch: u64, mut validators: Vec<ValidatorKey>) -> PublishedCheckpo
     PublishedCheckpoint {
         genesis_id: GENESIS,
         epoch,
+        scheme: crate::vera::mldsa65::CommitteeScheme::MlDsa65,
         validators,
     }
 }

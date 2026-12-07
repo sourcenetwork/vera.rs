@@ -144,6 +144,10 @@ pub enum ClientError {
     #[error(transparent)]
     Finalization(#[from] vera_domain::LightBlockError),
 
+    /// A committee record names a signature scheme this build does not verify.
+    #[error(transparent)]
+    CommitteeScheme(#[from] vera_domain::UnknownCommitteeScheme),
+
     /// Receipt evidence did not match finalized execution.
     #[error(transparent)]
     Receipt(#[from] vera_domain::ReceiptResponseError),
@@ -205,6 +209,7 @@ impl From<vera_permission::mldsa65::EvidenceError> for ClientError {
             EvidenceError::Json(error) => error.into(),
             EvidenceError::Proof(error) => error.into(),
             EvidenceError::Finalization(error) => error.into(),
+            EvidenceError::Scheme(error) => error.into(),
             EvidenceError::Invalid(message) => Self::InvalidResponse(message),
         }
     }

@@ -488,11 +488,13 @@ mod certified_tests {
         let independently_known = Mldsa65Checkpoint {
             genesis: BlockId([7; 32].into()),
             epoch: 4,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![(identity, public_key)],
         };
         let published = PublishedCheckpoint {
             genesis_id: [7; 32],
             epoch: 4,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![ValidatorKey {
                 identity: identity_bytes,
                 public_key,
