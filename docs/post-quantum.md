@@ -175,5 +175,3 @@ revision together, on fresh state.
   enrollment, staging and verification exist for ML-DSA-65 only.
 - The keyless handoff (nomination to live committee publication, start on
   local keys) is not complete.
-- A device-approved term change needs any two listed devices, not a
-  majority.
