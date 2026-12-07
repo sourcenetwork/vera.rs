@@ -21,6 +21,7 @@ mod refusal;
 mod reporter;
 mod rewind;
 mod seating;
+mod start_at_cut;
 mod switching;
 mod wire;
 
@@ -40,6 +41,7 @@ pub use refusal::TermRefusal;
 pub(crate) use reporter::{Applied, TermReporter};
 pub(crate) use rewind::{acknowledge, discarded, resync_after, rewind};
 pub(crate) use seating::{Role, Start, settle as settle_seating};
+pub(crate) use start_at_cut::start_at_cut;
 pub use switching::{Device, Switching};
 
 use alloy_primitives::B256;

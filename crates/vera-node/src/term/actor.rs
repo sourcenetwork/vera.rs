@@ -324,7 +324,13 @@ where
             return false;
         };
         let change = certificate.change;
-        if change.term <= self.seen() || change.holder == this || self.verify(&certificate).is_err()
+        // A device that follows stores the certificate before its guard is
+        // raised, at its next start; storing it again would drop the shared
+        // block `follow` recorded for the rewind.
+        let stored = self.record.change().map_or(0, |held| held.term);
+        if change.term <= self.seen().max(stored)
+            || change.holder == this
+            || self.verify(&certificate).is_err()
         {
             return false;
         }

@@ -341,10 +341,11 @@ impl EmbeddedNode {
     /// Resolves when this active device learns that another device holds a
     /// later term, with that term's certificate.
     ///
-    /// The device asks the others after a gap in its own blocks longer than
-    /// [`crate::Switching::freshness`]: after it was stopped or the machine
-    /// slept. Once this resolves it proposes nothing more, and the host
-    /// calls [`Self::follow`] with the certificate.
+    /// The device asks the others before its first proposal after every
+    /// start, after a gap in its own blocks longer than
+    /// [`crate::Switching::freshness`] (the machine slept), and every
+    /// freshness window while it proposes. Once this resolves it proposes
+    /// nothing more, and the host calls [`Self::follow`] with the certificate.
     pub async fn demoted(&self) -> TermCertificate {
         self.node.term.demoted().await
     }
