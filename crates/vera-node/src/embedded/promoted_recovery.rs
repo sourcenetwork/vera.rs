@@ -216,7 +216,7 @@ fn verify_settled_head(
     let evidence = history.light_block(head.height, &epochs).map_err(refused)?;
     let certified = trust.finalized_block(&evidence).map_err(refused)?;
     let ancestry = history
-        .ancestry_proof(change.cut.height, head.height)
+        .takeover_proof(change.cut, head.height)
         .map_err(refused)?;
     if certified != *head
         || !certified.has_ancestor(change.cut.height, &BlockId(change.cut.block), &ancestry)

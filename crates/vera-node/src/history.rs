@@ -56,6 +56,8 @@ pub use format::UnsupportedHistoryFormat;
 use format::{FORMAT, FORMAT_APPENDED, FORMAT_IMPORTED};
 mod retention;
 mod sweep;
+#[cfg(feature = "post-quantum")]
+mod takeover;
 pub(crate) use retention::HistoryRetention;
 pub use retention::{
     HISTORY_MAINTENANCE_INTERVAL, RetentionTooShort, check_history_retention,
@@ -169,6 +171,8 @@ pub struct FinalizedHistory {
     head: Mutex<(u64, BlockId)>,
     #[cfg(feature = "post-quantum")]
     transition: Option<finality::Transition>,
+    #[cfg(feature = "post-quantum")]
+    takeover_cut: Option<vera_domain::TermCut>,
     metrics: Option<std::sync::Arc<crate::finalization_metrics::FinalizationMetrics>>,
 }
 
@@ -254,6 +258,8 @@ impl FinalizedHistory {
             head: Mutex::new((height, BlockId(hash.into()))),
             #[cfg(feature = "post-quantum")]
             transition: None,
+            #[cfg(feature = "post-quantum")]
+            takeover_cut: None,
             metrics: None,
         })
     }

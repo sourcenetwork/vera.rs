@@ -459,6 +459,12 @@ pub async fn run_node_with_options(
     {
         authorization.verify_recovered(&genesis_block.id().0, transport_verifier.as_ref())?;
     }
+    #[cfg(feature = "post-quantum")]
+    if !is_backup
+        && let Some(crate::term::Authorization::Hybrid(authorization)) = term_record.deciding()
+    {
+        history = history.with_takeover_cut(authorization.certificate.change.cut);
+    }
     let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
         .with_host_transport(transport);
     let upgrader = if is_backup {
