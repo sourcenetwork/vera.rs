@@ -16,6 +16,8 @@ pub use tx_submit::TxSubmitCallback;
 mod header_subscribe;
 
 mod vera_api;
+#[cfg(feature = "post-quantum")]
+pub use vera_api::HybridTermQueryCallback;
 pub use vera_api::{
     AncestryProofLookup, LightBlockLookup, Mldsa65EvidenceLookup, ReceiptProofLookup, VeraApiImpl,
     VeraApiServer,

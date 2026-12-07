@@ -25,6 +25,11 @@ pub const HYBRID_TERM_EVIDENCE_RESPONSE_BYTES: usize =
 pub const HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES: usize =
     HYBRID_TERM_EVIDENCE_RESPONSE_BYTES + vera_domain::MAX_TERM_CERTIFICATE_BYTES;
 
+/// Wire budget for the accepted hybrid term and its signed RPC route.
+#[cfg(feature = "post-quantum")]
+pub const HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES: usize =
+    HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES + (32 << 10);
+
 /// An accepted hybrid term and the public evidence authenticating its exact cut.
 #[cfg(feature = "post-quantum")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

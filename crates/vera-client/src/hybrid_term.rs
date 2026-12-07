@@ -9,6 +9,23 @@ use vera_permission::{
 use crate::{ClientError, VeraClient};
 
 impl VeraClient {
+    /// Request a signed route and term authorization from the active holder.
+    ///
+    /// Verify the returned authorization against local trust and the original
+    /// query before accepting the term or using its route.
+    #[cfg(feature = "post-quantum")]
+    pub async fn answer_hybrid_term_query(
+        &self,
+        query: &vera_domain::HybridTermQuery,
+    ) -> Result<serde_json::Value, ClientError> {
+        self.rpc_call_bounded(
+            "vera_answerHybridTermQuery",
+            serde_json::json!([query]),
+            vera_permission::HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES,
+        )
+        .await
+    }
+
     /// Capture and verify the device credentials for a hybrid term certificate.
     ///
     /// The node serves this proof only while the cut is current. Retain the

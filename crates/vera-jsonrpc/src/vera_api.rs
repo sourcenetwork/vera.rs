@@ -57,6 +57,24 @@ pub type ReceiptProofLookup = Arc<
         + Sync,
 >;
 
+/// Answer a signed term query using the server's bound listener address.
+#[cfg(feature = "post-quantum")]
+pub type HybridTermQueryCallback = Arc<
+    dyn Fn(
+            std::net::SocketAddr,
+            vera_domain::HybridTermQuery,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<serde_json::Value, RpcError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(feature = "post-quantum")]
+pub(crate) struct HybridTermApiImpl {
+    pub(crate) state: NodeState,
+    pub(crate) query: Option<(std::net::SocketAddr, HybridTermQueryCallback)>,
+}
+
 /// Public evidence for independently verifying an accepted hybrid term.
 #[cfg(feature = "post-quantum")]
 #[rpc(server, namespace = "vera")]
@@ -64,12 +82,20 @@ pub(crate) trait HybridTermApi {
     /// Return the latest accepted hybrid term and its exact-cut credentials.
     #[method(name = "getHybridTermCertificate")]
     fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>>;
+
+    /// Return the active holder's authorization and a challenge-bound RPC route.
+    #[method(name = "answerHybridTermQuery")]
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value>;
 }
 
 #[cfg(feature = "post-quantum")]
-impl HybridTermApiServer for NodeState {
+#[jsonrpsee::core::async_trait]
+impl HybridTermApiServer for HybridTermApiImpl {
     fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>> {
-        let certificate = NodeState::hybrid_term_certificate(self);
+        let certificate = self.state.hybrid_term_certificate();
         if let Some(certificate) = &certificate {
             vera_permission::encoded_size(
                 certificate,
@@ -78,6 +104,20 @@ impl HybridTermApiServer for NodeState {
             .map_err(permission::request_error)?;
         }
         Ok(certificate)
+    }
+
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value> {
+        let (address, answer) = self.query.as_ref().ok_or_else(|| {
+            jsonrpsee::types::ErrorObjectOwned::owned(
+                crate::error_codes::RESOURCE_UNAVAILABLE,
+                "hybrid term query requires a dialable RPC listener",
+                None::<()>,
+            )
+        })?;
+        Ok(answer(*address, query).await?)
     }
 }
 

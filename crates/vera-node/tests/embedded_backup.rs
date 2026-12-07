@@ -2103,7 +2103,10 @@ async fn hybrid_backup_after_activation(
         };
         let query = sign_query(change.term - 1, genesis_id.0.into(), &witness_key)?;
         assert!(observing.discover_hybrid_term(query.clone()).await.is_err());
-        let response = reopened.discover_hybrid_term(query.clone()).await?;
+        let rpc_addr = reopened.rpc_addr().expect("holder serves RPC");
+        let rpc_client = VeraClient::new(format!("http://{rpc_addr}"));
+        let response: vera_node::HybridTermAuthorization =
+            serde_json::from_value(rpc_client.answer_hybrid_term_query(&query).await?)?;
         assert_eq!(response.certificate, authorization.certificate);
         assert_eq!(response.evidence, authorization.evidence);
         let discovered = response
@@ -2124,7 +2127,12 @@ async fn hybrid_backup_after_activation(
         );
         let mut tampered = query;
         tampered.challenge = B256::repeat_byte(0x75);
-        assert!(reopened.discover_hybrid_term(tampered).await.is_err());
+        assert!(
+            rpc_client
+                .answer_hybrid_term_query(&tampered)
+                .await
+                .is_err()
+        );
         assert!(
             reopened
                 .discover_hybrid_term(sign_query(change.term, genesis_id.0.into(), &witness_key)?)

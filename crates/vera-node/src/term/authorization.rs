@@ -20,8 +20,7 @@ pub struct HybridTermAuthorization {
 #[cfg(feature = "post-quantum")]
 impl HybridTermAuthorization {
     /// JSON response budget for the cut evidence, device approvals and signed route.
-    pub const RPC_RESPONSE_BYTES: usize =
-        vera_permission::HYBRID_TERM_EVIDENCE_RESPONSE_BYTES + 64 * 1024;
+    pub const RPC_RESPONSE_BYTES: usize = vera_permission::HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES;
 
     pub(crate) fn verified_recovery_rpc(
         &self,

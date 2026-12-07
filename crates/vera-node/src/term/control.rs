@@ -139,6 +139,14 @@ impl std::fmt::Debug for Command {
 
 impl TermControl {
     #[cfg(feature = "post-quantum")]
+    pub(crate) fn for_seat(seat: &TermSeat) -> Self {
+        Self {
+            commands: seat.sender.clone(),
+            view: seat.view.clone(),
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
     pub(crate) fn retirement_arming(&self) -> Arc<parking_lot::Mutex<()>> {
         self.view.retirement_arming.clone()
     }

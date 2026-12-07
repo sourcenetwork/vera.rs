@@ -18,7 +18,7 @@ use vera_domain::GossipHeader;
 
 use crate::header_subscribe::{HeaderSubscriptionApiImpl, HeaderSubscriptionApiServer};
 #[cfg(feature = "post-quantum")]
-use crate::vera_api::HybridTermApiServer;
+use crate::vera_api::{HybridTermApiImpl, HybridTermApiServer, HybridTermQueryCallback};
 
 use crate::{
     state::NodeState,
@@ -63,6 +63,8 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     vera_ancestry_proof_lookup: Option<AncestryProofLookup>,
     vera_receipt_proof_lookup: Option<ReceiptProofLookup>,
     vera_archive: Option<crate::ArchiveReader>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term_query: Option<HybridTermQueryCallback>,
 }
 
 impl<S: StateProvider> std::fmt::Debug for RpcServer<S> {
@@ -97,6 +99,8 @@ impl RpcServer<NoopStateProvider> {
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
+            #[cfg(feature = "post-quantum")]
+            hybrid_term_query: None,
         }
     }
 }
@@ -122,6 +126,8 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
+            #[cfg(feature = "post-quantum")]
+            hybrid_term_query: None,
         }
     }
 
@@ -226,10 +232,33 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
+    /// Answer signed hybrid term queries on a concrete network listener.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn with_hybrid_term_query(mut self, answer: HybridTermQueryCallback) -> Self {
+        self.hybrid_term_query = Some(answer);
+        self
+    }
+
     /// Build the method table served by this node, without binding a listener.
     pub fn into_module(self) -> Result<jsonrpsee::RpcModule<()>, ServerError> {
+        self.build_module(
+            #[cfg(feature = "post-quantum")]
+            None,
+        )
+    }
+
+    fn build_module(
+        self,
+        #[cfg(feature = "post-quantum")] bound_address: Option<SocketAddr>,
+    ) -> Result<jsonrpsee::RpcModule<()>, ServerError> {
         #[cfg(feature = "post-quantum")]
-        let hybrid_term_api = self.state.clone();
+        let hybrid_term_api = HybridTermApiImpl {
+            state: self.state.clone(),
+            query: bound_address
+                .filter(|address| !address.ip().is_unspecified())
+                .zip(self.hybrid_term_query),
+        };
         let node_state = Arc::new(self.state);
         let tx_submit = self.tx_submit;
         let state_provider = self.state_provider;
@@ -321,7 +350,10 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         };
         listener.set_nonblocking(true).map_err(ServerError::Bind)?;
         let max_connections = self.max_connections;
-        let module = self.into_module()?;
+        let module = self.build_module(
+            #[cfg(feature = "post-quantum")]
+            Some(listener.local_addr().map_err(ServerError::Bind)?),
+        )?;
         let local = crate::LocalRpc::new(module.clone());
         Ok((serve(max_connections, module, listener)?, local))
     }

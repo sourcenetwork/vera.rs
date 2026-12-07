@@ -1613,6 +1613,8 @@ pub async fn run_node_with_options(
         );
     }
 
+    #[cfg(feature = "post-quantum")]
+    let term_query = seat.as_ref().map(crate::term::TermControl::for_seat);
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
             signer: switching.device_key.signer(),
@@ -1757,6 +1759,31 @@ pub async fn run_node_with_options(
             archive.evidence(epoch).map_err(|error| {
                 tracing::warn!(%error, epoch, "transport evidence lookup failed");
                 vera_jsonrpc::RpcError::Internal("cannot read retained transport evidence".into())
+            })
+        }))
+    } else {
+        rpc_server
+    };
+    #[cfg(feature = "post-quantum")]
+    let rpc_server = if let Some(term_query) = term_query {
+        rpc_server.with_hybrid_term_query(Arc::new(move |address, query| {
+            let term = term_query.clone();
+            Box::pin(async move {
+                let authorization =
+                    term.discover_hybrid_term(address, query)
+                        .await
+                        .map_err(|_| {
+                            vera_jsonrpc::RpcError::InvalidParams(
+                                "hybrid term query refused".into(),
+                            )
+                        })?;
+                vera_permission::encoded_size(
+                    &authorization,
+                    crate::HybridTermAuthorization::RPC_RESPONSE_BYTES - 1024,
+                )
+                .map_err(|error| vera_jsonrpc::RpcError::LimitExceeded(error.to_string()))?;
+                serde_json::to_value(authorization)
+                    .map_err(|error| vera_jsonrpc::RpcError::Internal(error.to_string()))
             })
         }))
     } else {

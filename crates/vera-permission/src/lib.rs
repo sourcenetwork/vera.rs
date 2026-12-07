@@ -60,7 +60,8 @@ pub use snapshot_state::PolicyState;
 mod hybrid_term;
 #[cfg(feature = "post-quantum")]
 pub use hybrid_term::{
-    CertifiedHybridTerm, HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES, HybridTermProofError,
+    CertifiedHybridTerm, HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES,
+    HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES, HybridTermProofError,
 };
 pub use hybrid_term::{HYBRID_TERM_EVIDENCE_RESPONSE_BYTES, HybridTermEvidence};
 
