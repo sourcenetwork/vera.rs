@@ -428,25 +428,79 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
 
 #[test]
 fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
-    on_large_stack(move || hybrid_backup_after_activation(false, false, false))
+    on_large_stack(move || hybrid_backup_after_activation(false, false, false, false))
+}
+
+/// The backup's pin covers only the activation epoch while the deployment has moved past it:
+/// the backup fetches the later committees from its archive instead of stopping.
+#[test]
+fn a_hybrid_backup_joins_a_deployment_past_its_pinned_epoch() -> anyhow::Result<()> {
+    on_large_stack(move || hybrid_backup_after_activation(false, false, false, true))
 }
 
 #[cfg(feature = "post-quantum")]
 #[test]
 fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
-    on_large_stack(move || hybrid_backup_after_activation(true, false, false))
+    on_large_stack(move || hybrid_backup_after_activation(true, false, false, false))
 }
 
 #[cfg(feature = "post-quantum")]
 #[test]
 fn a_retired_follow_keeps_its_acceptance_after_the_next_thread_fails() -> anyhow::Result<()> {
-    on_large_stack(move || hybrid_backup_after_activation(true, true, false))
+    on_large_stack(move || hybrid_backup_after_activation(true, true, false, false))
 }
 
 #[cfg(feature = "post-quantum")]
 #[test]
 fn a_stopped_retired_incumbent_accepts_the_nominees_challenged_follow() -> anyhow::Result<()> {
-    on_large_stack(move || hybrid_backup_after_activation(true, false, true))
+    on_large_stack(move || hybrid_backup_after_activation(true, false, true, false))
+}
+
+/// The committees a test verifies under, restored from the newest source that serves a
+/// later epoch's committee when a revision needs it.
+///
+/// The fixture's deployment moves on while it runs, so a fixed schedule would refuse
+/// revisions certified after the epoch it was restored through.
+struct Following {
+    schedule: std::sync::RwLock<std::sync::Arc<vera_domain::Mldsa65TransitionTrust>>,
+    evidence: std::path::PathBuf,
+    anchor: vera_client::administration::Mldsa65ScheduleAnchor,
+    activation: u64,
+    sources: std::sync::Mutex<Vec<String>>,
+}
+
+impl vera_domain::FinalityTrust for Following {
+    fn finalized_block(
+        &self,
+        light: &vera_domain::LightBlock,
+    ) -> Result<vera_domain::Block, vera_domain::LightBlockError> {
+        let current = self.schedule.read().unwrap().clone();
+        let result = current.finalized_block(light);
+        let Err(vera_domain::LightBlockError::UntrustedFinalityEpoch(epoch)) = result else {
+            return result;
+        };
+        let sources = self.sources.lock().unwrap().clone();
+        let store = vera_client::administration::Mldsa65EvidenceStore::new(&self.evidence);
+        let restored = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                for url in sources.iter().rev() {
+                    if let Ok(schedule) = vera_client::VeraClient::new(url)
+                        .restore_mldsa65_from_archive(&store, &self.anchor, self.activation, epoch)
+                        .await
+                    {
+                        return Some(schedule);
+                    }
+                }
+                None
+            })
+        });
+        let Some(restored) = restored else {
+            return result;
+        };
+        let restored = std::sync::Arc::new(restored);
+        *self.schedule.write().unwrap() = restored.clone();
+        restored.finalized_block(light)
+    }
 }
 
 /// Runs `test` on a runtime whose threads have room for the activation fixture's deep
@@ -473,6 +527,7 @@ async fn hybrid_backup_after_activation(
     planned: bool,
     interrupt_follow: bool,
     _stopped_follow: bool,
+    behind: bool,
 ) -> anyhow::Result<()> {
     use std::num::NonZeroU64;
 
@@ -837,14 +892,22 @@ async fn hybrid_backup_after_activation(
     let active_url = format!("http://{}", active.rpc_addr().unwrap());
     let active_client = VeraClient::new(&active_url);
     let activation_height = wait_for_height(&active_client, boundary).await?;
-    let schedule = active_client
-        .restore_mldsa65_from_archive(
-            &Mldsa65EvidenceStore::new(evidence_dir.path()),
-            &anchor,
-            activation,
-            activation,
-        )
-        .await?;
+    let schedule = Following {
+        schedule: std::sync::RwLock::new(std::sync::Arc::new(
+            active_client
+                .restore_mldsa65_from_archive(
+                    &Mldsa65EvidenceStore::new(evidence_dir.path()),
+                    &anchor,
+                    activation,
+                    activation,
+                )
+                .await?,
+        )),
+        evidence: evidence_dir.path().to_owned(),
+        anchor,
+        activation,
+        sources: std::sync::Mutex::new(vec![active_url.clone()]),
+    };
     assert!(
         active_client
             .read_finalized_revision(activation_height, &historical_key)
@@ -923,6 +986,7 @@ async fn hybrid_backup_after_activation(
         active_settings.deployment = Some(adopted);
         let active = EmbeddedNode::start(active_settings.clone()).await?;
         let active_url = format!("http://{}", active.rpc_addr().unwrap());
+        schedule.sources.lock().unwrap().push(active_url.clone());
         let client = VeraClient::new(&active_url);
         assert_eq!(
             client
@@ -1054,14 +1118,28 @@ async fn hybrid_backup_after_activation(
         ..pin
     });
 
+    if behind {
+        wait_for_height(&active_client, (activation + 1) * BLOCKS_PER_EPOCH + 1).await?;
+    }
     for _ in 0..2 {
         let follower = EmbeddedNode::start(follower_settings.clone()).await?;
         let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));
         wait_for_height(&follower_client, evidence.height()).await?;
-        let proof = follower_client
-            .read_receipt(enrollment_receipt.transaction_hash, &schedule)
-            .await?
-            .expect("the backup serves the post-activation receipt");
+        // A snapshot taken in a later epoch serves the earlier receipt once backfilled.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let proof = loop {
+            if let Some(proof) = follower_client
+                .read_receipt(enrollment_receipt.transaction_hash, &schedule)
+                .await?
+            {
+                break proof;
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "the backup serves the post-activation receipt"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(
             proof
                 .verify_with_finality(enrollment_receipt.transaction_hash, &schedule)?
@@ -1217,6 +1295,11 @@ async fn hybrid_backup_after_activation(
         }
         assert!(!follower_settings.has_promoted_active_intent()?);
         let mut follower = EmbeddedNode::start(follower_settings.clone()).await?;
+        schedule
+            .sources
+            .lock()
+            .unwrap()
+            .push(format!("http://{}", follower.rpc_addr().unwrap()));
         let cache = follower_dir.path().join("device-transport-proof.json");
         let initial_proof = std::fs::read(&cache)?;
         let follower_client = VeraClient::new(format!("http://{}", follower.rpc_addr().unwrap()));

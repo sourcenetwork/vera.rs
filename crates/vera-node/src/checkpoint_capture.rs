@@ -586,6 +586,51 @@ impl CheckpointCapture {
         Ok(Some(self.install_verified(policy)?))
     }
 
+    /// Runs `attempt` and, while it fails for want of a committee the verified schedule does
+    /// not reach yet, fetches that committee and runs it again.
+    ///
+    /// A node that starts behind a deployment reads evidence certified in an epoch after the
+    /// one its schedule covers. The missing committees come from the capture's archive or,
+    /// without one, from `fallback`, and are verified against the activation pin. An attempt
+    /// that fails for another reason fails at once; one whose committee cannot be obtained or
+    /// does not verify fails with [`CaptureError::MissingCommittee`] naming the epoch.
+    pub(crate) async fn following<T, F, Fut>(
+        &self,
+        fallback: Option<&vera_client::VeraClient>,
+        mut attempt: F,
+    ) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        let mut fetched = None;
+        for _ in 0..MAX_FOLLOWED_EPOCHS {
+            let error = match attempt().await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let Some(epoch) = untrusted_epoch(&error) else {
+                return Err(error);
+            };
+            if fetched.is_some_and(|fetched| epoch <= fetched) {
+                return Err(CaptureError::MissingCommittee {
+                    epoch,
+                    source: error,
+                }
+                .into());
+            }
+            self.trust_through(epoch, fallback)
+                .await
+                .map_err(|source| CaptureError::MissingCommittee {
+                    epoch,
+                    source: source.into(),
+                })?;
+            tracing::info!(epoch, "fetched the ML-DSA committee of a later epoch");
+            fetched = Some(epoch);
+        }
+        attempt().await
+    }
+
     fn archive_client(&self, url: &str) -> Result<vera_client::VeraClient, CaptureError> {
         if self.direct_archive {
             Ok(vera_client::VeraClient::new_direct(url)
@@ -814,8 +859,101 @@ impl FinalityTrust for CheckpointCapture {
     }
 }
 
+/// A capture together with the source of committees it has not verified yet.
+#[derive(Clone)]
+pub(crate) struct CommitteeSource {
+    pub(crate) capture: CheckpointCapture,
+    pub(crate) fallback: Option<Arc<vera_client::VeraClient>>,
+}
+
+impl CommitteeSource {
+    /// Verify the committees through `epoch`, fetching those the capture lacks.
+    ///
+    /// A source that has not archived the epoch yet, or cannot be reached, is asked again
+    /// for up to [`COMMITTEE_WAIT`]; evidence that does not verify fails at once.
+    pub(crate) async fn cover(&self, epoch: u64) -> Result<(), CaptureError> {
+        let deadline = tokio::time::Instant::now() + COMMITTEE_WAIT;
+        loop {
+            match self
+                .capture
+                .trust_through(epoch, self.fallback.as_deref())
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error) if error.is_unavailable() && tokio::time::Instant::now() < deadline => {
+                    tracing::debug!(epoch, %error, "waiting for the ML-DSA committee");
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                Err(source) => {
+                    return Err(CaptureError::MissingCommittee {
+                        epoch,
+                        source: source.into(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// How long [`CommitteeSource::cover`] waits for a source to serve a committee.
+const COMMITTEE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Committees one [`CheckpointCapture::following`] call fetches before it gives up; each
+/// retry must reach a later epoch than the last.
+const MAX_FOLLOWED_EPOCHS: usize = 4;
+
+/// The epoch whose committee `error` lacked, wherever in its chain the refusal sits.
+fn untrusted_epoch(error: &anyhow::Error) -> Option<u64> {
+    use vera_permission::PermissionError;
+
+    let from_light = |error: &LightBlockError| match error {
+        LightBlockError::UntrustedFinalityEpoch(epoch) => Some(*epoch),
+        _ => None,
+    };
+    let from_permission = |error: &PermissionError| match error {
+        PermissionError::Finalization(error) => from_light(error),
+        _ => None,
+    };
+    error.chain().find_map(|cause| {
+        if let Some(error) = cause.downcast_ref::<LightBlockError>() {
+            return from_light(error);
+        }
+        if let Some(error) = cause.downcast_ref::<PermissionError>() {
+            return from_permission(error);
+        }
+        match cause.downcast_ref::<vera_client::ClientError>()? {
+            vera_client::ClientError::Finalization(error) => from_light(error),
+            vera_client::ClientError::Permission(error) => from_permission(error),
+            vera_client::ClientError::Receipt(vera_domain::ReceiptResponseError::Finality(
+                error,
+            )) => from_light(error),
+            _ => None,
+        }
+    })
+}
+
+impl CaptureError {
+    /// Whether the source lacked the evidence or could not be reached, rather than
+    /// serving evidence that does not verify.
+    const fn is_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Evidence(
+                Mldsa65EvidenceError::MissingArchivedEpoch(_)
+                    | Mldsa65EvidenceError::Evidence(vera_client::ClientError::Transport(_))
+            )
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CaptureError {
+    #[error("cannot obtain the ML-DSA committee of epoch {epoch}: {source:#}")]
+    MissingCommittee {
+        epoch: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     #[error("paired backup device proof: {0:#}")]
     BackupDevice(#[source] anyhow::Error),
     #[error("planned voter retirement: {0:#}")]
@@ -881,6 +1019,74 @@ mod tests {
             matches!(fetched, Err(CaptureError::Evidence(_))),
             "the fallback source must be asked: {fetched:?}"
         );
+        Ok(())
+    }
+
+    /// An attempt refused for a later epoch's committee is retried once that committee is
+    /// fetched; a committee that cannot be obtained stops it with an error naming the epoch.
+    #[tokio::test]
+    async fn following_fetches_a_missing_committee_or_names_its_epoch() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let deployment = vera_domain::testing::TestDeployment::new(48);
+        let capture = CheckpointCapture::load(
+            home.path(),
+            BlockId(B256::repeat_byte(0x23)),
+            NonZeroU64::new(16).unwrap(),
+            deployment.key(),
+            Some(Mldsa65ActivationPin {
+                epoch: NonZeroU64::MIN,
+                commitment: B256::repeat_byte(0x29),
+                archive: None,
+            }),
+        )?
+        .unwrap();
+
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let refused = capture
+            .following(None, || async {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err::<(), _>(
+                    vera_client::ClientError::from(LightBlockError::UntrustedFinalityEpoch(4))
+                        .into(),
+                )
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(attempts.into_inner(), 1);
+        assert!(
+            matches!(
+                refused.downcast_ref::<CaptureError>(),
+                Some(CaptureError::MissingCommittee { epoch: 4, .. })
+            ),
+            "{refused:#}"
+        );
+
+        let source = vera_client::VeraClient::new("http://127.0.0.1:1");
+        let refused = capture
+            .following(Some(&source), || async {
+                Err::<(), _>(anyhow::Error::from(
+                    LightBlockError::UntrustedFinalityEpoch(3),
+                ))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused.downcast_ref::<CaptureError>(),
+                Some(CaptureError::MissingCommittee { epoch: 3, source })
+                    if source.downcast_ref::<CaptureError>().is_some_and(|source| matches!(source, CaptureError::Evidence(_)))
+            ),
+            "the source must be asked: {refused:#}"
+        );
+
+        let other = capture
+            .following(None, || async {
+                Err::<(), _>(anyhow::anyhow!("unrelated"))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(other.to_string(), "unrelated");
+        assert_eq!(capture.following(None, || async { Ok(7) }).await?, 7);
         Ok(())
     }
 

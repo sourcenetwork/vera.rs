@@ -40,7 +40,16 @@ Activation is operator-approved and authenticated end to end:
 
 A joining or restarting node that needs committees it has not executed
 fetches the checkpoint evidence from the pin's `archive` RPC source and
-verifies it against the pin; the source establishes no trust. Retirement of
+verifies it against the pin; the source establishes no trust. The pin's
+`through_epoch` is only the minimum fetched at startup: a node that meets
+evidence certified in a later epoch (a backup's device proof, a snapshot
+taken after the deployment moved on, a snapshot of an epoch's last block)
+fetches the missing committees from the archive source, or a backup's proof
+RPC, and retries. It waits up to 30 seconds for a source that has not
+archived the epoch yet, and stops only when the committee cannot be obtained
+or does not verify, with an error naming the epoch. History recovery binds
+its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
+so it stays valid as later committees are added. Retirement of
 an outgoing voter is armed explicitly and takes effect at a certified
 successor boundary (`voter_retirement.rs`).
 

@@ -434,6 +434,27 @@ impl Mldsa65TransitionTrust {
         hasher.finalize()
     }
 
+    /// Stable identifier of the policy's root: the epoch length, the historical
+    /// key and the activation committee.
+    ///
+    /// Successors authenticated from the root leave it unchanged, so a durable
+    /// cursor bound to it survives a schedule that follows later epochs.
+    #[must_use]
+    pub fn root_commitment(&self) -> B256 {
+        let mut hasher = Keccak256::new();
+        hasher.update(b"vera/ml-dsa-65-finality-root/v1");
+        hasher.update(self.epoch_length.get().to_be_bytes());
+        match &self.historical_key {
+            Some(key) => {
+                hasher.update([1]);
+                hasher.update(key.encode());
+            }
+            None => hasher.update([0]),
+        }
+        hasher.update(self.activation.checkpoint.commitment());
+        hasher.finalize()
+    }
+
     /// Verify raw artifacts and return the requested revision and its identifier.
     pub fn finalized_artifacts(
         &self,

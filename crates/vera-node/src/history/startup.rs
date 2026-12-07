@@ -17,6 +17,8 @@ pub(crate) struct SnapshotHistory {
     pub defer: bool,
     /// Allow background history import when a certified rejoin has a pruned gap.
     pub defer_pruned_rejoin: bool,
+    /// Supplies the ML-DSA committees of epochs the verified schedule has not reached.
+    pub committees: Option<crate::checkpoint_capture::CommitteeSource>,
     #[cfg(feature = "fault-injection")]
     pub crash_marker: std::path::PathBuf,
 }
@@ -50,6 +52,15 @@ impl SnapshotHistory {
         selected: &Block,
     ) -> Result<()> {
         if self.history.import_anchor()?.is_some() || self.history.head.lock().0 < selected.height {
+            // The snapshot may be certified in an epoch past the committees this node
+            // verified. A snapshot of an epoch's last block is not executed here, so the
+            // next epoch's committee does not come from its own boundary either.
+            if let Some(committees) = &self.committees {
+                let next = (selected.height + 1) / self.epochs.epoch_length().get();
+                committees
+                    .cover(next.max(selected.context.round.epoch().get()))
+                    .await?;
+            }
             let length = self.epochs.epoch_length();
             let head = self.history.head_height();
             let epoch_start = selected.height - selected.height % length.get();

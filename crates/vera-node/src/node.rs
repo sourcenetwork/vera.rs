@@ -428,7 +428,8 @@ pub async fn run_node_with_options(
             runtime.install(&schedule)?;
             #[cfg(feature = "post-quantum")]
             {
-                history = history.with_transition_finality(schedule)?;
+                // History follows the committees the capture verifies after startup.
+                history = history.with_following_finality(&schedule, Arc::new(capture.clone()))?;
             }
             if restarting_with_mldsa65 {
                 anyhow::ensure!(
@@ -468,19 +469,30 @@ pub async fn run_node_with_options(
     {
         history = history.with_takeover_cut(authorization.certificate.change.cut);
     }
+    let proof_source = match &transport.proof_rpc {
+        Some(url) if direct_proof_rpc => Some(Arc::new(vera_client::VeraClient::new_direct(url)?)),
+        Some(url) => Some(Arc::new(vera_client::VeraClient::new(url))),
+        None => None,
+    };
     let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
         .with_host_transport(transport);
     let upgrader = if is_backup {
-        ::tokio::time::timeout(
-            timeout,
-            upgrader.with_backup_credential(
+        // The source's current proof may be certified in an epoch past the verified schedule.
+        let credential = || {
+            upgrader.clone().with_backup_credential(
                 &config.data_dir,
                 genesis_block.id(),
                 history.head_height(),
                 transport_verifier.as_ref(),
                 direct_proof_rpc,
-            ),
-        )
+            )
+        };
+        ::tokio::time::timeout(timeout, async {
+            match &checkpoint_capture {
+                Some(capture) => capture.following(proof_source.as_deref(), credential).await,
+                None => credential().await,
+            }
+        })
         .await??
     } else {
         upgrader
@@ -1088,6 +1100,12 @@ pub async fn run_node_with_options(
         deadline: Duration::from_millis(snapshot.peer_timeout_ms),
         defer: is_backup,
         defer_pruned_rejoin: certified_rejoin,
+        committees: checkpoint_capture.clone().map(|capture| {
+            crate::checkpoint_capture::CommitteeSource {
+                capture,
+                fallback: proof_source.clone(),
+            }
+        }),
         #[cfg(feature = "fault-injection")]
         crash_marker: config.data_dir.join("snapshot-import-crash"),
     };
