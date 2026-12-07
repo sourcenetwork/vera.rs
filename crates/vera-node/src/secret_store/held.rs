@@ -2,13 +2,19 @@
 
 use std::collections::BTreeMap;
 
+use commonware_codec::Encode as _;
+
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
     PublicKey,
-    bls12381::{dkg::feldman_desmedt::DealerPrivMsg, primitives::group::Share},
+    bls12381::{
+        dkg::feldman_desmedt::{DealerPrivMsg, DealerPubMsg},
+        primitives::{group::Share, variant::Variant},
+    },
     transcript::Summary,
 };
 use commonware_glue::dkg;
+use commonware_math::algebra::CryptoGroup;
 
 /// In-memory [`dkg::SecretStore`] serving one share for every epoch.
 ///
@@ -57,13 +63,28 @@ impl dkg::SecretStore for HeldSecretStore {
         self.seeds.get(&epoch).copied()
     }
 
-    async fn put_dealing<P: PublicKey>(&mut self, _: Epoch, _: P, _: DealerPrivMsg) {}
+    async fn put_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        _: Epoch,
+        _: P,
+        _: &DealerPubMsg<V>,
+        _: DealerPrivMsg,
+    ) {
+    }
 
-    async fn get_dealing<P: PublicKey>(&mut self, _: Epoch, dealer: &P) -> Option<DealerPrivMsg> {
-        (dealer.encode().as_ref() == self.local.as_slice()).then(|| {
-            self.share
-                .private
-                .expose(|scalar| DealerPrivMsg::new(scalar.clone()))
+    async fn get_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        _: Epoch,
+        dealer: &P,
+        public: &DealerPubMsg<V>,
+    ) -> Option<DealerPrivMsg> {
+        if dealer.encode().as_ref() != self.local.as_slice() {
+            return None;
+        }
+        self.share.private.expose(|scalar| {
+            let point = V::Public::generator() * scalar;
+            let commitment = vec![point].encode();
+            (public.encode() == commitment).then(|| DealerPrivMsg::new(scalar.clone()))
         })
     }
 

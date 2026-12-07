@@ -73,20 +73,21 @@ vera-harness = { path = "crates/vera-harness", version = "=0.2.0" }
 vera-test-infra = { path = "crates/vera-test-infra", version = "=0.2.0" }
 
 # Commonware (calver 2026.9.0)
-commonware-actor = { version = "=2026.10.0" }
-commonware-p2p = { version = "=2026.10.0" }
-commonware-utils = { version = "=2026.10.0" }
-commonware-codec = { version = "=2026.10.0" }
-commonware-runtime = { version = "=2026.10.0" }
-commonware-consensus = { version = "=2026.10.0" }
-commonware-cryptography = { version = "=2026.10.0" }
-commonware-parallel = { version = "=2026.10.0" }
-commonware-storage = { version = "=2026.10.0" }
-commonware-broadcast = { version = "=2026.10.0" }
-commonware-resolver = { version = "=2026.10.0" }
-commonware-macros = { version = "=2026.10.0" }
-commonware-glue = { version = "=2026.10.0" }
-commonware-stream = { version = "=2026.10.0" }
+commonware-actor = { path = "../commonware/actor" }
+commonware-p2p = { path = "../commonware/p2p" }
+commonware-utils = { path = "../commonware/utils" }
+commonware-codec = { path = "../commonware/codec" }
+commonware-runtime = { path = "../commonware/runtime" }
+commonware-consensus = { path = "../commonware/consensus" }
+commonware-cryptography = { path = "../commonware/cryptography" }
+commonware-math = { path = "../commonware/math" }
+commonware-parallel = { path = "../commonware/parallel" }
+commonware-storage = { path = "../commonware/storage" }
+commonware-broadcast = { path = "../commonware/broadcast" }
+commonware-resolver = { path = "../commonware/resolver" }
+commonware-macros = { path = "../commonware/macros" }
+commonware-glue = { path = "../commonware/glue" }
+commonware-stream = { path = "../commonware/stream" }
 
 orbis-reporting = "=0.0.3"
 

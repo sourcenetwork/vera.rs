@@ -14,7 +14,7 @@ use {
 #[cfg(feature = "post-quantum")]
 #[derive(Debug)]
 pub(super) struct Transition {
-    trust: Mldsa65TransitionTrust,
+    trust: std::sync::Arc<Mldsa65TransitionTrust>,
     commitment: B256,
 }
 
@@ -25,8 +25,9 @@ impl FinalizedHistory {
     #[cfg(feature = "post-quantum")]
     pub fn with_transition_finality(
         mut self,
-        trust: Mldsa65TransitionTrust,
+        trust: impl Into<std::sync::Arc<Mldsa65TransitionTrust>>,
     ) -> Result<Self, HistoryFinalityError> {
+        let trust = trust.into();
         let genesis = self
             .db
             .get(super::GENESIS)?
@@ -39,7 +40,7 @@ impl FinalizedHistory {
         Ok(self)
     }
 
-    pub(super) const fn needs_bls_epoch_material(&self, epoch: u64) -> bool {
+    pub(super) fn needs_bls_epoch_material(&self, epoch: u64) -> bool {
         #[cfg(feature = "post-quantum")]
         if let Some(transition) = &self.transition {
             return epoch < transition.trust.activation_epoch();

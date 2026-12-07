@@ -2,4 +2,5 @@
 
 use commonware_consensus::marshal::{core::Mailbox, standard::Standard};
 
-pub(crate) type VeraMarshal = Mailbox<vera_app::ConsensusScheme, Standard<vera_domain::Block>>;
+pub(crate) type VeraMarshal =
+    Mailbox<crate::runtime_scheme::RuntimeScheme, Standard<vera_domain::Block>>;

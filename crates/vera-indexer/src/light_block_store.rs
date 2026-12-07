@@ -80,6 +80,7 @@ pub struct LightBlockIndex {
     finalizations: RwLock<FinalizationCache>,
     epoch_material: RwLock<EpochCache>,
     epoch_length: NonZeroU64,
+    mldsa65_activation: Option<u64>,
 }
 
 impl LightBlockIndex {
@@ -90,7 +91,22 @@ impl LightBlockIndex {
             finalizations: RwLock::new(FinalizationCache::default()),
             epoch_material: RwLock::new(EpochCache::default()),
             epoch_length,
+            mldsa65_activation: None,
         }
+    }
+
+    /// Select the first epoch whose certificates carry their own individual signers.
+    #[must_use]
+    pub fn with_mldsa65_activation(mut self, epoch: Option<u64>) -> Self {
+        self.mldsa65_activation = epoch;
+        self
+    }
+
+    /// Whether proof assembly needs retained BLS epoch material.
+    #[must_use]
+    pub fn needs_epoch_material(&self, epoch: u64) -> bool {
+        self.mldsa65_activation
+            .is_none_or(|activation| epoch < activation)
     }
 
     /// Read each cache's counters without scanning entries or cloning proof payloads.

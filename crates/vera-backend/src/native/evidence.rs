@@ -27,7 +27,7 @@ pub(super) async fn point_evidence(
 ) -> Result<Bytes, BackendError> {
     let key = key.to_vec();
     let (size, encoded) = if present {
-        let evidence = db.key_value_proof(key).await.map_err(storage)?;
+        let (evidence, _) = db.key_value_proof(&key).await.map_err(storage)?;
         (evidence.encode_size(), evidence.encode())
     } else {
         let evidence = db.exclusion_proof(&key).await.map_err(storage)?;

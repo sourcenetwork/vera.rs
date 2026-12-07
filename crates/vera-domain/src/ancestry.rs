@@ -141,8 +141,8 @@ impl Ancestry {
             && proof.0.leaves == Location::new(height)
             && proof.0.verify_element_inclusion(
                 &hasher(),
-                id.0.as_slice(),
                 Location::new(ancestor),
+                id.0.as_slice(),
                 &root,
             )
     }

@@ -42,8 +42,25 @@ async fn only_the_validators_own_dealing_is_rebuilt_from_the_share() {
     let (stranger, _) = share(2);
     let mut store = HeldSecretStore::new(&local, held.clone());
 
-    let dealing = store.get_dealing(Epoch::new(3), &local).await.unwrap();
+    let commitment = held.private.expose(super::super::test_commitment);
+    let (_, other) = share(2);
+    let other_commitment = other.private.expose(super::super::test_commitment);
+    let dealing = store
+        .get_dealing(Epoch::new(3), &local, &commitment)
+        .await
+        .unwrap();
 
     assert_eq!(dealing.encode(), held.encode()[held.encode().len() - 32..]);
-    assert!(store.get_dealing(Epoch::new(3), &stranger).await.is_none());
+    assert!(
+        store
+            .get_dealing(Epoch::new(3), &stranger, &commitment)
+            .await
+            .is_none()
+    );
+    assert!(
+        store
+            .get_dealing(Epoch::new(3), &local, &other_commitment)
+            .await
+            .is_none()
+    );
 }

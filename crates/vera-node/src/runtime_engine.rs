@@ -1,0 +1,138 @@
+use commonware_actor::Feedback;
+use commonware_consensus::{
+    CertifiableAutomaton, Relay, Reporter,
+    simplex::{
+        Config, Engine, Floor, Plan,
+        elector::RoundRobin,
+        scheme::either,
+        types::{Activity, Context, Finalization, Notarization},
+    },
+};
+use commonware_cryptography::{
+    Sha256,
+    certificate::{Scheme, Verifier},
+};
+use commonware_p2p::{
+    Blocker, Sender,
+    utils::mux::{SubReceiver, SubSender},
+};
+use commonware_parallel::Strategy;
+use commonware_runtime::Handle;
+use vera_domain::{ConsensusDigest, PublicKey};
+
+use crate::runtime_scheme::RuntimeScheme;
+
+type RuntimeCertificate = <RuntimeScheme as Verifier>::Certificate;
+type EpochChannel<S> = (SubSender<S>, SubReceiver<PublicKey>);
+type ConsensusConfig<B, A, T> =
+    Config<RuntimeScheme, RoundRobin<Sha256>, B, ConsensusDigest, A, A, A, T>;
+
+pub(crate) fn start<B, A, T, S>(
+    context: vera_backend::Ctx,
+    config: ConsensusConfig<B, A, T>,
+    vote: EpochChannel<S>,
+    certificate: EpochChannel<S>,
+    resolver: EpochChannel<S>,
+) -> Handle<()>
+where
+    B: Blocker<PublicKey = PublicKey>,
+    A: CertifiableAutomaton<
+            Context = Context<ConsensusDigest, PublicKey>,
+            Digest = ConsensusDigest,
+        > + Relay<Digest = ConsensusDigest, PublicKey = PublicKey, Plan = Plan<PublicKey>>
+        + Reporter<Activity = Activity<RuntimeScheme, ConsensusDigest>>,
+    T: Strategy,
+    S: Sender<PublicKey = PublicKey>,
+{
+    macro_rules! start_epoch {
+        ($scheme:expr, $variant:ident) => {{
+            let floor = match config.floor {
+                Floor::Genesis(digest) => Floor::Genesis(digest),
+                Floor::Finalized(finalization) => {
+                    let either::Certificate::$variant(certificate) = finalization.certificate
+                    else {
+                        panic!("the finalized floor must use the epoch's signing scheme");
+                    };
+                    Floor::Finalized(Finalization {
+                        proposal: finalization.proposal,
+                        certificate,
+                    })
+                }
+            };
+            Engine::new(
+                context,
+                Config {
+                    scheme: $scheme.as_ref().clone(),
+                    elector: config.elector,
+                    blocker: config.blocker,
+                    automaton: config.automaton,
+                    relay: config.relay,
+                    reporter: NativeReporter {
+                        reporter: config.reporter,
+                        wrap: either::Certificate::$variant,
+                    },
+                    track_historical_votes: config.track_historical_votes,
+                    strategy: config.strategy,
+                    partition: config.partition,
+                    mailbox_size: config.mailbox_size,
+                    epoch: config.epoch,
+                    floor,
+                    replay_buffer: config.replay_buffer,
+                    write_buffer: config.write_buffer,
+                    page_cache: config.page_cache,
+                    leader_timeout: config.leader_timeout,
+                    certification_timeout: config.certification_timeout,
+                    timeout_retry: config.timeout_retry,
+                    fetch_timeout: config.fetch_timeout,
+                    fetch_retry_delay: config.fetch_retry_delay,
+                    view_retention: config.view_retention,
+                    skip: config.skip,
+                    forward: config.forward,
+                },
+            )
+            .start(vote, certificate, resolver)
+        }};
+    }
+
+    match config.scheme {
+        either::Scheme::Left(scheme) => start_epoch!(scheme, Left),
+        either::Scheme::Right(scheme) => start_epoch!(scheme, Right),
+    }
+}
+
+struct NativeReporter<S: Scheme, R> {
+    reporter: R,
+    wrap: fn(S::Certificate) -> RuntimeCertificate,
+}
+
+impl<S: Scheme, R: Clone> Clone for NativeReporter<S, R> {
+    fn clone(&self) -> Self {
+        Self {
+            reporter: self.reporter.clone(),
+            wrap: self.wrap,
+        }
+    }
+}
+
+impl<S: Scheme, R: Reporter<Activity = Activity<RuntimeScheme, ConsensusDigest>>> Reporter
+    for NativeReporter<S, R>
+{
+    type Activity = Activity<S, ConsensusDigest>;
+
+    fn report(&mut self, activity: Self::Activity) -> Feedback {
+        let lift_notarization = |notarization: Notarization<S, ConsensusDigest>| Notarization {
+            proposal: notarization.proposal,
+            certificate: (self.wrap)(notarization.certificate),
+        };
+        let report = match activity {
+            Activity::Notarization(value) => Activity::Notarization(lift_notarization(value)),
+            Activity::Certification(value) => Activity::Certification(lift_notarization(value)),
+            Activity::Finalization(value) => Activity::Finalization(Finalization {
+                proposal: value.proposal,
+                certificate: (self.wrap)(value.certificate),
+            }),
+            _ => return Feedback::Ok,
+        };
+        self.reporter.report(report)
+    }
+}

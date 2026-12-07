@@ -571,5 +571,5 @@ fn is_epoch_end(block: &Block) -> bool {
     )
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;

@@ -1,0 +1,116 @@
+use std::{path::PathBuf, sync::Arc};
+
+use commonware_consensus::{simplex::scheme::either, types::Epoch};
+use commonware_cryptography::certificate::{Provider, Scoped};
+use tokio::sync::watch;
+use vera_domain::{Mldsa65TransitionTrust, PublicKey};
+
+use crate::{
+    activation::{Activation, ActivationError, VotingScheme},
+    provider::{ConsensusProvider, DynamicProvider},
+};
+
+pub(crate) type RuntimeScheme = either::Scheme<vera_app::ConsensusScheme, VotingScheme>;
+pub(crate) type RuntimeCertificateConfig =
+    <<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate as commonware_codec::Read>::Cfg;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeSchedule {
+    activation: Option<Epoch>,
+    schedule: Arc<watch::Sender<Option<Activation>>>,
+    voter: Option<(PublicKey, PathBuf)>,
+}
+
+impl RuntimeSchedule {
+    pub(crate) fn new(activation: Option<Epoch>, voter: Option<(PublicKey, PathBuf)>) -> Self {
+        let (schedule, _) = watch::channel(None);
+        Self {
+            activation,
+            schedule: Arc::new(schedule),
+            voter,
+        }
+    }
+
+    pub(crate) fn install(&self, trust: &Mldsa65TransitionTrust) -> Result<(), ActivationError> {
+        if self.activation != Some(Epoch::new(trust.activation_epoch())) {
+            return Err(ActivationError::ScheduleConflict);
+        }
+        let mut result = Ok(());
+        self.schedule.send_if_modified(|slot| {
+            result = match slot {
+                Some(installed) => installed.extend_verified_schedule(trust),
+                None => Activation::from_verified_schedule(trust).map(|activation| {
+                    *slot = Some(activation);
+                }),
+            };
+            result.is_ok()
+        });
+        result
+    }
+
+    pub(crate) fn archive(
+        &self,
+        history: DynamicProvider,
+    ) -> either::Provider<DynamicProvider, Self> {
+        either::Provider::new(self.clone(), history, self.clone())
+    }
+
+    pub(crate) fn consensus(
+        &self,
+        classic: ConsensusProvider,
+    ) -> either::Provider<ConsensusProvider, Self> {
+        either::Provider::new(self.clone(), classic, self.clone())
+    }
+
+    pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
+        self.activation
+            .is_some_and(|activation| epoch >= activation)
+    }
+
+    pub(crate) async fn wait_for_epoch(&self, epoch: Epoch) {
+        self.schedule
+            .subscribe()
+            .wait_for(|plan| {
+                plan.as_ref()
+                    .is_some_and(|plan| plan.scoped(epoch).is_some())
+            })
+            .await
+            .expect("runtime schedule is held by the consensus registrar");
+    }
+}
+
+impl either::Selector for RuntimeSchedule {
+    fn side(&self, epoch: Epoch) -> Option<either::Side> {
+        if self.is_post_quantum(epoch) {
+            self.scoped(epoch).map(|_| either::Side::Right)
+        } else {
+            Some(either::Side::Left)
+        }
+    }
+}
+
+impl Provider for RuntimeSchedule {
+    type Scope = Epoch;
+    type Scheme = VotingScheme;
+
+    fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Scheme>> {
+        self.schedule.borrow().as_ref()?.scoped(epoch)
+    }
+
+    fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
+        let schedule = self.schedule.borrow().as_ref()?.clone();
+        if let Some((identity, directory)) = &self.voter
+            && let Some(key_id) = schedule.voter_key_id(epoch, identity)
+        {
+            let file = directory.join(format!("{key_id}.seed"));
+            match schedule.load_voter(epoch, identity, &file) {
+                Ok(key) => return Some(Arc::new(key)),
+                Err(error) => {
+                    tracing::error!(%epoch, %error, "cannot install the certified ML-DSA signer");
+                    return None;
+                }
+            }
+        }
+        schedule.verifier_for_engine(epoch)
+    }
+}

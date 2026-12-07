@@ -15,11 +15,34 @@ pub(crate) struct SnapshotHistory {
     /// Whether an empty store imports only the selected revision's epoch
     /// before it publishes, and backfills the older history afterwards.
     pub defer: bool,
+    /// Allow background history import when a certified rejoin has a pruned gap.
+    pub defer_pruned_rejoin: bool,
     #[cfg(feature = "fault-injection")]
     pub crash_marker: std::path::PathBuf,
 }
 
 impl SnapshotHistory {
+    async fn cannot_extend_prefix(
+        &self,
+        client: &mut HistoryPeer,
+        peers: &[PublicKey],
+        next: u64,
+    ) -> bool {
+        if peers.is_empty() {
+            return false;
+        }
+        for peer in peers {
+            match client
+                .record_from(peer, next, self.limits, self.deadline)
+                .await
+            {
+                Err(error) if error.downcast_ref::<HistoryPruned>().is_some() => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     pub(crate) async fn recover(
         &self,
         client: &mut HistoryPeer,
@@ -28,11 +51,20 @@ impl SnapshotHistory {
     ) -> Result<()> {
         if self.history.import_anchor()?.is_some() || self.history.head.lock().0 < selected.height {
             let length = self.epochs.epoch_length();
-            // The anchor's epoch and the block before it carry what recovery
-            // at the anchor reads; an empty store takes them and no more.
-            let deferred_floor = (self.defer && self.history.head_height() == 0)
-                .then(|| selected.height - selected.height % length.get())
-                .filter(|floor| *floor > 1);
+            let head = self.history.head_height();
+            let epoch_start = selected.height - selected.height % length.get();
+            let can_defer = epoch_start > 1 && head < epoch_start - 1;
+            // A disconnected prefix cannot be completed. Publish the anchor
+            // with its epoch and fill in earlier available history in the background.
+            let deferred_floor = if can_defer
+                && ((self.defer && head == 0)
+                    || (self.defer_pruned_rejoin
+                        && self.cannot_extend_prefix(client, peers, head + 1).await))
+            {
+                Some(epoch_start)
+            } else {
+                None
+            };
             let trust_id = self.history.history_trust_id(&self.trusted);
             let mut selection = Err(anyhow::anyhow!("no history peers available"));
             let mut preferred = 0;

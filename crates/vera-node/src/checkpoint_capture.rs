@@ -1,0 +1,285 @@
+use std::{
+    fs::{self, File},
+    io::{self, Read as _},
+    num::NonZeroU64,
+    path::Path,
+    sync::Arc,
+};
+
+use alloy_primitives::B256;
+use commonware_consensus::types::Epoch;
+use vera_client::administration::{
+    Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, decode_mldsa65_checkpoint,
+};
+use vera_domain::{
+    Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError,
+    Mldsa65TransitionTrust,
+};
+use vera_indexer::StoredEpochMaterial;
+use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
+use vera_permission::{RecordProof, RecordResponse};
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivationPin {
+    epoch: NonZeroU64,
+    commitment: B256,
+    archive: Option<EvidenceArchive>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceArchive {
+    url: String,
+    through_epoch: NonZeroU64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CheckpointCapture {
+    activation_epoch: NonZeroU64,
+    anchor: Mldsa65ScheduleAnchor,
+    store: Mldsa65EvidenceStore,
+    archive: Option<EvidenceArchive>,
+    runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
+    verified: Arc<parking_lot::RwLock<Option<Arc<Mldsa65TransitionTrust>>>>,
+}
+
+impl CheckpointCapture {
+    pub(crate) fn load(
+        home: &Path,
+        genesis: BlockId,
+        epoch_length: NonZeroU64,
+        historical_key: ConsensusPublicKey,
+    ) -> Result<Option<Self>, CaptureError> {
+        let directory = home.join("committee-evidence");
+        let file = match File::open(home.join("mldsa65-activation.json")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if directory.join("activation.json").try_exists()? {
+                    return Err(CaptureError::MissingPin);
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        if bytes.len() > 4096 {
+            return Err(CaptureError::PinSize);
+        }
+        let pin: ActivationPin = serde_json::from_slice(&bytes)?;
+        fs::create_dir_all(&directory)?;
+        File::open(home)?.sync_all()?;
+        Ok(Some(Self {
+            activation_epoch: pin.epoch,
+            anchor: Mldsa65ScheduleAnchor {
+                genesis,
+                epoch_length,
+                historical_key,
+                activation_commitment: pin.commitment,
+            },
+            store: Mldsa65EvidenceStore::new(directory),
+            archive: pin.archive,
+            runtime: None,
+            verified: Arc::default(),
+        }))
+    }
+
+    pub(crate) fn activation_epoch(&self) -> Epoch {
+        Epoch::new(self.activation_epoch.get())
+    }
+
+    pub(crate) fn with_runtime(mut self, runtime: crate::runtime_scheme::RuntimeSchedule) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    pub(crate) fn startup_epoch(&self, executed_height: u64) -> Result<u64, CaptureError> {
+        let next_height = executed_height.checked_add(1).ok_or(CaptureError::Height)?;
+        Ok(next_height / self.anchor.epoch_length.get())
+    }
+
+    pub(crate) async fn restore_for_startup(
+        &self,
+        required_epoch: u64,
+    ) -> Result<Option<Arc<Mldsa65TransitionTrust>>, CaptureError> {
+        let schedule = if let Some(archive) = &self.archive {
+            let client = vera_client::VeraClient::new(&archive.url);
+            Some(
+                client
+                    .restore_mldsa65_from_archive(
+                        &self.store,
+                        &self.anchor,
+                        self.activation_epoch.get(),
+                        required_epoch.max(archive.through_epoch.get()),
+                    )
+                    .await?,
+            )
+        } else {
+            let store = self.store.clone();
+            let anchor = self.anchor;
+            let first = self.activation_epoch.get();
+            tokio::task::spawn_blocking(move || {
+                store.restore_for_startup(&anchor, first, required_epoch)
+            })
+            .await??
+        }
+        .map(Arc::new);
+        self.verified.write().clone_from(&schedule);
+        Ok(schedule)
+    }
+
+    pub(crate) async fn trust_through(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<Arc<Mldsa65TransitionTrust>>, CaptureError> {
+        if epoch < self.activation_epoch.get() {
+            return Ok(None);
+        }
+        if let Some(policy) = self.verified.read().as_ref()
+            && policy.checkpoint_at(epoch).is_some()
+        {
+            return Ok(Some(policy.clone()));
+        }
+        let archive = self.archive.as_ref().ok_or(CaptureError::Boundary)?;
+        let policy = vera_client::VeraClient::new(&archive.url)
+            .restore_mldsa65_from_archive(
+                &self.store,
+                &self.anchor,
+                self.activation_epoch.get(),
+                epoch,
+            )
+            .await?;
+        Ok(Some(self.install_verified(policy)?))
+    }
+
+    fn install_verified(
+        &self,
+        schedule: Mldsa65TransitionTrust,
+    ) -> Result<Arc<Mldsa65TransitionTrust>, CaptureError> {
+        let mut verified = self.verified.write();
+        if let Some(current) = verified.as_ref()
+            && current.latest_epoch() >= schedule.latest_epoch()
+        {
+            if schedule
+                .checkpoints()
+                .zip(current.checkpoints())
+                .any(|(a, b)| a.commitment() != b.commitment())
+            {
+                return Err(crate::activation::ActivationError::ScheduleConflict.into());
+            }
+            return Ok(current.clone());
+        }
+        if let Some(runtime) = &self.runtime {
+            runtime.install(&schedule)?;
+        }
+        let schedule = Arc::new(schedule);
+        *verified = Some(schedule.clone());
+        Ok(schedule)
+    }
+
+    pub(crate) fn archived_evidence(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<RecordResponse>, Mldsa65EvidenceError> {
+        self.store
+            .archived_evidence(self.activation_epoch.get(), epoch)
+    }
+
+    fn successor_epoch(&self, block: &Block) -> Option<u64> {
+        let next = block.height.checked_add(1)?;
+        let length = self.anchor.epoch_length.get();
+        let epoch = next / length;
+        (next % length == 0 && epoch >= self.activation_epoch.get()).then_some(epoch)
+    }
+
+    pub(crate) fn record_key(&self, block: &Block) -> Option<Vec<u8>> {
+        let epoch = self.successor_epoch(block)?;
+        Some(if epoch == self.activation_epoch.get() {
+            CHECKPOINT_KEY.to_vec()
+        } else {
+            successor_checkpoint_key(epoch)
+        })
+    }
+
+    pub(crate) async fn persist(
+        &self,
+        block: &Block,
+        finalization: &[u8],
+        epoch_material: Option<&StoredEpochMaterial>,
+        record: RecordProof,
+    ) -> Result<(), CaptureError> {
+        let epoch = self.successor_epoch(block).ok_or(CaptureError::Boundary)?;
+        let activation = epoch == self.activation_epoch.get();
+        let epoch_material: &[u8] = if activation {
+            &epoch_material.ok_or(CaptureError::BlsMaterial)?.bytes
+        } else {
+            &[]
+        };
+        let revision = LightBlock::from_parts(block, finalization, epoch_material);
+        let store = self.store.clone();
+        let anchor = self.anchor;
+        let capture = self.clone();
+        let first = self.activation_epoch.get();
+        tokio::task::spawn_blocking(move || {
+            if activation {
+                let value = record.value.as_deref().ok_or(CaptureError::Boundary)?;
+                if decode_mldsa65_checkpoint(value)?.epoch != epoch {
+                    return Err(CaptureError::Boundary);
+                }
+            }
+            let proof = serde_json::to_vec(&RecordResponse { revision, record })?;
+            if activation {
+                store.store_activation(&anchor, &proof)?;
+            } else {
+                store.store_successor(&anchor, epoch, &proof)?;
+            }
+            if capture.runtime.is_some() {
+                let schedule = store
+                    .restore_for_startup(&anchor, first, epoch)?
+                    .ok_or(CaptureError::Boundary)?;
+                capture.install_verified(schedule)?;
+            }
+            Ok(())
+        })
+        .await?
+    }
+}
+
+impl FinalityTrust for CheckpointCapture {
+    fn finalized_block(&self, revision: &LightBlock) -> Result<Block, LightBlockError> {
+        if let Some(trust) = self.verified.read().clone() {
+            return trust.finalized_block(revision);
+        }
+        if revision.epoch >= self.activation_epoch.get() {
+            return Err(LightBlockError::UntrustedFinalityEpoch(revision.epoch));
+        }
+        self.anchor.historical_key.finalized_block(revision)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CaptureError {
+    #[error("the ML-DSA activation pin is missing while its evidence exists")]
+    MissingPin,
+    #[error("cannot advance beyond the maximum finalized height")]
+    Height,
+    #[error("the ML-DSA activation pin exceeds 4096 bytes")]
+    PinSize,
+    #[error("the ML-DSA checkpoint differs from the required boundary")]
+    Boundary,
+    #[error("the historical BLS verifier material is missing at activation")]
+    BlsMaterial,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Evidence(#[from] Mldsa65EvidenceError),
+    #[error(transparent)]
+    Record(#[from] vera_client::ClientError),
+    #[error(transparent)]
+    Schedule(#[from] crate::activation::ActivationError),
+    #[error(transparent)]
+    Worker(#[from] tokio::task::JoinError),
+}

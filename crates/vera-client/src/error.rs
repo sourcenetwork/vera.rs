@@ -322,16 +322,3 @@ mod tests {
         assert_eq!(err.to_string(), "BLS error: invalid key");
     }
 }
-
-#[cfg(feature = "post-quantum")]
-impl From<vera_permission::mldsa65::EvidenceError> for ClientError {
-    fn from(error: vera_permission::mldsa65::EvidenceError) -> Self {
-        use vera_permission::mldsa65::EvidenceError;
-        match error {
-            EvidenceError::Json(error) => error.into(),
-            EvidenceError::Proof(error) => error.into(),
-            EvidenceError::Finalization(error) => error.into(),
-            EvidenceError::Invalid(message) => Self::InvalidResponse(message),
-        }
-    }
-}

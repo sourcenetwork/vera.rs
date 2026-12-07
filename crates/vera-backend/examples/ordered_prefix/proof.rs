@@ -7,7 +7,7 @@ use commonware_storage::{
     mmr,
     qmdb::{
         Error,
-        any::value::VariableEncoding,
+        value::VariableEncoding,
         current::ordered::{
             proof::constant::{ExclusionProof, KeyValueProof},
             variable::Db,

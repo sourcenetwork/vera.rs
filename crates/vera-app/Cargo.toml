@@ -20,6 +20,7 @@ vera-domain.workspace = true
 vera-executor.workspace = true
 vera-genesis.workspace = true
 vera-modules.workspace = true
+vera-permission.workspace = true
 
 commonware-codec.workspace = true
 commonware-consensus.workspace = true

@@ -3,7 +3,8 @@
 Proof-validated ACP reads for applications that gate on Vera state, such as
 DefraDB's query gate and Orbis's signing gate. It follows finalized headers,
 bounds revision freshness, tracks the active term and caches verified records.
-The crate was previously available from Backbone as `acp-light-client`.
+Consumers previously took this crate from the Backbone repository as
+`acp-light-client`; the API is unchanged apart from the crate name.
 
 ## Installation
 
@@ -80,31 +81,6 @@ Header synchronization uses `vera_subscribeHeaders` and accepts `vera_header`
 notifications only for the acknowledged subscription ID. The acknowledgement
 must arrive within ten seconds. Notifications still require independent finality
 verification before they can advance cached state.
-
-## Following an ML-DSA finality transition
-
-Build the client with the `post-quantum` feature for deployments that
-activate ML-DSA-65 finality. Provision the genesis identifier, epoch length,
-historical consensus key, activation epoch and initial checkpoint commitment
-from operator configuration. RPC endpoints supply the proofs for those pins.
-Use a client and daemon built for the same Commonware state-proof format.
-
-Use `VeraClient::restore_mldsa65_from_archive` to verify and persist the
-activation and any required successor committees in an `Mldsa65EvidenceStore`.
-Keep the evidence directory with the consumer's state. Pass the restored
-schedule, archive client and evidence store to `Mldsa65LiveFinality`, then pass
-the shared verifier to `AcpLightClient::with_live_finality`.
-
-A header that requires a later committee triggers a request for the immediate
-successor. The verifier authenticates the successor with the preceding
-committee, persists the evidence, and extends the schedule shared by headers,
-ACP reads and receipt verification. A lagging client catches up in order as
-headers arrive. A missing or invalid proof leaves the newer revision
-unverified. Serve access decisions only while the last verified state meets
-the configured freshness policy.
-
-Use `AcpLightClient::with_transition` for a fixed, preverified schedule when
-the caller controls its updates.
 
 ## License
 

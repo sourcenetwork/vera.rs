@@ -386,19 +386,159 @@ async fn refused(client: &VeraClient, bytes: &[u8], message: &str) {
 }
 
 #[tokio::test]
-async fn finalized_validator_checkpoint_survives_a_validator_restart() {
+async fn finalized_validator_boundary_rotates_and_recovers_mldsa65_snapshot() {
+    recover_mldsa65_snapshot(false, false, TransportRecovery::Steady).await;
+}
+
+#[tokio::test]
+async fn mldsa65_snapshot_recovers_from_pruned_peers() {
+    recover_mldsa65_snapshot(true, false, TransportRecovery::Steady).await;
+}
+
+#[tokio::test]
+async fn hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin() {
+    recover_mldsa65_snapshot(true, true, TransportRecovery::Steady).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_validator_recovers_transport_after_missing_the_boundary() {
+    recover_mldsa65_snapshot(true, true, TransportRecovery::Resume(1)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_validator_recovers_transport_after_missing_two_boundaries() {
+    recover_mldsa65_snapshot(false, true, TransportRecovery::Resume(2)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lagging_validator_recovers_with_pruned_consensus_history() {
+    recover_mldsa65_snapshot(true, true, TransportRecovery::Resume(2)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_validator_restarts_from_certified_transport_and_snapshot() {
+    recover_mldsa65_snapshot(
+        true,
+        true,
+        TransportRecovery::Restart {
+            prune_history: false,
+        },
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "advances through the full Regolith retention window"]
+async fn stale_validator_restarts_after_its_next_block_is_pruned_from_regolith() {
+    recover_mldsa65_snapshot(
+        true,
+        true,
+        TransportRecovery::Restart {
+            prune_history: true,
+        },
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_validator_installs_a_late_transport_seed() {
+    recover_mldsa65_snapshot(true, true, TransportRecovery::LateSeed).await;
+}
+
+#[derive(Clone, Copy)]
+enum TransportRecovery {
+    Steady,
+    Resume(u64),
+    Restart { prune_history: bool },
+    LateSeed,
+}
+
+fn signal_validator(pid: u32, signal: &str) {
+    let status = std::process::Command::new("/bin/kill")
+        .arg(signal)
+        .arg(pid.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn stage_transport_seed(home: &std::path::Path, public_key: &[u8], seed: &[u8; 32]) {
+    use commonware_cryptography::{Hasher as _, Sha256};
+    let directory = home.join("mldsa65-transport");
+    fs::create_dir_all(&directory).unwrap();
+    let id = hex::encode(Sha256::hash(&[public_key]).0);
+    vera_cli::write_private(directory.join(format!("{id}.seed")), seed).unwrap();
+}
+
+async fn live_acp_consumer(
+    rpc_url: &str,
+    evidence_dir: &std::path::Path,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+    activation_epoch: u64,
+) -> vera_light_client::AcpLightClient {
+    use std::sync::Arc;
+    use vera_client::administration::{Mldsa65EvidenceStore, Mldsa65LiveFinality};
+    use vera_light_client::{AcpLightClient, FreshnessPolicy, HttpWsTransport};
+
+    let archive = Arc::new(VeraClient::new(rpc_url));
+    let store = Mldsa65EvidenceStore::new(evidence_dir);
+    let trust = archive
+        .restore_mldsa65_from_archive(&store, anchor, activation_epoch, activation_epoch)
+        .await
+        .expect("verify the independently pinned activation");
+    let websocket = rpc_url.replacen("http://", "ws://", 1);
+    let transport = Arc::new(HttpWsTransport::new(rpc_url, &websocket).unwrap());
+    AcpLightClient::with_live_finality(
+        transport,
+        Arc::new(Mldsa65LiveFinality::new(trust, archive, store)),
+        1,
+        FreshnessPolicy::default(),
+    )
+    .unwrap()
+}
+
+async fn recover_mldsa65_snapshot(
+    pruning: bool,
+    hybrid_transport: bool,
+    recovery: TransportRecovery,
+) {
     use alloy_primitives::{Address, B256, keccak256};
+    use commonware_cryptography::{Hasher as _, Sha256};
     use vera_client::administration::{
-        Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint, ValidatorKey,
-        ValidatorKeyEnrollment, verify_mldsa65_activation,
+        Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
+        ValidatorKey, ValidatorKeyEnrollment,
     };
-    use vera_domain::{BlockId, Mldsa65Checkpoint, ModuleId};
+    use vera_domain::{BlockId, Mldsa65Checkpoint, Mldsa65EpochTrust, ModuleId};
     use vera_e2e::cluster::GenesisBuilder;
     use vera_modules::vera::administration::STATE_KEY;
     use vera_permission::RECORD_PROOF_BYTES;
 
     const DEPLOYMENT: u64 = 9118;
-    const EPOCH_LENGTH: u64 = 128;
+    let epoch_length = if hybrid_transport { 48 } else { 32 };
+    let retained_history = vera_node::minimum_history_retention(epoch_length.try_into().unwrap());
+    let past_execution_history = matches!(
+        recovery,
+        TransportRecovery::Restart {
+            prune_history: true
+        }
+    );
+    let missed_transport_boundaries = match recovery {
+        TransportRecovery::Steady => 0,
+        TransportRecovery::Resume(epochs) => epochs,
+        TransportRecovery::Restart {
+            prune_history: true,
+        } => retained_history.div_ceil(epoch_length) + 3,
+        TransportRecovery::Restart {
+            prune_history: false,
+        } => 3,
+        TransportRecovery::LateSeed => 1,
+    };
     let keys = KeySet::builder()
         .nodes(VALIDATORS)
         .seed(DEPLOYMENT)
@@ -412,8 +552,33 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
         .genesis(
             GenesisBuilder::new()
                 .operators(administration::operators())
-                .blocks_per_epoch(EPOCH_LENGTH),
-        );
+                .blocks_per_epoch(epoch_length)
+                .sealed_bulletin()
+                .simplex(vera_domain::SimplexParameters {
+                    term_length: 2,
+                    optimistic_views: 1,
+                    ..Default::default()
+                }),
+        )
+        .node_initializer(move |dir, _| {
+            if past_execution_history {
+                let file = dir.join("config.toml");
+                let options = fs::read_to_string(&file).unwrap();
+                fs::write(file, format!("history_retention = {retained_history}\n{options}")).unwrap();
+            }
+            if pruning {
+                use std::io::Write as _;
+                writeln!(
+                    std::fs::OpenOptions::new().append(true).open(dir.join("config.toml")).unwrap(),
+                    "\n[pruning]\nmaintenance_interval = 2\nretained_consensus_revisions = {epoch_length}\nretained_state_revisions = 0",
+                ).unwrap();
+            }
+        });
+    let builder = if missed_transport_boundaries > 0 {
+        builder.rust_log("warn,vera_node::validator_transport=info,vera_storage=info")
+    } else {
+        builder
+    };
     #[cfg(unix)]
     let builder = builder.inherit_rpc_listener(true);
     let mut cluster = builder.build().await.unwrap();
@@ -472,9 +637,49 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
             public_key: key.public_key(),
         });
     }
+    let mut transport_validators = Vec::new();
+    if hybrid_transport {
+        for (index, identity) in keys.participants().iter().enumerate() {
+            let sequence = (VALIDATORS + index) as u64;
+            let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
+            let seed = [index as u8 + 31; 32];
+            let key = SigningKey::from_seed(&seed);
+            let address = Address::from_slice(&keccak256(identity)[12..]);
+            let enrollment = ValidatorKeyEnrollment::sign_transport(
+                &genesis.0,
+                sequence,
+                address.into(),
+                identity,
+                index as u64,
+                &key,
+                &mut rng,
+            )
+            .unwrap();
+            let signed = administration::approve(
+                &client,
+                AdministrativeCommand::EnrollMldsa65TransportKey(enrollment.encode()),
+                sequence,
+            )
+            .await;
+            assert!(
+                client
+                    .native_apply_administration(&relayer, &signed)
+                    .await
+                    .unwrap()
+                    .success
+            );
+            transport_validators.push(ValidatorKey {
+                identity,
+                public_key: key.public_key(),
+            });
+            stage_transport_seed(&cluster.node(index).data_dir, &key.public_key(), &seed);
+        }
+    }
+    let activation_sequence = (VALIDATORS + transport_validators.len()) as u64;
+    let successor_enrollment_sequence = activation_sequence + 1 + u64::from(hybrid_transport);
     cluster
         .observe(Duration::from_millis(100))
-        .wait_for_height(EPOCH_LENGTH - 1, deadline)
+        .wait_for_height(epoch_length - 1, deadline)
         .await
         .unwrap();
 
@@ -484,14 +689,14 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
                 .read_current_record(
                     ModuleId::Vera,
                     STATE_KEY,
-                    EPOCH_LENGTH - 1,
+                    epoch_length - 1,
                     &trusted,
                     RECORD_PROOF_BYTES,
                 )
                 .await
                 .unwrap();
             // The last block of epoch E freezes the roster for E + 3.
-            let epoch = (record.revision.height + 1) / EPOCH_LENGTH + 2;
+            let epoch = (record.revision.height + 1) / epoch_length + 2;
             let published = PublishedCheckpoint {
                 genesis_id: genesis.0,
                 epoch,
@@ -503,7 +708,7 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
                     epoch,
                     checkpoint_digest: published.publication_digest().unwrap(),
                 },
-                VALIDATORS as u64,
+                activation_sequence,
             )
             .await;
             match client.native_apply_administration(&relayer, &request).await {
@@ -524,6 +729,52 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
             .success()
     );
 
+    let transport_commitment = if hybrid_transport {
+        let transport_directory = PublishedCheckpoint {
+            genesis_id: genesis.0,
+            epoch: published.epoch,
+            validators: transport_validators,
+        };
+        let digest = transport_directory.transport_publication_digest().unwrap();
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+                epoch: published.epoch,
+                checkpoint_digest: digest,
+            },
+            activation_sequence + 1,
+        )
+        .await;
+        assert!(
+            client
+                .native_apply_administration(&relayer, &signed)
+                .await
+                .unwrap()
+                .success
+        );
+        Some(B256::from(digest))
+    } else {
+        None
+    };
+    let transport_pin_paths: Vec<_> = (0..VALIDATORS)
+        .map(|index| {
+            cluster
+                .node(index)
+                .data_dir
+                .join("transport-activation.json")
+        })
+        .collect();
+    let write_transport_pin =
+        |index: usize, through_epoch, capture_only, archive_url: Option<String>| {
+            let commitment = transport_commitment.expect("hybrid test has a transport pin");
+            fs::write(
+            &transport_pin_paths[index],
+            serde_json::to_vec(&serde_json::json!({
+                "activation_epoch": published.epoch, "through_epoch": through_epoch,
+                "commitment": commitment, "capture_only": capture_only, "archive_url": archive_url,
+            })).unwrap(),
+        ).unwrap();
+        };
     let pinned = Mldsa65Checkpoint {
         genesis: BlockId(genesis),
         epoch: published.epoch,
@@ -535,80 +786,1340 @@ async fn finalized_validator_checkpoint_survives_a_validator_restart() {
             .collect(),
     }
     .commitment();
-    let node_index = VALIDATORS - 1;
-    cluster.kill_node(node_index);
-    cluster.restart_node(node_index).unwrap();
-    cluster.wait_ready(deadline).await.unwrap();
-    let restarted = VeraClient::new(cluster.node(node_index).rpc_url());
-    let mut evidence = restarted
-        .read_current_record(
-            ModuleId::Vera,
-            vera_modules::vera::mldsa65::CHECKPOINT_KEY,
-            submitted.block_number,
-            &trusted,
-            RECORD_PROOF_BYTES,
+    let boundary = published.epoch * epoch_length - 1;
+    let successor_epoch = published.epoch + 1;
+    let successor_boundary = successor_epoch * epoch_length - 1;
+    let mut successor = PublishedCheckpoint {
+        genesis_id: genesis.0,
+        epoch: successor_epoch,
+        validators: Vec::new(),
+    };
+    for (index, identity) in keys.participants().iter().enumerate() {
+        let sequence = successor_enrollment_sequence + index as u64;
+        let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
+        let address = Address::from_slice(&keccak256(identity)[12..]);
+        let seed = [(VALIDATORS + index + 1) as u8; 32];
+        let key = SigningKey::from_seed(&seed);
+        let enrollment = ValidatorKeyEnrollment::sign(
+            &genesis.0,
+            sequence,
+            address.into(),
+            identity,
+            index as u64,
+            &key,
+            &mut rng,
         )
+        .unwrap();
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+            sequence,
+        )
+        .await;
+        let submitted = client
+            .native_apply_administration(&relayer, &signed)
+            .await
+            .unwrap();
+        let proof = receipt::wait_for_proof(&client, submitted.transaction_hash, &trusted).await;
+        assert!(
+            proof
+                .verify(submitted.transaction_hash, &trusted)
+                .unwrap()
+                .success()
+        );
+        successor.validators.push(ValidatorKey {
+            identity,
+            public_key: key.public_key(),
+        });
+    }
+
+    let mut transport_successor = PublishedCheckpoint {
+        genesis_id: genesis.0,
+        epoch: successor_epoch,
+        validators: Vec::new(),
+    };
+    if hybrid_transport {
+        for (index, identity) in keys.participants().iter().enumerate() {
+            let sequence = successor_enrollment_sequence + (VALIDATORS + index) as u64;
+            let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
+            let seed = [index as u8 + 41; 32];
+            let key = SigningKey::from_seed(&seed);
+            let address = Address::from_slice(&keccak256(identity)[12..]);
+            let enrollment = ValidatorKeyEnrollment::sign_transport(
+                &genesis.0,
+                sequence,
+                address.into(),
+                identity,
+                index as u64,
+                &key,
+                &mut rng,
+            )
+            .unwrap();
+            let signed = administration::approve(
+                &client,
+                AdministrativeCommand::EnrollMldsa65TransportKey(enrollment.encode()),
+                sequence,
+            )
+            .await;
+            assert!(
+                client
+                    .native_apply_administration(&relayer, &signed)
+                    .await
+                    .unwrap()
+                    .success
+            );
+            transport_successor.validators.push(ValidatorKey {
+                identity,
+                public_key: key.public_key(),
+            });
+            if !matches!(recovery, TransportRecovery::LateSeed) || index != VALIDATORS - 1 {
+                stage_transport_seed(&cluster.node(index).data_dir, &key.public_key(), &seed);
+            }
+        }
+    }
+    let successor_publish_sequence =
+        successor_enrollment_sequence + (VALIDATORS + transport_successor.validators.len()) as u64;
+    let pin =
+        serde_json::to_vec(&serde_json::json!({ "epoch": published.epoch, "commitment": pinned }))
+            .unwrap();
+    for index in 0..VALIDATORS {
+        let directory = &cluster.node(index).data_dir;
+        std::fs::write(directory.join("mldsa65-activation.json"), &pin).unwrap();
+        let voters = directory.join("mldsa65-voters");
+        std::fs::create_dir(&voters).unwrap();
+        for (key, seed) in [
+            (&published.validators[index].public_key, (index + 1) as u8),
+            (
+                &successor.validators[index].public_key,
+                (VALIDATORS + index + 1) as u8,
+            ),
+        ] {
+            let key_id = hex::encode(Sha256::hash(&[key]).0);
+            vera_cli::write_private(voters.join(format!("{key_id}.seed")), &[seed; 32]).unwrap();
+        }
+    }
+    if hybrid_transport {
+        for index in 0..VALIDATORS {
+            let archive_url = (missed_transport_boundaries > 0 && index == VALIDATORS - 1)
+                .then(|| cluster.node(1).rpc_url());
+            write_transport_pin(index, None, false, archive_url);
+        }
+    }
+    for index in 0..VALIDATORS {
+        cluster.restart_node(index).unwrap();
+        cluster.wait_ready(deadline).await.unwrap();
+    }
+    let successor_roster_frozen_at = boundary - epoch_length;
+    cluster
+        .observe(Duration::from_millis(50))
+        .wait_for_height(successor_roster_frozen_at, deadline)
         .await
         .unwrap();
-    let portable = serde_json::to_vec(&evidence).unwrap();
-    let genesis = BlockId(genesis);
-    let epoch_length = std::num::NonZeroU64::new(EPOCH_LENGTH).unwrap();
-    let directory = tempfile::tempdir().unwrap();
+    let signed = administration::approve(
+        &client,
+        AdministrativeCommand::PublishMldsa65Successor {
+            epoch: successor_epoch,
+            checkpoint_digest: successor.publication_digest().unwrap(),
+        },
+        successor_publish_sequence,
+    )
+    .await;
+    let submitted = client
+        .native_apply_administration(&relayer, &signed)
+        .await
+        .unwrap();
+    let proof = receipt::wait_for_proof(&client, submitted.transaction_hash, &trusted).await;
+    assert!(
+        proof
+            .verify(submitted.transaction_hash, &trusted)
+            .unwrap()
+            .success()
+    );
+
+    if hybrid_transport {
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::PublishMldsa65TransportSuccessor {
+                epoch: successor_epoch,
+                checkpoint_digest: transport_successor.transport_publication_digest().unwrap(),
+            },
+            successor_publish_sequence + 1,
+        )
+        .await;
+        assert!(
+            client
+                .native_apply_administration(&relayer, &signed)
+                .await
+                .unwrap()
+                .success
+        );
+    }
+
+    cluster
+        .observe(Duration::from_millis(50))
+        .wait_for_height(boundary + 2, deadline)
+        .await
+        .expect("finalize two blocks after the activation boundary");
+
     let anchor = Mldsa65ScheduleAnchor {
-        genesis,
-        epoch_length,
+        genesis: BlockId(genesis),
+        epoch_length: std::num::NonZeroU64::new(epoch_length).unwrap(),
         historical_key: trusted,
         activation_commitment: pinned,
     };
-    let store = Mldsa65EvidenceStore::new(directory.path());
+    let node_index = VALIDATORS - 1;
+    let evidence_dir = cluster.node(node_index).data_dir.join("committee-evidence");
+    let schedule = Mldsa65EvidenceStore::new(&evidence_dir)
+        .restore(&anchor, published.epoch)
+        .expect("restore evidence installed by the live daemon");
+    assert_eq!(schedule.activation_epoch(), published.epoch);
+    let proof: vera_permission::RecordResponse =
+        serde_json::from_slice(&std::fs::read(evidence_dir.join("activation.json")).unwrap())
+            .unwrap();
+    assert_eq!(proof.revision.height, boundary);
+    assert_eq!(proof.revision.epoch, published.epoch - 1);
+
+    let validator = VeraClient::new(cluster.node(node_index).rpc_url());
+    let first_mldsa = validator
+        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+        .await
+        .expect("verify an actual ML-DSA certificate against the authenticated directory");
+    assert_eq!(first_mldsa.epoch, published.epoch);
+    assert!(
+        validator
+            .read_finalized_revision(boundary + 1, &trusted)
+            .await
+            .is_err()
+    );
+    validator
+        .read_finalized_revision(boundary, &trusted)
+        .await
+        .unwrap();
+
+    if hybrid_transport {
+        for index in 0..VALIDATORS {
+            assert!(
+                cluster
+                    .node(index)
+                    .data_dir
+                    .join("transport-evidence/activation.json")
+                    .is_file()
+            );
+        }
+    }
+    let consumer_home = tempfile::tempdir().unwrap();
+    let consumer_evidence = consumer_home.path().join("certificates");
+    let rpc_url = cluster.node(node_index).rpc_url();
+    let consumer = live_acp_consumer(&rpc_url, &consumer_evidence, &anchor, published.epoch).await;
+    consumer
+        .wait_for_height(boundary + 1, deadline)
+        .await
+        .expect("the consumer verifies the activation epoch");
+    assert!(consumer_evidence.join("activation.json").is_file());
+    assert!(
+        !consumer_evidence
+            .join(format!("epoch-{successor_epoch:020}.json"))
+            .exists(),
+        "the running consumer must start with only the activation committee",
+    );
+
+    let gents_probe = if let Some(binary) = std::env::var_os("GENTS_VERA_ROTATION_TEST_BINARY") {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("deployment.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "rpc_url": rpc_url,
+                "successor_epoch": successor_epoch,
+                "classical_target": ACP_ADDRESS.0.0,
+                "classical_calldata": IAcp::createPolicyCall {
+                    policy: "name: rejectedWorker\nresources:\n  - name: file\n".as_bytes().to_vec().into(),
+                    marshalType: 1,
+                    nonce: Default::default(),
+                }.abi_encode(),
+                "trust": {
+                    "chain_id": DEPLOYMENT,
+                    "consensus_key": hex::encode(commonware_codec::Encode::encode(&trusted)),
+                    "finality_transition": {
+                        "genesis_id": genesis.0,
+                        "checkpoint": {
+                            "activation_commitment": pinned.0,
+                            "activation_epoch": published.epoch,
+                            "epoch_length": epoch_length,
+                            "required_through": published.epoch,
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut child = tokio::process::Command::new(binary)
+            .env("GENTS_VERA_ROTATION_FIXTURE", directory.path())
+            .env("RUST_MIN_STACK", "16777216")
+            .args([
+                "local::document_acp::external_vera::tests::live_finality::external_homes_follow_finality_rotation_and_reopen",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(deadline, async {
+            while !directory.path().join("ready").is_file() {
+                assert_eq!(
+                    child.try_wait().unwrap(),
+                    None,
+                    "Gents probe exited before reaching activation"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Gents homes verify the activation epoch");
+        let enrollment = fs::read(directory.path().join("ready")).unwrap();
+        let requested: CommandKeyChange = borsh::from_slice(&enrollment).unwrap();
+        assert_eq!(requested.expected_generation, 0);
+        let apply = async |command, minimum| {
+            let state = validator
+                .read_administration_with_trust(minimum, consumer.proof_client())
+                .await
+                .unwrap()
+                .value
+                .unwrap();
+            assert_eq!(state.policy, administration::operators());
+            let signed = administration::approve(&validator, command, state.sequence).await;
+            assert_eq!(signed.request.genesis_id, genesis.0);
+            let submitted = validator
+                .native_apply_administration(&relayer, &signed)
+                .await
+                .unwrap();
+            assert!(submitted.success);
+            consumer
+                .wait_for_height(submitted.block_number, deadline)
+                .await
+                .unwrap();
+            let evidence = validator
+                .read_receipt(submitted.transaction_hash, consumer.proof_client())
+                .await
+                .unwrap()
+                .expect("authenticate the administration receipt");
+            assert!(
+                evidence
+                    .verify_with_finality(submitted.transaction_hash, consumer.proof_client())
+                    .unwrap()
+                    .success()
+            );
+            submitted.block_number
+        };
+        let enrolled_at = apply(
+            AdministrativeCommand::EnrollHybridCommandKey(enrollment),
+            boundary + 1,
+        )
+        .await;
+        let (_, binding) = validator
+            .read_hybrid_command_key_with_trust(
+                &requested.signer,
+                enrolled_at,
+                consumer.proof_client(),
+            )
+            .await
+            .unwrap();
+        let binding = binding.unwrap();
+        assert_eq!(binding.generation, 1);
+        assert_eq!(binding.public_key, requested.public_key);
+
+        let classical = fs::read(directory.path().join("classical.bin")).unwrap();
+        assert!(matches!(
+            NativeRequest::decode_wire(&classical).unwrap(),
+            NativeRequest::Bls(_)
+        ));
+        refused(
+            &validator,
+            &classical,
+            "must use a hybrid command signature",
+        )
+        .await;
+        let reader = fs::read(directory.path().join("reader-device.bin")).unwrap();
+        let reader_admitted_at = apply(
+            AdministrativeCommand::AddDevice(reader.try_into().unwrap()),
+            enrolled_at,
+        )
+        .await;
+        use tokio::io::AsyncWriteExt as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&reader_admitted_at.to_be_bytes())
+            .await
+            .unwrap();
+        Some((directory, child))
+    } else {
+        None
+    };
+
+    if missed_transport_boundaries > 1 {
+        fs::write(
+            cluster
+                .node(node_index)
+                .data_dir
+                .join("mldsa65-activation.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "epoch": published.epoch,
+                "commitment": pinned,
+                "archive": {
+                    "url": cluster.node(1).rpc_url(),
+                    "through_epoch": published.epoch,
+                },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    let restart_at = validator.block_number().await.unwrap();
+    cluster.restart_node(node_index).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let next = restart_at + 2;
+    tokio::time::timeout(deadline, async {
+        while validator.block_number().await.unwrap() < next {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restarted validator must resume finalizing with ML-DSA");
+    let after_restart = validator
+        .read_finalized_revision_with_trust(next, &schedule)
+        .await
+        .expect("verify a revision applied after restart");
+    assert_eq!(after_restart.epoch, published.epoch);
+    validator
+        .read_finalized_revision_with_trust(boundary + 1, &schedule)
+        .await
+        .expect("verify the first retained ML-DSA revision after reopening the archive");
+
+    let minimum_recovered_height = if missed_transport_boundaries > 0 {
+        assert!(
+            next + 2 < successor_boundary,
+            "pause before the rotation boundary"
+        );
+        let pid = cluster.node(node_index).process.id().unwrap();
+        let catch_up_epoch = published.epoch + missed_transport_boundaries;
+        let force_late_snapshot = matches!(
+            recovery,
+            TransportRecovery::Restart {
+                prune_history: false
+            }
+        );
+        let target_offset = if force_late_snapshot {
+            epoch_length / 2 + 4
+        } else {
+            2
+        };
+        let target_height = catch_up_epoch * epoch_length + target_offset;
+        let boundary_proof = cluster
+            .node(node_index)
+            .data_dir
+            .join("transport-evidence")
+            .join(format!("epoch-{catch_up_epoch:020}.json"));
+        let peer = VeraClient::new(cluster.node(1).rpc_url());
+        signal_validator(pid, "-STOP");
+        let archive_deadline = if past_execution_history {
+            Duration::from_secs(1200)
+        } else {
+            deadline
+        };
+        let rotation = tokio::time::timeout(archive_deadline, async {
+            loop {
+                if peer
+                    .fetch_archived_transport_evidence(catch_up_epoch)
+                    .await
+                    .unwrap()
+                    .is_some()
+                    && peer.block_number().await.unwrap() >= target_height
+                    && (!past_execution_history
+                        || peer
+                            .node_status()
+                            .await
+                            .unwrap()
+                            .history_floor
+                            .is_some_and(|floor| floor > next + 1))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        let wrote_while_paused = boundary_proof.exists();
+        if rotation.is_err() || wrote_while_paused {
+            signal_validator(pid, "-CONT");
+        }
+        rotation.expect("other validators must cross the rotation boundary");
+        assert!(!wrote_while_paused);
+        if matches!(recovery, TransportRecovery::Restart { .. }) {
+            use vera_client::validator_transport::{TransportAnchor, TransportEvidenceStore};
+            let directory = &cluster.node(node_index).data_dir;
+            let committee = peer
+                .restore_mldsa65_from_archive(
+                    &Mldsa65EvidenceStore::new(&evidence_dir),
+                    &anchor,
+                    published.epoch,
+                    catch_up_epoch,
+                )
+                .await
+                .unwrap();
+            let transport = peer
+                .restore_transport_from_archive(
+                    &TransportEvidenceStore::new(directory.join("transport-evidence")),
+                    &TransportAnchor {
+                        genesis: BlockId(genesis),
+                        epoch_length: anchor.epoch_length,
+                        activation_epoch: published.epoch,
+                        commitment: transport_commitment.unwrap(),
+                    },
+                    catch_up_epoch,
+                    std::sync::Arc::new(committee),
+                )
+                .await
+                .unwrap();
+            assert_eq!(transport.epoch(), catch_up_epoch);
+            cluster.restart_node(node_index).unwrap();
+            cluster.wait_ready(deadline).await.unwrap();
+            assert_ne!(cluster.node(node_index).process.id(), Some(pid));
+            use commonware_consensus::types::{EpochPhase, Epocher as _, FixedEpocher, Height};
+
+            let snapshot = validator
+                .node_status()
+                .await
+                .unwrap()
+                .snapshot_revision
+                .expect("recovery must import an authenticated snapshot");
+            assert!(snapshot >= catch_up_epoch * epoch_length);
+            let epocher = FixedEpocher::new(anchor.epoch_length);
+            let bounds = epocher.containing(Height::new(snapshot)).unwrap();
+            if force_late_snapshot {
+                assert_eq!(bounds.phase(), EpochPhase::Late);
+            }
+            // Until the following epoch, a late join missed part of the dealer
+            // log prefix and cannot certify this epoch's boundary.
+            if bounds.phase() == EpochPhase::Late {
+                let next_boundary = (bounds.epoch().get() + 1) * epoch_length;
+                tokio::time::timeout(deadline, async {
+                    while validator.block_number().await.unwrap() < next_boundary + 1 {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect("the rejoining validator must enter its first full epoch");
+            }
+        } else {
+            signal_validator(pid, "-CONT");
+            if matches!(recovery, TransportRecovery::LateSeed) {
+                tokio::time::timeout(deadline, async {
+                    while !boundary_proof.is_file() {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect("archive the approved transport directory without its local seed");
+                assert!(validator.block_number().await.unwrap() <= successor_boundary);
+                stage_transport_seed(
+                    &cluster.node(node_index).data_dir,
+                    &transport_successor.validators[node_index].public_key,
+                    &[node_index as u8 + 41; 32],
+                );
+            }
+            let path = cluster.node(node_index).log_dir.join("stdout.log");
+            tokio::time::timeout(deadline, async {
+                loop {
+                    if fs::read_to_string(&path).unwrap().lines().any(|line| {
+                        line.contains("recovered validator transport credentials from archive")
+                            && line.contains(&format!("epoch={catch_up_epoch}"))
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the same process must recover transport through the archive");
+            assert_eq!(cluster.node(node_index).process.id(), Some(pid));
+        }
+        assert!(boundary_proof.is_file());
+        peer.block_number().await.unwrap() + 3
+    } else {
+        successor_boundary + 2
+    };
+
+    // A four-member deployment needs three signatures. With another validator
+    // stopped, the restarted validator is required for the successor quorum.
+    cluster.kill_node(0);
+    let rotated_height = successor_boundary + 2;
+    tokio::time::timeout(deadline, async {
+        while validator.block_number().await.unwrap() < minimum_recovered_height {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restarted validator must help form the successor quorum");
+
+    if missed_transport_boundaries > 0 {
+        use commonware_codec::{Copying, Read as _, ReadExt as _};
+        use commonware_consensus::simplex::types::Proposal;
+        use commonware_cryptography::certificate::Signers;
+        let schedule = Mldsa65EvidenceStore::new(&evidence_dir)
+            .restore_for_startup(
+                &anchor,
+                published.epoch,
+                minimum_recovered_height / epoch_length,
+            )
+            .unwrap()
+            .unwrap();
+        let revision = validator
+            .read_finalized_revision_with_trust(minimum_recovered_height, &schedule)
+            .await
+            .unwrap();
+        let artifacts = revision.artifacts().unwrap();
+        let mut certificate = Copying(&artifacts.finalization);
+        let proposal = Proposal::<vera_domain::ConsensusDigest>::read(&mut certificate).unwrap();
+        let checkpoint = schedule
+            .checkpoint_at(proposal.round.epoch().get())
+            .unwrap();
+        let recovered = &keys.participants()[node_index];
+        let position = checkpoint
+            .validators
+            .iter()
+            .position(|(identity, _)| identity == recovered)
+            .expect("the resumed validator still belongs to the quorum");
+        let signers = Signers::read_cfg(&mut certificate, &checkpoint.validators.len()).unwrap();
+        assert!(
+            signers
+                .iter()
+                .any(|signer| signer.get() as usize == position),
+            "the resumed validator must sign the certificate"
+        );
+    }
+
+    let consumer_state = consumer
+        .wait_for_height(minimum_recovered_height, deadline)
+        .await
+        .expect("the same consumer follows the rotated committee after RPC restart");
+    assert!(consumer_state.height >= minimum_recovered_height);
+    if missed_transport_boundaries > 1 || matches!(recovery, TransportRecovery::LateSeed) {
+        return;
+    }
+    assert_eq!(
+        Mldsa65EvidenceStore::new(&consumer_evidence)
+            .restore(&anchor, successor_epoch)
+            .unwrap()
+            .latest_epoch(),
+        successor_epoch,
+    );
+
+    let restored = Mldsa65EvidenceStore::new(&evidence_dir)
+        .restore(&anchor, successor_epoch)
+        .unwrap();
+    let old_committee = schedule.checkpoints().next().unwrap();
+    let installed = restored.checkpoints().last().unwrap();
+    assert_eq!(installed.epoch, successor_epoch);
+    for ((new_identity, public_key), (old_identity, old_key)) in
+        installed.validators.iter().zip(&old_committee.validators)
+    {
+        assert_eq!(new_identity, old_identity);
+        assert_ne!(public_key, old_key);
+    }
+    let rotated = validator
+        .read_finalized_revision_with_trust(rotated_height, &restored)
+        .await
+        .expect("verify finality certified by the rotated committee");
+    assert_eq!(rotated.epoch, successor_epoch);
+    let previous_keys = Mldsa65Checkpoint {
+        epoch: successor_epoch,
+        genesis: old_committee.genesis,
+        validators: old_committee.validators.clone(),
+    };
+    let previous_keys = Mldsa65EpochTrust::new(previous_keys.commitment(), previous_keys).unwrap();
+    assert!(
+        validator
+            .read_finalized_revision_with_trust(rotated_height, &previous_keys)
+            .await
+            .is_err()
+    );
+    validator
+        .read_finalized_revision_with_trust(boundary + 1, &restored)
+        .await
+        .expect("the successor policy still authenticates the prior era");
+
+    let after = validator.block_number().await.unwrap();
+    let calldata = IAcp::createPolicyCall {
+        policy: b"name: rotated
+resources:
+  - name: file
+"
+        .as_slice()
+        .into(),
+        marshalType: 1,
+        nonce: Default::default(),
+    }
+    .abi_encode();
+    let request = relayer
+        .sign_native_tx(ACP_ADDRESS, calldata.into())
+        .unwrap();
+    let id = validator.send_native_tx(&request).await.unwrap();
+    let certified = tokio::time::timeout(deadline, async {
+        loop {
+            if let Some(receipt) = validator
+                .read_receipt_after(id, after, &restored)
+                .await
+                .unwrap()
+            {
+                return receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the rotated committee must finalize the policy write");
+    assert_eq!(certified.revision.epoch, successor_epoch);
+    assert!(
+        certified
+            .verify_with_finality(id, &restored)
+            .unwrap()
+            .success()
+    );
+    assert!(certified.verify_with_finality(id, &previous_keys).is_err());
+
+    assert!(
+        certified
+            .verify_with_finality(id, consumer.proof_client())
+            .expect("the live ACP verifier authenticates the rotated receipt")
+            .success()
+    );
+
+    if let Some((_directory, mut child)) = gents_probe {
+        let status = tokio::time::timeout(deadline, child.wait())
+            .await
+            .expect("Gents homes follow the rotated committee and reopen")
+            .unwrap();
+        assert!(status.success(), "Gents probe failed: {status}");
+    }
+
+    let continued_epoch = successor_epoch + 1;
+    let continued_height = continued_epoch * epoch_length + 1;
+    tokio::time::timeout(deadline, async {
+        while validator.block_number().await.unwrap() < continued_height {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the unchanged committee must keep finalizing without a new approval");
+    consumer
+        .wait_for_height(continued_height, deadline)
+        .await
+        .expect("the consumer authenticates the unchanged successor");
+    drop(consumer);
+    let reopened = live_acp_consumer(&rpc_url, &consumer_evidence, &anchor, published.epoch).await;
+    reopened
+        .wait_for_height(continued_height, deadline)
+        .await
+        .expect("a restarted consumer restores the rotated schedule from disk");
+
+    let extended = Mldsa65EvidenceStore::new(&evidence_dir)
+        .restore(&anchor, continued_epoch)
+        .unwrap();
+    assert_eq!(
+        extended.checkpoint_at(continued_epoch).unwrap().validators,
+        installed.validators,
+    );
+    let proof: vera_permission::RecordResponse = serde_json::from_slice(
+        &std::fs::read(evidence_dir.join(format!("epoch-{continued_epoch:020}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(proof.revision.height, continued_epoch * epoch_length - 1);
+    assert_eq!(proof.record.value.as_ref().unwrap().len(), 32);
+    assert_eq!(
+        validator
+            .read_finalized_revision_with_trust(continued_height, &extended)
+            .await
+            .unwrap()
+            .epoch,
+        continued_epoch,
+    );
+    let archive_test = tempfile::tempdir().unwrap();
+    let store = Mldsa65EvidenceStore::new(archive_test.path());
     let wrong_anchor = Mldsa65ScheduleAnchor {
         activation_commitment: B256::ZERO,
         ..anchor
     };
     assert!(
-        restarted
-            .capture_mldsa65_activation(&store, &wrong_anchor, submitted.block_number)
+        validator
+            .restore_mldsa65_from_archive(&store, &wrong_anchor, published.epoch, continued_epoch)
             .await
             .is_err()
     );
-    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    let captured_height = restarted
-        .capture_mldsa65_activation(&store, &anchor, submitted.block_number)
-        .await
-        .expect("capture authenticated evidence from the restarted validator");
-    assert!(captured_height >= submitted.block_number);
-    let restored = Mldsa65EvidenceStore::new(directory.path())
-        .restore(&anchor, published.epoch)
-        .expect("restore without a network read");
-    assert_eq!(restored.activation_epoch(), published.epoch);
-    assert_eq!(restored.checkpoints().next().unwrap().commitment(), pinned);
-
-    let activation = verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, pinned)
-        .expect("authenticate the offline activation evidence");
-    assert_eq!(activation.checkpoint().epoch, published.epoch);
-    assert_eq!(activation.checkpoint().commitment(), pinned);
-
-    assert!(
-        verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, B256::ZERO).is_err()
-    );
-    assert!(
-        verify_mldsa65_activation(
-            &portable,
-            BlockId(B256::ZERO),
-            epoch_length,
-            &trusted,
-            pinned
-        )
-        .is_err()
-    );
-    let oversized = vec![b' '; vera_permission::RECORD_RESPONSE_BYTES + 1];
+    assert_eq!(std::fs::read_dir(archive_test.path()).unwrap().count(), 0);
     assert!(matches!(
-        verify_mldsa65_activation(&oversized, genesis, epoch_length, &trusted, pinned),
-        Err(ClientError::Permission(
-            vera_permission::PermissionError::Limit
-        ))
+        validator.restore_mldsa65_from_archive(&store, &anchor, published.epoch, continued_epoch + 3).await,
+        Err(Mldsa65EvidenceError::MissingArchivedEpoch(epoch)) if epoch > continued_epoch
     ));
-    evidence.record.proof = alloy_primitives::Bytes::new();
-    let portable = serde_json::to_vec(&evidence).unwrap();
-    assert!(verify_mldsa65_activation(&portable, genesis, epoch_length, &trusted, pinned).is_err());
+    let isolated = VeraClient::new("http://127.0.0.1:0");
+    let locally_restored = isolated
+        .restore_mldsa65_from_archive(&store, &anchor, published.epoch, continued_epoch)
+        .await
+        .unwrap();
+    assert_eq!(
+        locally_restored
+            .checkpoint_at(continued_epoch)
+            .unwrap()
+            .commitment(),
+        extended
+            .checkpoint_at(continued_epoch)
+            .unwrap()
+            .commitment(),
+    );
+
+    // Bootstrap a validator from empty databases. Its activation pin is
+    // provisioned separately from the RPC endpoint that serves the proofs.
+    if pruning {
+        for index in 1..VALIDATORS {
+            let log =
+                std::fs::read_to_string(cluster.node(index).log_dir.join("stdout.log")).unwrap();
+            assert!(log.matches("pruned state journals").count() > 10);
+        }
+    }
+    if let Some(commitment) = transport_commitment {
+        use vera_client::validator_transport::{TransportAnchor, TransportEvidenceStore};
+        let transport_anchor = TransportAnchor {
+            genesis: BlockId(genesis),
+            epoch_length: anchor.epoch_length,
+            activation_epoch: published.epoch,
+            commitment,
+        };
+        let transport_store = TransportEvidenceStore::new(
+            cluster.node(node_index).data_dir.join("transport-evidence"),
+        );
+        let archived = transport_store
+            .archived_evidence(&transport_anchor, continued_epoch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(archived.revision.epoch, continued_epoch - 1);
+        assert_eq!(archived.revision.height, continued_epoch * epoch_length - 1);
+        let recovered = transport_store
+            .restore(&transport_anchor, continued_epoch, &extended)
+            .unwrap();
+        assert_eq!(recovered.epoch(), continued_epoch);
+        assert_eq!(
+            recovered
+                .identities()
+                .iter()
+                .map(|(_, key)| *key)
+                .collect::<Vec<_>>(),
+            transport_successor
+                .validators
+                .iter()
+                .map(|member| member.public_key)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let joining = cluster.node(0).data_dir.clone();
+    let retired = joining.join("before-snapshot");
+    std::fs::create_dir(&retired).unwrap();
+    for name in ["history", "commonware", "committee-evidence"] {
+        std::fs::rename(joining.join(name), retired.join(name)).unwrap();
+    }
+    if hybrid_transport {
+        fs::rename(
+            joining.join("transport-evidence"),
+            retired.join("transport-evidence"),
+        )
+        .unwrap();
+        write_transport_pin(
+            0,
+            Some(continued_epoch),
+            false,
+            Some(cluster.node(node_index).rpc_url()),
+        );
+    }
+    let config_file = joining.join("config.toml");
+    let mut config = std::fs::read_to_string(&config_file).unwrap();
+    config.push_str("\n[snapshot]\n");
+    std::fs::write(&config_file, config).unwrap();
+    std::fs::write(
+        joining.join("mldsa65-activation.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "epoch": published.epoch,
+            "commitment": pinned,
+            "archive": {
+                "url": cluster.node(node_index).rpc_url(),
+                "through_epoch": continued_epoch,
+            },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!joining.join("committee-evidence").exists());
+
+    cluster.restart_node(0).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let joined = VeraClient::new(cluster.node(0).rpc_url());
+    let imported = joined
+        .node_status()
+        .await
+        .unwrap()
+        .snapshot_revision
+        .expect("the fresh validator must use the snapshot path");
+    assert!(imported >= continued_height, "snapshot height {imported}");
+    if hybrid_transport {
+        let path = joining
+            .join("transport-evidence")
+            .join(format!("epoch-{continued_epoch:020}.json"));
+        assert!(path.is_file());
+    }
+    let applied = joined
+        .read_finalized_revision_with_trust(imported, &extended)
+        .await
+        .expect("verify the imported snapshot revision under ML-DSA");
+    assert_eq!(applied.epoch, continued_epoch);
+    assert!(!joined.get_policy_ids().await.unwrap().is_empty());
+
+    // With another validator offline, the imported node is now needed for quorum.
+    let next = joined.block_number().await.unwrap() + 2;
+    cluster.kill_node(1);
+    tokio::time::timeout(deadline, async {
+        while joined.block_number().await.unwrap() < next {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the cold validator must vote after importing the snapshot");
+    let required_epoch = next / epoch_length;
+    let recovered = Mldsa65EvidenceStore::new(joining.join("committee-evidence"))
+        .restore(&anchor, required_epoch)
+        .unwrap();
+    joined
+        .read_finalized_revision_with_trust(next, &recovered)
+        .await
+        .expect("verify the quorum reached with the cold validator");
+    #[cfg(feature = "sealed-bulletin")]
+    {
+        use vera_client::{
+            BULLETIN_ADDRESS,
+            bulletin::sealed::{
+                DeviceEncryptionKey, Publication, SealedPost, encode_enable_namespace,
+                encode_publish, encode_set_reader,
+            },
+        };
+        use vera_modules::bulletin::{abi::IBulletin, keys};
+
+        let namespace = "bulletin/verified-pq";
+        let device = ed25519_dalek::SigningKey::from_bytes(&[3; 32])
+            .verifying_key()
+            .to_bytes();
+        let key = DeviceEncryptionKey::from_seed(&[9; 32]);
+        let sequence = joined
+            .read_administration_with_trust(next, &recovered)
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .sequence;
+        let add_device =
+            administration::approve(&joined, AdministrativeCommand::AddDevice(device), sequence)
+                .await;
+        assert!(
+            joined
+                .native_apply_administration(&relayer, &add_device)
+                .await
+                .unwrap()
+                .success
+        );
+        let submit_bulletin = async |calldata: Vec<u8>| {
+            let wire = relayer
+                .sign_native_tx(BULLETIN_ADDRESS, calldata.into())
+                .unwrap();
+            let id = joined.send_native_tx(&wire).await.unwrap();
+            assert!(
+                joined
+                    .wait_for_receipt(id, Duration::from_millis(50), 120)
+                    .await
+                    .unwrap()
+                    .success
+            );
+        };
+        for calldata in [
+            IBulletin::registerNamespaceCall {
+                namespace: namespace.into(),
+            }
+            .abi_encode(),
+            encode_enable_namespace(namespace),
+            encode_set_reader(namespace, device, Some(&key.public_key())),
+        ] {
+            submit_bulletin(calldata).await;
+        }
+
+        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+        let current = joined.block_number().await.unwrap();
+        let trust = store.restore(&anchor, current / epoch_length).unwrap();
+        let publication = || Publication {
+            deployment_id: DEPLOYMENT,
+            genesis_id: genesis.0,
+            namespace,
+            publisher: relayer.did(),
+        };
+        let plaintext = b"verified after cold recovery";
+        let envelope = joined
+            .prepare_sealed_bulletin_post_with_trust(
+                publication(),
+                &[device],
+                current,
+                &trust,
+                plaintext,
+            )
+            .await
+            .unwrap();
+        let pending = joined
+            .prepare_sealed_bulletin_post_with_trust(
+                publication(),
+                &[device],
+                current,
+                &trust,
+                b"queued before reader revocation",
+            )
+            .await
+            .unwrap();
+        let id = keys::generate_post_id(namespace, &envelope.encode().unwrap());
+        submit_bulletin(encode_publish(&envelope).unwrap()).await;
+        let current = joined.block_number().await.unwrap();
+        let trust = store.restore(&anchor, current / epoch_length).unwrap();
+        assert!(
+            joined
+                .read_sealed_bulletin_post(namespace, &id, current, &trusted)
+                .await
+                .is_err()
+        );
+        let post = joined
+            .read_sealed_bulletin_post_with_trust(namespace, &id, current, &trust)
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        let verified = SealedPost::decode(&post.payload).unwrap();
+        assert_eq!(
+            key.open(
+                &verified,
+                &verified.header.recipients[0],
+                DEPLOYMENT,
+                &genesis.0,
+                namespace,
+                relayer.did(),
+            )
+            .unwrap(),
+            plaintext,
+        );
+        submit_bulletin(encode_set_reader(namespace, device, None)).await;
+        let revoked_at = joined.block_number().await.unwrap();
+        let trust = store.restore(&anchor, revoked_at / epoch_length).unwrap();
+        assert!(matches!(
+            joined
+                .prepare_sealed_bulletin_post_with_trust(
+                    publication(),
+                    &[device],
+                    revoked_at,
+                    &trust,
+                    plaintext,
+                )
+                .await,
+            Err(vera_client::bulletin::sealed::SealedPostError::RecipientKeys)
+        ));
+
+        let stale_id = keys::generate_post_id(namespace, &pending.encode().unwrap());
+        let wire = relayer
+            .sign_native_tx(BULLETIN_ADDRESS, encode_publish(&pending).unwrap().into())
+            .unwrap();
+        let submitted = joined.send_native_tx(&wire).await.unwrap();
+        assert!(
+            !joined
+                .wait_for_receipt(submitted, Duration::from_millis(50), 120)
+                .await
+                .unwrap()
+                .success
+        );
+        let tip = joined.block_number().await.unwrap();
+        let trust = store.restore(&anchor, tip / epoch_length).unwrap();
+        let evidence = joined
+            .read_receipt_after(submitted, revoked_at, &trust)
+            .await
+            .unwrap()
+            .expect("authenticate the rejection against the rotated committee");
+        let receipt = evidence.verify_with_finality(submitted, &trust).unwrap();
+        assert_eq!(
+            receipt
+                .refusal
+                .as_ref()
+                .map(|refusal| (refusal.module, refusal.kind)),
+            Some((
+                vera_domain::RefusingModule::Bulletin,
+                vera_domain::RefusalKind::Unauthorized,
+            ))
+        );
+        assert!(
+            joined
+                .read_sealed_bulletin_post_with_trust(namespace, &stale_id, tip, &trust)
+                .await
+                .unwrap()
+                .value
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_validator_uses_certified_hybrid_transport() {
+    use alloy_primitives::{Address, B256, keccak256};
+    use std::sync::Arc;
+    use vera_client::administration::Mldsa65EvidenceError;
+    use vera_client::administration::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
+    use vera_client::validator_transport::{TransportAnchor, TransportEvidenceStore};
+    use vera_domain::BlockId;
+    use vera_e2e::cluster::GenesisBuilder;
+
+    const DEPLOYMENT: u64 = 9120;
+    const EPOCH_LENGTH: u64 = 64;
+    const ACTIVATION: u64 = 3;
+    let keys = KeySet::builder()
+        .nodes(VALIDATORS)
+        .seed(DEPLOYMENT)
+        .build()
+        .unwrap();
+    let trusted = *keys.epoch_info().output.public().public();
+    let builder = TestCluster::builder()
+        .nodes(VALIDATORS)
+        .chain_id(DEPLOYMENT)
+        .seed(DEPLOYMENT)
+        .genesis(
+            GenesisBuilder::new()
+                .operators(administration::operators())
+                .blocks_per_epoch(EPOCH_LENGTH)
+                .simplex(vera_domain::SimplexParameters {
+                    term_length: 2,
+                    optimistic_views: 1,
+                    ..Default::default()
+                }),
+        );
+    #[cfg(unix)]
+    let builder = builder.inherit_rpc_listener(true);
+    let mut cluster = builder.build().await.unwrap();
+    let deadline = vera_e2e::readiness_deadline();
+    cluster.wait_ready(deadline).await.unwrap();
+    let client = VeraClient::new(cluster.node(0).rpc_url());
+    let genesis = administration::genesis_id(&client).await;
+    let operator = BlsSigner::new(19u64.into(), DEPLOYMENT).unwrap();
+    let mut rng = StdRng::from_seed([17; 32]);
+    let mut validators = Vec::new();
+    for (index, identity) in keys.participants().iter().enumerate() {
+        let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
+        let seed = [index as u8 + 31; 32];
+        let key = SigningKey::from_seed(&seed);
+        let address = Address::from_slice(&keccak256(identity)[12..]);
+        let enrollment = ValidatorKeyEnrollment::sign_transport(
+            &genesis.0,
+            index as u64,
+            address.into(),
+            identity,
+            index as u64,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::EnrollMldsa65TransportKey(enrollment.encode()),
+            index as u64,
+        )
+        .await;
+        assert!(
+            client
+                .native_apply_administration(&operator, &signed)
+                .await
+                .unwrap()
+                .success
+        );
+        validators.push(ValidatorKey {
+            identity,
+            public_key: key.public_key(),
+        });
+        stage_transport_seed(&cluster.node(index).data_dir, &key.public_key(), &seed);
+    }
+    let directory = PublishedCheckpoint {
+        genesis_id: genesis.0,
+        epoch: ACTIVATION,
+        validators,
+    };
+    let digest = directory.transport_publication_digest().unwrap();
+    cluster
+        .observe(Duration::from_millis(50))
+        .wait_for_height(EPOCH_LENGTH - 1, deadline)
+        .await
+        .unwrap();
+    let signed = administration::approve(
+        &client,
+        AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+            epoch: ACTIVATION,
+            checkpoint_digest: digest,
+        },
+        VALIDATORS as u64,
+    )
+    .await;
+    assert!(
+        client
+            .native_apply_administration(&operator, &signed)
+            .await
+            .unwrap()
+            .success
+    );
+    let pin = serde_json::json!({
+        "activation_epoch": ACTIVATION,
+        "through_epoch": ACTIVATION,
+        "commitment": B256::from(digest),
+    });
+    let recorder = cluster.node(3).data_dir.clone();
+    let mut capture = pin.clone();
+    capture["capture_only"] = true.into();
+    fs::write(
+        recorder.join("transport-activation.json"),
+        serde_json::to_vec(&capture).unwrap(),
+    )
+    .unwrap();
+    cluster.restart_node(3).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+
+    let configure = |home: &std::path::Path, archive_url: String| {
+        let mut pin = pin.clone();
+        pin["archive_url"] = archive_url.into();
+        fs::write(
+            home.join("transport-activation.json"),
+            serde_json::to_vec(&pin).unwrap(),
+        )
+        .unwrap();
+    };
+    cluster
+        .observe(Duration::from_millis(50))
+        .wait_for_height(ACTIVATION * EPOCH_LENGTH + 1, deadline)
+        .await
+        .unwrap();
+    assert!(recorder.join("transport-evidence/activation.json").exists());
+    let archive_url = cluster.node(3).rpc_url();
+    let previous = VeraClient::new(&archive_url);
+    for index in 0..3 {
+        cluster.kill_node(index);
+        configure(&cluster.node(index).data_dir, archive_url.clone());
+    }
+    for index in 0..3 {
+        cluster.restart_node(index).unwrap();
+    }
+    cluster
+        .wait_ready(deadline + Duration::from_secs(30))
+        .await
+        .unwrap();
+    let upgraded = VeraClient::new(cluster.node(0).rpc_url());
+    let before = previous.block_number().await.unwrap();
+    tokio::time::timeout(deadline, async {
+        while upgraded.block_number().await.unwrap() < before + 8 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stale = previous.block_number().await.unwrap();
+    assert!(
+        stale < before + 8,
+        "classical validator advanced past {before} to {stale} despite hybrid retirement"
+    );
+    upgraded
+        .read_finalized_revision(before + 8, &trusted)
+        .await
+        .unwrap();
+
+    let authority = Arc::new(trusted);
+    let anchor = TransportAnchor {
+        genesis: BlockId(genesis),
+        epoch_length: EPOCH_LENGTH.try_into().unwrap(),
+        activation_epoch: ACTIVATION,
+        commitment: B256::from(digest),
+    };
+    let test_dir = tempfile::tempdir().unwrap();
+    let test_store = TransportEvidenceStore::new(test_dir.path());
+    let bad_pin = TransportAnchor {
+        commitment: B256::ZERO,
+        ..anchor
+    };
+    assert!(
+        upgraded
+            .restore_transport_from_archive(&test_store, &bad_pin, ACTIVATION, authority.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(test_dir.path()).unwrap().count(), 0);
+    assert!(matches!(
+        upgraded.restore_transport_from_archive(&test_store, &anchor, ACTIVATION + 1, authority.clone()).await,
+        Err(Mldsa65EvidenceError::MissingArchivedEpoch(epoch)) if epoch == ACTIVATION + 1
+    ));
+    let offline = VeraClient::new("http://127.0.0.1:0");
+    assert_eq!(
+        offline
+            .restore_transport_from_archive(&test_store, &anchor, ACTIVATION, authority)
+            .await
+            .unwrap()
+            .epoch(),
+        ACTIVATION,
+    );
+
+    cluster.kill_node(3);
+    let joining = cluster.node(3).data_dir.clone();
+    let preserved = joining.join("before-hybrid");
+    fs::create_dir(&preserved).unwrap();
+    for name in ["history", "commonware", "transport-evidence"] {
+        fs::rename(joining.join(name), preserved.join(name)).unwrap();
+    }
+    let config_path = joining.join("config.toml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n[snapshot]\n");
+    fs::write(config_path, config).unwrap();
+    configure(&joining, cluster.node(0).rpc_url());
+    assert!(!joining.join("transport-evidence").exists());
+    cluster.restart_node(3).unwrap();
+    cluster.wait_ready(deadline).await.unwrap();
+    let restarted = VeraClient::new(cluster.node(3).rpc_url());
+    assert!(joining.join("transport-evidence/activation.json").exists());
+    let status = restarted.node_status().await.unwrap();
+    let imported = status.snapshot_revision.unwrap();
+    assert_eq!(imported / EPOCH_LENGTH, ACTIVATION);
+    restarted
+        .read_finalized_revision(imported, &trusted)
+        .await
+        .unwrap();
+    tokio::time::timeout(deadline, async {
+        while restarted.block_number().await.unwrap() <= imported {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cluster.kill_node(0);
+    let next = restarted.block_number().await.unwrap() + 2;
+    assert_eq!(next / EPOCH_LENGTH, ACTIVATION);
+    tokio::time::timeout(deadline, async {
+        while restarted.block_number().await.unwrap() < next {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    restarted
+        .read_finalized_revision(next, &trusted)
+        .await
+        .unwrap();
 }

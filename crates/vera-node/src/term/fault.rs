@@ -38,7 +38,10 @@ pub(crate) async fn orphan(
     let bytes = FinalizedHistory::open_stored(&source, genesis, memory)?
         .finalization(height)?
         .ok_or_else(|| anyhow::anyhow!("no finalization of block {height} to orphan"))?;
-    let certificate = Certificate::decode_cfg(commonware_codec::Copying(bytes.as_slice()), &())?;
+    let certificate = Certificate::decode_cfg(
+        commonware_codec::Copying(bytes.as_slice()),
+        &commonware_consensus::simplex::scheme::either::Config::Left(()),
+    )?;
     let finalizations = finalizations
         .put_sync(height, certificate.proposal.payload, &certificate)
         .await?;

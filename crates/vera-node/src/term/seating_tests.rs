@@ -2,7 +2,10 @@ use std::path::Path;
 
 use alloy_primitives::B256;
 use commonware_consensus::{
-    simplex::types::{Finalize, Proposal},
+    simplex::{
+        scheme::either,
+        types::{Finalize, Proposal},
+    },
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{Hasher as _, Sha256, Signer as _, ed25519};
@@ -18,7 +21,7 @@ fn certificates(heights: std::ops::RangeInclusive<u64>) -> Vec<(u64, Certificate
     let public = ed25519::PrivateKey::from_seed(7).public_key();
     let (info, shares) = crate::trusted_setup(7, [public.clone()]).unwrap();
     let material = EpochMaterial::new(info.output.players().clone(), info.output.public().clone());
-    let signer = ConsensusScheme::signer(
+    let signer = vera_app::ConsensusScheme::signer(
         crate::NAMESPACE,
         material.participants.clone(),
         material.sharing,
@@ -34,17 +37,23 @@ fn certificates(heights: std::ops::RangeInclusive<u64>) -> Vec<(u64, Certificate
             );
             let vote = Finalize::sign(&signer, proposal).unwrap();
             let certificate =
-                Certificate::from_finalizes(&signer, non_empty![&vote], &Sequential).unwrap();
-            (height, certificate)
+                Finalization::from_finalizes(&signer, non_empty![&vote], &Sequential).unwrap();
+            (
+                height,
+                Certificate {
+                    proposal: certificate.proposal,
+                    certificate: either::Certificate::Left(certificate.certificate),
+                },
+            )
         })
         .collect()
 }
 
-fn config() -> prunable::Config<TwoCap, ()> {
+fn config() -> prunable::Config<TwoCap, RuntimeCertificateConfig> {
     crate::node::archive_config(
         "finalizations",
         CacheRef::new(NZU16!(4084), NZUsize!(64)),
-        (),
+        either::Config::Left(()),
     )
 }
 

@@ -1,7 +1,7 @@
 //! Per-partition speculative transitions that skip empty QMDB commits.
 //!
 //! Calling `UnmerkleizedBatch::merkleize` on Commonware's `current` QMDB
-//! unconditionally appends a `CommitFloor` operation to the partition's
+//! unconditionally appends a `Commit` operation to the partition's
 //! operation log, mutating both `ops_root` and the canonical current-state
 //! root even when zero keys changed. Carrying forward an unchanged partition's
 //! parent commitment keeps its root and sync target constant across empty
@@ -69,7 +69,7 @@ impl PartitionPending {
         }
     }
 
-    /// Seal logical changes for this partition without appending an empty `CommitFloor`.
+    /// Seal logical changes for this partition without appending an empty `Commit`.
     pub(super) async fn seal(
         self,
         entries: Vec<(Vec<u8>, Option<Vec<u8>>)>,
@@ -161,10 +161,10 @@ impl PartitionSealed {
     pub(super) fn sync_target(&self) -> NativeTarget {
         match self {
             Self::Changed { batch, .. } | Self::UnchangedChild { parent: batch, .. } => {
-                Target::new(
-                    batch.ops_root(),
-                    non_empty_range!(batch.sync_boundary(), batch.bounds().tip.size),
-                )
+                Target {
+                    root: batch.ops_root(),
+                    range: non_empty_range!(batch.sync_boundary(), batch.bounds().tip.size),
+                }
             }
             Self::UnchangedBase { target, .. } => target.clone(),
         }

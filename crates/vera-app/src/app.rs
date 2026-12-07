@@ -484,12 +484,19 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
         _context: (Ctx, Self::Context),
         block: &Self::Block,
         captured: Self::Captured,
-        _readers: D::Readers,
+        readers: D::Readers,
     ) {
+        let requests = self.sink.records_to_capture(block);
+        let records = if requests.is_empty() {
+            Vec::new()
+        } else {
+            D::finalized_records(readers, block, requests)
+                .await.expect("capture the requested records at the finalized revision")
+        };
         let ids: Vec<TxId> = block.txs.iter().map(vera_domain::Tx::id).collect();
         self.mempool.prune(&ids);
         self.term.observe(block.height, block.term);
-        self.sink.finalized(block, captured).await;
+        self.sink.finalized(block, captured, records).await;
     }
 }
 

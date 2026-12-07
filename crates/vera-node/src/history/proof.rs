@@ -196,7 +196,7 @@ impl FinalizedHistory {
                     epoch == block.context.round.epoch().get(),
                     "finalized history epoch mismatch"
                 );
-                if !self.needs_bls_epoch_material(epoch) {
+                if !epochs.needs_epoch_material(epoch) || !self.needs_bls_epoch_material(epoch) {
                     Some((certificate, Vec::new()))
                 } else {
                     let material = match epochs.get_epoch_material(epoch) {

@@ -10,9 +10,6 @@ license.workspace = true
 repository.workspace = true
 readme = "README.md"
 
-[features]
-post-quantum = ["vera-domain/post-quantum"]
-
 [dependencies]
 bytes.workspace = true
 commonware-codec.workspace = true

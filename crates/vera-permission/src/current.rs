@@ -13,7 +13,7 @@ use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_storage::{
     merkle::{MAX_PROOF_DIGESTS_PER_ELEMENT, mmr},
     qmdb::{
-        any::value::VariableEncoding,
+        value::VariableEncoding,
         current::ordered::proof::constant::{ExclusionProof, KeyValueProof},
     },
 };

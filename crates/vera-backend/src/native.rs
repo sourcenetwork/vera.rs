@@ -9,9 +9,9 @@ use commonware_glue::stateful::db::{
 use commonware_parallel::Sequential;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_storage::{
-    journal::contiguous::variable,
-    merkle::{full, mmr},
-    qmdb::current::{VariableConfig, ordered::variable::Db},
+    journal::{authenticated, contiguous::variable},
+    merkle::mmr,
+    qmdb::current::ordered::variable::{Config, Db},
     translator::{OrderedTranslator, Translator},
 };
 use commonware_utils::{NZU64, NZUsize, bitmap::Readable as _};
@@ -174,17 +174,14 @@ pub fn state_config(prefix: &str, cache: CacheRef) -> NativeConfig {
 
 fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb<Ctx>>::Config {
     let prefix = format!("{prefix}-native-{module}");
-    VariableConfig {
-        merkle_config: full::Config {
-            journal_partition: format!("{prefix}-mmr"),
-            metadata_partition: format!("{prefix}-mmr-meta"),
-            items_per_blob: NZU64!(1024),
-            write_buffer: NZUsize!(1 << 20),
+    Config {
+        merkle: authenticated::Config {
+            partition: format!("{prefix}-mmr-meta"),
             replay_buffer: NZUsize!(1 << 20),
             strategy: Sequential,
-            page_cache: cache.clone(),
+            resident_height: Default::default(),
         },
-        journal_config: variable::Config {
+        log: variable::Config {
             partition: format!("{prefix}-log"),
             items_per_section: NZU64!(1024),
             compression: None,
@@ -197,7 +194,7 @@ fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb
         translator: KeyPrefix::default(),
         init_cache: Some(NZUsize!(1024)),
         init_buffer: NZUsize!(1 << 21),
-        init_concurrency: (),
+        init_concurrency: NZUsize!(1),
     }
 }
 
@@ -323,7 +320,7 @@ async fn load(db: &Shared<NativeDb>) -> Result<InMemoryKvStore, BackendError> {
                     }
                     match operation {
                         Operation::Update(record) => active.push((record.key, record.value)),
-                        Operation::CommitFloor(_, _) => {}
+                        Operation::Commit(_, _) => {}
                         Operation::Delete(_) => {
                             return Err(BackendError::Storage(
                                 "active deletion in native operation log".into(),

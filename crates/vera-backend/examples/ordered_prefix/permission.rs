@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use commonware_cryptography::sha256::Digest;
 use commonware_storage::{
     mmr,
-    qmdb::{any::value::VariableEncoding, current::ordered::proof::constant::ExclusionProof},
+    qmdb::{value::VariableEncoding, current::ordered::proof::constant::ExclusionProof},
 };
 use vera_modules::acp::types::{Relationship, Subject};
 use vera_modules::{

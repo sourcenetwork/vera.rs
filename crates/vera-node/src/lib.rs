@@ -7,10 +7,12 @@
 
 mod allocator_memory;
 mod bootstrap;
+mod checkpoint_capture;
 pub use bootstrap::{
     BootstrapSettings, GenesisEpochInfo, epoch_info_hex, run_bootstrap, trusted_setup,
 };
 
+mod activation;
 mod config;
 mod connectivity;
 mod consensus_timeouts;
@@ -68,6 +70,8 @@ pub use participants::{RegistryParticipants, validator_address};
 
 mod peer_capacity;
 mod peer_discovery;
+mod peer_kem;
+mod validator_transport;
 
 mod proposal_hold;
 pub use proposal_hold::ProposalHold;
@@ -78,6 +82,8 @@ mod provider;
 mod ready_application;
 mod rejoin;
 mod replay;
+mod runtime_engine;
+mod runtime_scheme;
 mod snapshot_refresh;
 mod watchdog;
 pub use provider::{DynamicProvider, Registrar};
