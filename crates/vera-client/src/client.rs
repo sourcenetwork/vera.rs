@@ -44,6 +44,8 @@ const fn address_from_last_two_bytes(hi: u8, lo: u8) -> Address {
 #[derive(Debug)]
 pub struct VeraClient {
     rpc_url: String,
+    #[cfg(feature = "post-quantum")]
+    endpoint: Option<crate::HybridRpcEndpoint>,
     http: reqwest::Client,
     id: AtomicU64,
     requests: tokio::sync::Semaphore,
@@ -56,12 +58,28 @@ impl VeraClient {
     pub fn new(rpc_url: impl Into<String>) -> Self {
         Self {
             rpc_url: rpc_url.into(),
+            #[cfg(feature = "post-quantum")]
+            endpoint: None,
             http: reqwest::Client::new(),
             id: AtomicU64::new(1),
             requests: tokio::sync::Semaphore::new(64),
             request_queue: None,
             revisions: RevisionCache::new(DEFAULT_VERIFIED_REVISIONS),
         }
+    }
+
+    /// Reuse a verified endpoint with a submission client.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_hybrid_endpoint(
+        mut self,
+        endpoint: crate::HybridRpcEndpoint,
+    ) -> Result<Self, ClientError> {
+        self.http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()?;
+        self.endpoint = Some(endpoint);
+        Ok(self)
     }
 
     /// Bound the verified revisions this client remembers (default:
@@ -123,9 +141,14 @@ impl VeraClient {
         let _permit = self.request_permit().await?;
         debug!(method, "JSON-RPC request");
         let id = self.next_id();
-        let mut response = self
-            .http
-            .post(&self.rpc_url)
+        #[cfg(feature = "post-quantum")]
+        let request = match &self.endpoint {
+            Some(endpoint) => self.http.post(endpoint.url()),
+            None => self.http.post(&self.rpc_url),
+        };
+        #[cfg(not(feature = "post-quantum"))]
+        let request = self.http.post(&self.rpc_url);
+        let mut response = request
             .timeout(std::time::Duration::from_secs(10))
             .json(&serde_json::json!({
                 "jsonrpc": "2.0", "method": method, "params": params, "id": id,

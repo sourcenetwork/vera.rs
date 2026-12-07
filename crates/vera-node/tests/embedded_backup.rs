@@ -1042,7 +1042,10 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             Some(authorization.clone())
         );
         assert_eq!(reopened.term(), change.term);
-        let next_challenge = B256::repeat_byte(0x72);
+        let endpoint = vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1", genesis_id)?;
+        let archive =
+            VeraClient::new("http://127.0.0.1:1").with_hybrid_endpoint(endpoint.clone())?;
+        let next_challenge = endpoint.challenge()?;
         assert!(
             authorization
                 .verify_rpc_route(&change, &next_challenge, &route, &schedule)
@@ -1055,6 +1058,34 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
                 .rpc_addr()
                 .expect("the restarted holder serves RPC"),
         );
+        endpoint.install(
+            &change,
+            &authorization.certificate,
+            &authorization.evidence,
+            &route,
+            &schedule,
+        )?;
+        assert!(
+            endpoint
+                .install(
+                    &change,
+                    &authorization.certificate,
+                    &authorization.evidence,
+                    &route,
+                    &schedule,
+                )
+                .is_err()
+        );
+        assert_eq!(archive.chain_id().await?, chain_id);
+        let refreshed = tempfile::tempdir()?;
+        archive
+            .restore_mldsa65_from_archive(
+                &Mldsa65EvidenceStore::new(refreshed.path()),
+                &anchor,
+                activation,
+                activation,
+            )
+            .await?;
         reopened.stop().await?;
         let path = follower_dir.path().join("term.json");
         let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;

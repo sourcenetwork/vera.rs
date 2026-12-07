@@ -60,6 +60,11 @@ pub mod rings;
 pub use vera_permission::{HybridTermEvidence, HybridTermProofError};
 #[cfg(feature = "post-quantum")]
 mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+mod rpc_endpoint;
+#[cfg(feature = "post-quantum")]
+pub use rpc_endpoint::HybridRpcEndpoint;
+
 #[cfg(all(test, feature = "post-quantum"))]
 mod hybrid_term_tests;
 
