@@ -70,29 +70,47 @@ impl Relay {
 }
 
 /// A local forwarder, as a host runs on each device to reach another:
-/// it listens on its own port and relays every connection to `target`.
+/// it listens on its own port and relays every connection to its target.
 /// Dropping it closes the port and cuts what it relayed.
 pub(crate) struct Forwarder {
     address: SocketAddr,
+    target: Arc<Mutex<Option<SocketAddr>>>,
     running: Arc<AtomicBool>,
     live: Arc<Mutex<Vec<TcpStream>>>,
     accepting: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Forwarder {
-    /// Forward from a port the system chooses.
+    /// Forward from a port the system chooses to `target`.
     pub(crate) fn new(target: SocketAddr) -> Self {
-        Self::at("127.0.0.1:0".parse().unwrap(), target)
+        Self::listen("127.0.0.1:0".parse().unwrap(), Some(target))
+    }
+
+    /// Hold a port the system chooses and refuse connections until
+    /// [`Self::retarget`] names the listener to forward to, as for a node
+    /// that binds its own port when it starts.
+    pub(crate) fn pending() -> Self {
+        Self::listen("127.0.0.1:0".parse().unwrap(), None)
     }
 
     /// Forward from `address`, which an earlier forwarder may have held.
     pub(crate) fn at(address: SocketAddr, target: SocketAddr) -> Self {
+        Self::listen(address, Some(target))
+    }
+
+    /// Forward the connections accepted from now on to `target`.
+    pub(crate) fn retarget(&self, target: SocketAddr) {
+        *self.target.lock().unwrap() = Some(target);
+    }
+
+    fn listen(address: SocketAddr, target: Option<SocketAddr>) -> Self {
         let listener = TcpListener::bind(address).unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
+        let target = Arc::new(Mutex::new(target));
         let running = Arc::new(AtomicBool::new(true));
         let live = Arc::new(Mutex::new(Vec::new()));
-        let (accepting, tracked) = (running.clone(), live.clone());
+        let (accepting, tracked, forwarded) = (running.clone(), live.clone(), target.clone());
         let accepting = std::thread::spawn(move || {
             while accepting.load(Ordering::Acquire) {
                 let inbound = match listener.accept() {
@@ -104,7 +122,9 @@ impl Forwarder {
                     Err(_) => continue,
                 };
                 inbound.set_nonblocking(false).unwrap();
-                let Ok(outbound) = TcpStream::connect_timeout(&target, Duration::from_secs(1))
+                let target = *forwarded.lock().unwrap();
+                let Some(Ok(outbound)) = target
+                    .map(|target| TcpStream::connect_timeout(&target, Duration::from_secs(1)))
                 else {
                     let _ = inbound.shutdown(Shutdown::Both);
                     continue;
@@ -119,6 +139,7 @@ impl Forwarder {
         });
         Self {
             address,
+            target,
             running,
             live,
             accepting: Some(accepting),
