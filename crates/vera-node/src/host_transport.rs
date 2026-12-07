@@ -99,6 +99,8 @@ pub struct HostTransport {
     pub proof_rpc: Option<String>,
     /// Require the authenticated pairing admission on every backup start.
     pub device_anchor: Option<DeviceTransportAnchor>,
+    /// Reserve transport capacity for backups admitted after genesis.
+    pub allow_backups: bool,
 }
 
 impl std::fmt::Debug for HostTransport {

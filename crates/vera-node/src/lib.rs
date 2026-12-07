@@ -99,6 +99,7 @@ pub use solo::{
     DeviceKey, SOLO_BLOCKS_PER_EPOCH, SOLO_STALL_TIMEOUT_MS, SoloDeployment, SoloError,
     SoloGenesis, SoloKeys, prepare_solo,
 };
+pub use solo::{SoloPublicGenesis, read_solo_public_genesis};
 
 mod sink;
 pub use sink::{FinalizationArtifacts, FinalizationLookup, NodeSink, SinkParts};

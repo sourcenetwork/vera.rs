@@ -227,8 +227,11 @@ pub async fn run_node_with_options(
         .filter(|key| *key != local)
         .collect();
     // A device that may switch is sized for the devices its host may add.
-    let has_peers =
-        peers.participants.len() > 1 || is_backup || !admitted.is_empty() || switching.is_some();
+    let has_peers = peers.participants.len() > 1
+        || is_backup
+        || !admitted.is_empty()
+        || switching.is_some()
+        || transport.allow_backups;
     let epoch_info = genesis
         .decode_epoch_info()?
         .ok_or_else(|| anyhow::anyhow!("genesis.json is missing epoch_info"))?;

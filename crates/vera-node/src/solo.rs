@@ -99,6 +99,38 @@ pub enum SoloError {
     ShareMismatch,
 }
 
+/// Public bootstrap material read from an initialized embedded deployment.
+#[derive(Debug)]
+pub struct SoloPublicGenesis {
+    /// Genesis record as stored by the validator.
+    pub record: Vec<u8>,
+    /// Native genesis block identifier.
+    pub genesis_id: [u8; 32],
+    /// Deployed chain identifier.
+    pub chain_id: u64,
+    /// Historical finality key.
+    pub consensus_key: vera_domain::ConsensusPublicKey,
+}
+
+/// Read and verify the installed solo genesis without opening its consensus secrets.
+pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, SoloError> {
+    let path = directory.join(GENESIS_FILE);
+    let record = std::fs::read(&path).map_err(|source| io(&path, source))?;
+    let genesis = record::decode(&record)?;
+    let epoch = genesis
+        .decode_epoch_info()
+        .map_err(|error| SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| SoloError::Genesis("genesis record is missing epoch info".into()))?;
+    let genesis_id = crate::native_genesis::stored_id(directory, &genesis)
+        .map_err(|error| SoloError::Genesis(error.to_string()))?;
+    Ok(SoloPublicGenesis {
+        record,
+        genesis_id: genesis_id.0,
+        chain_id: genesis.chain_id,
+        consensus_key: *epoch.output.public().public(),
+    })
+}
+
 /// Create the deployment in `config.data_dir`, or reopen the one already there.
 ///
 /// The first call deals the consensus share from operating-system randomness and
