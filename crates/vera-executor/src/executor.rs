@@ -605,7 +605,10 @@ mod tests {
     fn parallel_native_authentication_preserves_execution_and_error_order() {
         let sequential = test_executor();
         let parallel = test_executor().with_native_verification_strategy(
-            Rayon::new(std::num::NonZeroUsize::new(2).unwrap()).unwrap(),
+            Rayon::new(commonware_parallel::rayon::ThreadPoolBuilder::new(
+                std::num::NonZeroUsize::new(2).unwrap(),
+            ))
+            .unwrap(),
         );
         let (sk, pk) = test_bls_keypair();
         let mut txs: Vec<Bytes> = (0..64)

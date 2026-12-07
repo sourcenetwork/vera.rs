@@ -441,6 +441,7 @@ fn threshold_object_requires_gas_before_decoding_or_admission() {
         },
         &IVera::storeThresholdObjectCall::SELECTOR,
         WRITE_GAS - 1,
+        None,
     );
     assert!(matches!(
         result,
@@ -505,6 +506,7 @@ mod tests {
             &tx,
             &call.abi_encode(),
             WRITE_GAS,
+            None,
         )
         .unwrap();
         assert!(!result.output.status.is_revert());

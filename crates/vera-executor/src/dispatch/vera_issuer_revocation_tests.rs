@@ -106,6 +106,7 @@ impl Fixture {
             &self.tx,
             &call.abi_encode(),
             WRITE_GAS,
+            None,
         )
     }
 
