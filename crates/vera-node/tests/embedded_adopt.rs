@@ -376,7 +376,13 @@ fn a_share_of_another_deployment_is_refused_before_anything_is_stored() {
         refused,
         Err(EmbedError::Deployment(SoloError::ShareMismatch))
     ));
-    assert!(!directory.exists());
+    // The start claims the directory before it checks the deployment; the claim's lock is
+    // the only entry.
+    let entries: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, [std::ffi::OsString::from(".node-hold")]);
 }
 
 #[test]

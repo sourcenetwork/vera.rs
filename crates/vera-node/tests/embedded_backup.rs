@@ -426,28 +426,47 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     block_on(active.stop()).unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(false, false, false).await
+#[test]
+fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
+    on_large_stack(move || hybrid_backup_after_activation(false, false, false))
 }
 
 #[cfg(feature = "post-quantum")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(true, false, false).await
+#[test]
+fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
+    on_large_stack(move || hybrid_backup_after_activation(true, false, false))
 }
 
 #[cfg(feature = "post-quantum")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retired_follow_keeps_its_acceptance_after_the_next_thread_fails() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(true, true, false).await
+#[test]
+fn a_retired_follow_keeps_its_acceptance_after_the_next_thread_fails() -> anyhow::Result<()> {
+    on_large_stack(move || hybrid_backup_after_activation(true, true, false))
 }
 
 #[cfg(feature = "post-quantum")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_retired_incumbent_accepts_the_nominees_challenged_follow() -> anyhow::Result<()>
+#[test]
+fn a_stopped_retired_incumbent_accepts_the_nominees_challenged_follow() -> anyhow::Result<()> {
+    on_large_stack(move || hybrid_backup_after_activation(true, false, true))
+}
+
+/// Runs `test` on a runtime whose threads have room for the activation fixture's deep
+/// futures, which overflow the default test thread stack in debug builds.
+fn on_large_stack<F>(test: impl FnOnce() -> F + Send + 'static) -> anyhow::Result<()>
+where
+    F: Future<Output = anyhow::Result<()>>,
 {
-    hybrid_backup_after_activation(true, false, true).await
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(32 << 20)
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join()
+        .expect("the activation fixture thread panicked")
 }
 
 async fn hybrid_backup_after_activation(
