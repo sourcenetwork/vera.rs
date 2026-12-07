@@ -325,7 +325,8 @@ impl EmbeddedNode {
         self.restart_routed(config, endpoint).await
     }
 
-    /// Arm this active validator to retire at its certified successor boundary.
+    /// Arm this active validator to retire at its certified successor boundary
+    /// when transport has no activation pin.
     ///
     /// The successor publication proof must be certified by the currently active
     /// ML-DSA committee. The destination is a different admitted device.
@@ -335,6 +336,26 @@ impl EmbeddedNode {
         destination: &PublicKey,
         successor_epoch: u64,
         publication_evidence: Vec<u8>,
+    ) -> Result<(), EmbedError> {
+        self.arm_planned_voter_retirement_with_transport(
+            destination,
+            successor_epoch,
+            publication_evidence,
+            None,
+        )
+        .await
+    }
+
+    /// Arm a retirement with both the finality and transport successor proofs.
+    /// A deployment with a transport pin must prove its transport rotation before
+    /// the retirement becomes durable.
+    #[cfg(feature = "post-quantum")]
+    pub async fn arm_planned_voter_retirement_with_transport(
+        &mut self,
+        destination: &vera_domain::PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+        transport_evidence: Option<Vec<u8>>,
     ) -> Result<(), EmbedError> {
         self.running()?;
         if self.node.backup {
@@ -395,6 +416,7 @@ impl EmbeddedNode {
                 term,
                 successor_epoch,
                 &publication_evidence,
+                transport_evidence.as_deref(),
             )
         })
         .await

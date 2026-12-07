@@ -237,6 +237,7 @@ impl CheckpointCapture {
         term: u64,
         epoch: u64,
         evidence: &[u8],
+        transport_evidence: Option<&[u8]>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             epoch > self.activation_epoch.get(),
@@ -279,6 +280,15 @@ impl CheckpointCapture {
             publication.height < boundary && publication.term == term,
             "retirement must be armed in its owning term before the boundary"
         );
+        crate::validator_transport::verify_retirement_successor(
+            &self.home,
+            self.anchor.epoch_length,
+            &participant,
+            term,
+            epoch,
+            transport_evidence,
+            &trust,
+        )?;
         crate::voter_retirement::VoterRetirement::new(
             self.anchor.genesis,
             participant,

@@ -1133,6 +1133,60 @@ pub(crate) fn install_pin_bundle(
 }
 
 #[cfg(feature = "post-quantum")]
+pub(crate) fn verify_retirement_successor(
+    home: &Path,
+    epoch_length: NonZeroU64,
+    identity: &PublicKey,
+    term: u64,
+    epoch: u64,
+    evidence: Option<&[u8]>,
+    trust: &vera_domain::Mldsa65TransitionTrust,
+) -> anyhow::Result<()> {
+    let archive = home.join("transport-evidence");
+    let Some(pin) = activation_pin(home, &archive)? else {
+        anyhow::ensure!(
+            evidence.is_none(),
+            "planned transport retirement requires an installed transport pin"
+        );
+        return Ok(());
+    };
+    let activation = pin.activation_epoch.get();
+    anyhow::ensure!(
+        !pin.capture_only && epoch > activation,
+        "transport must be active before arming retirement"
+    );
+    let evidence = evidence.ok_or_else(|| {
+        anyhow::anyhow!("planned retirement requires the transport successor publication")
+    })?;
+    let anchor = TransportAnchor {
+        genesis: trust.genesis(),
+        epoch_length,
+        activation_epoch: activation,
+        commitment: pin.commitment,
+    };
+    let predecessor = TransportEvidenceStore::new(archive).restore(&anchor, epoch - 1, trust)?;
+    let (successor, publication) = predecessor.verify_successor_publication(evidence, trust)?;
+    anyhow::ensure!(
+        publication.term == term,
+        "transport successor publication belongs to another term"
+    );
+    let key = |directory: &TransportDirectory| {
+        directory
+            .identities()
+            .iter()
+            .find(|(name, _)| name == identity)
+            .map(|(_, key)| *key)
+    };
+    anyhow::ensure!(
+        key(&predecessor).is_some()
+            && key(&successor).is_some()
+            && key(&predecessor) != key(&successor),
+        "retirement requires a certified replacement transport key"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "post-quantum")]
 pub(crate) fn verify_active_custody(
     home: &Path,
     anchor: (BlockId, NonZeroU64),

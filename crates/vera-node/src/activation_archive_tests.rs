@@ -330,6 +330,13 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
     assert!(genesis_preflight(&transport_seeds[0]).is_err());
     let transport_pin = transport_home.path().join("transport-activation.json");
     let through = std::num::NonZeroU64::new(successor_epoch.get()).unwrap();
+    let early = block_at(after.height - 1, activation);
+    let early_finalization = sign_proposal(proposal(&early), &pq_signers);
+    let publication = serde_json::to_vec(&RecordResponse {
+        revision: LightBlock::from_parts(&early, &early_finalization.encode(), &[]),
+        record: transport_successor_record.clone(),
+    })
+    .unwrap();
     let mut successor_response = RecordResponse {
         revision: LightBlock::from_parts(&after, &finalization.encode(), &[]),
         record: transport_successor_record,
@@ -382,6 +389,22 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         )
     };
     install_activation().unwrap();
+    let verify_retirement = |term, evidence| {
+        crate::validator_transport::verify_retirement_successor(
+            transport_home.path(),
+            anchor.epoch_length,
+            local,
+            term,
+            through.get(),
+            evidence,
+            &restored,
+        )
+    };
+    assert!(verify_retirement(early.term, None).is_err());
+    assert!(verify_retirement(early.term, Some(proofs[1].as_slice())).is_err());
+    assert!(verify_retirement(early.term + 1, Some(publication.as_slice())).is_err());
+    verify_retirement(early.term, Some(publication.as_slice())).unwrap();
+
     assert!(
         transport_store
             .restore(&transport_anchor, through.get(), &restored)
