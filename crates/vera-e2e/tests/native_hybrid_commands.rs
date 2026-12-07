@@ -1335,15 +1335,25 @@ async fn recover_mldsa65_snapshot(
                     &[node_index as u8 + 41; 32],
                 );
             }
+            // The first directory it missed reaches the paused validator
+            // only through the archive: its peers dropped its old transport
+            // key at that boundary. A later one may also arrive with the
+            // finalized boundary block once it reaches its peers again.
             let path = cluster.node(node_index).log_dir.join("stdout.log");
+            let logged = |message: &str, epoch: u64| {
+                let field = format!("epoch={epoch}");
+                fs::read_to_string(&path).unwrap().lines().any(|line| {
+                    line.contains(message) && line.split_whitespace().any(|word| word == field)
+                })
+            };
             tokio::time::timeout(deadline, async {
-                loop {
-                    if fs::read_to_string(&path).unwrap().lines().any(|line| {
-                        line.contains("recovered validator transport credentials from archive")
-                            && line.contains(&format!("epoch={catch_up_epoch}"))
-                    }) {
-                        break;
-                    }
+                while !(logged(
+                    "recovered validator transport credentials from archive",
+                    published.epoch + 1,
+                ) && logged(
+                    "installed certified hybrid validator transport credentials",
+                    catch_up_epoch,
+                )) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             })
