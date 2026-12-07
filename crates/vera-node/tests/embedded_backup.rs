@@ -967,35 +967,42 @@ async fn hybrid_backup_after_activation(
             .expect("operators are provisioned")
             .sequence;
         let witness_seed = TransportSeed::generate()?;
-        active_client
-            .native_apply_administration(
-                &relayer,
-                &submit(sequence, AdministrativeCommand::AddDevice(witness))?,
-            )
-            .await?;
-        let list = active_client
-            .read_devices_with_trust(activation_height, &schedule)
-            .await?;
-        let witness_admission = list
-            .devices
-            .get(&witness)
-            .expect("witness is listed")
-            .admission;
-        let witness_enrollment = witness_seed.device_enrollment(
-            &genesis_id.0,
-            sequence + 1,
-            witness,
-            witness_admission,
-        )?;
-        let witness_receipt = active_client
-            .native_apply_administration(
-                &relayer,
-                &submit(
-                    sequence + 1,
-                    AdministrativeCommand::EnrollDeviceTransportKey(witness_enrollment.encode()),
-                )?,
-            )
-            .await?;
+        let (witness_admission, backup_receipt) = if planned {
+            (None, enrollment_receipt.transaction_hash)
+        } else {
+            active_client
+                .native_apply_administration(
+                    &relayer,
+                    &submit(sequence, AdministrativeCommand::AddDevice(witness))?,
+                )
+                .await?;
+            let list = active_client
+                .read_devices_with_trust(activation_height, &schedule)
+                .await?;
+            let witness_admission = list
+                .devices
+                .get(&witness)
+                .expect("witness is listed")
+                .admission;
+            let witness_enrollment = witness_seed.device_enrollment(
+                &genesis_id.0,
+                sequence + 1,
+                witness,
+                witness_admission,
+            )?;
+            let receipt = active_client
+                .native_apply_administration(
+                    &relayer,
+                    &submit(
+                        sequence + 1,
+                        AdministrativeCommand::EnrollDeviceTransportKey(
+                            witness_enrollment.encode(),
+                        ),
+                    )?,
+                )
+                .await?;
+            (Some(witness_admission), receipt.transaction_hash)
+        };
         follower_settings.switching = Some(vera_node::Switching::new(device_key.clone(), vec![]));
         follower_settings.transport.validator = Some(validator_seed);
         let mut follower = EmbeddedNode::start(follower_settings.clone()).await?;
@@ -1003,7 +1010,7 @@ async fn hybrid_backup_after_activation(
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             if follower_client
-                .read_receipt(witness_receipt.transaction_hash, &schedule)
+                .read_receipt(backup_receipt, &schedule)
                 .await?
                 .is_some()
             {
@@ -1011,47 +1018,52 @@ async fn hybrid_backup_after_activation(
             }
             anyhow::ensure!(
                 tokio::time::Instant::now() < deadline,
-                "backup did not apply witness enrollment"
+                "backup did not apply device enrollment"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let witness_dir = tempfile::tempdir()?;
-        let mut witness_settings =
-            backup::backup(witness_dir.path(), &dealt, &active_settings, &witness_key);
-        witness_settings.finality_pin = follower_settings.finality_pin.clone();
-        witness_settings.transport = HostTransport {
-            device: Some(witness_seed.clone()),
-            proof_rpc: follower_settings.transport.proof_rpc.clone(),
-            device_anchor: Some(DeviceTransportAnchor {
-                genesis_id: genesis_id.0,
-                device: witness,
-                admission: witness_admission,
-                minimum_height: evidence.height(),
-            }),
-            ..Default::default()
-        };
-        witness_settings.switching = Some(vera_node::Switching::new(
-            witness_key.clone(),
-            vec![vera_node::Device {
-                key: device_key.public_key(),
-                address: follower.p2p_addr(),
-            }],
-        ));
-        let interrupt_start = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        witness_settings.thread_setup = Some(vera_node::ThreadSetup::new({
-            let interrupt_start = interrupt_start.clone();
-            move || {
-                if interrupt_start.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                    Err(std::io::Error::other("interrupted observer start"))
-                } else {
-                    Ok(())
+        let observer = if let Some(witness_admission) = witness_admission {
+            let witness_dir = tempfile::tempdir()?;
+            let mut witness_settings =
+                backup::backup(witness_dir.path(), &dealt, &active_settings, &witness_key);
+            witness_settings.finality_pin = follower_settings.finality_pin.clone();
+            witness_settings.transport = HostTransport {
+                device: Some(witness_seed.clone()),
+                proof_rpc: follower_settings.transport.proof_rpc.clone(),
+                device_anchor: Some(DeviceTransportAnchor {
+                    genesis_id: genesis_id.0,
+                    device: witness,
+                    admission: witness_admission,
+                    minimum_height: evidence.height(),
+                }),
+                ..Default::default()
+            };
+            witness_settings.switching = Some(vera_node::Switching::new(
+                witness_key.clone(),
+                vec![vera_node::Device {
+                    key: device_key.public_key(),
+                    address: follower.p2p_addr(),
+                }],
+            ));
+            let interrupt_start = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            witness_settings.thread_setup = Some(vera_node::ThreadSetup::new({
+                let interrupt_start = interrupt_start.clone();
+                move || {
+                    if interrupt_start.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        Err(std::io::Error::other("interrupted observer start"))
+                    } else {
+                        Ok(())
+                    }
                 }
-            }
-        }));
-        let mut observing = EmbeddedNode::start(witness_settings.clone()).await?;
+            }));
+            let observing = EmbeddedNode::start(witness_settings.clone()).await?;
+            Some((witness_dir, witness_settings, observing, interrupt_start))
+        } else {
+            None
+        };
         let mut replacement_key_id = None;
         let successor_epoch = activation + 1;
-        let retired_incumbent;
+        let mut retired_incumbent;
         if planned {
             active
                 .set_devices(
@@ -1062,7 +1074,6 @@ async fn hybrid_backup_after_activation(
                     }],
                 )
                 .await?;
-            let sequence = sequence + 2;
             let name: [u8; 32] = incumbent_device.public_key().as_ref().try_into()?;
             let devices = active.devices()?;
             let admission = devices
@@ -1247,7 +1258,12 @@ async fn hybrid_backup_after_activation(
             conflict,
             EmbedError::Term(vera_node::TermRefusal::Approved(_))
         ));
-        let mut device_ids = [device, witness];
+        let incumbent_id = B256::from_slice(incumbent_device.public_key().as_ref());
+        let mut device_ids = if planned {
+            [B256::from(device), incumbent_id]
+        } else {
+            [B256::from(device), B256::from(witness)]
+        };
         device_ids.sort_unstable();
         let evidence: vera_permission::HybridTermEvidence = follower
             .rpc()
@@ -1256,15 +1272,74 @@ async fn hybrid_backup_after_activation(
                 vec![json!(change.cut), json!(device_ids)],
             )
             .await?;
-        let witness_ed = witness_key.encode();
-        let witness_approval = vera_domain::HybridDeviceApproval::sign(
-            witness_ed.as_slice().try_into()?,
-            &change,
-            witness_admission,
-            &SigningKey::from_seed(&witness_seed.encode()),
-            &mut commonware_utils::sys_rng(),
-        )?;
-        let mut approvals = vec![approval, witness_approval];
+        let cosigner = if let Some(incumbent) = retired_incumbent.as_mut() {
+            let journal = active_dir.join("term.json");
+            let before = std::fs::read(&journal).ok();
+            let mut wrong_cut = change;
+            wrong_cut.cut.block = B256::ZERO;
+            let mut skipped_term = change;
+            skipped_term.term += 1;
+            let mut wrong_destination = change;
+            wrong_destination.holder = B256::from(witness);
+            for invalid in [wrong_cut, skipped_term, wrong_destination] {
+                assert!(
+                    incumbent
+                        .approve_retired_hybrid_term(&invalid, evidence.clone())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&journal).ok(), before);
+            }
+            let mut reversed = evidence.clone();
+            reversed.credentials.reverse();
+            assert!(
+                incumbent
+                    .approve_retired_hybrid_term(&change, reversed)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&journal).ok(), before);
+            let incumbent_approval = incumbent
+                .approve_retired_hybrid_term(&change, evidence.clone())
+                .await?;
+            assert_eq!(incumbent_approval.device, incumbent_id);
+            let approved = std::fs::read(&journal)?;
+            let saved: serde_json::Value = serde_json::from_slice(&approved)?;
+            assert_eq!(saved["approved"], serde_json::to_value(change)?);
+            let repeated = incumbent
+                .approve_retired_hybrid_term(&change, evidence.clone())
+                .await?;
+            assert_eq!(repeated.device, incumbent_approval.device);
+            assert_eq!(repeated.admission, incumbent_approval.admission);
+            assert_eq!(repeated.ed25519, incumbent_approval.ed25519);
+            assert_eq!(std::fs::read(&journal)?, approved);
+
+            let mut competing = saved;
+            competing["approved"] = serde_json::to_value(wrong_destination)?;
+            let competing = serde_json::to_vec(&competing)?;
+            std::fs::write(&journal, &competing)?;
+            let conflict = incumbent
+                .approve_retired_hybrid_term(&change, evidence.clone())
+                .await
+                .expect_err("a conflicting durable approval cannot be overwritten");
+            assert!(matches!(
+                conflict,
+                EmbedError::Term(vera_node::TermRefusal::Approved(_))
+            ));
+            assert_eq!(std::fs::read(&journal)?, competing);
+            std::fs::write(&journal, &approved)?;
+            incumbent_approval
+        } else {
+            let witness_ed = witness_key.encode();
+            vera_domain::HybridDeviceApproval::sign(
+                witness_ed.as_slice().try_into()?,
+                &change,
+                witness_admission.expect("the unplanned takeover has a witness"),
+                &SigningKey::from_seed(&witness_seed.encode()),
+                &mut commonware_utils::sys_rng(),
+            )?
+        };
+        let mut approvals = vec![approval, cosigner];
         approvals.sort_unstable_by_key(|approval| approval.device);
         let authorization = vera_node::HybridTermAuthorization {
             certificate: vera_domain::HybridTermCertificate {
@@ -1454,9 +1529,11 @@ async fn hybrid_backup_after_activation(
             );
             reopened_incumbent.stop().await?;
             follower.stop().await?;
-            observing.stop().await?;
             return Ok(());
         }
+        let witness_admission = witness_admission.expect("the unplanned takeover has a witness");
+        let (witness_dir, witness_settings, mut observing, interrupt_start) =
+            observer.expect("the unplanned takeover retains an observer");
         vera_cli::write_private(destination.join(format!("{key_id}.seed")), &voter_seed)?;
         follower
             .take_over_hybrid(dealt.keys().clone(), authorization.clone())
