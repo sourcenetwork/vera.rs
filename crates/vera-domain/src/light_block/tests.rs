@@ -693,6 +693,71 @@ mod mldsa {
     }
 
     #[test]
+    fn validator_replacement_requires_adjacent_committees_with_distinct_identities_and_keys() {
+        use Mldsa65CheckpointError::{
+            InvalidValidatorReplacement, MissingReplacementCommittee, ReusedReplacementKey,
+        };
+
+        let (predecessor, _) = epoch_committee();
+        let (outgoing, old_key) = predecessor.validators[0].clone();
+        let replacement = ed25519::PrivateKey::from_seed(8).public_key();
+        let replacement_key = SigningKey::from_seed(&[8; 32]).public_key();
+
+        let policy = |epoch, validators| {
+            let (predecessor, _) = epoch_committee();
+            let successor = Mldsa65Checkpoint {
+                genesis: predecessor.genesis,
+                epoch,
+                validators,
+            };
+            Mldsa65TransitionTrust::post_quantum_only(
+                Mldsa65EpochTrust::new(predecessor.commitment(), predecessor).unwrap(),
+                std::num::NonZeroU64::new(25).unwrap(),
+            )
+            .with_successor(Mldsa65EpochTrust::new(successor.commitment(), successor).unwrap())
+            .unwrap()
+        };
+
+        let mut replaced = predecessor.validators[1..].to_vec();
+        replaced.push((replacement.clone(), replacement_key));
+        replaced.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        assert!(
+            policy(5, replaced.clone())
+                .verify_validator_replacement(5, &outgoing, &replacement)
+                .is_ok()
+        );
+        assert_eq!(
+            policy(6, replaced.clone()).verify_validator_replacement(6, &outgoing, &replacement),
+            Err(MissingReplacementCommittee(5))
+        );
+        assert_eq!(
+            policy(5, replaced.clone()).verify_validator_replacement(5, &outgoing, &outgoing),
+            Err(InvalidValidatorReplacement)
+        );
+
+        let mut still_authorized = replaced.clone();
+        still_authorized.push((outgoing.clone(), old_key));
+        still_authorized.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        assert_eq!(
+            policy(5, still_authorized).verify_validator_replacement(5, &outgoing, &replacement),
+            Err(InvalidValidatorReplacement)
+        );
+
+        for validator in [replacement.clone(), predecessor.validators[1].0.clone()] {
+            let mut reused = replaced.clone();
+            reused
+                .iter_mut()
+                .find(|(identity, _)| *identity == validator)
+                .unwrap()
+                .1 = old_key;
+            assert_eq!(
+                policy(5, reused).verify_validator_replacement(5, &outgoing, &replacement),
+                Err(ReusedReplacementKey)
+            );
+        }
+    }
+
+    #[test]
     fn successor_rejects_retired_voter_at_the_new_term_and_preserves_predecessor_history() {
         let (predecessor, mut signing_keys) = epoch_committee();
         let (boundary, _, _) = artifacts(42, |block| {

@@ -49,6 +49,13 @@ impl Mldsa65Checkpoint {
         hasher.finalize()
     }
 
+    fn validator_key(&self, identity: &PublicKey) -> Option<&[u8; PUBLIC_KEY_BYTES]> {
+        self.validators
+            .binary_search_by(|(candidate, _)| candidate.cmp(identity))
+            .ok()
+            .map(|index| &self.validators[index].1)
+    }
+
     /// Simplex signing namespace for this deployment's ML-DSA-65 certificates.
     #[must_use]
     pub fn simplex_namespace(&self) -> Vec<u8> {
@@ -88,6 +95,15 @@ pub enum Mldsa65CheckpointError {
     /// An epoch already has a pinned committee.
     #[error("ML-DSA-65 finality committee for epoch {0} is already pinned")]
     DuplicateEpoch(u64),
+    /// The validator replacement needs an authenticated committee for this epoch.
+    #[error("validator replacement requires an authenticated committee for epoch {0}")]
+    MissingReplacementCommittee(u64),
+    /// The predecessor and successor do not assign the two named identities exclusively.
+    #[error("the outgoing and replacement identities do not match the adjacent committees")]
+    InvalidValidatorReplacement,
+    /// A current or outgoing voter key was carried across the identity replacement.
+    #[error("validator replacement reuses a voter key across identities")]
+    ReusedReplacementKey,
 }
 
 /// Verify finality against a checkpoint that matches an independently trusted commitment.
@@ -343,6 +359,56 @@ impl Mldsa65TransitionTrust {
         self.committee(epoch)
             .ok()
             .map(Mldsa65EpochTrust::checkpoint)
+    }
+
+    /// Verify that adjacent authenticated ML-DSA committees replace one validator identity.
+    ///
+    /// The outgoing identity must leave and the replacement identity must join at
+    /// `successor_epoch`. The replacement's voter key must be new to the previous
+    /// committee, and no successor may vote with the outgoing validator's key.
+    pub fn verify_validator_replacement(
+        &self,
+        successor_epoch: u64,
+        outgoing: &PublicKey,
+        replacement: &PublicKey,
+    ) -> Result<(), Mldsa65CheckpointError> {
+        use Mldsa65CheckpointError::{
+            InvalidValidatorReplacement, MissingReplacementCommittee, ReusedReplacementKey,
+        };
+
+        let predecessor_epoch = successor_epoch
+            .checked_sub(1)
+            .ok_or(InvalidValidatorReplacement)?;
+        let previous = self
+            .checkpoint_at(predecessor_epoch)
+            .ok_or(MissingReplacementCommittee(predecessor_epoch))?;
+        let successor = self
+            .checkpoint_at(successor_epoch)
+            .ok_or(MissingReplacementCommittee(successor_epoch))?;
+
+        let Some(outgoing_key) = previous.validator_key(outgoing) else {
+            return Err(InvalidValidatorReplacement);
+        };
+        let Some(replacement_key) = successor.validator_key(replacement) else {
+            return Err(InvalidValidatorReplacement);
+        };
+        if previous.validator_key(replacement).is_some()
+            || successor.validator_key(outgoing).is_some()
+        {
+            return Err(InvalidValidatorReplacement);
+        }
+        if previous
+            .validators
+            .iter()
+            .any(|(_, key)| key == replacement_key)
+            || successor
+                .validators
+                .iter()
+                .any(|(_, key)| key == outgoing_key)
+        {
+            return Err(ReusedReplacementKey);
+        }
+        Ok(())
     }
 
     /// Stable identifier of the complete verification policy.

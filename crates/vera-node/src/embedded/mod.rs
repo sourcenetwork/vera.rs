@@ -27,6 +27,8 @@ mod thread_budget;
 mod thread_setup;
 #[cfg(feature = "post-quantum")]
 mod transport_pin;
+#[cfg(feature = "post-quantum")]
+mod validator_replacement;
 
 use std::net::SocketAddr;
 
@@ -148,6 +150,12 @@ impl EmbeddedNode {
     #[must_use]
     pub const fn identity(&self) -> &PublicKey {
         &self.node.identity
+    }
+
+    /// Whether this node was launched in the backup role.
+    #[must_use]
+    pub const fn is_backup(&self) -> bool {
+        self.node.backup
     }
 
     /// The deployment's genesis record and current key material, as

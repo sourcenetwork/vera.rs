@@ -178,6 +178,26 @@ impl CheckpointCapture {
         cut: vera_domain::TermCut,
         identity: &vera_domain::PublicKey,
     ) -> anyhow::Result<(Mldsa65TransitionTrust, Epoch)> {
+        let (trust, successor) = self.planned_schedule(cut)?;
+        let activation = crate::activation::Activation::from_verified_schedule(&trust)?;
+        let key_id = activation
+            .voter_key_id(successor, identity)
+            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
+        let previous_key_id = activation
+            .voter_key_id(Epoch::new(successor.get() - 1), identity)
+            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
+        anyhow::ensure!(
+            key_id != previous_key_id,
+            "the successor directory retains the incumbent ML-DSA voter key",
+        );
+        Ok((trust, successor))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn planned_schedule(
+        &self,
+        cut: vera_domain::TermCut,
+    ) -> anyhow::Result<(Mldsa65TransitionTrust, Epoch)> {
         let epoch_length = self.anchor.epoch_length.get();
         let next_height = cut.height.checked_add(1).ok_or(CaptureError::Height)?;
         anyhow::ensure!(
@@ -209,20 +229,7 @@ impl CheckpointCapture {
             &trust,
             epoch,
         )?;
-        let trust = trust.with_successor(successor)?;
-        let activation = crate::activation::Activation::from_verified_schedule(&trust)?;
-        let successor = Epoch::new(epoch);
-        let key_id = activation
-            .voter_key_id(successor, identity)
-            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
-        let previous_key_id = activation
-            .voter_key_id(Epoch::new(epoch - 1), identity)
-            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
-        anyhow::ensure!(
-            key_id != previous_key_id,
-            "the successor directory retains the incumbent ML-DSA voter key",
-        );
-        Ok((trust, successor))
+        Ok((trust.with_successor(successor)?, Epoch::new(epoch)))
     }
 
     #[cfg(feature = "post-quantum")]
