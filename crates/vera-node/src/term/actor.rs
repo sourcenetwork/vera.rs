@@ -264,6 +264,14 @@ where
             } => {
                 let _ = reply.send(self.approve_hybrid(&change, &evidence));
             }
+            #[cfg(feature = "post-quantum")]
+            Command::RpcRoute {
+                address,
+                challenge,
+                reply,
+            } => {
+                let _ = reply.send(self.rpc_route(address, &challenge));
+            }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));
             }

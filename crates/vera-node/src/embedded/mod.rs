@@ -309,6 +309,19 @@ impl EmbeddedNode {
         self.discarded()
     }
 
+    /// Authenticate the current listener for another device’s fresh challenge.
+    #[cfg(feature = "post-quantum")]
+    pub async fn announce_hybrid_rpc(
+        &self,
+        challenge: alloy_primitives::B256,
+    ) -> Result<vera_domain::HybridRpcRoute, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self.node.term.rpc_route(address, challenge).await?)
+    }
+
     /// The newest accepted hybrid term and the evidence retained with it.
     #[cfg(feature = "post-quantum")]
     #[must_use]

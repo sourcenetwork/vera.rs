@@ -14,6 +14,38 @@ pub struct HybridTermAuthorization {
     pub evidence: vera_permission::HybridTermEvidence,
 }
 
+#[cfg(feature = "post-quantum")]
+impl HybridTermAuthorization {
+    /// Verify the holder’s RPC route for the caller’s independently accepted term.
+    pub fn verify_rpc_route(
+        &self,
+        expected: &TermChange,
+        challenge: &alloy_primitives::B256,
+        route: &vera_domain::HybridRpcRoute,
+        finality: &impl vera_domain::FinalityTrust,
+    ) -> Result<std::net::SocketAddr, TermRefusal> {
+        if self.certificate.change != *expected {
+            return Err(TermRefusal::Policy(
+                "RPC route does not name the current term".into(),
+            ));
+        }
+        let holder = self
+            .evidence
+            .verify_holder(&self.certificate, &expected.genesis_id, finality)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        route
+            .verify(
+                expected,
+                challenge,
+                vera_domain::HybridTermDevice {
+                    admission: holder.admission,
+                    public_key: &holder.public_key,
+                },
+            )
+            .map_err(|error| TermRefusal::Policy(error.to_string()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Authorization {

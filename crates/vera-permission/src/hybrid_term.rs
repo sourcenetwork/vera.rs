@@ -56,6 +56,16 @@ impl HybridTermEvidence {
         genesis: &B256,
         trust: &impl FinalityTrust,
     ) -> Result<(), HybridTermProofError> {
+        self.verify_holder(certificate, genesis, trust).map(|_| ())
+    }
+
+    /// Verify the term certificate and return the active holder’s certified key.
+    pub fn verify_holder(
+        &self,
+        certificate: &HybridTermCertificate,
+        genesis: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<DeviceTransportKey, HybridTermProofError> {
         if certificate.devices.len() > MAX_HYBRID_APPROVALS {
             return Err(PermissionError::Limit.into());
         }
@@ -75,7 +85,10 @@ impl HybridTermEvidence {
                 public_key: &key.public_key,
             })
         })?;
-        Ok(())
+        let index = devices
+            .binary_search(&certificate.change.holder)
+            .expect("the expected proofs include the holder");
+        Ok(credentials[index].clone())
     }
 
     /// Verify credentials at the exact cut, in ascending order of device identity.

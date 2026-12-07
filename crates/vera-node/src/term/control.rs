@@ -47,6 +47,12 @@ pub(crate) enum Command {
         evidence: Box<vera_permission::HybridTermEvidence>,
         reply: Reply<vera_domain::HybridDeviceApproval>,
     },
+    #[cfg(feature = "post-quantum")]
+    RpcRoute {
+        address: std::net::SocketAddr,
+        challenge: alloy_primitives::B256,
+        reply: Reply<vera_domain::HybridRpcRoute>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
     /// Check that the account's other devices may be replaced by these.
@@ -105,6 +111,8 @@ impl std::fmt::Debug for Command {
             Self::Approve { .. } => "Approve",
             #[cfg(feature = "post-quantum")]
             Self::ApproveHybrid { .. } => "ApproveHybrid",
+            #[cfg(feature = "post-quantum")]
+            Self::RpcRoute { .. } => "RpcRoute",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -231,6 +239,20 @@ impl TermControl {
         self.ask(|reply| Command::ApproveHybrid {
             change,
             evidence: Box::new(evidence),
+            reply,
+        })
+        .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn rpc_route(
+        &self,
+        address: std::net::SocketAddr,
+        challenge: alloy_primitives::B256,
+    ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
+        self.ask(|reply| Command::RpcRoute {
+            address,
+            challenge,
             reply,
         })
         .await

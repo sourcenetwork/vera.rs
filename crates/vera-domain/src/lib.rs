@@ -40,6 +40,11 @@ pub use term_certificate::{
 };
 
 #[cfg(feature = "post-quantum")]
+mod hybrid_route;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_route::{HybridRpcRoute, HybridRpcRouteError};
+
+#[cfg(feature = "post-quantum")]
 mod hybrid_term;
 #[cfg(feature = "post-quantum")]
 pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};

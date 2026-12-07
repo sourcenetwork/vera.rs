@@ -944,6 +944,8 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         active.stop().await?;
+        let challenge = B256::repeat_byte(0x71);
+        assert!(follower.announce_hybrid_rpc(challenge).await.is_err());
         let change = follower.takeover_change().await?;
         let evidence: vera_permission::HybridTermEvidence = follower
             .rpc()
@@ -1027,11 +1029,32 @@ async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow:
             follower.hybrid_term_authorization(),
             Some(authorization.clone())
         );
+        let route = follower.announce_hybrid_rpc(challenge).await?;
+        assert_eq!(
+            authorization.verify_rpc_route(&change, &challenge, &route, &schedule)?,
+            follower.rpc_addr().expect("the holder serves RPC"),
+        );
         follower.stop().await?;
         let activated = follower_settings.activated(dealt.keys().clone())?;
         let reopened = EmbeddedNode::start(activated.clone()).await?;
-        assert_eq!(reopened.hybrid_term_authorization(), Some(authorization));
+        assert_eq!(
+            reopened.hybrid_term_authorization(),
+            Some(authorization.clone())
+        );
         assert_eq!(reopened.term(), change.term);
+        let next_challenge = B256::repeat_byte(0x72);
+        assert!(
+            authorization
+                .verify_rpc_route(&change, &next_challenge, &route, &schedule)
+                .is_err()
+        );
+        let route = reopened.announce_hybrid_rpc(next_challenge).await?;
+        assert_eq!(
+            authorization.verify_rpc_route(&change, &next_challenge, &route, &schedule)?,
+            reopened
+                .rpc_addr()
+                .expect("the restarted holder serves RPC"),
+        );
         reopened.stop().await?;
         let path = follower_dir.path().join("term.json");
         let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;

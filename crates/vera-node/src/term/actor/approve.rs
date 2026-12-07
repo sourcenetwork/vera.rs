@@ -118,6 +118,67 @@ where
         .map_err(|error| TermRefusal::Policy(error.to_string()))
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn rpc_route(
+        &self,
+        address: std::net::SocketAddr,
+        challenge: &alloy_primitives::B256,
+    ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
+        use super::Authorization;
+        if self.backup {
+            return Err(TermRefusal::Backup);
+        }
+        let device = self.this_device()?;
+        if let Some(refusal) = self.displaced(&device) {
+            return Err(refusal);
+        }
+        let Some(Authorization::Hybrid(authorization)) = &self.record.certificate else {
+            return Err(TermRefusal::Policy(
+                "RPC route requires an accepted hybrid term".into(),
+            ));
+        };
+        let holder = authorization
+            .evidence
+            .verify_holder(
+                &authorization.certificate,
+                &self.genesis_id,
+                self.finality.as_ref(),
+            )
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        let current = self
+            .modules
+            .read()
+            .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+            .vera
+            .device_transport(&device.0)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        if current.as_ref() != Some(&holder) {
+            return Err(TermRefusal::Policy(
+                "the hybrid holder no longer has the certified device credential".into(),
+            ));
+        }
+        let pq = self.device_seed.as_ref().ok_or_else(|| {
+            TermRefusal::Policy("RPC route requires the holder's enrolled device key".into())
+        })?;
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(pq.bytes());
+        if key.public_key() != holder.public_key {
+            return Err(TermRefusal::Policy(
+                "local device key differs from the certified term credential".into(),
+            ));
+        }
+        let seed = self.approval_seed()?;
+        vera_domain::HybridRpcRoute::sign(
+            &authorization.certificate.change,
+            address,
+            challenge,
+            holder.admission,
+            &seed,
+            &key,
+            &mut commonware_utils::sys_rng(),
+        )
+        .map_err(|error| TermRefusal::Policy(error.to_string()))
+    }
+
     fn stands_behind(&self, change: &TermChange) -> Result<(), TermRefusal> {
         if !self.lists(&change.holder)? {
             return Err(TermRefusal::unknown_device(&change.holder));
