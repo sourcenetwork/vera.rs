@@ -8,7 +8,7 @@ Original texts are reproduced below and identified by SHA-256. For texts from
 upstream source trees, the source URL includes the reviewed revision. Aurora's
 package records a dirty source tree; see its package-specific notice below.
 
-Cargo.lock SHA-256: 2c2bd05a38ca7471222f014e08f103c456b28471a8fda165f85a032415cbe62a
+Cargo.lock SHA-256: 8d5886c347addc4bdf86c1739717cda0925810eab79c3fac717f6d64f1dcae2e
 Packages: 452
 
 PACKAGE INDEX
@@ -1252,7 +1252,7 @@ serde_derive 1.0.228 | MIT OR Apache-2.0
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
   23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3  LICENSE-MIT
 
-serde_json 1.0.149 | MIT OR Apache-2.0
+serde_json 1.0.157 | MIT OR Apache-2.0
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
   23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3  LICENSE-MIT
 
