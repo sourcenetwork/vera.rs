@@ -161,23 +161,7 @@ impl VeraClient {
 pub fn decode_mldsa65_checkpoint(
     bytes: &[u8],
 ) -> Result<vera_domain::Mldsa65Checkpoint, ClientError> {
-    use commonware_codec::{Copying, DecodeExt as _};
-    let checkpoint = PublishedCheckpoint::decode(bytes)
-        .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA checkpoint record"))?;
-    let validators = checkpoint
-        .validators
-        .into_iter()
-        .map(|validator| {
-            vera_domain::PublicKey::decode(Copying(&validator.identity))
-                .map(|identity| (identity, validator.public_key))
-                .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA validator identity"))
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(vera_domain::Mldsa65Checkpoint {
-        genesis: vera_domain::BlockId(checkpoint.genesis_id.into()),
-        epoch: checkpoint.epoch,
-        validators,
-    })
+    Ok(vera_permission::mldsa65::decode_mldsa65_checkpoint(bytes)?)
 }
 
 /// Authenticate an offline ML-DSA-65 activation record against deployment trust.
@@ -195,33 +179,13 @@ pub fn verify_mldsa65_activation(
     historical_key: &vera_domain::ConsensusPublicKey,
     pinned_commitment: alloy_primitives::B256,
 ) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
-    let evidence = decode_checkpoint_evidence(evidence)?;
-    let bytes = evidence
-        .record
-        .value
-        .as_deref()
-        .ok_or(ClientError::InvalidResponse(
-            "missing ML-DSA activation record",
-        ))?;
-    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
-    if checkpoint.genesis != genesis {
-        return Err(ClientError::InvalidResponse(
-            "ML-DSA activation deployment differs",
-        ));
-    }
-    let trust =
-        vera_domain::Mldsa65EpochTrust::new(pinned_commitment, checkpoint).map_err(|_| {
-            ClientError::InvalidResponse("ML-DSA activation checkpoint differs from pin")
-        })?;
-    let block =
-        trust.finalized_before_activation(&evidence.revision, historical_key, epoch_length)?;
-    evidence.record.verify(
-        block.module_state_root,
-        vera_domain::ModuleId::Vera,
-        vera_modules::vera::mldsa65::CHECKPOINT_KEY,
-        vera_permission::RECORD_PROOF_BYTES,
-    )?;
-    Ok(trust)
+    Ok(vera_permission::mldsa65::verify_mldsa65_activation(
+        evidence,
+        genesis,
+        epoch_length,
+        historical_key,
+        pinned_commitment,
+    )?)
 }
 
 /// Authenticate a successor directory under the immediately preceding ML-DSA committee.
@@ -234,69 +198,9 @@ pub fn verify_mldsa65_successor(
     policy: &vera_domain::Mldsa65TransitionTrust,
     epoch: u64,
 ) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
-    let evidence = decode_checkpoint_evidence(evidence)?;
-    let block = policy.finalized_for_successor(&evidence.revision, epoch)?;
-    let key = vera_modules::vera::mldsa65::successor_checkpoint_key(epoch);
-    evidence.record.verify(
-        block.module_state_root,
-        vera_domain::ModuleId::Vera,
-        &key,
-        vera_permission::RECORD_PROOF_BYTES,
-    )?;
-    let bytes = evidence
-        .record
-        .value
-        .as_deref()
-        .ok_or(ClientError::InvalidResponse(
-            "missing ML-DSA successor record",
-        ))?;
-    let checkpoint = if bytes.len() == 32 {
-        let previous = epoch
-            .checked_sub(1)
-            .and_then(|epoch| policy.checkpoint_at(epoch))
-            .ok_or(ClientError::InvalidResponse(
-                "missing authenticated predecessor",
-            ))?;
-        let unchanged = PublishedCheckpoint {
-            genesis_id: policy.genesis().0.0,
-            epoch,
-            validators: previous
-                .validators
-                .iter()
-                .map(|(identity, public_key)| ValidatorKey {
-                    identity: identity
-                        .as_ref()
-                        .try_into()
-                        .expect("fixed-width Ed25519 identity"),
-                    public_key: *public_key,
-                })
-                .collect(),
-        };
-        if unchanged
-            .publication_digest()
-            .map_err(|_| ClientError::InvalidResponse("invalid unchanged ML-DSA successor"))?
-            .as_slice()
-            != bytes.as_ref()
-        {
-            return Err(ClientError::InvalidResponse(
-                "ML-DSA successor digest differs from predecessor",
-            ));
-        }
-        vera_domain::Mldsa65Checkpoint {
-            genesis: previous.genesis,
-            epoch,
-            validators: previous.validators.clone(),
-        }
-    } else {
-        decode_mldsa65_checkpoint(bytes)?
-    };
-    if checkpoint.genesis != policy.genesis() || checkpoint.epoch != epoch {
-        return Err(ClientError::InvalidResponse(
-            "ML-DSA successor deployment or epoch differs",
-        ));
-    }
-    vera_domain::Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
-        .map_err(|_| ClientError::InvalidResponse("invalid certified ML-DSA successor"))
+    Ok(vera_permission::mldsa65::verify_mldsa65_successor(
+        evidence, policy, epoch,
+    )?)
 }
 
 /// Independently authenticated inputs for restoring a validator schedule.
@@ -351,16 +255,6 @@ pub fn restore_mldsa65_schedule<E: AsRef<[u8]>>(
         return Err(vera_domain::LightBlockError::UntrustedFinalityEpoch(required_through).into());
     }
     Ok(policy)
-}
-
-#[cfg(feature = "post-quantum")]
-fn decode_checkpoint_evidence(
-    evidence: &[u8],
-) -> Result<vera_permission::RecordResponse, ClientError> {
-    if evidence.len() > vera_permission::RECORD_RESPONSE_BYTES {
-        return Err(vera_permission::PermissionError::Limit.into());
-    }
-    Ok(serde_json::from_slice(evidence)?)
 }
 
 /// Encode a co-signed rotation for submission by the currently enrolled signer.
