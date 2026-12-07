@@ -50,6 +50,9 @@ pub enum TermRefusal {
         /// The newest term this device holds or has seen in a block.
         held: u64,
     },
+    /// No higher term can be represented.
+    #[error("the deployment has exhausted its term numbers")]
+    TermExhausted,
     /// This device approved another change for the term, or a change for a
     /// later term. It approves one change per term, and none below a term it
     /// approved a change for.

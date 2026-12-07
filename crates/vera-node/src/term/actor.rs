@@ -517,7 +517,7 @@ where
         }
         let change =
             self.record
-                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut);
+                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut)?;
         let mut record = self.record.clone();
         record.handed_over = Some(change);
         record.store(&self.data_dir)?;
@@ -577,9 +577,8 @@ where
             return Err(TermRefusal::Active);
         }
         let cut = self.executed(self.switching()?.answer_timeout).await?;
-        Ok(self
-            .record
-            .next_change(self.genesis_id, self.seen(), holder, cut))
+        self.record
+            .next_change(self.genesis_id, self.seen(), holder, cut)
     }
 
     /// The newest block, once execution has reached every finalized block

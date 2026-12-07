@@ -256,3 +256,44 @@ fn a_device_approves_one_change_per_term() {
     assert_eq!(phone.term(), own.term);
     block_on(phone.stop()).unwrap();
 }
+
+#[test]
+fn a_reopened_device_retries_its_last_approval_without_wrapping_the_term() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_725;
+    let dealt = short_epochs::deployment(chain_id, 325);
+    let [first, second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        WINDOW,
+    );
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
+    finalize_a_write(&laptop, &BlsSigner::new(125u64.into(), chain_id).unwrap());
+    stop_followed(laptop, &[&phone]);
+
+    let own = takeover_change(&phone);
+    let last = TermChange {
+        holder: B256::from(listed_key(&first.key.public_key())),
+        term: u64::MAX,
+        ..own
+    };
+    let approval = block_on(phone.approve_term(&last)).unwrap();
+    block_on(phone.stop()).unwrap();
+
+    let reopened = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    assert_eq!(block_on(reopened.approve_term(&last)).unwrap(), approval);
+    assert!(matches!(
+        block_on(reopened.takeover_change()),
+        Err(EmbedError::Term(TermRefusal::TermExhausted))
+    ));
+    let conflicting = TermChange {
+        holder: own.holder,
+        ..last
+    };
+    assert!(matches!(
+        block_on(reopened.approve_term(&conflicting)),
+        Err(EmbedError::Term(TermRefusal::Approved(recorded))) if *recorded == last
+    ));
+    block_on(reopened.stop()).unwrap();
+}

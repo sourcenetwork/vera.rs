@@ -149,10 +149,10 @@ impl TermRecord {
         seen: u64,
         holder: alloy_primitives::B256,
         cut: TermCut,
-    ) -> TermChange {
+    ) -> Result<TermChange, TermRefusal> {
         let mut change = TermChange {
             genesis_id,
-            term: seen + 1,
+            term: seen.checked_add(1).ok_or(TermRefusal::TermExhausted)?,
             holder,
             cut,
         };
@@ -161,10 +161,13 @@ impl TermRecord {
         {
             change.term = approved.term;
             if approved != change {
-                change.term += 1;
+                change.term = change
+                    .term
+                    .checked_add(1)
+                    .ok_or(TermRefusal::TermExhausted)?;
             }
         }
-        change
+        Ok(change)
     }
 
     /// Why this device does not stand behind `change`, if it approved
@@ -254,19 +257,27 @@ mod tests {
             block: B256::repeat_byte(3),
         };
         let mut record = TermRecord::default();
-        let first = record.next_change(genesis, 0, B256::repeat_byte(2), cut(10));
+        let first = record
+            .next_change(genesis, 0, B256::repeat_byte(2), cut(10))
+            .unwrap();
         assert_eq!(first.term, 1);
         assert!(record.contradicts(&first).is_none());
         record.approved = Some(first);
         // The approved change is named again; any other takes the next term.
         assert_eq!(
-            record.next_change(genesis, 0, B256::repeat_byte(2), cut(10)),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(2), cut(10))
+                .unwrap(),
             first
         );
         assert!(record.contradicts(&first).is_none());
         for other in [
-            record.next_change(genesis, 0, B256::repeat_byte(4), cut(10)),
-            record.next_change(genesis, 0, B256::repeat_byte(2), cut(11)),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(4), cut(10))
+                .unwrap(),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(2), cut(11))
+                .unwrap(),
         ] {
             assert_eq!(other.term, 2);
             assert!(record.contradicts(&other).is_none());
@@ -283,11 +294,43 @@ mod tests {
         assert_eq!(
             record
                 .next_change(genesis, 3, B256::repeat_byte(4), cut(12))
+                .unwrap()
                 .term,
             4
         );
         assert_eq!(record.approved_above(2), record.approved);
         assert_eq!(record.approved_above(3), None);
+    }
+
+    #[test]
+    fn the_highest_term_can_be_retried_but_never_wraps() {
+        let change = TermChange {
+            genesis_id: B256::repeat_byte(1),
+            term: u64::MAX,
+            holder: B256::repeat_byte(2),
+            cut: TermCut {
+                height: 10,
+                block: B256::repeat_byte(3),
+            },
+        };
+        let record = TermRecord {
+            approved: Some(change),
+            ..TermRecord::default()
+        };
+        assert_eq!(
+            record
+                .next_change(change.genesis_id, u64::MAX - 1, change.holder, change.cut)
+                .unwrap(),
+            change,
+        );
+        assert!(matches!(
+            record.next_change(change.genesis_id, u64::MAX - 1, B256::ZERO, change.cut),
+            Err(TermRefusal::TermExhausted),
+        ));
+        assert!(matches!(
+            record.next_change(change.genesis_id, u64::MAX, change.holder, change.cut),
+            Err(TermRefusal::TermExhausted),
+        ));
     }
 
     #[test]
