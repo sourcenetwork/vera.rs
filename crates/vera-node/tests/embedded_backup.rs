@@ -428,24 +428,32 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hybrid_backup_joins_after_mldsa65_activation_and_reopens() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(false, false).await
+    hybrid_backup_after_activation(false, false, false).await
 }
 
 #[cfg(feature = "post-quantum")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_planned_hybrid_takeover_requires_the_destinations_rotated_voter() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(true, false).await
+    hybrid_backup_after_activation(true, false, false).await
 }
 
 #[cfg(feature = "post-quantum")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retired_follow_keeps_its_acceptance_after_the_next_thread_fails() -> anyhow::Result<()> {
-    hybrid_backup_after_activation(true, true).await
+    hybrid_backup_after_activation(true, true, false).await
+}
+
+#[cfg(feature = "post-quantum")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_retired_incumbent_accepts_the_nominees_challenged_follow() -> anyhow::Result<()>
+{
+    hybrid_backup_after_activation(true, false, true).await
 }
 
 async fn hybrid_backup_after_activation(
     planned: bool,
     interrupt_follow: bool,
+    _stopped_follow: bool,
 ) -> anyhow::Result<()> {
     use std::num::NonZeroU64;
 
@@ -1910,6 +1918,89 @@ async fn hybrid_backup_after_activation(
             assert_eq!(later.epoch, later_epoch);
 
             let mut incumbent = retired_incumbent.expect("planned retirement keeps the old slot");
+            if _stopped_follow {
+                incumbent.stop().await?;
+                std::fs::remove_file(voter_dir.join(format!("{key_id}.seed")))?;
+                let mut stopped = active_settings.clone();
+                stopped.deployment = None;
+                stopped.transport.validator = None;
+                stopped.switching.as_mut().unwrap().devices = vec![vera_node::Device {
+                    key: device_key.public_key(),
+                    address: follower.p2p_addr(),
+                }];
+                let journal = active_dir.join("term.json");
+                let pending = active_dir.join("retired-follow-challenge.json");
+                let before = std::fs::read(&journal)?;
+                let first = stopped.prepare_stopped_retired_hybrid_follow()?;
+                let replaced = follower.discover_hybrid_term(first.clone()).await?;
+                let query = stopped.prepare_stopped_retired_hybrid_follow()?;
+                assert_ne!(query.challenge, first.challenge);
+                assert!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(replaced)
+                        .await
+                        .is_err()
+                );
+                let authorization = follower.discover_hybrid_term(query).await?;
+                let mut wrong = authorization.clone();
+                wrong.certificate.change.cut.block = B256::ZERO;
+                assert!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(wrong)
+                        .await
+                        .is_err()
+                );
+                let challenge_bytes = std::fs::read(&pending)?;
+                let mut expired: serde_json::Value = serde_json::from_slice(&challenge_bytes)?;
+                expired["issued_at"] = json!(0);
+                std::fs::write(&pending, serde_json::to_vec(&expired)?)?;
+                assert!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(authorization.clone())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&journal)?, before);
+                assert!(stopped.recover_retired_backup().is_err());
+                std::fs::write(&pending, &challenge_bytes)?;
+                assert_eq!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(authorization.clone())
+                        .await?,
+                    change
+                );
+                let proof_path = active_dir.join("device-transport-proof.json");
+                let proof = std::fs::read(&proof_path)?;
+                let after = std::fs::read(&journal)?;
+                assert!(!pending.exists());
+                assert_eq!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(authorization.clone())
+                        .await?,
+                    change
+                );
+                std::fs::write(&proof_path, b"{")?;
+                assert!(
+                    stopped
+                        .accept_stopped_retired_hybrid_follow(authorization)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&journal)?, after);
+                std::fs::write(&proof_path, proof)?;
+                let recovered = stopped
+                    .recover_retired_backup()?
+                    .expect("durable stopped Follow");
+                let reopened = EmbeddedNode::start(recovered).await?;
+                assert_eq!(reopened.accepted_term_change(), Some(change));
+                assert_eq!(reopened.identity(), &incumbent_device.public_key());
+                let old_client =
+                    VeraClient::new(format!("http://{}", reopened.rpc_addr().unwrap()));
+                wait_for_height(&old_client, later_height).await?;
+                reopened.stop().await?;
+                follower.stop().await?;
+                return Ok(());
+            }
             let endpoint = vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1", genesis_id)?;
             let challenge = endpoint.challenge()?;
             let signed_route = follower.announce_hybrid_rpc(challenge).await?;
