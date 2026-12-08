@@ -35,6 +35,7 @@ struct NodeStateInner {
     light_lookups: Arc<tokio::sync::Semaphore>,
     proof_progress: tokio::sync::watch::Sender<()>,
     term_certificate: RwLock<Option<PublishedTermCertificate>>,
+    transport: RwLock<Option<crate::TransportSource>>,
 }
 
 #[derive(Debug)]
@@ -87,6 +88,7 @@ impl NodeState {
                 light_lookups: Arc::new(tokio::sync::Semaphore::new(8)),
                 proof_progress: tokio::sync::watch::channel(()).0,
                 term_certificate: RwLock::new(None),
+                transport: RwLock::new(None),
             }),
         }
     }
@@ -195,6 +197,11 @@ impl NodeState {
         (count != PEERS_UNKNOWN).then_some(count)
     }
 
+    /// Report the transport suites of the node's peers from `source`.
+    pub fn set_transport_source(&self, source: crate::TransportSource) {
+        *self.inner.transport.write() = Some(source);
+    }
+
     /// Publish an accepted classical certificate in the shared term view.
     pub fn set_term_certificate(&self, certificate: vera_domain::TermCertificate) {
         self.replace_term_certificate(Some(certificate));
@@ -258,6 +265,12 @@ impl NodeState {
             backfilling: self.inner.backfilling.load(Ordering::Relaxed),
             snapshot_revision: (snapshot_revision > 0).then_some(snapshot_revision),
             history_floor: (history_floor > 0).then_some(history_floor),
+            transport: self
+                .inner
+                .transport
+                .read()
+                .as_ref()
+                .and_then(crate::TransportSource::read),
         }
     }
 }
@@ -304,6 +317,10 @@ pub struct NodeStatus {
     /// serves, or null before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_floor: Option<u64>,
+    /// The suite each peer of the newest tracked set is registered under,
+    /// or absent before the node tracks a set with peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<crate::TransportStatus>,
 }
 
 #[cfg(test)]
@@ -319,6 +336,29 @@ mod tests {
             assert_eq!(state.peer_count(), Some(observed));
             assert_eq!(state.status().peer_count, Some(observed));
         }
+    }
+
+    #[test]
+    fn the_transport_status_is_read_when_the_status_is_served() {
+        use crate::{PeerRole, PeerTransport, TransportSource, TransportStatus, TransportSuite};
+        let state = NodeState::new(1, 0, 4);
+        assert!(state.status().transport.is_none());
+        let reported = TransportStatus {
+            epoch: 3,
+            hybrid_signer: false,
+            peers: vec![PeerTransport {
+                peer: "ab".into(),
+                role: PeerRole::Validator,
+                suite: TransportSuite::Classical,
+                connected: None,
+            }],
+        };
+        let source = reported.clone();
+        state.set_transport_source(TransportSource::new(move || Some(source.clone())));
+        let json = serde_json::to_value(state.status()).unwrap();
+        assert_eq!(json["transport"]["peers"][0]["suite"], "classical");
+        assert!(json["transport"]["peers"][0].get("connected").is_none());
+        assert_eq!(state.status().transport, Some(reported));
     }
 
     #[test]

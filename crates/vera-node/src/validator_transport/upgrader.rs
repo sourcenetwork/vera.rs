@@ -35,6 +35,7 @@ use vera_domain::{BlockId, FinalityTrust, PublicKey};
 use vera_modules::SharedModuleState;
 use zeroize::Zeroizing;
 
+use super::open_sessions::OpenSessions;
 use crate::{
     peer_kem::HybridKem,
     transport_suites::{CLASSICAL_SCHEME, HYBRID_SCHEME, PeerSuite, SuitePlan, TransportPublicKey},
@@ -82,9 +83,20 @@ type DevicePeers = BTreeMap<PublicKey, Arc<DevicePeer>>;
 struct SessionLease {
     local: CancellationToken,
     device: Option<Arc<DevicePeer>>,
+    /// Held so the session is listed as open until its last half drops.
+    _open: Option<Arc<super::open_sessions::SessionRecord>>,
 }
 
 impl SessionLease {
+    /// The lease of the session opened with `peer` under `suite`, listed in
+    /// `sessions` while it is open.
+    fn opened(self, sessions: &OpenSessions, peer: PublicKey, suite: PeerSuite) -> Self {
+        Self {
+            _open: Some(Arc::new(sessions.open(peer, suite))),
+            ..self
+        }
+    }
+
     fn is_retired(&self) -> bool {
         self.local.is_cancelled()
             || self
@@ -148,6 +160,7 @@ pub(crate) struct ValidatorUpgrader {
     plan: SuitePlan,
     devices: Arc<parking_lot::RwLock<Arc<DevicePeers>>>,
     refresh: Refresh,
+    sessions: OpenSessions,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -173,6 +186,7 @@ impl ValidatorUpgrader {
             plan: SuitePlan::default(),
             devices: Arc::default(),
             refresh: Arc::default(),
+            sessions: OpenSessions::default(),
         }
     }
 
@@ -349,6 +363,17 @@ impl ValidatorUpgrader {
             LocalTransport::Backup(Some(credential)) => Some(credential.height),
             _ => None,
         }
+    }
+
+    /// Whether this node signs the hybrid suite: a certified directory or
+    /// device binding names its key and it holds the seed.
+    pub(crate) fn signs_hybrid(&self) -> bool {
+        self.credentials.read().hybrid.is_some()
+    }
+
+    /// The suite of each open session, by peer.
+    pub(crate) fn open_sessions(&self) -> std::collections::BTreeMap<PublicKey, PeerSuite> {
+        self.sessions.suites()
     }
 
     /// Whether any certified transport directory is installed.
@@ -566,6 +591,7 @@ impl ValidatorUpgrader {
             plan: self.plan.clone(),
             devices: self.devices.clone(),
             refresh: Arc::default(),
+            sessions: OpenSessions::default(),
         })
     }
 
@@ -603,6 +629,7 @@ impl ValidatorUpgrader {
         let lease = SessionLease {
             local: self.retired.clone(),
             device,
+            _open: None,
         };
         if lease.is_retired() {
             return Err(HandshakeError::Retired);
@@ -725,12 +752,13 @@ impl Upgrader for ValidatorUpgrader {
                 context,
                 namespace,
                 max_message_size,
-                peer,
+                peer.clone(),
                 suite.wire(),
                 stream,
                 sink,
             )
             .await?;
+        let lease = lease.opened(&self.sessions, peer, suite);
         Ok((lease.session(sender)?, lease.session(receiver)?))
     }
 
@@ -783,7 +811,9 @@ impl Upgrader for ValidatorUpgrader {
             .find(|suite| suite.wire() == authenticated)
             .cloned()
             .ok_or(HandshakeError::UnknownPeer)?;
-        let lease = self.lease(&peer, &suite)?;
+        let lease = self
+            .lease(&peer, &suite)?
+            .opened(&self.sessions, peer.clone(), suite.clone());
         Ok((
             peer,
             suite,

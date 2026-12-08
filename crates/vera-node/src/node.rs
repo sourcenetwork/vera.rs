@@ -561,6 +561,8 @@ pub async fn run_node_with_options(
     let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
+    let registered = Arc::new(parking_lot::Mutex::new(None));
+    let newest = registered.clone();
     let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
         devices.clone(),
@@ -570,7 +572,13 @@ pub async fn run_node_with_options(
             retained: tracked_peer_sets.get(),
             peers: has_peers,
         },
-        crate::devices::Registry::suites(oracle.clone(), upgrader.clone()),
+        crate::devices::Registry::suites(
+            oracle.clone(),
+            upgrader.clone(),
+            move |epoch, suites: &crate::transport_suites::Suites| {
+                *newest.lock() = Some((epoch, suites.clone()));
+            },
+        ),
     );
     upgrader.on_suites_changed(move || {
         if let Err(error) = devices.refresh() {
@@ -990,6 +998,16 @@ pub async fn run_node_with_options(
         validator_index as u32,
         peers.participants.len() as u32,
     );
+    let reporting = upgrader.clone();
+    node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
+        let (epoch, suites) = registered.lock().clone()?;
+        Some(crate::transport_suites::status(
+            epoch,
+            reporting.signs_hybrid(),
+            &suites,
+            &reporting.open_sessions(),
+        ))
+    }));
     // A lone validator without backups never has a peer to count, so it skips the sampling work.
     if has_peers {
         let state = node_state.clone();

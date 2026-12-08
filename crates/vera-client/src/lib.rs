@@ -92,6 +92,7 @@ pub use vera_permission::{
 mod policy_id;
 mod policy_operation;
 mod subject;
+mod transport_status;
 mod types;
 pub use policy_id::{PolicyMarshalingType, PolicyNonce, predict_policy_id, random_policy_nonce};
 pub use policy_operation::{PolicyOperation, PolicyOperationLead};
@@ -117,6 +118,7 @@ pub use error::ClientError;
 pub use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 pub use readiness::{ReadinessError, VerifiedReadiness};
 pub use subject::RelationshipSubject;
+pub use transport_status::{PeerRole, PeerTransport, TransportStatus, TransportSuite};
 pub use types::{Log, NodeStatus, TransactionReceipt};
 pub use unsigned_token::UnsignedToken;
 pub use vera_crypto::jwt::DelegationScope;

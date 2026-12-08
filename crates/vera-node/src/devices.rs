@@ -56,9 +56,11 @@ impl Registry {
     }
 
     /// Register each set with the suites `upgrader` gives its epoch's peers.
+    /// `report` sees every set registered; the last one is the newest.
     pub(crate) fn suites<S>(
         mut oracle: S,
         upgrader: crate::validator_transport::ValidatorUpgrader,
+        report: impl Fn(u64, &crate::transport_suites::Suites) + Send + 'static,
     ) -> Self
     where
         S: crate::transport_suites::TrackSuites + Send + 'static,
@@ -66,7 +68,9 @@ impl Registry {
         let fingerprint = upgrader.clone();
         Self {
             register: Box::new(move |number, epoch, peers| {
-                oracle.track_suites(number, upgrader.suites(epoch, &peers))
+                let suites = upgrader.suites(epoch, &peers);
+                report(epoch, &suites);
+                oracle.track_suites(number, suites)
             }),
             fingerprint: Some(Box::new(move |epoch, peers| {
                 use std::hash::{Hash as _, Hasher as _};

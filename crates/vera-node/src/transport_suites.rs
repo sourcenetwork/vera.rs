@@ -73,14 +73,48 @@ impl PeerSuite {
     }
 }
 
+/// A tracked set with the suite each peer is registered under.
+pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
+
+/// What `vera_nodeStatus` reports of a set of `epoch`: each peer's suite
+/// and the suite of its open session, validators first, and whether this
+/// node signs the hybrid suite.
+pub(crate) fn status(
+    epoch: u64,
+    hybrid_signer: bool,
+    suites: &Suites,
+    open: &BTreeMap<PublicKey, PeerSuite>,
+) -> vera_jsonrpc::TransportStatus {
+    use vera_jsonrpc::{PeerRole, PeerTransport, TransportSuite};
+    let reported = |suite: &PeerSuite| match suite {
+        PeerSuite::Classical => TransportSuite::Classical,
+        PeerSuite::Hybrid(_) => TransportSuite::Hybrid,
+    };
+    let listed = |map: &commonware_utils::ordered::Map<PublicKey, PeerSuite>, role| {
+        map.keys()
+            .iter()
+            .zip(map.values().iter())
+            .map(|(peer, suite)| PeerTransport {
+                peer: hex::encode(peer.as_ref()),
+                role,
+                suite: reported(suite),
+                connected: open.get(peer).map(reported),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut peers = listed(&suites.primary, PeerRole::Validator);
+    peers.extend(listed(&suites.secondary, PeerRole::Device));
+    vera_jsonrpc::TransportStatus {
+        epoch,
+        hybrid_signer,
+        peers,
+    }
+}
+
 /// Registers a peer set with a suite per peer, as Commonware's discovery
 /// oracle does.
 pub(crate) trait TrackSuites {
-    fn track_suites(
-        &mut self,
-        index: u64,
-        peers: AddressableTrackedPeers<PublicKey, PeerSuite>,
-    ) -> Feedback;
+    fn track_suites(&mut self, index: u64, peers: Suites) -> Feedback;
 }
 
 impl TrackSuites
