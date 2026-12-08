@@ -11,7 +11,7 @@ mod support;
 
 use std::{
     fs,
-    net::{SocketAddr, TcpListener},
+    net::SocketAddr,
     path::Path,
     time::{Duration, Instant},
 };
@@ -29,10 +29,7 @@ const FRESHNESS: Duration = Duration::from_secs(30);
 const HEARD: Duration = Duration::from_secs(150);
 
 fn free_address() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    support::listen_address()
 }
 
 /// The address the active device announces to `backup`, once it is not `known`.

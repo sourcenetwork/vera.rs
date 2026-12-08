@@ -1,5 +1,11 @@
 //! A solo deployment administered by an account key and a device key of other key types.
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{net::SocketAddr, time::Duration};
 
 use alloy_sol_types::SolCall as _;
@@ -75,10 +81,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
 
     let directory = tempfile::tempdir().unwrap();
     let chain_id = 9407;
-    let listen: SocketAddr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listen: SocketAddr = support::listen_address();
     let genesis = SoloGenesis {
         sealed_bulletin: false,
         policies: Vec::new(),
