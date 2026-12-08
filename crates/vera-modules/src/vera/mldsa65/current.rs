@@ -16,6 +16,10 @@ impl VeraModule {
         genesis_id: [u8; 32],
         epoch: u64,
     ) -> Result<Option<[u8; 32]>> {
+        // A home's committee lists its devices and has no sole identity.
+        if self.is_home()? {
+            return Ok(None);
+        }
         let directory = KeyPurpose::Finality.directory();
         let head = self.checkpoint_head(directory)?;
         let Some(bytes) = self.store.get_ref(directory.initial) else {

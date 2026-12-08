@@ -17,7 +17,7 @@ use super::{
     rpc_socket::RpcSocket, thread::NodeThread,
 };
 use crate::{
-    NodeOptions, NodeSettings, RpcMode, SoloDeployment, TermRefusal, WatchdogMode,
+    NodeOptions, NodeSettings, RpcMode, TermRefusal, WatchdogMode,
     term::{TermControl, device_id},
 };
 
@@ -42,11 +42,11 @@ pub(super) struct Launched {
     pub(super) identity: PublicKey,
     pub(super) backup: bool,
     pub(super) data_dir: PathBuf,
-    pub(super) deployment: Option<SoloDeployment>,
     pub(super) config: Box<EmbeddedConfig>,
     pub(super) term: TermControl,
     pub(super) thread: NodeThread,
-    pub(super) retirement: super::RetirementWatch,
+    /// The committees the node verified, for the host's switching checks.
+    pub(super) committees: crate::home_committees::HomeCommittees,
     pub(super) cut_offs: crate::TransportCutOffs,
 }
 
@@ -59,8 +59,6 @@ pub(super) fn launch(
     config: EmbeddedConfig,
     rpc_socket: Option<RpcSocket>,
 ) -> Result<(Launched, oneshot::Receiver<LocalRpc>), EmbedError> {
-    #[cfg(feature = "post-quantum")]
-    let mut config = config;
     let threads = config.thread_budget();
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
@@ -68,59 +66,57 @@ pub(super) fn launch(
     let mut node_config = config.node_config();
     let mut configured = Box::new(config.clone());
     super::refuse_role(&config)?;
-    if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
-        return Err(EmbedError::Config("a backup takes no key material"));
-    }
-    if matches!(config.role, DeviceRole::Successor(_)) && config.deployment.is_some() {
-        return Err(TermRefusal::ForeignKeys.into());
-    }
     let claim = directory::claim(&config.data_dir)?;
     // Nothing below may touch a directory another node runs on.
     let storage = config.data_dir.join("commonware");
     if storage.is_dir() {
         directory::refuse_held(&storage)?;
     }
-    let mut successor = None;
-    let (genesis, peers, backup) = match (&config.role, &config.deployment) {
-        (DeviceRole::Successor(role), _) => {
-            let device = config
-                .switching
-                .as_ref()
-                .ok_or(TermRefusal::NotConfigured)?
-                .device_key
-                .clone();
-            let (genesis, peers) =
-                crate::solo::succeed_solo(&node_config, &config.genesis, &role.record, &device)?;
-            successor = Some(device);
-            (genesis, peers, None)
+    // A device runs under its own key in either role: the key the account's
+    // other devices list for it, which the home's committee lists with the
+    // device's own voter key.
+    let device = match (&config.role, &config.switching) {
+        (DeviceRole::Backup(backup), _) if backup.transport_key.is_some() => {
+            backup.transport_key.clone().expect("checked above")
         }
-        (DeviceRole::Backup(backup), _) => {
+        (_, Some(switching)) => switching.device_key.clone(),
+        (_, None) => crate::DeviceKey::load_or_create(&config.data_dir)?,
+    };
+    let (genesis, peers, backup, home) = match &config.role {
+        DeviceRole::Backup(backup) => {
             let (genesis, peers) = crate::solo::follow_solo(
                 &node_config,
                 &config.genesis,
                 &backup.record,
                 backup.active,
             )?;
-            let key = match (&backup.transport_key, &config.switching) {
-                (Some(key), _) => key.clone(),
-                (None, Some(switching)) => switching.device_key.clone(),
-                (None, None) => crate::DeviceKey::load_or_create(&config.data_dir)?,
-            };
-            let peers = successor_route(&config.data_dir, peers, &key, backup.active)?;
-            (genesis, peers, Some(key))
-        }
-        (DeviceRole::Active, Some(deployment)) => {
-            let (genesis, peers) =
-                crate::solo::adopt_solo(&node_config, &config.genesis, deployment)?;
-            (genesis, peers, None)
-        }
-        (DeviceRole::Active, None) => {
-            let (genesis, peers) = crate::solo::prepare_solo_with_transport(
-                &node_config,
-                &config.genesis,
-                config.transport.validator.as_ref(),
+            let peers = holder_route(
+                &config.data_dir,
+                &genesis,
+                peers,
+                &device,
+                backup.active,
+                config
+                    .switching
+                    .as_ref()
+                    .map_or(&[][..], |switching| switching.devices.as_slice()),
             )?;
-            (genesis, peers, None)
+            (genesis, peers, Some(device), None)
+        }
+        DeviceRole::Active => {
+            let (genesis, peers) =
+                crate::solo::prepare_home(&node_config, &config.genesis, &device)?;
+            // Refused before the consensus storage exists: term 0 is the
+            // creator's, a later term its certificate's holder's.
+            let holders = crate::term::TermHolders::new(
+                crate::solo::creator(&genesis)?,
+                crate::term::TermRecord::load(&config.data_dir)?.deciding(),
+            )
+            .map_err(|_| EmbedError::Config("the stored term names an invalid holder key"))?;
+            if *holders.current() != device.public_key() {
+                return Err(TermRefusal::NotCertified.into());
+            }
+            (genesis, peers, None, Some(device))
         }
     };
     let is_backup = backup.is_some();
@@ -135,29 +131,6 @@ pub(super) fn launch(
         .output
         .public()
         .public();
-    #[cfg(feature = "post-quantum")]
-    let peers = {
-        let mut peers = peers;
-        if let Some(device) = &backup {
-            let successor = super::retired_follow::verify_retired_backup(
-                &mut config,
-                &genesis,
-                consensus_key,
-                &device.public_key(),
-            )?;
-            if let Some(successor) = successor {
-                let [(peer, _)] = peers.bootstrappers.as_mut_slice() else {
-                    return Err(EmbedError::Config(
-                        "retired backup must have one bootstrap route",
-                    ));
-                };
-                *peer = successor.clone();
-                peers.participants = vec![successor];
-            }
-            configured.transport.clone_from(&config.transport);
-        }
-        peers
-    };
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config
@@ -166,10 +139,11 @@ pub(super) fn launch(
             .map(|switching| device_id(&switching.device_key.public_key()));
         crate::term::rewind(&config.data_dir, this, config.history_memory)?;
     }
-    let identity = backup.as_ref().map_or_else(
-        || peers.participants[0].clone(),
-        crate::DeviceKey::public_key,
-    );
+    let identity = backup
+        .as_ref()
+        .or(home.as_ref())
+        .map(crate::DeviceKey::public_key)
+        .expect("a device runs under its own key");
     let verification_threads = std::num::NonZeroUsize::new(threads.verification);
     if threads.workers == 0 || threads.max_blocking == 0 || verification_threads.is_none() {
         return Err(EmbedError::Config("thread counts must be nonzero"));
@@ -221,8 +195,8 @@ pub(super) fn launch(
     let (table_tx, table_rx) = oneshot::channel::<LocalRpc>();
     let (stop_tx, stop_rx) = oneshot::channel();
     let (exit_tx, exit_rx) = oneshot::channel();
-    let (retirement_tx, retirement) = super::RetirementWatch::channel();
     let hold = crate::ProposalHold::default();
+    let committees = crate::home_committees::HomeCommittees::default();
     let cut_offs = crate::TransportCutOffs::default();
     let (term, seat) = TermControl::new();
     // The list stays empty until the node has read its state, which may
@@ -251,11 +225,8 @@ pub(super) fn launch(
         history_memory: Some(config.history_memory),
         sizing: config.sizing,
         hold: Some(hold.clone()),
-        keys: config
-            .deployment
-            .as_ref()
-            .map(|deployment| deployment.keys().clone()),
-        successor,
+        home,
+        committees: committees.clone(),
         devices,
         roster: Some(roster.clone()),
         backup,
@@ -267,7 +238,6 @@ pub(super) fn launch(
     };
     let thread_setup = config.thread_setup;
     let data_dir = config.data_dir.clone();
-    let deployment = config.deployment;
     let storage = config.data_dir.join("commonware");
     std::fs::create_dir_all(&storage).map_err(|source| crate::SoloError::Io {
         path: storage.clone(),
@@ -339,15 +309,6 @@ pub(super) fn launch(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             let result = ended(run.is_ok(), decided);
-            if let Err(EmbedError::Term(TermRefusal::PlannedVoterRetirement { term, cut, epoch })) =
-                &result
-            {
-                retirement_tx.send_replace(Some(super::PlannedVoterRetirement {
-                    term: *term,
-                    cut: *cut,
-                    successor_epoch: *epoch,
-                }));
-            }
             // The table holds the node's state, and that state holds the directory.
             // A host's clone may outlive the node, so the directory is freed here.
             if let Some(rpc) = table.get() {
@@ -367,37 +328,49 @@ pub(super) fn launch(
         identity,
         backup: is_backup,
         data_dir,
-        deployment,
         config: configured,
         term,
         thread: NodeThread::new(stop_tx, exit_rx, handle),
-        retirement,
+        committees,
         cut_offs,
     };
     Ok((launched, ready_rx))
 }
 
-/// Reach the holder of the stored term under its device key as well: a
-/// device that succeeded without the genesis validator's key validates
-/// under its own, and the dial under the key it does not answer to fails.
-fn successor_route(
+/// Reach the device that holds the stored term, or the home's creator, which
+/// holds term 0, under its device key at the address the host gave.
+fn holder_route(
     directory: &std::path::Path,
+    genesis: &VeraGenesis,
     mut peers: crate::PeerSet,
     this: &crate::DeviceKey,
     active: SocketAddr,
+    devices: &[crate::Device],
 ) -> Result<crate::PeerSet, EmbedError> {
     use commonware_codec::DecodeExt as _;
     let record = crate::term::TermRecord::load(directory)?;
-    let Some(certificate) = record.deciding() else {
-        return Ok(peers);
-    };
-    let Ok(holder) = PublicKey::decode(commonware_codec::Copying(
-        certificate.change().holder.as_slice(),
-    )) else {
-        return Ok(peers);
-    };
-    if holder != this.public_key() && !peers.participants.contains(&holder) {
-        peers.bootstrappers.push((holder, active));
+    let holder = record.deciding().map_or_else(
+        || crate::solo::creator(genesis).ok(),
+        |certificate| {
+            PublicKey::decode(commonware_codec::Copying(
+                certificate.change().holder.as_slice(),
+            ))
+            .ok()
+        },
+    );
+    // A device that held the term it knows of follows the device listening
+    // where it was told the active device is.
+    let holder = holder
+        .filter(|holder| *holder != this.public_key())
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|device| device.address == active)
+                .map(|device| device.key.clone())
+        });
+    if let Some(holder) = holder {
+        peers.participants = vec![holder.clone()];
+        peers.bootstrappers = vec![(holder, active)];
     }
     Ok(peers)
 }

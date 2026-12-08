@@ -58,6 +58,10 @@ pub struct VeraGenesis {
     /// An optional hybrid transport directory for genesis and bootstrap DKG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validator_transport: Option<Vec<crate::GenesisTransportKey>>,
+    /// A home's genesis devices and their ML-DSA-65 voter keys: the
+    /// committee of epoch 0. Empty for a deployment of validators.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_voters: Vec<crate::HomeVoter>,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -164,7 +168,7 @@ impl VeraGenesis {
         if self.validator_transport_keys()?.is_none() {
             self.registry_members()?;
         }
-        self.device_keys().map(drop)
+        self.home_voter_keys().map(drop)
     }
 
     /// Create a default devnet genesis (chain_id=9001).
@@ -182,6 +186,7 @@ impl VeraGenesis {
             sealed_bulletin: false,
             hybrid_command_keys: Vec::new(),
             validator_transport: None,
+            home_voters: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -253,6 +258,7 @@ mod tests {
             sealed_bulletin: false,
             hybrid_command_keys: Vec::new(),
             validator_transport: None,
+            home_voters: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),

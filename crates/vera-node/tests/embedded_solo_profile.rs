@@ -142,7 +142,7 @@ async fn certified_write(node: &EmbeddedNode, signer: &BlsSigner, index: usize) 
         if let Some(proof) = proof {
             assert!(
                 proof
-                    .verify(submission, node.consensus_key())
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap()
                     .success()
             );

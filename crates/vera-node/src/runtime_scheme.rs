@@ -20,31 +20,38 @@ pub(crate) struct RuntimeSchedule {
     activation: Option<Epoch>,
     schedule: Arc<watch::Sender<Option<Activation>>>,
     voter: Option<(PublicKey, PathBuf)>,
-    retirement: Arc<watch::Sender<Option<Retirement>>>,
     removed: RemovedDevices,
-    engine: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Retirement {
-    epoch: Epoch,
-    cut: vera_domain::TermCut,
-    term: u64,
-    complete: bool,
+    /// The device that holds the newest term this node knows: the only
+    /// device whose votes a home's engine accepts.
+    holder: Arc<parking_lot::RwLock<Option<PublicKey>>>,
+    /// The encoded proposal of the finalized block consensus starts on,
+    /// whose finalization any listed device may have signed.
+    floor: Arc<parking_lot::RwLock<Option<bytes::Bytes>>>,
 }
 
 impl RuntimeSchedule {
     pub(crate) fn new(activation: Option<Epoch>, voter: Option<(PublicKey, PathBuf)>) -> Self {
         let (schedule, _) = watch::channel(None);
-        let (retirement, _) = watch::channel(None);
         Self {
             activation,
             schedule: Arc::new(schedule),
             voter,
-            retirement: Arc::new(retirement),
             removed: RemovedDevices::default(),
-            engine: false,
+            holder: Arc::default(),
+            floor: Arc::default(),
         }
+    }
+
+    /// Accept a home's votes from `holder` alone in the engines started from
+    /// here on: the device that holds the newest term this node knows.
+    pub(crate) fn hold_term(&self, holder: PublicKey) {
+        *self.holder.write() = Some(holder);
+    }
+
+    /// Accept the finalization of `proposal`, the block consensus starts
+    /// on, whichever listed device signed it.
+    pub(crate) fn admit_floor(&self, proposal: bytes::Bytes) {
+        *self.floor.write() = Some(proposal);
     }
 
     /// Devices whose removal this node executed: no home epoch accepts their keys.
@@ -80,74 +87,30 @@ impl RuntimeSchedule {
         &self,
         classic: ConsensusProvider,
     ) -> either::Provider<ConsensusProvider, Self> {
-        either::Provider::new(self.clone(), classic, self.for_engine())
+        either::Provider::new(self.clone(), classic, self.clone())
     }
 
-    /// The schedule as the orchestrator reads it when it starts an epoch's engine.
-    ///
-    /// The orchestrator enters an epoch once registration has opened its gate and
-    /// panics without a scheme. A retirement fenced at the boundary can land after
-    /// the gate opened, so past the retirement the engine gets the committee's
-    /// verifier: the retiring voter never signs there, and marshal, which reads
-    /// the schedule through [`Self::archive`], still verifies nothing past the cut.
-    fn for_engine(&self) -> Self {
-        Self {
-            engine: true,
-            ..self.clone()
-        }
-    }
-
-    /// First epoch with ML-DSA finality, when the node holds a pin.
-    pub(crate) const fn activation(&self) -> Option<Epoch> {
-        self.activation
+    /// The device that signed `certificate`, a home epoch's: listed in the
+    /// epoch's committee and not removed. `None` for any other certificate.
+    pub(crate) fn home_signer(
+        &self,
+        epoch: Epoch,
+        certificate: &<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate,
+    ) -> Option<PublicKey> {
+        let either::Certificate::Right(either::Certificate::Right(signed)) = certificate else {
+            return None;
+        };
+        let device = self
+            .schedule
+            .borrow()
+            .as_ref()?
+            .home_voter(epoch, signed.device)?;
+        (!self.removed.contains(&device)).then_some(device)
     }
 
     pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
         self.activation
             .is_some_and(|activation| epoch >= activation)
-    }
-
-    pub(crate) fn voter_identity(&self) -> Option<&PublicKey> {
-        self.voter.as_ref().map(|(identity, _)| identity)
-    }
-
-    pub(crate) fn retirement_cut(&self) -> Option<(Epoch, vera_domain::TermCut)> {
-        self.retirement
-            .borrow()
-            .map(|state| (state.epoch, state.cut))
-    }
-
-    pub(crate) fn fence_retirement(&self, epoch: Epoch, cut: vera_domain::TermCut, term: u64) {
-        self.retirement.send_replace(Some(Retirement {
-            epoch,
-            cut,
-            term,
-            complete: false,
-        }));
-    }
-
-    pub(crate) fn retire_at(&self, block: &vera_domain::Block) {
-        self.retirement.send_if_modified(|value| match value {
-            Some(state) if state.cut.height == block.height && state.cut.block == block.id().0 => {
-                state.complete = true;
-                true
-            }
-            _ => false,
-        });
-    }
-
-    pub(crate) async fn retired(&self) -> crate::TermRefusal {
-        let mut receiver = self.retirement.subscribe();
-        let ready = receiver
-            .wait_for(|state| state.is_some_and(|state| state.complete))
-            .await
-            .expect("retirement sender is held by the runtime");
-        let state = ready.expect("the retirement gate is complete");
-        crate::TermRefusal::PlannedVoterRetirement {
-            term: state.term,
-            cut: state.cut,
-            epoch: state.epoch.get(),
-        }
     }
 
     pub(crate) async fn wait_for_epoch(&self, epoch: Epoch) {
@@ -159,13 +122,6 @@ impl RuntimeSchedule {
             })
             .await
             .expect("runtime schedule is held by the consensus registrar");
-        if self
-            .retirement
-            .borrow()
-            .is_some_and(|state| epoch >= state.epoch)
-        {
-            std::future::pending::<()>().await;
-        }
     }
 }
 
@@ -211,22 +167,18 @@ impl Provider for RuntimeSchedule {
     }
 
     fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
-        let retired = self
-            .retirement
-            .borrow()
-            .is_some_and(|state| epoch >= state.epoch);
-        if retired && !self.engine {
-            return None;
-        }
         let schedule = self.schedule.borrow().as_ref()?.clone();
-        if retired {
-            return schedule.verifier_for_engine(epoch);
-        }
         if let Some((identity, directory)) = &self.voter
             && let Some(key_id) = schedule.voter_key_id(epoch, identity)
         {
             let file = directory.join(format!("{key_id}.seed"));
             match schedule.load_voter(epoch, identity, &file) {
+                Ok(EpochScheme::Right(home)) => {
+                    let floor = self.floor.read().clone();
+                    return Some(Arc::new(EpochScheme::Right(Arc::new(
+                        (*home).clone().with_floor(floor),
+                    ))));
+                }
                 Ok(key) => return Some(Arc::new(key)),
                 Err(error) => {
                     tracing::error!(%epoch, %error, "cannot install the certified ML-DSA signer");
@@ -234,10 +186,11 @@ impl Provider for RuntimeSchedule {
                 }
             }
         }
+        if let Some(holder) = self.holder.read().as_ref()
+            && let Some(gated) = schedule.holder_verifier(epoch, holder, self.floor.read().clone())
+        {
+            return Some(gated);
+        }
         schedule.verifier_for_engine(epoch)
     }
 }
-
-#[cfg(test)]
-#[path = "runtime_scheme_tests.rs"]
-mod tests;

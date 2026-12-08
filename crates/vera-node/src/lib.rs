@@ -8,6 +8,7 @@
 mod allocator_memory;
 mod bootstrap;
 mod checkpoint_capture;
+mod committee_peer;
 pub use bootstrap::{
     BootstrapSettings, GenesisEpochInfo, epoch_info_hex, run_bootstrap, trusted_setup,
 };
@@ -16,9 +17,13 @@ pub use checkpoint_capture::{
 };
 
 mod activation;
+mod home_floor;
 mod home_scheme;
 mod voter_key;
-pub use voter_key::{StagedVoterKey, VoterKeyError, stage_voter_key};
+pub use voter_key::{StagedVoterKey, VoterKeyError, device_voter_key, stage_voter_key};
+mod home_committees;
+mod home_genesis;
+pub use home_genesis::{HomeTrustRoot, home_activation_pin, home_trust_root};
 mod config;
 mod connectivity;
 mod consensus_timeouts;
@@ -39,18 +44,13 @@ mod finalization_metrics;
 
 mod embedded;
 pub use embedded::{
-    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
-    RetirementWatch, Successor, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
-    migrate_legacy_solo_custody,
-};
-#[cfg(feature = "post-quantum")]
-pub use embedded::{
-    Nomination, export_retired_solo_transport_proof, install_solo_transport_pin,
-    migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
+    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, ThreadBudget, ThreadSetup,
 };
 
 mod term;
-pub use term::{Contest, Device, Switching, TermRefusal, TermSeat};
+pub use term::{
+    Authorization as TermAuthorization, Contest, Device, Switching, TermRefusal, TermSeat,
+};
 #[cfg(feature = "post-quantum")]
 pub use term::{HybridFollowRoute, HybridTermAuthorization};
 
@@ -105,7 +105,6 @@ mod replay;
 mod runtime_engine;
 mod runtime_scheme;
 mod snapshot_refresh;
-mod voter_retirement;
 mod watchdog;
 pub use provider::{DynamicProvider, Registrar};
 pub(crate) use watchdog::run as run_watchdog;
@@ -114,10 +113,7 @@ mod secret_store;
 pub use secret_store::FileSecretStore;
 
 mod solo;
-pub use solo::{
-    DeviceKey, SOLO_BLOCKS_PER_EPOCH, SOLO_STALL_TIMEOUT_MS, SoloDeployment, SoloError,
-    SoloGenesis, SoloKeys, prepare_solo,
-};
+pub use solo::{DeviceKey, SOLO_BLOCKS_PER_EPOCH, SOLO_STALL_TIMEOUT_MS, SoloError, SoloGenesis};
 pub use solo::{SoloPublicGenesis, read_solo_public_genesis};
 
 mod sink;

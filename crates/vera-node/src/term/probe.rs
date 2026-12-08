@@ -1,12 +1,11 @@
 //! Asking another device for the term over a connection of its own.
 //!
-//! Two devices that both run as the deployment's validator share one network
-//! key and cannot connect to each other. A device that may have been replaced
-//! therefore asks under its transport key, which the device that replaced it
-//! admits as a backup's.
+//! A device that may have been replaced asks under its transport key, which
+//! the device holding the term admits as a backup's, and expects the asked
+//! device to answer under its own key.
 //!
 //! The active device reaches a backup that does not find it the same way,
-//! under the validator key: a backup accepts no other peer.
+//! under its own network key.
 
 use std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf, sync::Arc, time::Duration};
 
@@ -21,7 +20,7 @@ use crate::validator_transport::ValidatorUpgrader;
 
 /// Every channel a validator sends on. A message on a channel the receiver
 /// never registered ends the connection.
-const CHANNELS: [u64; 14] = [
+const CHANNELS: [u64; 15] = [
     crate::VOTE_CHANNEL,
     crate::CERTIFICATE_CHANNEL,
     crate::RESOLVER_CHANNEL,
@@ -36,6 +35,7 @@ const CHANNELS: [u64; 14] = [
     crate::QMDB_CHANNELS[3],
     crate::HISTORY_CHANNEL,
     crate::TERM_CHANNEL,
+    crate::COMMITTEE_CHANNEL,
 ];
 
 const RETRY: Duration = Duration::from_millis(200);
@@ -48,8 +48,10 @@ pub(crate) struct Probe {
     pub transport: ValidatorUpgrader,
     pub data_dir: PathBuf,
     pub cached: Arc<parking_lot::Mutex<Option<ValidatorUpgrader>>>,
-    /// The deployment's validator, which the active device answers as.
-    pub validator: PublicKey,
+    /// Where the node's own listener is reached. A probe's greeting
+    /// announces it: the probe runs under the key the node's network runs
+    /// under, and a peer keeps one address per key.
+    pub dialable: SocketAddr,
     pub max_peers: NonZeroUsize,
     pub rate: Quota,
     pub timeout: Duration,
@@ -98,7 +100,7 @@ pub(crate) struct Session {
 #[derive(Clone)]
 pub(crate) struct PreparedProbe {
     transport: ValidatorUpgrader,
-    validator: PublicKey,
+    dialable: SocketAddr,
     max_peers: NonZeroUsize,
     rate: Quota,
     timeout: Duration,
@@ -122,7 +124,7 @@ impl Probe {
         };
         Ok(PreparedProbe {
             transport,
-            validator: self.validator.clone(),
+            dialable: self.dialable,
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,
@@ -135,21 +137,20 @@ impl PreparedProbe {
         self.transport.check_credentials().is_ok()
     }
 
-    /// Send `question` to the device listening at `address`, if it answers
-    /// as the deployment's validator, and return the first answer `expected`
+    /// Send `question` to `device`, if it answers under its key, and return the first answer `expected`
     /// accepts within the timeout.
     pub(crate) async fn exchange<T>(
         &self,
         context: Context,
-        address: SocketAddr,
+        device: &super::Device,
         question: &Message,
         expected: impl Fn(Message) -> Option<T>,
     ) -> Option<T> {
         let link = Link {
             transport: self.transport.clone(),
-            dialable: None,
-            peer: &self.validator,
-            address,
+            dialable: Some(self.dialable),
+            peer: &device.key,
+            address: device.address,
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,

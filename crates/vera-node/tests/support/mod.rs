@@ -14,6 +14,10 @@ use vera_domain::ReceiptResponse;
 use vera_modules::{acp::abi::IAcp, vera::administration::OperatorPolicy};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis};
 
+#[path = "home_trust.rs"]
+mod home_trust;
+pub(crate) use home_trust::HomeTrust;
+
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const POLICY: &str = "\
 name: threads
@@ -137,7 +141,7 @@ pub(crate) fn finalize_a_write(node: &EmbeddedNode, signer: &BlsSigner) -> B256 
     submission
 }
 
-/// Waits until the node serves a receipt for `submission` that verifies against its consensus key.
+/// Waits until the node serves a receipt for `submission` that verifies under the home's committees.
 #[track_caller]
 pub(crate) fn await_certified_receipt(node: &EmbeddedNode, submission: B256) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -148,7 +152,9 @@ pub(crate) fn await_certified_receipt(node: &EmbeddedNode, submission: B256) {
         )
         .unwrap();
         if let Some(proof) = proof {
-            let receipt = proof.verify(submission, node.consensus_key()).unwrap();
+            let receipt = proof
+                .verify_with_finality(submission, &HomeTrust::of(node))
+                .unwrap();
             assert!(receipt.success(), "policy creation must succeed");
             return;
         }

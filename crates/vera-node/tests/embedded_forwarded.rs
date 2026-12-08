@@ -4,16 +4,13 @@
 //! Every node binds a port the system chooses and its forwarder learns it
 //! once the node runs, so no port is reserved and released for a node.
 
-#[expect(
-    dead_code,
-    reason = "shared with tests that take over without a handover"
-)]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
 #[expect(dead_code, reason = "these tests forward, they do not relay")]
 #[path = "support/proxy.rs"]
 mod proxy;
-#[expect(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -37,8 +34,10 @@ fn forward(devices: &mut [Paired; 2], forwarders: &[Forwarder; 2]) {
     let keys = [devices[0].key.clone(), devices[1].key.clone()];
     for (this, other) in [(0, 1), (1, 0)] {
         let device = &mut devices[this];
-        device.active.p2p_listen = "127.0.0.1:0".parse().unwrap();
-        device.active.p2p_dialable = Some(forwarders[this].address());
+        for config in [&mut device.active, &mut device.backup] {
+            config.p2p_listen = "127.0.0.1:0".parse().unwrap();
+            config.p2p_dialable = Some(forwarders[this].address());
+        }
         reach_at(device, &keys[other], forwarders[other].address());
     }
 }
@@ -106,7 +105,7 @@ fn devices_known_by_forwarded_addresses_reconnect_and_switch_through_them() {
     // The term exchange reaches the successor through its forwarder.
     let change = hand_over(&laptop, &second.key.public_key());
     let certificate = certify(change);
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     block_on(laptop.follow(certificate)).unwrap();
     let after = finalize_a_write(&phone, &signer);
     await_certified_receipt(&laptop, after);

@@ -134,8 +134,6 @@ impl FinalizedHistory {
         );
         let mut batch = WriteBatch::default();
         self.end_backfill(&mut batch)?;
-        #[cfg(feature = "post-quantum")]
-        self.preserve_takeover_proof(floor, target, &mut batch)?;
         for prefix in [CERTIFICATE, IMPORTED_FINALITY, PROOF_BLOCK] {
             batch.delete_range(key(prefix, 0), key(prefix, target));
         }

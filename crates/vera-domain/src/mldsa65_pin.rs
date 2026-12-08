@@ -1,7 +1,5 @@
 //! The independently provisioned pin of a deployment's first ML-DSA-65 committee.
 
-use std::num::NonZeroU64;
-
 use alloy_primitives::B256;
 
 use crate::CommitteeScheme;
@@ -18,8 +16,9 @@ pub const MAX_ACTIVATION_PIN_BYTES: usize = 4096;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mldsa65ActivationPin {
-    /// Epoch whose first block requires ML-DSA finality.
-    pub epoch: NonZeroU64,
+    /// Epoch whose first block requires ML-DSA finality: 0 for a home,
+    /// whose genesis record lists the first committee.
+    pub epoch: u64,
     /// Signature scheme of the activation committee, which its commitment
     /// also binds.
     pub scheme: CommitteeScheme,
@@ -37,7 +36,7 @@ pub struct Mldsa65EvidenceArchive {
     /// Vera JSON-RPC endpoint serving checkpoint evidence.
     pub url: String,
     /// Last epoch whose committee must be verified before startup completes.
-    pub through_epoch: NonZeroU64,
+    pub through_epoch: u64,
 }
 
 /// An activation pin did not decode.
@@ -72,7 +71,7 @@ mod tests {
             format!(r#"{{"epoch":2,"scheme":"ml-dsa-65","commitment":"{commitment}"}}"#).as_bytes(),
         )
         .unwrap();
-        assert_eq!(pin.epoch.get(), 2);
+        assert_eq!(pin.epoch, 2);
         assert_eq!(pin.scheme, CommitteeScheme::MlDsa65);
         assert_eq!(pin.commitment, commitment);
         assert_eq!(pin.archive, None);
@@ -81,7 +80,6 @@ mod tests {
 
         for refused in [
             format!(r#"{{"epoch":2,"scheme":"falcon-512","commitment":"{commitment}"}}"#),
-            format!(r#"{{"epoch":0,"scheme":"ml-dsa-65","commitment":"{commitment}"}}"#),
             format!(r#"{{"epoch":2,"commitment":"{commitment}"}}"#),
             format!(r#"{{"epoch":2,"scheme":"ml-dsa-65","commitment":"{commitment}","x":1}}"#),
         ] {

@@ -28,6 +28,7 @@ pub(crate) async fn orphan(
     newest: Option<u64>,
     genesis: &B256,
     memory: Option<HistoryMemory>,
+    codec: &crate::runtime_scheme::RuntimeCertificateConfig,
 ) -> anyhow::Result<Finalizations> {
     let marker = directory.join(ORPHAN);
     let Ok(source) = std::fs::read_to_string(&marker) else {
@@ -38,10 +39,7 @@ pub(crate) async fn orphan(
     let bytes = FinalizedHistory::open_stored(&source, genesis, memory)?
         .finalization(height)?
         .ok_or_else(|| anyhow::anyhow!("no finalization of block {height} to orphan"))?;
-    let certificate = Certificate::decode_cfg(
-        commonware_codec::Copying(bytes.as_slice()),
-        &commonware_consensus::simplex::scheme::either::Config::Left(()),
-    )?;
+    let certificate = Certificate::decode_cfg(commonware_codec::Copying(bytes.as_slice()), codec)?;
     let finalizations = finalizations
         .put_sync(height, certificate.proposal.payload, &certificate)
         .await?;

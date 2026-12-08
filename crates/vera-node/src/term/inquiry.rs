@@ -50,7 +50,7 @@ impl Inquiry {
         let answers = futures::future::join_all(self.devices.iter().map(|device| {
             probe.exchange(
                 self.context.child("term_inquiry"),
-                device.address,
+                device,
                 &question,
                 |message| match message {
                     wire::Message::Status(status) => status.certificate,

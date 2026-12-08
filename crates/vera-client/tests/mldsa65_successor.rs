@@ -210,7 +210,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 epoch_length: anchor.epoch_length,
             };
             let pin = vera_domain::Mldsa65ActivationPin {
-                epoch: NZU64!(1),
+                epoch: 1,
                 scheme: vera_domain::CommitteeScheme::MlDsa65,
                 commitment: anchor.activation_commitment,
                 archive: None,
@@ -225,7 +225,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert_eq!(from_genesis.activation_epoch(), 1);
             for wrong in [
                 vera_domain::Mldsa65ActivationPin {
-                    epoch: NZU64!(2),
+                    epoch: 2,
                     ..pin.clone()
                 },
                 vera_domain::Mldsa65ActivationPin {

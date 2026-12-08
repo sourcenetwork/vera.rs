@@ -198,6 +198,35 @@ fn a_node_that_knows_the_holder_refuses_every_other_device_and_names_it() {
 }
 
 #[test]
+fn the_holder_accepts_an_earlier_holders_finalization_of_the_floor_alone() {
+    let home = Home::new(3);
+    let removed = RemovedDevices::default();
+    let earlier = home.signer(0, &removed);
+    let floor_block = block(home.identity(0), 5);
+    let floor = finalize(&earlier, &floor_block);
+    let mut later = floor_block.clone();
+    later.height += 1;
+    let above = finalize(&earlier, &later);
+    let mut rng = TestRng::new(4);
+
+    let holder = home
+        .holder(1, &removed)
+        .with_floor(Some(proposal(&floor_block).encode()));
+    assert!(floor.verify(&mut rng, &holder, &Sequential));
+    assert!(!above.verify(&mut rng, &holder, &Sequential));
+    let notarize = Notarize::sign(&earlier, proposal(&floor_block)).unwrap();
+    assert!(!notarize.verify(&mut rng, &holder, &Sequential));
+    assert!(!floor.verify(&mut rng, &home.holder(1, &removed), &Sequential));
+
+    let removed_earlier = RemovedDevices::default();
+    removed_earlier.remove(home.identity(0));
+    let holder = home
+        .holder(1, &removed_earlier)
+        .with_floor(Some(proposal(&floor_block).encode()));
+    assert!(!floor.verify(&mut rng, &holder, &Sequential));
+}
+
+#[test]
 fn a_removed_device_is_refused_at_once_and_unlisted_keys_never_count() {
     let home = Home::new(2);
     let removed = RemovedDevices::default();

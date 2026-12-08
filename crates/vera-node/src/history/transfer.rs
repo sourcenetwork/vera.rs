@@ -286,13 +286,6 @@ impl FinalizedHistory {
         let parent = alloy_primitives::keccak256(&self.record(floor - 1)?.block);
         let id = alloy_primitives::keccak256(&self.record(floor)?.block);
         let mut batch = WriteBatch::default();
-        #[cfg(feature = "post-quantum")]
-        {
-            let previous_floor = self.floor_height()?;
-            if previous_floor < floor {
-                self.preserve_takeover_proof(previous_floor, floor, &mut batch)?;
-            }
-        }
         batch.delete_range(key(RECORD, 0), key(RECORD, floor - 1));
         batch.delete_range(key(BLOCK_ID, 0), key(BLOCK_ID, floor - 1));
         for prefix in [CERTIFICATE, IMPORTED_FINALITY, PROOF_BLOCK] {

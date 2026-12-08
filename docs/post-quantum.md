@@ -56,9 +56,7 @@ RPC, and retries. It waits up to 30 seconds for a source that has not
 archived the epoch yet, and stops only when the committee cannot be obtained
 or does not verify, with an error naming the epoch. History recovery binds
 its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
-so it stays valid as later committees are added. Retirement of
-an outgoing voter is armed explicitly and takes effect at a certified
-successor boundary (`voter_retirement.rs`).
+so it stays valid as later committees are added.
 
 Every checkpoint names the signature scheme of its committee
 (`CommitteeScheme`, one byte in the checkpoint and successor records and in
@@ -76,8 +74,9 @@ bytes per signature plus the signer bitmap).
 
 ### Home committees
 
-A single-validator deployment ("home") can finalize under the home rule
-(`CommitteeScheme::HomeMlDsa65`, byte 2, `"home-ml-dsa-65"`): the home is one
+An embedded single-validator deployment ("home") finalizes under the home
+rule from genesis (`CommitteeScheme::HomeMlDsa65`, byte 2,
+`"home-ml-dsa-65"`); its activation epoch is 0. The home is one
 voter, every listed device has its own ML-DSA-65 voter key
 ([device voter keys](consensus-membership.md#device-voter-keys)), the
 epoch's record lists every device voter key that counts, and one signature
@@ -98,10 +97,53 @@ bytes, so every signature names the device that made it.
   post-quantum epoch's scheme is `either<ML-DSA committee, home>`, chosen by
   the epoch's record, so the runtime scheme nests three ways
   (`either<BLS, either<ML-DSA, home>>`) and stored certificates decode by
-  epoch. A node started as the validator signs with its own voter key and
-  accepts only that key; any other node accepts every listed key. Every node
-  refuses, from the block that removed it, a device its state holds as
-  removed.
+  epoch. A node started as the validator signs with its own voter key. The
+  consensus engine of every node accepts votes only from the holder of the
+  newest term the node knows: the creator, the registry's only member, in
+  term 0, and later the holder its newest stored certificate names, and
+  tracks that holder as a primary peer of every epoch. A backup tracks the
+  device it follows instead: that holder, or, when the holder is the backup
+  itself, the listed device at the address it was told; it also learns the
+  current epoch from that device. Devices asking each other about the term
+  expect the asked device's own key. The finalization of
+  the block consensus starts on is accepted by any listed key, since an
+  earlier term's holder may have signed it. Marshal accepts a certificate
+  by any listed key. Every node refuses, from the block that removed it, a
+  device its state holds as removed.
+- Holder check: before a finalized home block is acknowledged, a validator
+  or backup names the device that signed its finalization and refuses the
+  block with `TermRefusal::NotTermHolder { height, term, signer }` when it
+  knows the holder of the block's term (term 0, or the term of its newest
+  certificate) and the signer is another device. A block of a term between
+  the two, whose certificate the node replaced, stands, as does a block of a
+  later term it has not seen. The refusal stops the node and marks its
+  stores to be taken again from the holder.
+- Devices: the creating device generates its voter key at the first start
+  (`mldsa65-voters/`, before the genesis record is published) and genesis
+  lists it. A paired device is listed with `AddDevice` and enrolls its key
+  with `EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`,
+  both approved by the account key; the key counts from the epoch after the
+  one that executes the enrollment. A device holds no other device's voter
+  seed and no consensus share, and refuses to start with either
+  (`TermRefusal::ForeignKeys`). No API returns a device's secret.
+- Clients: `home_activation_pin` and `home_trust_root` (`HomeTrustRoot`:
+  schedule anchor and the committee of epoch 0) derive the trust root from
+  the genesis record and the genesis block id, so no device vouches for it;
+  `EmbeddedNode::finality_pin` returns the same pin on every device. Later
+  committees come from `vera_getMldsa65CommitteeEvidence`, each certified by
+  its predecessor. Nodes answer the same evidence on p2p channel 15, and a
+  backup asks its peers there for each committee after the newest it
+  verified, so one that starts behind the deployment verifies its later
+  epochs without an RPC source.
+- Restart behind retention: a home's backup restarted behind the active
+  device's retention first certifies the later committees from that
+  evidence, then asks the device it follows for its newest finalization and
+  synchronizes by snapshot from it only when the certified committees cover
+  its epoch, its signer is listed there and not removed, and its signer
+  holds the newest term the backup knows; a finalization above the cut of
+  the backup's newest certificate by an earlier holder is refused. Snapshot
+  synchronization skips the term checks that run block by block, so a
+  refused floor leaves the backup following block by block.
 - Verifiers: `Mldsa65TransitionTrust` accepts a home certificate by any
   listed key; `finalized_artifacts_signed` and
   `FinalityTrust::finalized_block_signed` return the device and the term of
@@ -297,70 +339,25 @@ and the holder's evidence over `vera_getHybridTermCertificate`,
 `HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.
 See [active term](active-term.md#hybrid-term-certificates).
 
-## Validator custody
+## Device keys and switching
 
-Every device's private keys stay on the device that made them. A device
-that replaces the validator generates its own ML-DSA-65 voter key and
-validator transport key, keeps its Ed25519 device key as its consensus and
-network identity, and never receives or loads the outgoing validator's
-Ed25519 key or consensus share. Historical keys, certificates and
-checkpoints stay public verification material.
-
-### The switch
-
-1. The device that takes over nominates itself
-   (`EmbeddedNode::nominate`, `vera_modules::vera::solo_successor`): it
-   stores a new voter seed in `mldsa65-voters/` of its directory and signs a
-   `SoloSuccessor` with its device key (the new identity, which must equal
-   the nominated device), the voter key, the validator transport key and its
-   certified device transport key. The nomination names the outgoing
-   identity, the holder term, the device's admission and the first epoch it
-   votes in.
-2. The operator policy (the account key) approves `StageSoloSuccessor`.
-   The deployment refuses it unless the epoch is at least
-   `SOLO_SUCCESSOR_LEAD` (3) after the one executing it, the registry's only
-   active member is the outgoing identity, no other nomination is pending
-   and the keys were never enrolled; it reserves both keys for the device.
-   Membership commands wait while a nomination is pending.
-3. The deployment publishes the nomination itself
-   (`VeraModule::close_membership_epoch`): the rosters of epochs `E` and
-   `E + 1` (frozen at the last blocks of `E - 3` and `E - 2`) name the
-   device; at the last block of `E - 1` the registry replaces its only member
-   with the device under a new admission, and the finality directory of `E`
-   (and the transport directory, when the deployment has one) names the
-   device's keys. The outgoing committee certifies that block, so every
-   verifier learns the new committee as it learns any successor.
-4. A term certificate whose cut is that boundary block moves the active
-   role ([active term](active-term.md#a-keyless-switch)): the outgoing device
-   hands over and follows, the device calls `EmbeddedNode::succeed` and
-   restarts as `DeviceRole::Successor`. From `E` the outgoing identity and
-   voter key are in no committee: its votes verify nowhere and it refuses to
-   start as validator (`TermRefusal::NotInCommittee`).
-
-From ML-DSA activation a single-validator deployment deals nothing in its
-resharing ceremonies (`NodeSecretStore::silent_from`): a committee of one
-holds the group secret in its share, and a ceremony dealing to another device
-would hand that device the secret. Every later ceremony fails and carries the
-public output forward. A device that validates by committee runs the
-observer store, which panics rather than keep a share. Deployments of several
-validators deal and reshare as before.
-
-A keyless switch needs ML-DSA-65 finality: before activation the only way to
-validate is the genesis share, which does not move. The host-held
-`SoloDeployment` (genesis validator key and share in the host's keystore)
-stays for the device that created the deployment.
+Every device's private keys stay on the device that made them: its Ed25519
+device key (consensus and network identity), its ML-DSA-65 voter key and
+its transport keys. Moving the active role moves no key. A term
+certificate ([active term](active-term.md)) names the holder; the holder
+votes under its own voter key from its first block, and every other node's
+engine accepts only that key. `EmbeddedNode::take_over` refuses with
+`TermRefusal::NotListed { epoch }` until the committee of the epoch after
+the cut lists the device's voter key. A home deals no consensus share: the
+committee of one holds no group secret, and every node runs the observer
+secret store.
 
 ### Liveness
 
-The outgoing validator is the only voter of every epoch before `E`: it must
-finalize the block executing the nomination and every block up to the
-boundary, at least three epochs (768 blocks at 256 blocks per epoch). If it
-stops after the boundary block reached the successor, the account key
-certifies the term change (a two-device home needs both devices for a
-device-approved change) and the successor takes over. If it stops earlier,
-no block finalizes and nothing in this release moves the vote: recovering a
-lost solo voter needs an authority over finality that no device holds alone,
-which is an open decision.
+The account key certifies a takeover without the active device; a majority
+of the listed devices certifies one too (a home with two devices needs both).
+A device whose voter key a committee lists can therefore take over at any
+cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
@@ -401,8 +398,5 @@ revision together, on fresh state.
   follows at once and votes from the next epoch whose dealing it observed.
 - Falcon-512 is not selectable: records and pins carry the scheme byte, but
   enrollment, staging and verification exist for ML-DSA-65 only.
-- A keyless switch moves the vote only at an epoch boundary the outgoing
-  validator finalizes; a validator lost before it is not replaced.
-- A deployment without a transport directory keeps its successor on the
-  classical suite: the nominated transport key is reserved but published
-  only into an existing directory.
+- A device's voter key counts from the epoch after its enrollment executes;
+  before then it cannot hold a term.

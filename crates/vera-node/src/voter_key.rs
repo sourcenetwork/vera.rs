@@ -49,6 +49,9 @@ pub enum VoterKeyError {
     /// The enrollment proof could not be produced.
     #[error("cannot sign validator enrollment")]
     Sign(#[from] SignatureError),
+    /// A device keeps one home voter key, and the directory holds several.
+    #[error("{0} holds more than one voter seed")]
+    Several(std::path::PathBuf),
 }
 
 /// Stage a purpose-specific seed in the destination's voter directory and return
@@ -68,7 +71,7 @@ pub fn stage_voter_key(
     if !home.is_dir() {
         return Err(VoterKeyError::Directory(home.to_owned()));
     }
-    let directory = home.join("mldsa65-voters");
+    let directory = home.join(VOTER_DIRECTORY);
     let seed = match key_id {
         Some(key_id) => {
             let path = directory.join(format!("{}.seed", hex::encode(key_id)));
@@ -116,16 +119,39 @@ pub fn stage_voter_key(
     })
 }
 
-/// Generate a voter key and store its seed in `home`'s voter directory,
-/// where the node finds it once a published committee names its public key.
-pub(crate) fn stage_local(home: &Path) -> Result<SigningKey, VoterKeyError> {
-    if !home.is_dir() {
-        return Err(VoterKeyError::Directory(home.to_owned()));
+/// Directory of a node's ML-DSA-65 voter seeds, one file per key.
+pub(crate) const VOTER_DIRECTORY: &str = "mldsa65-voters";
+
+/// This device's home voter key: the one seed in `home`'s voter directory,
+/// created from operating-system randomness when there is none.
+///
+/// A home lists every device with a voter key of its own. The key never
+/// leaves the device: only its public half goes into the genesis record or
+/// an enrollment. The seed is durable before this returns, so a start
+/// interrupted afterwards finds the same key.
+pub fn device_voter_key(home: &Path) -> Result<SigningKey, VoterKeyError> {
+    std::fs::create_dir_all(home)?;
+    let directory = home.join(VOTER_DIRECTORY);
+    let seeds = seed_files(&directory)?;
+    match seeds.as_slice() {
+        [] => {}
+        [path] => {
+            let seed = read_voter_seed(path).map_err(|error| VoterKeyError::Read {
+                key_id: B256::ZERO,
+                source: Box::new(error),
+            })?;
+            let key = SigningKey::from_seed(&seed);
+            let expected = format!("{}.seed", hex::encode(voter_key_id(&key.public_key())));
+            if path.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
+                return Err(VoterKeyError::WrongKey(voter_key_id(&key.public_key())));
+            }
+            return Ok(key);
+        }
+        _ => return Err(VoterKeyError::Several(directory)),
     }
     let mut seed = Zeroizing::new([0; 32]);
     OsRng.try_fill_bytes(seed.as_mut())?;
     let key = SigningKey::from_seed(&seed);
-    let directory = home.join("mldsa65-voters");
     fs::create_dir_all(&directory)?;
     vera_cli::write_private(
         directory.join(format!(
@@ -135,8 +161,56 @@ pub(crate) fn stage_local(home: &Path) -> Result<SigningKey, VoterKeyError> {
         seed.as_ref(),
     )?;
     #[cfg(unix)]
-    fs::File::open(&directory)?.sync_all()?;
+    {
+        fs::File::open(&directory)?.sync_all()?;
+        fs::File::open(home)?.sync_all()?;
+    }
     #[cfg(feature = "fault-injection")]
-    crate::crash::point(home, "nominated");
+    crate::crash::point(home, "voter-seed");
     Ok(key)
+}
+
+/// The seed files in a voter directory; none when it does not exist.
+pub(crate) fn seed_files(directory: &Path) -> Result<Vec<std::path::PathBuf>, io::Error> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut seeds = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "seed")
+        {
+            seeds.push(path);
+        }
+    }
+    seeds.sort();
+    Ok(seeds)
+}
+
+/// Whether `home`'s voter directory holds the seed of a key `committee` lists
+/// for a device other than `local`.
+pub(crate) fn holds_foreign_seed(
+    home: &Path,
+    committee: &vera_domain::Mldsa65Checkpoint,
+    local: &PublicKey,
+) -> Result<bool, VoterKeyError> {
+    for path in seed_files(&home.join(VOTER_DIRECTORY))? {
+        let seed = read_voter_seed(&path).map_err(|error| VoterKeyError::Read {
+            key_id: B256::ZERO,
+            source: Box::new(error),
+        })?;
+        let key = SigningKey::from_seed(&seed).public_key();
+        if committee
+            .validators
+            .iter()
+            .any(|(identity, listed)| identity != local && *listed == key)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -17,13 +17,7 @@ pub enum EmbedError {
     /// The configuration cannot run.
     #[error("invalid configuration: {0}")]
     Config(&'static str),
-    /// The legacy validator could not move into protected host custody.
-    #[error("cannot migrate solo validator custody: {0}")]
-    CustodyMigration(&'static str),
-    /// The validator cannot safely reopen after migration.
-    #[error("solo validator custody preflight: {0}")]
-    CustodyPreflight(#[source] anyhow::Error),
-    /// The voter key of a nomination could not be generated or stored.
+    /// The device's own voter key could not be generated or read.
     #[error(transparent)]
     VoterKey(#[from] crate::VoterKeyError),
     /// A running node refused a new set of devices.

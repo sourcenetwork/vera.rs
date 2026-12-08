@@ -97,7 +97,7 @@ async fn finalized_height(node: &EmbeddedNode, submission: B256) -> u64 {
             if let Some(proof) = proof {
                 assert!(
                     proof
-                        .verify(submission, node.consensus_key())
+                        .verify_with_finality(submission, &support::HomeTrust::of(node))
                         .unwrap()
                         .success()
                 );

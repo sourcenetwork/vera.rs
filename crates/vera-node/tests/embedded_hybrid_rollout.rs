@@ -1,6 +1,5 @@
 //! An active device moves a running classical deployment to hybrid
-//! transport with two backups, staging the pin with
-//! `prepare_solo_transport_pin`. The backup that takes a certified device
+//! transport with two backups. The backup that takes a certified device
 //! key follows throughout; the one that does not is reached over the
 //! classical suite during the activation epoch, reported as about to be cut
 //! off, and cut off once the next epoch evicts that suite.
@@ -10,21 +9,18 @@ mod backup;
 #[allow(dead_code, reason = "this test uses only the administration helpers")]
 #[path = "support/device_terms.rs"]
 mod device_terms;
-#[allow(dead_code, reason = "this test uses only the shared block reader")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[allow(dead_code, reason = "this test keeps its keys in the host")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
 
-use std::{
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use alloy_primitives::B256;
-use short_epochs::{BLOCKS_PER_EPOCH, deployment, height, run_until};
+use short_epochs::{BLOCKS_PER_EPOCH, height, run_until};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::{
     BlsSigner,
@@ -34,10 +30,7 @@ use vera_client::{
 };
 use vera_crypto::mldsa65::SigningKey;
 use vera_jsonrpc::{NodeStatus, PeerRole, PeerTransport, TransportSuite};
-use vera_node::{
-    CutOffReason, DeviceKey, EmbeddedNode, SoloPacing, TransportCutOff, TransportSeed,
-    prepare_solo_transport_pin,
-};
+use vera_node::{CutOffReason, EmbeddedNode, SoloPacing, TransportCutOff, TransportSeed};
 use zeroize::Zeroizing;
 
 const VALIDATOR_SEED: [u8; 32] = [91; 32];
@@ -81,12 +74,9 @@ fn wait_for(node: &EmbeddedNode, what: &str, holds: impl Fn(&EmbeddedNode) -> bo
 fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_off() {
     let directories: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
     let chain_id = 9_481;
-    let upgraded = DeviceKey::generate().unwrap();
-    let stale = DeviceKey::generate().unwrap();
-    let dealt = short_epochs::listing(
-        &deployment(chain_id, 91),
-        &[upgraded.public_key(), stale.public_key()],
-    );
+    let dealt = short_epochs::deployment_listing(chain_id, 91, 3);
+    let upgraded = dealt.device(1).clone();
+    let stale = dealt.device(2).clone();
     let mut active_settings = backup::active(directories[0].path(), &dealt, &[&upgraded, &stale]);
     active_settings.rpc_listen = Some("127.0.0.1:0".parse().unwrap());
     active_settings.pacing = Some(SoloPacing {
@@ -171,24 +161,28 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
         }],
     };
     let digest = directory.transport_publication_digest().unwrap();
-    let activation_epoch = NonZeroU64::new(activation).unwrap();
+    let pin = serde_json::to_vec(&serde_json::json!({
+        "activation_epoch": activation,
+        "commitment": B256::from(digest),
+    }))
+    .unwrap();
 
     block_on(active.stop()).unwrap();
-    // The helper stages the pin; it refuses another deployment and, once
-    // staged, a different pin.
-    let prepare = |home: &std::path::Path, genesis: [u8; 32], commitment| {
-        prepare_solo_transport_pin(home, B256::from(genesis), activation_epoch, commitment)
-    };
-    let commitment = B256::from(digest);
-    assert!(prepare(directories[0].path(), [3; 32], commitment).is_err());
-    prepare(directories[0].path(), genesis_id, commitment).unwrap();
-    assert!(prepare(directories[0].path(), genesis_id, B256::repeat_byte(4)).is_err());
+    std::fs::write(
+        directories[0].path().join("transport-activation.json"),
+        &pin,
+    )
+    .unwrap();
     active_settings.transport.validator = Some(TransportSeed::new(Zeroizing::new(VALIDATOR_SEED)));
     let active = block_on(EmbeddedNode::start(active_settings)).unwrap();
     let cut_offs = active.transport_cut_off_watch();
 
     block_on(upgraded_backup.stop()).unwrap();
-    prepare(directories[1].path(), genesis_id, commitment).unwrap();
+    std::fs::write(
+        directories[1].path().join("transport-activation.json"),
+        &pin,
+    )
+    .unwrap();
     upgraded_settings.transport.device = Some(device_seed);
     upgraded_settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
     upgraded_backup = block_on(EmbeddedNode::start(upgraded_settings)).unwrap();

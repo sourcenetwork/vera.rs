@@ -61,6 +61,10 @@ pub struct NodeSink {
     checkpoint_capture: Option<CheckpointCapture>,
     transport_archive: Option<crate::validator_transport::TransportArchive>,
     device_transport: Option<crate::validator_transport::ValidatorUpgrader>,
+    term_holders: Option<(
+        crate::term::TermHolders,
+        tokio::sync::mpsc::UnboundedSender<crate::TermRefusal>,
+    )>,
     #[cfg(feature = "fault-injection")]
     crash_directory: Option<std::path::PathBuf>,
 }
@@ -159,6 +163,33 @@ impl NodeSink {
         self
     }
 
+    /// Refuse a home's finalized block that a device not holding its term
+    /// signed, sending the refusal to `refused`, whose receiver ends the node.
+    pub(crate) fn with_term_holders(
+        mut self,
+        holders: Option<crate::term::TermHolders>,
+        refused: tokio::sync::mpsc::UnboundedSender<crate::TermRefusal>,
+    ) -> Self {
+        self.term_holders = holders.map(|holders| (holders, refused));
+        self
+    }
+
+    /// The refusal of a home block whose finalization a device that does
+    /// not hold the block's term signed.
+    #[cfg(feature = "post-quantum")]
+    fn unheld_signature(
+        &self,
+        block: &Block,
+        artifacts: Option<&FinalizationArtifacts>,
+    ) -> Option<crate::TermRefusal> {
+        let (holders, _) = self.term_holders.as_ref()?;
+        let signer = self
+            .checkpoint_capture
+            .as_ref()?
+            .home_signer(block, &artifacts?.finalization)?;
+        holders.refusal(block.height, &signer)
+    }
+
     /// Build the sink from its parts.
     pub fn new(parts: SinkParts) -> Self {
         Self {
@@ -180,6 +211,7 @@ impl NodeSink {
             checkpoint_capture: None,
             transport_archive: None,
             device_transport: None,
+            term_holders: None,
             #[cfg(feature = "fault-injection")]
             crash_directory: None,
         }
@@ -240,6 +272,15 @@ impl FinalizedSink for NodeSink {
         };
         // Marshal serves lookups independently of the stateful callback.
         let artifacts = (self.finalization_lookup)(block.height).await;
+        #[cfg(feature = "post-quantum")]
+        if let Some(refusal) = self.unheld_signature(block, artifacts.as_ref()) {
+            tracing::error!(%refusal, "refusing a finalized block");
+            if let Some((_, refused)) = &self.term_holders {
+                let _ = refused.send(refusal);
+            }
+            // The block stays unacknowledged while the node stops.
+            std::future::pending::<()>().await;
+        }
         let mut records = records.into_iter();
         if let Some(capture) = &self.checkpoint_capture
             && capture.record_key(block).is_some()
@@ -263,7 +304,6 @@ impl FinalizedSink for NodeSink {
                     material.as_ref(),
                     record,
                     backup_device,
-                    self.executor.modules().clone(),
                 )
                 .await
                 .expect("save authenticated committee evidence before acknowledging its boundary");
@@ -420,10 +460,5 @@ impl FinalizedSink for NodeSink {
             .unwrap_or_default();
         recheck(&self.mempool, &self.validator, nonces).await;
         completed();
-        if let Some(capture) = &self.checkpoint_capture {
-            capture
-                .finish_retirement(block)
-                .expect("signal retirement after finalized boundary");
-        }
     }
 }

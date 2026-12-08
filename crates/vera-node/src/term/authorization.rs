@@ -88,12 +88,29 @@ pub struct HybridFollowRoute {
     pub statement: vera_domain::HybridRpcRoute,
 }
 
+/// A term change and what approved it: the operator policy, or a majority
+/// of the account's listed devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum Authorization {
+pub enum Authorization {
+    /// Approved by the operator policy (the account key).
     Classical(TermCertificate),
+    /// Approved by a majority of the listed devices' credentials.
     #[cfg(feature = "post-quantum")]
     Hybrid(Box<HybridTermAuthorization>),
+}
+
+impl From<TermCertificate> for Authorization {
+    fn from(certificate: TermCertificate) -> Self {
+        Self::Classical(certificate)
+    }
+}
+
+#[cfg(feature = "post-quantum")]
+impl From<HybridTermAuthorization> for Authorization {
+    fn from(authorization: HybridTermAuthorization) -> Self {
+        Self::Hybrid(Box::new(authorization))
+    }
 }
 
 impl Authorization {

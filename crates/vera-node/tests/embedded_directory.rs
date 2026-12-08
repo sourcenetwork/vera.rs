@@ -92,40 +92,39 @@ async fn an_occupied_rpc_address_fails_the_start_and_frees_the_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn embedded_start_refuses_a_conflicting_finality_pin() -> anyhow::Result<()> {
-    use std::num::NonZeroU64;
-
+async fn embedded_start_refuses_a_finality_pin_other_than_the_homes() -> anyhow::Result<()> {
     use alloy_primitives::B256;
     use vera_node::Mldsa65ActivationPin;
 
     let directory = tempfile::tempdir()?;
-    let mut configured = config(directory.path());
-    let epoch = NonZeroU64::new(3).unwrap();
-    configured.finality_pin = Some(Mldsa65ActivationPin {
-        epoch,
-        scheme: vera_domain::CommitteeScheme::MlDsa65,
-        commitment: B256::repeat_byte(0x87),
-        archive: None,
-    });
-    std::fs::write(
-        directory.path().join("mldsa65-activation.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "epoch": epoch,
-            "scheme": "ml-dsa-65",
-            "commitment": B256::repeat_byte(0x42),
-        }))?,
-    )?;
+    let created = start(directory.path()).await?;
+    let pin = created.finality_pin()?;
+    assert_eq!(pin.epoch, 0);
+    assert_eq!(pin.scheme, vera_domain::CommitteeScheme::HomeMlDsa65);
+    assert_eq!(
+        vera_node::home_activation_pin(&created.record()?, created.genesis_id())?,
+        Some(pin.clone())
+    );
+    created.stop().await?;
 
+    let mut configured = config(directory.path());
+    configured.finality_pin = Some(Mldsa65ActivationPin {
+        commitment: B256::repeat_byte(0x87),
+        ..pin.clone()
+    });
     let result =
         tokio::time::timeout(Duration::from_secs(60), EmbeddedNode::start(configured)).await?;
     let Err(EmbedError::Stopped(reason)) = result else {
         anyhow::bail!("embedded startup must refuse a conflicting pin");
     };
     assert!(
-        reason.contains("the embedded ML-DSA activation pin conflicts with the deployment file"),
+        reason.contains("the host's finality pin is not the one the home's genesis record derives"),
         "{reason}"
     );
-    let reopened = start(directory.path()).await?;
+    let mut matching = config(directory.path());
+    matching.finality_pin = Some(pin);
+    let reopened =
+        tokio::time::timeout(Duration::from_secs(60), EmbeddedNode::start(matching)).await??;
     reopened.stop().await?;
     Ok(())
 }

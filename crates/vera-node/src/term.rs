@@ -14,6 +14,7 @@ mod control;
 pub(crate) mod fault;
 mod floor;
 mod gate;
+mod holders;
 mod inquiry;
 mod journal;
 mod kept;
@@ -30,7 +31,7 @@ mod wire;
 
 pub(crate) use actor::{Parts, run};
 pub(crate) use archive::{Archived, archived};
-pub(crate) use authorization::Authorization;
+pub use authorization::Authorization;
 #[cfg(feature = "post-quantum")]
 pub use authorization::{HybridFollowRoute, HybridTermAuthorization};
 pub use contest::Contest;
@@ -40,6 +41,7 @@ pub(crate) use control::{Accept, TermControl};
 pub(crate) use control::{Asked, Command};
 pub(crate) use floor::seat;
 pub(crate) use gate::WakeGate;
+pub(crate) use holders::TermHolders;
 pub(crate) use inquiry::{Inquiry, refused};
 pub(crate) use journal::settle_role;
 pub(crate) use probe::{Herald, Probe};

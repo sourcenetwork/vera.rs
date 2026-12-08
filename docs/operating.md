@@ -135,8 +135,7 @@ epoch-zero finality signature suite.
    `transport-activation.json` (`activation_epoch` `A`, `commitment`; with
    `archive_url` naming a node that holds the evidence once `A` has passed)
    and its seed, and starts again. The other validators keep finalizing.
-   An embedded deployment stages the pin with `prepare_solo_transport_pin`
-   (see [embedded node](embedded-node.md#moving-a-deployment-to-hybrid-transport)).
+   An embedded deployment takes the same file in its data directory.
 4. During epoch `A - 2`, operators publish the directory with
    `PublishMldsa65TransportCheckpoint`. Each validator holding the pin
    captures it at the boundary.

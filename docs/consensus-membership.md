@@ -143,7 +143,9 @@ update its address.
 
 A single-validator deployment replaces its only member by another device of
 the account at an epoch boundary, under keys the device made itself
-(`StageSoloSuccessor`, see [post-quantum](post-quantum.md#validator-custody)).
+(`StageSoloSuccessor`). An embedded home does not use it: every listed device
+votes with its own key, and a term certificate moves the active role (see
+[post-quantum](post-quantum.md#device-keys-and-switching)).
 While the nomination waits for its epoch `E`, `addValidator`,
 `removeValidator` and `setValidatorStatus` are refused. The rosters of `E`
 and `E + 1` name the device; at the last block of `E - 1` the registry
@@ -257,6 +259,13 @@ ML-DSA key registry, assignment tag 3). `RemoveDevice` deletes the voter
 record with the device; a home refuses to remove the device that holds its
 only voter key (`DeviceError::LastVoter`). A restored snapshot whose voter
 record has no matching admission is refused.
+
+A device is paired in two account-approved steps: `AddDevice` lists it, and
+`EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`
+enrolls the voter key the device generated in its own directory. The record
+of an epoch lists keys enrolled before that epoch began, so a key counts
+from the epoch after the one that executes the enrollment; until then the
+device cannot take a term over (`TermRefusal::NotListed { epoch }`).
 
 ### Operator keys
 

@@ -51,7 +51,7 @@ async fn apply(
                 .unwrap();
             if let Some(proof) = proof {
                 return proof
-                    .verify(submission, node.consensus_key())
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap()
                     .success();
             }
@@ -112,7 +112,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
     })
     .await
     .expect("first finalized revision");
-    vera_domain::verify_light_block(&first, node.consensus_key()).unwrap();
+    vera_domain::FinalityTrust::finalized_block(&support::HomeTrust::of(&node), &first).unwrap();
     let genesis_id = first
         .parent_hash
         .parse::<alloy_primitives::B256>()

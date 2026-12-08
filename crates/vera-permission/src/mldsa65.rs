@@ -98,6 +98,30 @@ pub fn verify_mldsa65_activation(
     Ok(trust)
 }
 
+/// Authenticate a home's committee of epoch 0 against the commitment its host
+/// derived from the genesis record.
+///
+/// `record` is the borsh-encoded committee of epoch 0 under the home rule. No
+/// block certifies it: the genesis record lists it, and a verifier that pins
+/// the record and the genesis block's identifier holds it already.
+pub fn verify_mldsa65_genesis_activation(
+    record: &[u8],
+    genesis: BlockId,
+    pinned_commitment: B256,
+) -> Result<Mldsa65EpochTrust, EvidenceError> {
+    let checkpoint = decode_mldsa65_checkpoint(record)?;
+    if checkpoint.genesis != genesis
+        || checkpoint.epoch != 0
+        || checkpoint.scheme != CommitteeScheme::HomeMlDsa65
+    {
+        return Err(EvidenceError::Invalid(
+            "a genesis committee is a home's committee of epoch 0 in this deployment",
+        ));
+    }
+    Mldsa65EpochTrust::new(pinned_commitment, checkpoint)
+        .map_err(|_| EvidenceError::Invalid("the genesis committee differs from its pin"))
+}
+
 /// Establish ML-DSA-65 finality from a deployment's genesis record and its
 /// activation pin, with the activation committee's record evidence.
 ///
@@ -120,7 +144,7 @@ pub fn verify_mldsa65_activation_from_genesis(
         .as_deref()
         .ok_or(EvidenceError::Invalid("missing ML-DSA activation record"))?;
     let checkpoint = decode_mldsa65_checkpoint(bytes)?;
-    if checkpoint.epoch != pin.epoch.get() {
+    if checkpoint.epoch != pin.epoch {
         return Err(EvidenceError::Invalid(
             "ML-DSA activation epoch differs from pin",
         ));

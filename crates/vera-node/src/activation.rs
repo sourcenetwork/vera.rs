@@ -95,6 +95,7 @@ pub(crate) fn read_voter_seed(path: &Path) -> Result<Zeroizing<[u8; 32]>, Activa
 }
 
 impl Activation {
+    #[cfg(test)]
     pub(crate) fn from_verified_schedule(
         trust: &Mldsa65TransitionTrust,
     ) -> Result<Self, ActivationError> {
@@ -171,6 +172,33 @@ impl Activation {
             .read()
             .get(&epoch)
             .map(|committee| committee.verifier.clone())
+    }
+
+    /// A home epoch's engine scheme on a node that knows the term's holder:
+    /// it accepts `holder`'s key alone. `None` for a committee's epoch, or
+    /// when the epoch's committee does not list the holder.
+    pub(crate) fn holder_verifier(
+        &self,
+        epoch: Epoch,
+        holder: &PublicKey,
+        floor: Option<bytes::Bytes>,
+    ) -> Option<Arc<EpochScheme>> {
+        let committees = self.0.committees.read();
+        let voters = committees.get(&epoch)?.home.clone()?;
+        HomeScheme::holder(&self.0.namespace, voters, holder, self.0.removed.clone())
+            .ok()
+            .map(|scheme| Arc::new(EpochScheme::Right(Arc::new(scheme.with_floor(floor)))))
+    }
+
+    /// The device a home epoch's committee lists at `index`.
+    pub(crate) fn home_voter(&self, epoch: Epoch, index: u8) -> Option<PublicKey> {
+        let committees = self.0.committees.read();
+        committees
+            .get(&epoch)?
+            .home
+            .as_ref()?
+            .get(usize::from(index))
+            .map(|(identity, _)| identity.clone())
     }
 
     /// Whether `epoch` is a home's: one voter, any listed device key.

@@ -2,16 +2,14 @@
 
 use std::{net::SocketAddr, path::Path};
 
-use commonware_codec::DecodeExt as _;
 use commonware_cryptography::ed25519::PublicKey;
 use vera_config::NodeConfig;
 use vera_genesis::VeraGenesis;
 
-use super::{SoloError, SoloGenesis, adopt::store_record, check_identity, record::decode};
+use super::{
+    GENESIS_FILE, PENDING_FILE, SoloError, SoloGenesis, home::check_home, io, record::decode,
+};
 use crate::PeerSet;
-
-/// Key material a validator keeps in its directory, which a backup must not hold.
-const KEY_FILES: [&str; 2] = ["validator.key", "secrets.json"];
 
 /// Open the deployment `record` describes in `config.data_dir` without any of
 /// its key material, to follow the validator listening at `active`.
@@ -26,7 +24,7 @@ pub(crate) fn follow_solo(
 ) -> Result<(VeraGenesis, PeerSet), SoloError> {
     let directory = &config.data_dir;
     let (genesis, validator) = verify_solo_backup(directory, identity, record)?;
-    store_record(directory, identity, &validator, &genesis, record)?;
+    store_record(directory, identity, &genesis, record)?;
     Ok((
         genesis,
         PeerSet {
@@ -36,35 +34,14 @@ pub(crate) fn follow_solo(
     ))
 }
 
-/// Open the deployment `record` describes in `config.data_dir` for `device`
-/// to validate under its own key, as the committee its state published
-/// names it.
-///
-/// Like a backup, the directory holds none of the genesis validator's key
-/// material: a directory that keeps it is refused.
-pub(crate) fn succeed_solo(
-    config: &NodeConfig,
-    identity: &SoloGenesis,
-    record: &[u8],
-    device: &crate::DeviceKey,
-) -> Result<(VeraGenesis, PeerSet), SoloError> {
-    let directory = &config.data_dir;
-    let (genesis, validator) = verify_solo_backup(directory, identity, record)?;
-    store_record(directory, identity, &validator, &genesis, record)?;
-    let local = device.public_key();
-    let listen = config
-        .network
-        .listen_addr
-        .parse()
-        .map_err(|_| SoloError::ListenAddress(config.network.listen_addr.clone()))?;
-    Ok((
-        genesis,
-        PeerSet {
-            participants: vec![local.clone()],
-            bootstrappers: vec![(local, listen)],
-        },
-    ))
-}
+/// What a directory holds once a node has run in it, or keeps its keys in it.
+const VALIDATOR_STATE: [&str; 5] = [
+    "validator.key",
+    "secrets.json",
+    "native-genesis.bin",
+    "history",
+    "commonware",
+];
 
 /// Verify a backup's public record without opening or updating its directory.
 pub(crate) fn verify_solo_backup(
@@ -73,46 +50,51 @@ pub(crate) fn verify_solo_backup(
     record: &[u8],
 ) -> Result<(VeraGenesis, PublicKey), SoloError> {
     let genesis = decode(record)?;
-    let validator = validator(&genesis)?;
-    check_identity(&genesis, identity, &validator)?;
+    check_home(&genesis, identity)?;
     genesis
         .validate_timestamp()
         .map_err(|error| SoloError::Genesis(error.to_string()))?;
-    if KEY_FILES
-        .iter()
-        .any(|name| directory.join(name).symlink_metadata().is_ok())
-    {
-        return Err(SoloError::Mismatch(
-            "the directory keeps a validator's key material",
-        ));
-    }
-    Ok((genesis, validator))
+    super::home::refuse_foreign_files(directory)?;
+    Ok((genesis.clone(), super::creator(&genesis)?))
 }
 
-/// The only validator of a solo genesis, which is also the only member of its epoch-0 sharing.
-fn validator(genesis: &VeraGenesis) -> Result<PublicKey, SoloError> {
-    let [only] = genesis.validators.as_slice() else {
-        return Err(SoloError::Genesis(
-            "the deployment has more than one validator".into(),
-        ));
-    };
-    let key = hex::decode(&only.consensus_pubkey)
-        .ok()
-        .and_then(|bytes| PublicKey::decode(commonware_codec::Copying(bytes.as_slice())).ok())
-        .ok_or_else(|| SoloError::Genesis("validator key does not decode".into()))?;
-    let players = genesis
-        .decode_epoch_info()
-        .map_err(|error| SoloError::Genesis(error.to_string()))?
-        .ok_or_else(|| SoloError::Genesis("missing epoch information".into()))?
-        .output
-        .players()
-        .clone();
-    if players.len() != 1 || players.position(&key).is_none() {
-        return Err(SoloError::Genesis(
-            "the validator does not hold the deployment's only share".into(),
-        ));
+/// Store `record` in an empty `directory`, or accept the same record already there.
+fn store_record(
+    directory: &Path,
+    identity: &SoloGenesis,
+    genesis: &VeraGenesis,
+    record: &[u8],
+) -> Result<(), SoloError> {
+    let stored = directory.join(GENESIS_FILE);
+    if stored.exists() {
+        let held =
+            VeraGenesis::load(&stored).map_err(|error| SoloError::Genesis(error.to_string()))?;
+        check_home(&held, identity)?;
+        if json(&held)? != json(genesis)? {
+            return Err(SoloError::Mismatch("genesis record"));
+        }
+    } else {
+        if VALIDATOR_STATE
+            .iter()
+            .any(|name| directory.join(name).symlink_metadata().is_ok())
+        {
+            return Err(SoloError::Incomplete(
+                "validator state exists without a genesis",
+            ));
+        }
+        std::fs::create_dir_all(directory).map_err(|source| io(directory, source))?;
+        let pending = directory.join(PENDING_FILE);
+        vera_cli::write_durable(&pending, record).map_err(|source| io(&pending, source))?;
+        #[cfg(feature = "fault-injection")]
+        crate::crash::point(directory, "solo-record");
+        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
+        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
     }
-    Ok(key)
+    Ok(())
+}
+
+fn json(genesis: &VeraGenesis) -> Result<serde_json::Value, SoloError> {
+    serde_json::to_value(genesis).map_err(|error| SoloError::Genesis(error.to_string()))
 }
 
 #[cfg(test)]

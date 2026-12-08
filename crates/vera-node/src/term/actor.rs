@@ -450,7 +450,9 @@ where
                 .as_ref()
                 .and_then(Authorization::classical)
                 .cloned(),
-            waiting: self.holds_back(),
+            // A backup answers under its own key and proposes nothing: its
+            // answer must not read as a device that validates.
+            waiting: self.backup || self.holds_back(),
         }
     }
 
@@ -805,15 +807,10 @@ where
             let context = context.child("term_probe");
             async move {
                 let answer = probe
-                    .exchange(
-                        context,
-                        device.address,
-                        &question,
-                        |message| match message {
-                            Message::Status(status) => Some(status),
-                            _ => None,
-                        },
-                    )
+                    .exchange(context, &device, &question, |message| match message {
+                        Message::Status(status) => Some(status),
+                        _ => None,
+                    })
                     .await;
                 answer.map(|status| (device.key, status))
             }

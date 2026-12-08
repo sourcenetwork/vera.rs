@@ -27,27 +27,19 @@ pub enum TermRefusal {
     /// Only a backup takes the deployment over.
     #[error("this device is the active device")]
     Active,
-    /// A node keeps its keys in files, which a backup's directory must not hold.
-    #[error("switching needs key material held by the host")]
-    KeysInFiles,
-    /// A device that validates under a published committee was given
-    /// another device's key material, or its directory keeps it. It signs
-    /// with its own keys alone.
-    #[error("a successor validates with its own keys and takes no other device's key material")]
+    /// A home's device was given another device's key material, or its
+    /// directory keeps another device's voter seed or a consensus share. It
+    /// signs with its own keys alone.
+    #[error("a home's device validates with its own keys and takes no other device's key material")]
     ForeignKeys,
     /// The committee of the epoch the device would validate in does not
-    /// name its key: another device replaced it, or it was never nominated.
-    #[error("the committee of epoch {epoch} does not name this device")]
-    NotInCommittee {
-        /// The epoch the device would start in.
+    /// list its voter key. A key enrolled during an epoch counts from the
+    /// next one: the device can hold the term once a later epoch's committee
+    /// lists it.
+    #[error("the committee of epoch {epoch} does not list this device's voter key; a key enrolled now counts from epoch {next}", next = epoch.saturating_add(1))]
+    NotListed {
+        /// The epoch the device would validate in.
         epoch: u64,
-    },
-    /// A keyless switch moves the vote at an epoch boundary: the cut must
-    /// be the last block of an epoch.
-    #[error("block {height} is not the last block of an epoch")]
-    NotAtBoundary {
-        /// Height of the certificate's cut.
-        height: u64,
     },
     /// The successor did not report the handover's final block in time.
     #[error("the successor did not confirm block {height} in time")]
@@ -95,25 +87,16 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
-    /// The active voter completed an explicitly planned retirement.
-    #[error("planned ML-DSA voter retired at block {} before epoch {epoch}", cut.height)]
-    PlannedVoterRetirement {
-        /// Term of the certified final predecessor block.
-        term: u64,
-        /// Final predecessor block.
-        cut: vera_domain::TermCut,
-        /// First epoch the outgoing participant does not enter.
-        epoch: u64,
-    },
     /// Another device holds a later hybrid-authorized term.
     #[cfg(feature = "post-quantum")]
     #[error("another device holds hybrid term {0}")]
     SupersededHybrid(u64),
-    /// This device followed the deployment as a backup and has accepted no
-    /// certificate naming it since. It becomes active through a term
+    /// This device followed the deployment as a backup, or did not create
+    /// it, and has accepted no certificate naming it since. It becomes
+    /// active through a term
     /// certificate, or by resuming as the holder of its term
     /// (`EmbeddedNode::resume_stopped`).
-    #[error("this device was a backup and has accepted no term certificate naming it since")]
+    #[error("this device has accepted no term certificate naming it as the validator")]
     NotCertified,
     /// This device holds the newest term it knows of and was marked to take
     /// its stores again from another device. Its stores hold the votes and
@@ -139,6 +122,20 @@ pub enum TermRefusal {
         term: u64,
         /// The term this device holds.
         held: u64,
+    },
+    /// A home's finalized block is signed by a device that does not hold
+    /// the block's term: a deposed device, or one that never held it,
+    /// certified it. The node does not apply it.
+    #[error(
+        "block {height} in term {term} is signed by device {signer}, which does not hold the term"
+    )]
+    NotTermHolder {
+        /// Height of the refused block.
+        height: u64,
+        /// The block's term.
+        term: u64,
+        /// The device whose voter key signed the block's finalization.
+        signer: Box<PublicKey>,
     },
     /// A finalized block of a later term than this device holds does not
     /// extend the device's newest block: the device was replaced, and the

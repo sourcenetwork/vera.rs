@@ -75,7 +75,7 @@ impl RemovedDevices {
         self.0.write().insert(device);
     }
 
-    fn contains(&self, device: &PublicKey) -> bool {
+    pub(crate) fn contains(&self, device: &PublicKey) -> bool {
         self.0.read().contains(device)
     }
 }
@@ -99,6 +99,7 @@ pub(crate) struct HomeScheme {
     holder: Option<u8>,
     signer: Option<(u8, VoterSigningKey)>,
     removed: RemovedDevices,
+    floor: Option<bytes::Bytes>,
 }
 
 impl HomeScheme {
@@ -123,6 +124,7 @@ impl HomeScheme {
             holder: None,
             signer: None,
             removed,
+            floor: None,
         })
     }
 
@@ -155,6 +157,14 @@ impl HomeScheme {
         Ok(scheme)
     }
 
+    /// Also accept the finalization of `proposal`, the encoded block the
+    /// node starts consensus on, by any listed key: an earlier term's holder
+    /// may have signed it.
+    pub(crate) fn with_floor(mut self, proposal: Option<bytes::Bytes>) -> Self {
+        self.floor = proposal;
+        self
+    }
+
     fn index_of(&self, identity: &PublicKey) -> Result<u8, HomeSchemeError> {
         self.voters
             .iter()
@@ -175,8 +185,15 @@ impl HomeScheme {
         let Some((identity, key)) = self.voters.get(usize::from(signed.device)) else {
             return false;
         };
+        if self.removed.contains(identity) {
+            return false;
+        }
         if self.holder.is_some_and(|holder| holder != signed.device)
-            || self.removed.contains(identity)
+            && !(matches!(subject, Subject::Finalize { .. })
+                && self
+                    .floor
+                    .as_ref()
+                    .is_some_and(|floor| *floor == subject.message()))
         {
             return false;
         }

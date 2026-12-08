@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use alloy_primitives::B256;
 use commonware_consensus::types::Epoch;
 use vera_client::administration::{
     Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, decode_mldsa65_checkpoint,
@@ -33,16 +32,6 @@ fn resolve_pin(
     configured: Option<Mldsa65ActivationPin>,
 ) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
     resolve_pin_matching(home, configured, PartialEq::eq)
-}
-
-#[cfg(feature = "post-quantum")]
-pub(crate) fn resolve_offline_pin(
-    home: &Path,
-    configured: Option<Mldsa65ActivationPin>,
-) -> Result<Option<Mldsa65ActivationPin>, CaptureError> {
-    resolve_pin_matching(home, configured, |left, right| {
-        left.epoch == right.epoch && left.commitment == right.commitment
-    })
 }
 
 fn resolve_pin_matching(
@@ -92,12 +81,11 @@ struct BackupDeviceCapture {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CheckpointCapture {
-    activation_epoch: NonZeroU64,
+    activation_epoch: u64,
     scheme: vera_domain::CommitteeScheme,
     anchor: Mldsa65ScheduleAnchor,
     store: Mldsa65EvidenceStore,
     home: std::path::PathBuf,
-    retirement_arming: Option<Arc<parking_lot::Mutex<()>>>,
     archive: Option<Mldsa65EvidenceArchive>,
     direct_archive: bool,
     runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
@@ -130,7 +118,6 @@ impl CheckpointCapture {
             },
             store: Mldsa65EvidenceStore::new(directory),
             home: home.to_owned(),
-            retirement_arming: None,
             archive: pin.archive,
             direct_archive: false,
             runtime: None,
@@ -139,343 +126,31 @@ impl CheckpointCapture {
         }))
     }
 
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn verify_planned_voter(
-        home: &Path,
-        anchor: (BlockId, NonZeroU64, ConsensusPublicKey),
-        configured: Option<Mldsa65ActivationPin>,
-        cut: vera_domain::TermCut,
-        identity: &vera_domain::PublicKey,
-    ) -> anyhow::Result<Mldsa65TransitionTrust> {
-        let (genesis, epoch_length, historical_key) = anchor;
-        let capture = Self::load(home, genesis, epoch_length, historical_key, configured)?
-            .ok_or_else(|| anyhow::anyhow!("planned takeover requires a pinned ML-DSA schedule"))?;
-        let (trust, epoch) = capture.planned_transition(cut, identity)?;
-        Self::verify_voter_ready(home, &trust, epoch, identity)?;
-        Ok(trust)
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn planned_transition(
-        &self,
-        cut: vera_domain::TermCut,
-        identity: &vera_domain::PublicKey,
-    ) -> anyhow::Result<(Mldsa65TransitionTrust, Epoch)> {
-        let (trust, successor) = self.planned_schedule(cut)?;
-        let activation = crate::activation::Activation::from_verified_schedule(&trust)?;
-        let key_id = activation
-            .voter_key_id(successor, identity)
-            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
-        let previous_key_id = activation
-            .voter_key_id(Epoch::new(successor.get() - 1), identity)
-            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
-        anyhow::ensure!(
-            key_id != previous_key_id,
-            "the successor directory retains the incumbent ML-DSA voter key",
-        );
-        Ok((trust, successor))
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn planned_schedule(
-        &self,
-        cut: vera_domain::TermCut,
-    ) -> anyhow::Result<(Mldsa65TransitionTrust, Epoch)> {
-        let epoch_length = self.anchor.epoch_length.get();
-        let next_height = cut.height.checked_add(1).ok_or(CaptureError::Height)?;
-        anyhow::ensure!(
-            next_height % epoch_length == 0,
-            "planned takeover requires the final block of an epoch",
-        );
-        let epoch = next_height / epoch_length;
-        anyhow::ensure!(
-            epoch > self.activation_epoch.get(),
-            "planned takeover requires a successor ML-DSA epoch",
-        );
-        let trust = self.store.restore(&self.anchor, epoch - 1)?;
-        anyhow::ensure!(
-            trust.activation_epoch() == self.activation_epoch.get(),
-            "the archived ML-DSA activation differs from its pin",
-        );
-        let evidence = self
-            .store
-            .archived_evidence(self.activation_epoch.get(), epoch)?
-            .ok_or(CaptureError::Boundary)?;
-        let boundary = trust.finalized_for_successor(&evidence.revision, epoch)?;
-        anyhow::ensure!(
-            boundary.height == cut.height && boundary.id().0 == cut.block,
-            "the certified successor boundary differs from the takeover cut",
-        );
-
-        let successor = vera_client::administration::verify_mldsa65_successor(
-            &serde_json::to_vec(&evidence)?,
-            &trust,
-            epoch,
-        )?;
-        Ok((trust.with_successor(successor)?, Epoch::new(epoch)))
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn verify_voter_ready(
-        home: &Path,
-        trust: &Mldsa65TransitionTrust,
-        epoch: Epoch,
-        identity: &vera_domain::PublicKey,
-    ) -> anyhow::Result<()> {
-        let activation = crate::activation::Activation::from_verified_schedule(trust)?;
-        let key_id = activation
-            .voter_key_id(epoch, identity)
-            .ok_or(crate::activation::ActivationError::UnknownValidator)?;
-        activation.load_voter(
-            epoch,
-            identity,
-            &home.join("mldsa65-voters").join(format!("{key_id}.seed")),
-        )?;
-        Ok(())
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn arm_retirement(
-        &self,
-        participant: vera_domain::PublicKey,
-        devices: (&vera_modules::vera::devices::DeviceSet, B256, B256),
-        term: u64,
-        epoch: u64,
-        evidence: &[u8],
-        transport_evidence: Option<&[u8]>,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            epoch > self.activation_epoch.get(),
-            "retirement requires an ML-DSA successor"
-        );
-        anyhow::ensure!(
-            self.archived_evidence(epoch)?.is_none(),
-            "the successor boundary is already certified locally",
-        );
-        let trust = self.store.restore(&self.anchor, epoch - 1)?;
-        anyhow::ensure!(
-            trust.activation_epoch() == self.activation_epoch.get(),
-            "retirement activation epoch differs from its pin"
-        );
-        let successor =
-            vera_client::administration::verify_mldsa65_successor(evidence, &trust, epoch)?;
-        let predecessor = trust
-            .checkpoint_at(epoch - 1)
-            .ok_or(CaptureError::Boundary)?;
-        let key = |checkpoint: &vera_domain::Mldsa65Checkpoint| {
-            checkpoint
+    /// Whether the verified committee of `epoch` lists `identity`; `None`
+    /// while the schedule does not reach the epoch.
+    pub(crate) fn lists(&self, epoch: u64, identity: &vera_domain::PublicKey) -> Option<bool> {
+        let verified = self.verified.read();
+        let committee = verified.as_ref()?.checkpoint_at(epoch)?;
+        Some(
+            committee
                 .validators
                 .iter()
-                .find(|(identity, _)| identity == &participant)
-                .map(|(_, key)| *key)
-        };
-        anyhow::ensure!(
-            key(predecessor).is_some()
-                && key(successor.checkpoint()).is_some()
-                && key(predecessor) != key(successor.checkpoint()),
-            "retirement requires the certified successor to rotate this validator's voter key",
-        );
-        let response: RecordResponse = serde_json::from_slice(evidence)?;
-        let publication = trust.finalized_for_successor(&response.revision, epoch)?;
-        let boundary = epoch
-            .checked_mul(self.anchor.epoch_length.get())
-            .and_then(|height| height.checked_sub(1))
-            .ok_or(CaptureError::Height)?;
-        anyhow::ensure!(
-            publication.height < boundary && publication.term == term,
-            "retirement must be armed in its owning term before the boundary"
-        );
-        crate::validator_transport::verify_retirement_successor(
-            &self.home,
-            self.anchor.epoch_length,
-            &participant,
-            term,
-            epoch,
-            transport_evidence,
-            &trust,
-        )?;
-        crate::voter_retirement::VoterRetirement::new(
-            self.anchor.genesis,
-            participant,
-            devices,
-            term,
-            epoch,
-            (
-                predecessor.commitment(),
-                successor.checkpoint().commitment(),
-            ),
-        )?
-        .arm(&self.home)
+                .any(|(listed, _)| listed == identity),
+        )
     }
 
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn retired_follow_trust(
-        &self,
-        retirement: crate::PlannedVoterRetirement,
-        incumbent: &vera_domain::PublicKey,
-        memory: crate::HistoryMemory,
-    ) -> anyhow::Result<(
-        crate::voter_retirement::VoterRetirement,
-        Mldsa65TransitionTrust,
-    )> {
-        let intent = crate::voter_retirement::VoterRetirement::load(&self.home)?
-            .ok_or(CaptureError::Boundary)?;
-        anyhow::ensure!(
-            intent.genesis == self.anchor.genesis.0
-                && intent.participant == crate::term::device_id(incumbent)
-                && intent.term == retirement.term
-                && intent.epoch == retirement.successor_epoch
-                && intent.boundary == Some(retirement.cut.block),
-            "retired follow differs from the durable retirement",
-        );
-        let exact_height = intent
-            .epoch
-            .checked_mul(self.anchor.epoch_length.get())
-            .and_then(|height| height.checked_sub(1))
-            .ok_or(CaptureError::Height)?;
-        anyhow::ensure!(
-            retirement.cut.height == exact_height,
-            "retirement cut is not the successor boundary"
-        );
-        let schedule = self.retired_follow_schedule(&intent, retirement.cut)?;
-        let history = crate::FinalizedHistory::open_stored(
-            &self.home.join("history"),
-            &intent.genesis,
-            Some(memory),
-        )?;
-        anyhow::ensure!(
-            history.head_height() == exact_height
-                && history
-                    .stored_block(exact_height)?
-                    .is_some_and(|block| block.id().0 == retirement.cut.block),
-            "retired history does not end at the certified cut",
-        );
-        Ok((intent, schedule))
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn retired_follow_schedule(
-        &self,
-        intent: &crate::voter_retirement::VoterRetirement,
-        cut: vera_domain::TermCut,
-    ) -> anyhow::Result<Mldsa65TransitionTrust> {
-        let schedule = self.store.restore(&self.anchor, intent.epoch)?;
-        anyhow::ensure!(
-            schedule.activation_epoch() == self.activation_epoch.get(),
-            "the archived ML-DSA activation differs from its pin"
-        );
-        let evidence = self
-            .archived_evidence(intent.epoch)?
-            .ok_or(CaptureError::Boundary)?;
-        let certified = schedule.finalized_for_successor(&evidence.revision, intent.epoch)?;
-        anyhow::ensure!(
-            intent.check(&schedule, &certified, None)? == cut,
-            "retirement cut differs from its certificate"
-        );
-        Ok(schedule)
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn stored_follow_schedule(
-        &self,
-        cut_height: u64,
-    ) -> anyhow::Result<Mldsa65TransitionTrust> {
-        self.store
-            .restore_for_startup(
-                &self.anchor,
-                self.activation_epoch.get(),
-                cut_height / self.anchor.epoch_length.get(),
-            )?
-            .ok_or_else(|| CaptureError::Boundary.into())
-    }
-
-    pub(crate) fn recover_retirement(
-        &self,
-        local: &vera_domain::PublicKey,
-        history: &crate::FinalizedHistory,
-        runtime: &crate::runtime_scheme::RuntimeSchedule,
-    ) -> anyhow::Result<()> {
-        let Some(intent) = crate::voter_retirement::VoterRetirement::load(&self.home)? else {
-            return Ok(());
-        };
-        anyhow::ensure!(
-            intent.genesis == self.anchor.genesis.0
-                && intent.participant == crate::term::device_id(local),
-            "retirement belongs to another deployment or participant"
-        );
-        let height = intent
-            .epoch
-            .checked_mul(self.anchor.epoch_length.get())
-            .and_then(|height| height.checked_sub(1))
-            .ok_or(CaptureError::Height)?;
-        let Some(evidence) = self.archived_evidence(intent.epoch)? else {
-            anyhow::ensure!(
-                history.head_height() < height && intent.boundary.is_none(),
-                "planned voter retirement is missing its certified boundary",
-            );
-            return Ok(());
-        };
-        let schedule = self.store.restore(&self.anchor, intent.epoch)?;
-        let certified = schedule.finalized_for_successor(&evidence.revision, intent.epoch)?;
-        anyhow::ensure!(
-            certified.height == height,
-            "retained proof is not the planned epoch boundary"
-        );
-        let cut = intent.check(&schedule, &certified, None)?;
-        if history.head_height() < height {
-            // The proof can be one block ahead of durable execution after a crash.
-            // Bar the successor engine while replay rechecks the boundary admissions.
-            runtime.fence_retirement(Epoch::new(intent.epoch), cut, intent.term);
-            return Ok(());
-        }
-        let durable = history
-            .stored_block(height)?
-            .ok_or(CaptureError::Boundary)?;
-        anyhow::ensure!(
-            certified == durable,
-            "retirement requires its certified boundary in local history"
-        );
-        anyhow::ensure!(
-            intent.boundary.is_some(),
-            "planned retirement was interrupted before its admission checks completed"
-        );
-        Err(crate::TermRefusal::PlannedVoterRetirement {
-            term: intent.term,
-            cut,
-            epoch: intent.epoch,
-        }
-        .into())
-    }
-
-    pub(crate) fn finish_retirement(&self, block: &Block) -> anyhow::Result<()> {
-        let Some(runtime) = &self.runtime else {
-            return Ok(());
-        };
-        let Some((_, cut)) = runtime.retirement_cut() else {
-            return Ok(());
-        };
-        if cut.height != block.height {
-            return Ok(());
-        }
-        anyhow::ensure!(
-            cut.block == block.id().0,
-            "finalized retirement cut changed"
-        );
-        runtime.retire_at(block);
-        Ok(())
+    /// Install a home's committee of epoch 0, which its genesis record lists,
+    /// as the schedule's activation.
+    pub(crate) fn install_genesis_committee(&self, record: &[u8]) -> Result<(), CaptureError> {
+        Ok(self.store.store_genesis_activation(&self.anchor, record)?)
     }
 
     pub(crate) const fn activation_epoch(&self) -> Epoch {
-        Epoch::new(self.activation_epoch.get())
+        Epoch::new(self.activation_epoch)
     }
 
-    pub(crate) fn with_runtime(
-        mut self,
-        runtime: crate::runtime_scheme::RuntimeSchedule,
-        retirement_arming: Option<Arc<parking_lot::Mutex<()>>>,
-    ) -> Self {
+    pub(crate) fn with_runtime(mut self, runtime: crate::runtime_scheme::RuntimeSchedule) -> Self {
         self.runtime = Some(runtime);
-        self.retirement_arming = retirement_arming;
         self
     }
 
@@ -512,15 +187,15 @@ impl CheckpointCapture {
                     .restore_mldsa65_from_archive(
                         &self.store,
                         &self.anchor,
-                        self.activation_epoch.get(),
-                        required_epoch.max(archive.through_epoch.get()),
+                        self.activation_epoch,
+                        required_epoch.max(archive.through_epoch),
                     )
                     .await?,
             )
         } else {
             let store = self.store.clone();
             let anchor = self.anchor;
-            let first = self.activation_epoch.get();
+            let first = self.activation_epoch;
             tokio::task::spawn_blocking(move || {
                 store.restore_for_startup(&anchor, first, required_epoch)
             })
@@ -544,7 +219,7 @@ impl CheckpointCapture {
         epoch: u64,
         fallback: Option<&vera_client::VeraClient>,
     ) -> Result<Option<Arc<Mldsa65TransitionTrust>>, CaptureError> {
-        if epoch < self.activation_epoch.get() {
+        if epoch < self.activation_epoch {
             return Ok(None);
         }
         if let Some(policy) = self.verified.read().as_ref()
@@ -559,15 +234,10 @@ impl CheckpointCapture {
                 &owned
             }
             (None, Some(client)) => client,
-            (None, None) => return Err(CaptureError::Boundary),
+            (None, None) => return Err(CaptureError::NoSource { epoch }),
         };
         let policy = client
-            .restore_mldsa65_from_archive(
-                &self.store,
-                &self.anchor,
-                self.activation_epoch.get(),
-                epoch,
-            )
+            .restore_mldsa65_from_archive(&self.store, &self.anchor, self.activation_epoch, epoch)
             .await?;
         Ok(Some(self.install_verified(policy)?))
     }
@@ -666,24 +336,51 @@ impl CheckpointCapture {
         Ok(schedule)
     }
 
+    /// The epoch after the newest committee this capture verified.
+    pub(crate) fn next_committee_epoch(&self) -> u64 {
+        self.verified
+            .read()
+            .as_ref()
+            .map_or(self.activation_epoch, |trust| {
+                trust.latest_epoch().saturating_add(1)
+            })
+    }
+
+    /// Verify `evidence` of the committee of `epoch` against the committees
+    /// before it, keep it and install it.
+    pub(crate) async fn install_committee_evidence(
+        &self,
+        epoch: u64,
+        evidence: &[u8],
+    ) -> Result<(), CaptureError> {
+        let store = self.store.clone();
+        let anchor = self.anchor;
+        let evidence = evidence.to_vec();
+        let schedule = tokio::task::spawn_blocking(move || {
+            store.store_successor(&anchor, epoch, &evidence)?;
+            store.restore(&anchor, epoch)
+        })
+        .await??;
+        self.install_verified(schedule).map(|_| ())
+    }
+
     pub(crate) fn archived_evidence(
         &self,
         epoch: u64,
     ) -> Result<Option<RecordResponse>, Mldsa65EvidenceError> {
-        self.store
-            .archived_evidence(self.activation_epoch.get(), epoch)
+        self.store.archived_evidence(self.activation_epoch, epoch)
     }
 
     fn successor_epoch(&self, block: &Block) -> Option<u64> {
         let next = block.height.checked_add(1)?;
         let length = self.anchor.epoch_length.get();
         let epoch = next / length;
-        (next % length == 0 && epoch >= self.activation_epoch.get()).then_some(epoch)
+        (next % length == 0 && epoch >= self.activation_epoch).then_some(epoch)
     }
 
     pub(crate) fn record_key(&self, block: &Block) -> Option<Vec<u8>> {
         let epoch = self.successor_epoch(block)?;
-        Some(if epoch == self.activation_epoch.get() {
+        Some(if epoch == self.activation_epoch {
             CHECKPOINT_KEY.to_vec()
         } else {
             successor_checkpoint_key(epoch)
@@ -710,7 +407,7 @@ impl CheckpointCapture {
 
     pub(crate) fn backup_device_record_key(&self, block: &Block) -> Option<Vec<u8>> {
         let device = self.backup_device.as_ref()?;
-        (self.successor_epoch(block)? > self.activation_epoch.get()
+        (self.successor_epoch(block)? > self.activation_epoch
             && block.height >= device.anchor.minimum_height)
             .then(|| device_transport_key(&device.anchor.device))
     }
@@ -768,10 +465,9 @@ impl CheckpointCapture {
         epoch_material: Option<&StoredEpochMaterial>,
         record: RecordProof,
         backup_device: Option<RecordProof>,
-        modules: std::sync::Arc<std::sync::RwLock<vera_modules::ModuleState>>,
     ) -> Result<(), CaptureError> {
         let epoch = self.successor_epoch(block).ok_or(CaptureError::Boundary)?;
-        let activation = epoch == self.activation_epoch.get();
+        let activation = epoch == self.activation_epoch;
         let epoch_material: &[u8] = if activation {
             &epoch_material.ok_or(CaptureError::BlsMaterial)?.bytes
         } else {
@@ -781,10 +477,9 @@ impl CheckpointCapture {
         let store = self.store.clone();
         let anchor = self.anchor;
         let capture = self.clone();
-        let first = self.activation_epoch.get();
+        let first = self.activation_epoch;
         let block = block.clone();
         tokio::task::spawn_blocking(move || {
-            let _arming = capture.retirement_arming.as_ref().map(|lock| lock.lock());
             if activation {
                 let value = record.value.as_deref().ok_or(CaptureError::Boundary)?;
                 if decode_mldsa65_checkpoint(value)?.epoch != epoch {
@@ -801,38 +496,10 @@ impl CheckpointCapture {
             } else {
                 store.store_successor(&anchor, epoch, &proof)?;
             }
-            if let Some(runtime) = &capture.runtime {
+            if capture.runtime.is_some() {
                 let schedule = store
                     .restore_for_startup(&anchor, first, epoch)?
                     .ok_or(CaptureError::Boundary)?;
-                if let Some(local) = runtime.voter_identity()
-                    && let Some(mut intent) =
-                        crate::voter_retirement::VoterRetirement::load(&capture.home)
-                            .map_err(CaptureError::Retirement)?
-                    && intent.epoch <= epoch
-                {
-                    let check = || -> anyhow::Result<_> {
-                        anyhow::ensure!(
-                            intent.epoch == epoch
-                                && intent.participant == crate::term::device_id(local),
-                            "armed voter retirement missed its exact boundary"
-                        );
-                        let devices = modules
-                            .read()
-                            .map_err(|_| anyhow::anyhow!("module state lock poisoned"))?
-                            .vera
-                            .devices()?;
-                        intent.check(&schedule, &block, Some(&devices))
-                    };
-                    let cut = check().map_err(CaptureError::Retirement)?;
-                    // Record the verified cut and admissions before publishing history.
-                    // Recovery only exposes the retirement once that same cut is durable.
-                    intent.boundary = Some(cut.block);
-                    intent
-                        .store(&capture.home)
-                        .map_err(CaptureError::Retirement)?;
-                    runtime.fence_retirement(Epoch::new(epoch), cut, intent.term);
-                }
                 if let Some(proof) = backup_device {
                     capture
                         .persist_backup_device(proof, block.id(), &schedule)
@@ -846,6 +513,27 @@ impl CheckpointCapture {
     }
 }
 
+impl CheckpointCapture {
+    /// The device whose voter key signed `finalization` of `block`, when its
+    /// epoch is a home's that the verified schedule covers.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn home_signer(
+        &self,
+        block: &Block,
+        finalization: &[u8],
+    ) -> Option<vera_domain::HomeSigner> {
+        let trust = self.verified.read().clone()?;
+        let revision = LightBlock::from_parts(block, finalization, &[]);
+        match trust.finalized_block_signed(&revision) {
+            Ok((_, signer)) => signer,
+            Err(error) => {
+                tracing::debug!(%error, height = block.height, "cannot name a finalization's signer");
+                None
+            }
+        }
+    }
+}
+
 impl FinalityTrust for CheckpointCapture {
     fn finalized_block(&self, revision: &LightBlock) -> Result<Block, LightBlockError> {
         if let Some(trust) = self.verified.read().clone() {
@@ -855,7 +543,7 @@ impl FinalityTrust for CheckpointCapture {
             revision,
             &self.anchor.historical_key,
             self.anchor.epoch_length,
-            self.activation_epoch.get(),
+            self.activation_epoch,
         )
     }
 }
@@ -939,10 +627,11 @@ impl CaptureError {
     const fn is_unavailable(&self) -> bool {
         matches!(
             self,
-            Self::Evidence(
-                Mldsa65EvidenceError::MissingArchivedEpoch(_)
-                    | Mldsa65EvidenceError::Evidence(vera_client::ClientError::Transport(_))
-            )
+            Self::NoSource { .. }
+                | Self::Evidence(
+                    Mldsa65EvidenceError::MissingArchivedEpoch(_)
+                        | Mldsa65EvidenceError::Evidence(vera_client::ClientError::Transport(_))
+                )
         )
     }
 }
@@ -964,8 +653,6 @@ pub(crate) enum CaptureError {
     },
     #[error("paired backup device proof: {0:#}")]
     BackupDevice(#[source] anyhow::Error),
-    #[error("planned voter retirement: {0:#}")]
-    Retirement(#[source] anyhow::Error),
     #[error("the ML-DSA activation pin is missing while its evidence exists")]
     MissingPin,
     #[error("the embedded ML-DSA activation pin conflicts with the deployment file")]
@@ -976,6 +663,10 @@ pub(crate) enum CaptureError {
     PinSize,
     #[error("the ML-DSA checkpoint differs from the required boundary")]
     Boundary,
+    /// No archive serves the committee; a home's peers may still send it on
+    /// the committee channel.
+    #[error("no source has served the ML-DSA committee of epoch {epoch} yet")]
+    NoSource { epoch: u64 },
     #[error("the historical BLS verifier material is missing at activation")]
     BlsMaterial,
     #[error(transparent)]
@@ -994,6 +685,8 @@ pub(crate) enum CaptureError {
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::B256;
+
     use super::*;
 
     /// A validator that slept through a transport rotation has neither the committee nor an
@@ -1009,7 +702,7 @@ mod tests {
             NonZeroU64::new(16).unwrap(),
             deployment.key(),
             Some(Mldsa65ActivationPin {
-                epoch: NonZeroU64::MIN,
+                epoch: 1,
                 scheme: vera_domain::CommitteeScheme::MlDsa65,
                 commitment: B256::repeat_byte(0x29),
                 archive: None,
@@ -1020,7 +713,7 @@ mod tests {
         assert!(capture.trust_through(0, None).await?.is_none());
         assert!(matches!(
             capture.trust_through(2, None).await,
-            Err(CaptureError::Boundary)
+            Err(CaptureError::NoSource { epoch: 2 })
         ));
         let source = vera_client::VeraClient::new("http://127.0.0.1:1");
         let fetched = capture.trust_through(2, Some(&source)).await;
@@ -1078,7 +771,7 @@ mod tests {
             NonZeroU64::new(16).unwrap(),
             deployment.key(),
             Some(Mldsa65ActivationPin {
-                epoch: NonZeroU64::MIN,
+                epoch: 1,
                 scheme: vera_domain::CommitteeScheme::MlDsa65,
                 commitment: B256::repeat_byte(0x29),
                 archive: None,
@@ -1144,7 +837,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let deployment = TestDeployment::new(48);
         let pin = Mldsa65ActivationPin {
-            epoch: NonZeroU64::MIN,
+            epoch: 1,
             scheme: vera_domain::CommitteeScheme::MlDsa65,
             commitment: B256::repeat_byte(0x29),
             archive: None,
@@ -1188,7 +881,7 @@ mod tests {
     fn embedded_activation_pin_agrees_with_disk_and_survives_missing_file() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         let pin = Mldsa65ActivationPin {
-            epoch: NonZeroU64::new(3).unwrap(),
+            epoch: 3,
             scheme: vera_domain::CommitteeScheme::MlDsa65,
             commitment: B256::repeat_byte(0x87),
             archive: None,
@@ -1218,29 +911,6 @@ mod tests {
             resolve_pin(home.path(), Some(pin.clone()))?,
             Some(pin.clone())
         );
-        #[cfg(feature = "post-quantum")]
-        {
-            let external = Mldsa65ActivationPin {
-                archive: Some(Mldsa65EvidenceArchive {
-                    url: "http://offline.invalid".into(),
-                    through_epoch: pin.epoch,
-                }),
-                ..pin
-            };
-            assert_eq!(
-                resolve_offline_pin(home.path(), Some(external.clone()))?,
-                Some(external)
-            );
-            let different = Mldsa65ActivationPin {
-                epoch: NonZeroU64::new(4).unwrap(),
-                scheme: vera_domain::CommitteeScheme::MlDsa65,
-                ..pin.clone()
-            };
-            assert!(matches!(
-                resolve_offline_pin(home.path(), Some(different)),
-                Err(CaptureError::ConflictingPin)
-            ));
-        }
         let different = Mldsa65ActivationPin {
             commitment: B256::repeat_byte(0x42),
             ..pin
