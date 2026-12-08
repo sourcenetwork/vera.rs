@@ -234,7 +234,7 @@ impl CheckpointCapture {
                 &owned
             }
             (None, Some(client)) => client,
-            (None, None) => return Err(CaptureError::Boundary),
+            (None, None) => return Err(CaptureError::NoSource { epoch }),
         };
         let policy = client
             .restore_mldsa65_from_archive(&self.store, &self.anchor, self.activation_epoch, epoch)
@@ -627,10 +627,11 @@ impl CaptureError {
     const fn is_unavailable(&self) -> bool {
         matches!(
             self,
-            Self::Evidence(
-                Mldsa65EvidenceError::MissingArchivedEpoch(_)
-                    | Mldsa65EvidenceError::Evidence(vera_client::ClientError::Transport(_))
-            )
+            Self::NoSource { .. }
+                | Self::Evidence(
+                    Mldsa65EvidenceError::MissingArchivedEpoch(_)
+                        | Mldsa65EvidenceError::Evidence(vera_client::ClientError::Transport(_))
+                )
         )
     }
 }
@@ -662,6 +663,10 @@ pub(crate) enum CaptureError {
     PinSize,
     #[error("the ML-DSA checkpoint differs from the required boundary")]
     Boundary,
+    /// No archive serves the committee; a home's peers may still send it on
+    /// the committee channel.
+    #[error("no source has served the ML-DSA committee of epoch {epoch} yet")]
+    NoSource { epoch: u64 },
     #[error("the historical BLS verifier material is missing at activation")]
     BlsMaterial,
     #[error(transparent)]
@@ -708,7 +713,7 @@ mod tests {
         assert!(capture.trust_through(0, None).await?.is_none());
         assert!(matches!(
             capture.trust_through(2, None).await,
-            Err(CaptureError::Boundary)
+            Err(CaptureError::NoSource { epoch: 2 })
         ));
         let source = vera_client::VeraClient::new("http://127.0.0.1:1");
         let fetched = capture.trust_through(2, Some(&source)).await;

@@ -821,6 +821,7 @@ pub async fn run_node_with_options(
             finalized_blocks.last_index(),
             &genesis_block.id().0,
             history_memory,
+            &certificate_codec,
         )
         .await?;
         let settled = crate::term::settle_seating(

@@ -262,7 +262,7 @@ async fn cut_back(
         let (height, bytes) = entry?;
         let certificate = Certificate::decode_cfg(
             commonware_codec::Copying(bytes.as_slice()),
-            &commonware_consensus::simplex::scheme::either::Config::Left(()),
+            &config.codec_config,
         )
         .map_err(|error| TermRefusal::Record {
             path: kept::path(directory),

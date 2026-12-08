@@ -123,7 +123,7 @@ fn a_block_built_ahead_of_its_turn_does_not_finalize_above_the_cut_of_a_handover
 fn a_backup_takes_over_past_the_certificate_of_a_block_it_never_received() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_511;
-    let dealt = short_epochs::deployment(chain_id, 101);
+    let dealt = short_epochs::deployment_listing(chain_id, 101, 3);
     let [first, second, third] = devices(
         [
             directories[0].path(),
