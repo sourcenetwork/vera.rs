@@ -44,6 +44,9 @@ fn deployment(genesis: u8, scheme: CommitteeScheme, seeds: &[u8]) -> MldsaTestDe
     MldsaTestDeployment::new(B256::repeat_byte(genesis), scheme, EPOCH, &members)
 }
 
+/// Changes to the four native partitions, in partition order.
+type Changes = [Vec<(Vec<u8>, Option<Vec<u8>>)>; 4];
+
 struct Captured {
     root: B256,
     record: Option<RecordProof>,
@@ -52,11 +55,7 @@ struct Captured {
 
 /// Commit `changes` to the four partitions and prove `record` in the vera
 /// partition and the snapshot of `policy` at the resulting root.
-fn capture(
-    changes: [Vec<(Vec<u8>, Option<Vec<u8>>)>; 4],
-    record: Option<Vec<u8>>,
-    policy: Option<String>,
-) -> Captured {
+fn capture(changes: Changes, record: Option<Vec<u8>>, policy: Option<String>) -> Captured {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {

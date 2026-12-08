@@ -85,7 +85,7 @@ fn a_home_is_registered_by_its_genesis_block_and_first_committee() {
         Ok(record.clone())
     );
     // The identifier binds the first committee: another record does not decode under it.
-    let mut other_root = record.clone();
+    let mut other_root = record;
     other_root.finality.as_mut().unwrap().root = B256::repeat_byte(1);
     assert_eq!(
         DeploymentRecord::decode(&deployment, &other_root.encode()),
@@ -159,7 +159,7 @@ fn a_deployment_registered_by_its_key_takes_its_activation_committee_once() {
     let finality = record.finality.unwrap();
     assert_eq!((finality.activation_epoch, finality.known_epoch), (2, 2));
     assert!(!record.is_home());
-    assert_eq!(module.committee_at(&record, 2), Ok(activation.clone()));
+    assert_eq!(module.committee_at(&record, 2), Ok(activation));
     assert_eq!(
         module.committee_at(&record, 1),
         Err(AnchorError::CommitteeUnknown { epoch: 1, known: 2 })

@@ -39,7 +39,7 @@ fn only_a_registered_deployment_is_anchored() {
     let anchored = module
         .record_anchor(&context(1), &deployment, &revision(10, 0, 1))
         .unwrap();
-    assert_eq!(anchored.record.consensus_key, Some(key.clone().into()));
+    assert_eq!(anchored.record.consensus_key, Some(key.into()));
 }
 
 #[test]
