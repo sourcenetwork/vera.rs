@@ -66,7 +66,7 @@ async fn answer(origins: &[&str], request: HttpRequest<()>) -> (HttpResponse, us
     (response, calls.load(Ordering::SeqCst))
 }
 
-fn header<'a>(response: &'a HttpResponse, name: http::header::HeaderName) -> Option<&'a str> {
+fn header(response: &HttpResponse, name: http::header::HeaderName) -> Option<&str> {
     response
         .headers()
         .get(name)
