@@ -709,6 +709,39 @@ plaintext key files into host custody, `prepare_solo_transport_pin`,
 carry the transport evidence of a planned switch, and `RetirementWatch`
 reports the outgoing voter's certified retirement (`PlannedVoterRetirement`). See [post-quantum](post-quantum.md).
 
+### Moving a deployment to hybrid transport
+
+A deployment created without a validator transport seed starts classical.
+To move it to hybrid transport, the operator enrolls the validator's
+transport key (`EnrollMldsa65TransportKey`) and each backup's device key
+(`EnrollDeviceTransportKey`) and chooses the activation epoch `A`; the
+digest of the directory of epoch `A` is the pin's commitment. The host
+stops the active device, calls `prepare_solo_transport_pin` on its
+directory, and starts it again with the validator seed in
+`HostTransport::validator`; each backup with a device key does the same
+with its device seed in `HostTransport::device`. The directory is
+published during epoch `A - 2` (`PublishMldsa65TransportCheckpoint`).
+
+`prepare_solo_transport_pin` takes the deployment's genesis ID, `A` and
+the commitment. It refuses another deployment's directory, a home that
+already holds a different pin (it already moves to hybrid transport), and
+a pin whose boundary, the last block of epoch `A - 1`, is the next block to
+finalize or already finalized. Preparing the same pin again changes
+nothing. On a deployment hybrid from genesis it prepares the capture of a
+successor directory the same way.
+
+A backup without a certified device binding is reached over the classical
+suite during epoch `A` and cut off from epoch `A + 1`. During epoch `A` the
+active device lists it: `vera_nodeStatus.transport` names the epoch in the
+device's `cutOffAt`, `EmbeddedNode::transport_cut_offs` returns it as a
+`TransportCutOff` (device key, role, epoch, `CutOffReason::Unbound`),
+`EmbeddedNode::transport_cut_off_watch` lets the host wait for one with
+`TransportCutOffs::due`, and the node logs a warning naming the device and
+the epoch. A device listed with a binding is not reported. The host keeps
+the device by enrolling its key and giving it the seed before epoch `A + 1`;
+a device cut off follows again once it does. The list empties once the
+epoch evicts the classical suite.
+
 ## Calling the node
 
 `EmbeddedNode::rpc()` returns a `vera_jsonrpc::LocalRpc`. It dispatches into the
