@@ -267,3 +267,35 @@ fn suites_that_change_inside_an_epoch_register_the_retained_sets_again() {
         "{held:?}"
     );
 }
+
+#[test]
+fn a_node_that_starts_in_the_epoch_of_a_change_keeps_the_suites_before_it() {
+    let (_, registered, _, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+
+    // A restart in the epoch of the change registers the epoch before it
+    // too, so a peer that has not moved on is still reached.
+    let _ = manager.track(5, set(&[1, 2]));
+    let held = registered.lock().unwrap().clone();
+    assert!(held.contains(&4) && held.last() == Some(&5), "{held:?}");
+
+    // The next epoch evicts it, as for a node that ran through the change.
+    registered.lock().unwrap().clear();
+    let _ = manager.track(6, set(&[1, 2]));
+    let held: Vec<u64> = registered
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(3)
+        .copied()
+        .collect();
+    assert!(held.iter().all(|epoch| *epoch >= 5), "{held:?}");
+}
+
+#[test]
+fn a_node_that_starts_after_a_change_registers_only_its_epoch() {
+    let (_, registered, _, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    let _ = manager.track(6, set(&[1, 2]));
+    let held = registered.lock().unwrap().clone();
+    assert!(held.iter().all(|epoch| *epoch == 6), "{held:?}");
+}

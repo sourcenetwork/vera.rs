@@ -2,6 +2,8 @@
 
 #[path = "support/administration.rs"]
 mod administration;
+#[path = "support/epoch_share.rs"]
+mod epoch_share;
 #[path = "support/receipt.rs"]
 mod receipt;
 
@@ -2151,24 +2153,16 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     })
     .await
     .unwrap();
-    // A join in the second half of an epoch missed part of its dealer log
-    // and votes from the next epoch on.
-    {
-        use commonware_consensus::types::{EpochPhase, Epocher as _, FixedEpocher, Height};
-        let bounds = FixedEpocher::new(EPOCH_LENGTH.try_into().unwrap())
-            .containing(Height::new(imported))
-            .unwrap();
-        if bounds.phase() == EpochPhase::Late {
-            let first_full = (bounds.epoch().get() + 1) * EPOCH_LENGTH + 1;
-            tokio::time::timeout(deadline, async {
-                while restarted.block_number().await.unwrap() < first_full {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            })
-            .await
-            .expect("the joined validator must enter its first full epoch");
-        }
-    }
+    // The joined validator votes only in an epoch whose share it derived.
+    // Its share of the epoch it joined in comes from the last block of the
+    // epoch before, which it may not have reached before its classical
+    // suite was evicted; then it votes from the next epoch on.
+    epoch_share::wait_for_epoch_share(
+        &joining.join("secrets.json"),
+        imported / EPOCH_LENGTH,
+        deadline,
+    )
+    .await;
     cluster.kill_node(0);
     let next = restarted.block_number().await.unwrap() + 2;
     assert!(next / EPOCH_LENGTH >= ACTIVATION);

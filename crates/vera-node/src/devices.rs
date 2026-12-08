@@ -263,10 +263,37 @@ impl Admitted {
         true
     }
 
+    /// Whether a set of `peers` registers other suites at `epoch` than at
+    /// the epoch before.
+    fn suites_change_at(&self, epoch: u64, peers: &TrackedPeers<PublicKey>) -> bool {
+        let Some(fingerprint) = self
+            .network
+            .as_ref()
+            .and_then(|network| network.registry.fingerprint.as_ref())
+        else {
+            return false;
+        };
+        let Some(previous) = epoch.checked_sub(1) else {
+            return false;
+        };
+        let peers = self.with_devices(peers);
+        fingerprint(previous, &peers) != fingerprint(epoch, &peers)
+    }
+
     fn track(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Feedback {
         // Commonware ignores a set at or below one it holds; so does the list.
         if self.epochs.back().is_some_and(|(last, ..)| epoch <= *last) {
             return Feedback::Ok;
+        }
+        if self.epochs.is_empty() && self.suites_change_at(epoch, &peers) {
+            // A node that starts in the epoch of a change keeps the suites
+            // of the epoch before it, as a node that ran through the
+            // boundary does, so a peer that has not moved on is reached
+            // until the next epoch evicts them.
+            let Some((number, _)) = self.register(epoch - 1, peers.clone()) else {
+                return Feedback::Closed;
+            };
+            self.epochs.push_back((epoch - 1, peers.clone(), number));
         }
         let Some((number, feedback)) = self.register(epoch, peers.clone()) else {
             return Feedback::Closed;
