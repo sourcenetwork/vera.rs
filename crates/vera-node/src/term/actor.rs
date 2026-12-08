@@ -737,8 +737,9 @@ where
         match authorization {
             Authorization::Classical(certificate) => self.verify(certificate),
             #[cfg(feature = "post-quantum")]
-            Authorization::Hybrid(_) => {
-                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())
+            Authorization::Hybrid(hybrid) => {
+                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())?;
+                self.verify_hybrid_devices(&hybrid.certificate)
             }
         }
     }

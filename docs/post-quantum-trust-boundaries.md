@@ -1,0 +1,710 @@
+# Post-quantum trust boundaries
+
+This is the trust-boundary review that release gate 3 of the 0.3.0 line
+requires. It covers the code of the post-quantum line as it is, not the
+earlier preview inventory. For each boundary it states the inputs and who
+supplies them, what is trusted, the checks made before use (file:line),
+what happens on failure, the residual risk and the tests that pin the
+refusals. Paths are relative to `crates/`.
+
+[Owner decisions](#owner-decisions) lists the findings that need a
+decision, with options. [Custody questions](#custody-questions-for-pr-417)
+answers the questions raised before the home voter scheme landed.
+
+## 1. Activation of ML-DSA-65 finality
+
+**Inputs.**
+
+| Input | Supplied by | Trusted? |
+| --- | --- | --- |
+| Genesis ID, epoch length, BLS group key | Genesis, distributed out of band | Yes |
+| `Mldsa65ActivationPin` (`epoch`, `"scheme"`, `commitment`, optional `archive`) | Operator, `mldsa65-activation.json` or `EmbeddedConfig::finality_pin` | Yes, except `archive` |
+| Activation and successor evidence (`RecordResponse`) | Any RPC peer: the pin's archive, a backup's proof RPC | No |
+| Committee directories in state | Operators (`PublishMldsa65Checkpoint`, `PublishMldsa65Successor`), BLS- or ML-DSA-finalized | Only once verified |
+
+**Checks.**
+
+- The pin is read bounded to 4 KiB (`vera-node/src/checkpoint_capture.rs:71`).
+  The pin in configuration and the pin on disk must agree, and evidence on
+  disk without a pin stops startup (`MissingPin`). The pin's
+  `deny_unknown_fields` and the `CommitteeScheme` serde names make
+  `"scheme"` required and refuse an unknown value
+  (`vera-crypto/src/committee_scheme.rs`).
+- The activation record must lie under the Vera root of a block whose
+  certificate is BLS, from an epoch before the activation, and whose
+  height-to-epoch mapping matches the genesis epoch length
+  (`vera-permission/src/mldsa65.rs:68`, `vera-domain/src/light_block/mldsa.rs:162`).
+  Its directory must hash to the pinned commitment, which binds genesis,
+  epoch, scheme byte and the ordered `(identity, key)` list
+  (`light_block/mldsa.rs:41`). `Mldsa65EpochTrust::new` refuses an empty or
+  oversized committee, unordered identities and a shared key (`:121`).
+- The certified epoch must equal the pin's epoch
+  (`vera-client/src/administration_evidence.rs:49`, `:142`). The scheme the
+  committee names must equal the pin's (`checkpoint_capture.rs:643`).
+- A successor is accepted only from a record certified in the epoch right
+  before it, under that epoch's committee (`light_block/mldsa.rs:488`,
+  `vera-permission/src/mldsa65.rs:104`). A 32-byte successor must be the
+  digest of the predecessor's directory and keeps its scheme. A full
+  successor is decoded with its scheme byte checked first (`:38`), and it
+  must name the same genesis and epoch.
+- No fallback: `Mldsa65TransitionTrust::verify_certified`
+  (`light_block/mldsa.rs:513`) verifies BLS below the activation epoch and
+  the epoch's committee at or above it. An epoch without a committee fails
+  with `UntrustedFinalityEpoch`, and so does a pinned activation that is
+  still pending (`:536`). ML-DSA epochs refuse attached BLS epoch material
+  (`:209`). The node's scheme selector returns no side for a post-quantum
+  epoch whose committee it lacks (`vera-node/src/runtime_scheme.rs:144`).
+- A certificate is the proposal, a signer bitmap of exactly the committee's
+  size with at least a 2f+1 quorum, and one signature per signer, with no
+  trailing bytes. Each signature is checked over the epoch's finalize
+  namespace, which is bound to genesis (`light_block/mldsa.rs:221`).
+- History recovery binds its cursor to `root_commitment` (epoch length,
+  historical key, activation commitment) and refuses a cursor written under
+  another policy (`vera-node/src/history/finality.rs:44`, `:82`).
+
+**Failure.** A wrong pin, a wrong scheme, a pin naming an archive that
+serves another deployment, or evidence for the wrong epoch: the evidence
+does not verify, and startup or the read fails naming the epoch. An archive
+that is absent or has nothing yet is retried for 30 seconds
+(`checkpoint_capture.rs:605`). Then the node stops with
+`MissingCommittee`. The archive source is never trusted: everything it
+serves is verified against the pin.
+
+**What a client with only the genesis key and the pin accepts.** BLS
+certificates of epochs before the pin's epoch. The pinned committee's
+certificates in that epoch. Later epochs only through successors verified
+one epoch at a time. Nothing else.
+
+**Residual risk.**
+
+- A verifier configured with the BLS key alone (`ConsensusPublicKey` as
+  `FinalityTrust`, no pin) accepts BLS certificates of every epoch,
+  including those after activation. The BLS shares are still dealt in ML-DSA
+  epochs. Post-quantum finality therefore holds only for verifiers that
+  hold the pin.
+- A node without a pin does not notice a checkpoint published in its own
+  finalized state. It keeps BLS for the activation epoch and stalls. It is
+  not silently downgraded, because peers do not sign BLS there.
+- `install_verified` replaces a shorter schedule with a longer one without
+  comparing their common prefix (`checkpoint_capture.rs:665`). Both are
+  rooted in the pin, and each successor is certified by its predecessor, so
+  two different prefixes would need an equivocating committee.
+
+**Tests.**
+
+- `vera-permission/src/mldsa65.rs` `a_checkpoint_of_an_unknown_scheme_is_refused_by_its_byte`
+- `vera-crypto/src/committee_scheme.rs` `only_known_bytes_name_a_scheme`
+- `vera-node/src/checkpoint_capture.rs` tests (pin conflicts, missing pin, scheme)
+- `vera-domain/src/light_block/tests.rs` (wrong epoch, skipped epoch, altered proofs)
+- `vera-client/tests/mldsa65_successor.rs`
+- `vera-light-client/tests/live_finality.rs`
+- `vera-node/src/activation_archive_tests.rs` (unpinned certificate refused by the mixed codec)
+- `vera-node/tests/embedded_backup.rs` `a_hybrid_backup_joins_a_deployment_past_its_pinned_epoch`
+
+## 2. Hybrid native command signing
+
+**Inputs.**
+
+| Input | Supplied by | Trusted? |
+| --- | --- | --- |
+| Native request (BLS or hybrid wire) | Any RPC caller or gossiping peer | No |
+| `CommandKeyChange` enrolment | The key holder, approved by operators | Only with operator approval |
+| `CommandKeyChange` rotation | The enrolled signer, under its current hybrid key | Only once authenticated |
+| Genesis `hybrid_command_keys` | Genesis | Yes |
+
+**Checks.**
+
+- The hybrid signature covers a domain string, the genesis ID, the key
+  generation and the exact native signing data: chain ID, sequence, BLS key,
+  target and calldata (`vera-domain/src/hybrid_native.rs:149`). A zero
+  genesis or a zero generation is refused. Decoding is bounded by
+  `MAX_TX_BYTES` (`:91`).
+- `authenticate_native_tx` (`vera-executor/src/executor/native_authentication.rs:62`)
+  looks up the signer's record in parent state and applies these rules:
+  - a BLS-only request from an enrolled signer is refused;
+  - a hybrid request from a signer that is not enrolled is refused;
+  - the generation must equal the record's;
+  - both signatures must verify under the deployment's genesis.
+
+  Admission rechecks the binding under the admission lock, so a request
+  admitted before an enrolment or a rotation is dropped
+  (`vera-executor/src/mempool.rs:183`).
+- Enrolment:
+  - needs operator approval;
+  - starts only at generation 0 and only for a signer without a record;
+  - verifies possession over (genesis, signer, generation, key)
+    (`vera-modules/src/vera/command_keys.rs:78`, `:130`).
+- Rotation:
+  - must be authenticated by the signer under its current key (the signer DID
+    of the hybrid request, `:154`);
+  - names the current generation, and must be a new key;
+  - is refused in the block that last changed the key, so two rotations
+    cannot share a block.
+- A command key must not be bound to any other purpose. A validator's
+  transport or finality key, enrolled or at genesis, must not be a command
+  key (`command_keys.rs:214`, `vera-modules/src/vera/mldsa65.rs:361`, `:391`).
+
+**Failure.** The request is refused at admission (`InvalidTx`). A block
+carrying it fails verification. A rotation or enrolment error is a refused
+receipt.
+
+**Replay.**
+
+- Across deployments: the ML-DSA half binds the genesis.
+- Across signers: each signer's own enrolled key verifies its command.
+- Across sequences: both halves cover the sequence, and the sequence check
+  runs after authentication.
+- Downgrade: stripping the ML-DSA half yields a BLS request, which is
+  refused for an enrolled signer.
+
+**Residual risk.**
+
+- The BLS half is bound to the chain ID, not the genesis. A stripped hybrid
+  command can be replayed as a BLS-only request in another deployment
+  that shares the chain ID, if the signer is not enrolled there and its
+  sequence matches (decision D3).
+- Operators can enrol a key for any BLS signer without the signer's consent.
+  This locks the signer out of BLS-only requests. It cannot forge a command,
+  because the BLS half is still required.
+- The policy applies from the block after the change. Requests in the same
+  block were authenticated against parent state, as documented.
+
+**Tests.**
+
+- `vera-domain/src/hybrid_native_tests.rs`
+- `vera-modules/src/vera/command_keys_tests.rs`
+- `vera-executor/src/mempool/tests.rs` `cached_bls_admission_is_invalid_after_certified_enrollment`
+- `vera-executor/src/executor/native_authentication_tests.rs`, added by this review: stripped half, another genesis, another key, old generation, another sequence, unenrolled signer, another signer's key
+- `vera-modules/src/vera/devices/tests.rs` `validator_and_command_keys_require_distinct_keys`, added by this review
+- `vera-e2e/tests/native_hybrid_commands.rs`
+
+## 3. Hybrid transport
+
+**Inputs.**
+
+| Input | Supplied by | Trusted? |
+| --- | --- | --- |
+| Handshakes | Any network peer | No |
+| Validator transport directories | Operators, finalized | Only once verified |
+| Device transport bindings | Operators, finalized | Only once verified |
+| The node's own seeds | Local disk | Yes |
+| `device-transport-proof.json` | A backup's host | Only once verified |
+
+**Checks.**
+
+- One namespace per network binds the genesis block ID (`/runtime/v1/`) or
+  the ceremony's launch configuration (`/bootstrap/v1/`)
+  (`vera-node/src/validator_transport/upgrader.rs:62`). SAKE V2 commits the
+  namespace, the scheme byte and both names. A relay between two names, or a
+  peer of another deployment or of the ceremony, fails under either suite.
+- Every tracked set registers one suite per peer
+  (`upgrader.rs:510`, `vera-node/src/transport_suites.rs:174`).
+  Commonware's `sake::Multi` refuses a scheme that the peer's registered
+  suites do not include. Vera maps the authenticated suite back to the
+  registered one, and `lease` re-checks the hybrid key (`upgrader.rs:613`).
+- The set before a suite change stays tracked for one epoch and is evicted
+  with the next epoch's set (`vera-node/src/devices.rs:246`). A restart in
+  the change epoch registers the set before it as well.
+- Validator key enrolment:
+  - the possession proof binds purpose, genesis, operator sequence, address,
+    identity, admission and key;
+  - the validator must be active under that admission and consensus key;
+  - one key serves one identity and purpose (`vera-modules/src/vera/mldsa65.rs:335`, `:404`);
+  - a command key is refused (`:361`).
+- Device key enrolment:
+  - the proof binds genesis, operator sequence, device, admission and key, and
+    the admission must be live;
+  - a key is never enrolled twice, even after removal;
+  - a command key is refused (`vera-modules/src/vera/devices/transport.rs:161`).
+- A removed or rotated device binding closes that device's sessions. A
+  backup checks its own proof against the deployment's finality before it
+  connects (`vera-client/src/devices.rs:37`, `upgrader.rs:214`).
+
+**Failure.** The handshake is refused, or `lease` returns `UnknownPeer`. A
+node that lacks a seed it needs after activation does not start.
+
+**Residual risk** (documented in [post-quantum](post-quantum.md#limits) unless noted).
+
+- Unnamed validators: a validator that a directory does not name stays
+  classical and is accepted classically. A node that cannot sign the hybrid
+  suite registers every peer classically. That includes named validators,
+  which an attacker able to forge Ed25519 could then impersonate to it. The
+  docs describe only the reverse direction.
+- Key rotation gap: a rotated-out validator key remains accepted for the
+  overlap epoch.
+- Epoch skips: the overlap keeps the set just before the newest one. If a
+  node's tracked epochs skipped, the old suite would outlive one epoch
+  (`devices.rs:246`, `transport_suites.rs:174`). Glue enters epochs in order.
+- Bootstrappers: a bootstrapper is dialed under the classical suite until a
+  tracked set names it (`upgrader.rs:854`). This affects dialing only.
+- Validator key re-staging: a validator may stage again a key it retired.
+  The binding `[purpose, identity]` carries no admission, and
+  `claim_mldsa65_key` accepts the same binding (decision D6).
+
+**Tests.**
+
+- `vera-node/src/validator_transport/upgrader_tests.rs`:
+  - `a_listener_accepts_each_suite_a_tracked_set_registers_and_refuses_a_downgrade`
+  - `the_sets_of_an_epoch_register_the_suites_of_its_directory`
+  - `a_node_without_its_seed_stays_classical_until_the_seed_arrives`
+  - `finalized_device_removal_retires_only_its_authenticated_sessions`
+  - `a_peer_of_another_deployment_or_of_the_genesis_ceremony_fails_either_suite`, added by this review
+- `vera-node/src/devices_tests.rs`: the overlap and eviction tests
+- `vera-node/src/validator_transport/staged_tests.rs`
+- `vera-modules/src/vera/devices/tests.rs`: device enrolment binding, retired keys, distinct keys
+- `vera-e2e/tests/hybrid_transport_rollout.rs`
+- `vera-node/tests/embedded_hybrid_rollout.rs`
+
+## 4. Sealed bulletin payloads
+
+**Inputs.**
+
+| Input | Supplied by | Trusted? |
+| --- | --- | --- |
+| Recipient devices | The publisher | Yes, for its own post |
+| Reader key records, device records, ACP reader relations | Certified state, served by any RPC node | Only once verified |
+| Envelope | The publisher | Checked at execution, opened by recipients |
+
+**Checks.**
+
+- Recipient selection (`vera-client/src/bulletin/sealed.rs:110`):
+  - every record is read with a state proof under the caller's
+    `FinalityTrust`;
+  - all records must share one root (`:270`);
+  - each key must match its device and digest (`:265`);
+  - revoked records are left out (`:167`), and the admission must be the
+    live one;
+  - the reader must hold `receive_encrypted_post`.
+
+  Sealing refuses a revoked key or a binding mismatch (`:438`).
+- Encryption:
+  - the body AEAD's associated data is the header: deployment, genesis,
+    namespace, publisher, a random envelope ID, the nonce, and the sorted
+    recipients with their admission, key epoch and digest;
+  - each wrap's associated data is the header, the ciphertext digest and the
+    wrap's index (`sealed.rs:511`).
+
+  Wraps cannot be swapped between posts, reordered, dropped or duplicated
+  without failing.
+- Execution:
+  - the namespace, the publisher (as the canonical signer), the deployment
+    and the genesis must match the request;
+  - every recipient must be admitted under the stated admission and hold the
+    current, unrevoked key record;
+  - every recipient must hold the ACP reader permission
+    (`vera-modules/src/bulletin/sealed_commands.rs:172`).
+
+  The marker `sealed/post/...` is written only for an accepted publication
+  (`:228`). A sealed payload sent as an ordinary post is refused.
+- Reader keys:
+  - only the namespace owner sets them;
+  - the device must be admitted;
+  - a new key, a new admission or a re-grant raises the key epoch;
+  - revocation removes the ACP relation (`sealed_commands.rs:94`).
+
+**What the node learns.**
+
+- The namespace and the publisher.
+- The recipients' device keys, admissions and key epochs.
+- The envelope ID.
+- The exact plaintext length: the ciphertext is the plaintext plus 16 bytes,
+  with no padding.
+
+It does not learn the body or the content key.
+
+**Failure.** The publication is refused (`Unauthorized`) and nothing is
+stored. `open` fails with `Context`, `RecipientKeys` or `Authentication`.
+
+**Residual risk.**
+
+- No key commitment: ChaCha20-Poly1305 does not commit to its key. A
+  publisher can wrap different content keys for different recipients over
+  one ciphertext that authenticates under both. Two recipients of one
+  certified post can then read different bodies (decision D2).
+- Reader keys are the owner's word: the device never proves possession of
+  its reader key. In a namespace shared with other publishers, the owner
+  can bind a device to a key the owner holds (decision D4).
+- Revocation: a revoked reader keeps every wrap issued to it before the
+  revocation. Revocation stops new wraps only.
+- Load: `prepare` reads up to 49 records at the node's head and needs them
+  all at one root. Under load it fails with "retry".
+- Corrupt records: a sealed reader record that does not decode is a refused
+  receipt, not a block fault, as for other bulletin records.
+
+**Tests.**
+
+- `vera-modules/src/bulletin/sealed_commands.rs`:
+  - `sealed_publication_checks_recipient_state_and_marks_only_accepted_posts`
+  - `only_bulletin_registers_objects_in_its_sealed_reader_policy`
+  - `a_publication_for_another_context_or_admission_is_refused`, added by this review: another publisher, deployment, genesis, namespace or admission; another signer; a non-owner setting a reader
+- `vera-executor/src/dispatch/bulletin.rs` `sealed_calls_fault_on_unreadable_device_state`
+- `vera-client/src/bulletin/sealed/tests.rs`
+- `vera-client/src/bulletin/sealed/tests/eligibility.rs`
+- `vera-e2e/tests/native_bulletin.rs` `sealed_bulletin_survives_restart_rotation_and_revocation`
+
+## 5. Term certificates
+
+**Inputs.**
+
+| Input | Supplied by | Trusted? |
+| --- | --- | --- |
+| `TermCertificate` (operator or device approvals) | Any device or RPC peer | No |
+| `HybridTermCertificate` and `HybridTermEvidence` (light block at the cut, credential proofs, complete device-list proof) | Any device or RPC peer | No |
+| Operator policy, device list | The verifier's own finalized state | Yes |
+
+**Checks.**
+
+- Device majority:
+  - `term_device_quorum` is n/2+1 with a floor of 2
+    (`vera-domain/src/term_device.rs:23`);
+  - approvals are strictly ordered, so no device counts twice;
+  - every approval must count and verify;
+  - the holder must count.
+- Hybrid approvals:
+  - each signs with Ed25519 and ML-DSA-65; the ML-DSA signature covers the
+    Ed25519 signature;
+  - the digest binds deployment, term, holder, cut and admission
+    (`vera-domain/src/hybrid_term.rs:74`, `:105`);
+  - keys must be distinct;
+  - at most 16 approvals.
+- Hybrid evidence:
+  - the cut must be exactly the finalized block under the caller's trust, in
+    a lower term (`vera-permission/src/hybrid_term.rs:209`);
+  - credentials and the complete device list are proven at its root
+    (`:229`);
+  - signers must be a majority of the list at the cut (`:130`).
+- Classical devices on the node (`vera-node/src/term/actor/devices.rs:84`):
+  devices are judged under the node's own list, read in the term of its
+  newest block (`DeviceSet::counts`). A removal above the cut defeats the
+  removed device for a node that finalized it in a lower term.
+- Hybrid devices on the node: the same rule now applies to hybrid
+  certificates (`devices.rs:132`, `vera-node/src/term/actor.rs:730`,
+  `vera-permission/src/hybrid_term.rs:71`). This was defect H1, fixed by
+  this review.
+- Monotonicity:
+  - take-over and follow refuse a term at or below the one held;
+  - one approval per term, shared by classical and hybrid approvals;
+  - a classical certificate cannot replace a held hybrid term
+    (`devices.rs:85`, `vera-light-client/src/term.rs:166`).
+- `HybridRpcRoute`: binds term, admission, a fresh single-use challenge and
+  the address (`vera-domain/src/hybrid_route.rs`,
+  `vera-client/src/rpc_endpoint.rs:68`, `:104`, `:159`).
+- Anchored deployments:
+  - judge a classical certificate against devices registered by the
+    anchoring deployment's operators, every one counting at any cut
+    (`vera-permission/src/term.rs:32`);
+  - check the size before decoding (`vera-executor/src/dispatch/anchor/mod.rs:207`).
+
+**Failure.** `TermRefusal`: the certificate is not stored and nothing is
+rewound.
+
+**Residual risk.**
+
+- After the first hybrid term, the account key cannot move the role
+  (decision D1).
+- Until the first hybrid term, a post-quantum deployment accepts device
+  certificates with Ed25519 approvals only (decision D5).
+- Anchoring:
+  - the anchoring deployment records only classical term certificates;
+  - its registered devices stay as registered until its operators register
+    again, so a device removed from the anchored deployment still counts
+    there (documented in [anchoring](anchoring.md)).
+- Light client: it applies the cut evidence and reads in the certificate's
+  term, where removals above the cut are allowed, so it cannot apply this
+  rule.
+
+**Tests.**
+
+- `vera-domain/src/term_device_tests.rs`
+- `vera-domain/src/term_certificate_tests.rs`
+- `vera-domain/src/hybrid_term_tests.rs`
+- `vera-permission/src/term_device_tests.rs`
+- `vera-client/src/hybrid_term_tests.rs`, including `devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_the_removal`, added by this review
+- `vera-node/tests/embedded_approve_term.rs`
+- `vera-node/tests/embedded_device_changes.rs`
+- `vera-node/tests/embedded_device_terms.rs`
+
+## 6. Client-side verification
+
+**Trust anchors.** `FinalityTrust` is implemented by the following:
+
+- `ConsensusPublicKey`: BLS only.
+- `Mldsa65EpochTrust`: one pinned committee.
+- `Mldsa65TransitionTrust`: BLS before activation and committees from it.
+- `Mldsa65LiveFinality`: pending until the pinned activation is verified,
+  then following successors one epoch at a time
+  (`vera-client/src/administration_evidence.rs:379`, `:433`).
+
+The light client takes one of these (`vera-light-client/src/proof_client.rs:64`, `:77`).
+
+**Checks.**
+
+- Every certified read verifies the light block under the configured trust,
+  then the record, prefix or permission evidence against that block's
+  module root, then the caller's minimum height.
+- Evidence responses are size-bounded before decoding.
+- `vera_getMldsa65CommitteeEvidence` and `vera_getMldsa65TransportEvidence`
+  answer `null` when the node keeps no archive. The archive restores map
+  `null` to `MissingArchivedEpoch` and never to an absence. A record's absence is
+  proven only by an absence proof.
+- Paged and prefix reads prove completeness at one root.
+- The portable verifier (`vera-domain`, `vera-permission` on
+  `wasm32-unknown-unknown`) shares the same code paths, and CI builds it.
+
+**Unauthenticated reads.** `vera_call`, `vera_simulateNativeCall` and the
+typed queries built on them (`VeraClient::devices`, `get_policy`, ...) are
+documented as unauthenticated. No post-quantum code path uses them to admit,
+approve or seal: sealing, term verification and key reads use certified
+reads.
+
+**Residual risk.** A client is only as post-quantum as the trust it is
+given. A client built with `ConsensusPublicKey` accepts BLS certificates
+of any epoch (boundary 1).
+
+**Tests.**
+
+- `vera-light-client/tests/finality.rs`
+- `vera-light-client/tests/live_finality.rs`
+- `vera-client/tests/bulletin_trust.rs`
+- `vera-client/tests/mldsa65_successor.rs`
+- the wasm check in CI
+
+## 7. Commonware fork pin and storage format
+
+**Supply chain.**
+
+- Every `commonware-*` crate pins
+  `https://github.com/iverc/commonware-upstream` at revision
+  `1b679f7cbf615f94df64f95b596415aab03ac825`.
+- The repository is public, a fork of `commonwarexyz/monorepo`, and the
+  revision is the head of branch `vera/pq-glue`.
+- Above upstream's post-quantum stack head `27b5591cfd`, the revision adds
+  seven commits. All of them touch `glue/` only, in eight files:
+  - DKG orchestrator;
+  - probe discovery, service and wire;
+  - state sync;
+  - stateful syncer plan.
+- `Cargo.lock` records the same revision for every Commonware crate.
+- `deny.toml` denies unknown registries and git sources, and allows only
+  this repository.
+- Upstream pull request #5999, whose head is `27b5591cfd`, was closed
+  without merging on 2026-12-07. The stack under the pin is therefore not
+  merged upstream (decision D7).
+
+**Storage format.**
+
+- `STATE_LAYOUT_VERSION` is 3 (`vera-backend/src/native.rs:167`).
+- A 2026.10 directory carries layout 2 in `native-genesis.bin` or
+  `native-genesis.intent`. It is refused with `UnsupportedVersion` before
+  any journal opens, and nothing in it changes.
+- A 2026.10 peer fails the SAKE V2 handshake.
+- 2026.10 proofs do not decode.
+
+**Tests.**
+
+- `vera-node/src/node/genesis_tests.rs`, the state layout version tests,
+  including the 2026.10 directory test
+- `cargo deny` in CI
+
+## 8. Home committees
+
+A home finalizes with one ML-DSA-65 signature by any device voter key its
+epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
+
+**Inputs and who supplies them.**
+
+- Voter enrollment: the device generates its key and signs the proof of
+  possession; the operator policy submits it.
+- Committee records: the deployment writes them at each epoch's last block.
+- Home certificates: the device that signed, relayed by any node or RPC
+  server.
+
+**Checks before use.**
+
+- Enrollment (`vera-modules/src/vera/devices/voter.rs:207`):
+  - the genesis, an active device and its current admission must match;
+  - one voter key per device admission (`:231`);
+  - the proof of possession signs domain ‖ genesis ‖ sequence ‖ device ‖
+    admission ‖ key (`:233`);
+  - a command key is refused (`:234`), and the shared ML-DSA binding map
+    refuses a key already bound to a validator, transport or voter purpose,
+    including a removed device's (`:238`).
+- Removal (`vera-modules/src/vera/devices/commands.rs:51`):
+  - removing the home's only voter is refused (`:60`);
+  - the voter key record is deleted (`:70`), and its binding stays, so the
+    key is never enrolled again.
+- Records (`vera-modules/src/vera/mldsa65/home.rs:49`):
+  - the committee of `E + 1` is the listed devices with a voter key at the
+    last block of `E`, at most `MAX_DEVICES` (16), equal to
+    `MAX_HOME_VOTERS`;
+  - the carry-forward at `:71` cannot be reached, because the last voter
+    cannot be removed.
+- Certificate (`vera-domain/src/light_block/home.rs:24`): exactly one index
+  byte and one signature (`:33`), the index looked up in the record
+  (`:40`), and the signature verified over the finalize namespace.
+- Node (`vera-node/src/home_scheme.rs:174`):
+  - the validator accepts only its own index (`:178`, built at
+    `activation.rs:215`);
+  - every other node accepts any listed index (`activation.rs:325`);
+  - every node refuses a device that its finalized state holds as removed
+    (`:179`, fed by `device_roster.rs:122`).
+- Light client: header sync refuses a revision of the held term that the
+  holder did not sign (`vera-light-client/src/term.rs:146`, called at
+  `header_sync.rs:302`). It also refuses a revision above a cut that
+  carries an earlier term (`term.rs:88`), and a later term needs its
+  certificate first. A listed non-holder device therefore cannot move
+  the light client's head.
+
+**Failure.**
+
+- Enrollment and removal refusals are administrative refusals; nothing is
+  written.
+- A certificate that fails is not accepted. Header sync logs the header
+  and skips it.
+
+**Residual risk.**
+
+- A verifier without term information accepts any listed key: `VeraClient`
+  reads, `Mldsa65TransitionTrust` and backup nodes (decision D8).
+- A removed device's key stays in its epoch's record until the next epoch.
+  Nodes refuse it from the removal; a verifier that reads only records
+  accepts it until `E + 1`.
+- The node's removed set is applied to every height, not only from the
+  removing block. It is filled from finalized state, which every
+  certificate a node verifies lies above, so no legitimate certificate
+  is refused.
+
+**Tests.**
+
+- `vera-node/src/home_scheme_tests.rs`: holder-only acceptance, removed
+  devices, `check_holder`
+- `vera-domain/src/light_block/tests/home.rs`: certificate length, index
+  and signer naming
+- `vera-light-client/src/term.rs`: `check_signer` against the held term
+- `vera-modules/src/vera/devices/tests.rs`: voter enrollment and distinct
+  validator, command and voter keys
+- `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records and the
+  last-voter refusal
+
+## Owner decisions
+
+D1. **The account key after a hybrid term.** The node
+(`vera-node/src/term/actor/devices.rs:85`) and the light client
+(`vera-light-client/src/term.rs:176`) refuse every classical certificate
+once a hybrid term is held. Operator-approved certificates are refused too.
+`HybridTermCertificate` has no operator form. After the first hybrid term
+the account key can therefore no longer settle a contest, recover a home
+that lost its majority, or move the role of a home left with one device.
+This contradicts [active term](active-term.md) ("The account key remains
+the override in every case"). It also leaves the contest that H1 now
+produces (removed devices against a device that finalized the removal) with
+no way to settle it.
+
+- (a) Accept an operator-approved `TermCertificate` after a hybrid term,
+  and keep refusing device approvals with Ed25519 alone. The account key's
+  approval is classical, as are all administrative approvals already. A
+  quantum attacker who forges operator signatures can already rewrite
+  membership.
+- (b) Add a hybrid operator form: operators approve with an ML-DSA-65 key
+  enrolled under the operator policy. This needs post-quantum operator
+  keys, which do not exist yet. Until they do, the account key remains
+  unable to act.
+- (c) Keep the refusal and document it. A home that loses its device
+  majority after a hybrid term cannot move its role again.
+
+Recommendation: (a). Operator authority is classical everywhere else on
+this line, and (c) turns a lost majority into a permanent outage.
+
+D2. **Key commitment for sealed posts.**
+
+- (a) Add a commitment to the content key, a domain-separated hash, in the
+  header, and check it in `open`. All recipients then read the same body or
+  fail. `Header` is a struct literal in DefraDB's provider
+  (`crates/engine/vera/src/vera_rs/provider/sealed_bulletin.rs:223`), so its
+  pin moves with the change.
+- (b) Document that the publisher alone decides what each recipient reads.
+
+Recommendation: (a).
+
+D3. **The BLS half is bound to the chain ID, not the genesis.**
+
+- (a) Bind the native signing data to the genesis ID. This is a protocol
+  change for every SDK consumer.
+- (b) Require chain IDs to be unique per deployment, and say so for
+  embedded homes, which choose their own.
+- (c) Document the replay.
+
+Recommendation: (a) on this line, where formats are free.
+
+D4. **Reader keys without proof of possession.**
+
+- (a) Require the device's Ed25519 signature over genesis, namespace,
+  admission and key digest in `setSealedReader`.
+- (b) Document that a reader key is the namespace owner's assertion.
+
+Recommendation: (a) if namespaces are shared across accounts; otherwise (b).
+
+D5. **Ed25519-only device certificates before the first hybrid term.**
+
+- (a) Refuse device-approved classical certificates once every listed
+  device has an enrolled transport key.
+- (b) Document that the hybrid term rule starts with the first hybrid term.
+
+Recommendation: (a).
+
+D6. **A validator re-staging its own retired ML-DSA key.**
+
+- (a) Refuse a key already assigned to the same identity unless it is that
+  identity's current key.
+- (b) Accept it: operators approve every stage.
+
+Recommendation: (a). This matches the device rule.
+
+D7. **The fork pin's base.** Upstream #5999 is closed unmerged.
+
+- (a) Track its replacement and move the pin when one merges.
+- (b) Keep the pin and review the stack as Vera's own code for the release.
+
+A release takes no git source in either case.
+
+D8. **Verifiers that hold a term certificate but accept any listed key.**
+Backup nodes keep the newest certificate in `term.json`, yet build the home
+scheme with `HomeScheme::verifier` (`vera-node/src/activation.rs:325`).
+`VeraClient` reads verify with `finalized_block` and drop the `HomeSigner`
+(`vera-client/src/administration_evidence.rs:449`). A stolen listed device
+can then finalize a fork that both accept, until the device is removed.
+
+- (a) Build a backup's home scheme with `HomeScheme::holder` for the
+  holder of the term it holds. Have `VeraClient` return the `HomeSigner`
+  with each verified revision, so callers can compare it with the holder
+  of a certificate they verified.
+- (b) Keep any-listed-key acceptance and keep the trust statement in
+  [post-quantum](post-quantum.md#home-committees).
+
+Recommendation: (a) for backups, which already hold the certificate; for
+`VeraClient`, return the signer and leave the policy to the caller.
+
+## Custody questions for PR #417
+
+The home voter scheme has landed. The earlier questions are answered here.
+
+- `retired_follow.rs:546` and `promoted_recovery.rs:125` verify a hybrid
+  certificate with `verify_holder` alone. Both then compare the holder
+  with an identity the device itself fixed: the destination of its own
+  retirement intent, or its protected device binding. A certificate by
+  removed devices cannot redirect them. The term actor applies the H1
+  rule when it accepts the certificate.
+- A record lists only the devices listed with a voter key at the
+  previous epoch's last block, so a removal takes effect in records at
+  `E + 1`. Nodes refuse a removed device at once; record-only verifiers
+  do not (section 8).
+- The light client refuses a revision of the held term unless the holder
+  signed it. A device that removed devices certified as holder would need
+  the light client to verify that certificate, which H1 does not cover on
+  the light client; it judges a hybrid certificate by its holder
+  evidence at the cut.
+- With one home voter the majority rule is unchanged: term changes still
+  need a majority of listed devices, and the account key is refused after
+  a hybrid term (D1).
+- A voter key and a transport key cannot be the same: both claim the
+  shared ML-DSA binding map under different tags.

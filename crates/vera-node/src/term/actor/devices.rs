@@ -122,4 +122,20 @@ where
         )?;
         Ok(())
     }
+
+    /// Judge the devices of a hybrid certificate, whose evidence proved them
+    /// at its cut, again under the device list of this node's finalized
+    /// state, read in the term of its newest block: a removal above the cut
+    /// that this node finalized defeats the removed device, as it does a
+    /// classical certificate's.
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn verify_hybrid_devices(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), TermRefusal> {
+        let devices = self.listed()?;
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        vera_permission::judge_hybrid_term_devices(certificate, &devices, term)?;
+        Ok(())
+    }
 }
