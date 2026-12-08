@@ -426,6 +426,7 @@ mod tests {
                 publisher: owner.into(),
                 envelope_id: [1; 32],
                 nonce: [2; 12],
+                key_commitment: [2; 32],
                 recipients: vec![Recipient {
                     device,
                     admission: 1,

@@ -401,6 +401,7 @@ mod tests {
                 publisher: owner.to_string(),
                 envelope_id: [1; 32],
                 nonce: [2; 12],
+                key_commitment: [2; 32],
                 recipients,
             },
             wraps: vec![
@@ -558,6 +559,7 @@ mod tests {
                 publisher: owner.to_string(),
                 envelope_id: [1; 32],
                 nonce: [2; 12],
+                key_commitment: [2; 32],
                 recipients: vec![recipient],
             },
             wraps: vec![KeyWrap {

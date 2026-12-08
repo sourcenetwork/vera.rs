@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
 pub use vera_modules::bulletin::sealed::RegisteredKey;
-use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS};
+use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS, key_commitment};
 pub use vera_modules::bulletin::sealed::{Header, Recipient, SealedPost};
 use vera_modules::bulletin::{abi::IBulletin, keys};
 use vera_modules::vera::devices::{DeviceRecord, device_key};
@@ -210,6 +210,7 @@ impl crate::VeraClient {
             publisher: publication.publisher.into(),
             envelope_id: [0; 32],
             nonce: [0; 12],
+            key_commitment: [0; 32],
             recipients: recipients.iter().map(|key| key.recipient.clone()).collect(),
         };
         seal(header, &recipients, plaintext)
@@ -359,6 +360,10 @@ pub enum SealedPostError {
     /// One of the authenticated decryptions failed.
     #[error("encrypted bulletin authentication failed")]
     Authentication,
+    /// The content key wrapped for this recipient differs from the key the
+    /// header commits to, so other recipients may read another body.
+    #[error("encrypted bulletin content key does not match its commitment")]
+    KeyCommitment,
     /// The caller expected a different publication context.
     #[error("encrypted bulletin deployment, namespace, or publisher differs")]
     Context,
@@ -418,8 +423,15 @@ impl DeviceEncryptionKey {
             )
             .map_err(|_| SealedPostError::Authentication)?,
         );
-        let cipher =
-            ChaCha20Poly1305::new_from_slice(&key).map_err(|_| SealedPostError::Authentication)?;
+        let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+            key.as_slice()
+                .try_into()
+                .map_err(|_| SealedPostError::Authentication)?,
+        );
+        if key_commitment(&key) != header.key_commitment {
+            return Err(SealedPostError::KeyCommitment);
+        }
+        let cipher = ChaCha20Poly1305::new((&*key).into());
         cipher
             .decrypt(
                 &Nonce::from(header.nonce),
@@ -435,6 +447,9 @@ impl DeviceEncryptionKey {
 /// Encrypt a post for the exact sorted recipient bindings in its header.
 ///
 /// The publisher must obtain the recipient keys and epochs from verified state.
+/// Sealing draws the content key, the nonce and the envelope ID from the
+/// operating system and sets the header's key commitment; the values the
+/// caller leaves in those header fields are replaced.
 pub fn seal(
     mut header: Header,
     keys: &[RegisteredKey],
@@ -464,9 +479,19 @@ pub fn seal(
         .and_then(|()| os.try_fill_bytes(&mut header.nonce))
         .and_then(|()| os.try_fill_bytes(&mut header.envelope_id))
         .map_err(|_| SealedPostError::Entropy)?;
+    header.key_commitment = key_commitment(&key);
+    encrypt(header, keys, plaintext, &key, &seed)
+}
 
+fn encrypt(
+    header: Header,
+    keys: &[RegisteredKey],
+    plaintext: &[u8],
+    key: &[u8; 32],
+    seed: &[u8; 32],
+) -> Result<SealedPost, SealedPostError> {
     let aad = header.authenticated_bytes()?;
-    let cipher = ChaCha20Poly1305::new((&*key).into());
+    let cipher = ChaCha20Poly1305::new(key.into());
     let ciphertext = cipher
         .encrypt(
             &Nonce::from(header.nonce),
@@ -487,7 +512,7 @@ pub fn seal(
                 &OpModeS::Base,
                 &public,
                 WRAP_DOMAIN,
-                &*key,
+                key,
                 &wrap_aad(&aad, &ciphertext_digest, index),
                 &mut rng,
             )
