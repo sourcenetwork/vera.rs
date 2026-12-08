@@ -1,6 +1,6 @@
 # vera.rs
 
-Native Rust implementation of Vera's access control, bulletin, identity and transparency services, using Commonware consensus and storage. Native requests use BLS12-381 signing. Every deployment runs pipelined Simplex consensus with bounded leader terms, and blocks carry native requests only.
+Native Rust implementation of Vera's access control, bulletin, identity and transparency services, using Commonware consensus and storage. Native requests use BLS12-381 signing, with an ML-DSA-65 signature beside it for enrolled signers. Every deployment runs pipelined Simplex consensus with bounded leader terms, and blocks carry native requests only.
 
 See [architecture and request flows](docs/architecture.md) for service boundaries,
 operator-managed membership, ACP, storage, threshold services, and recovery limits.
@@ -166,8 +166,8 @@ not a native request; verification rejects a block that carries any.
 ### Shared module pattern
 
 Each module is a plain Rust struct. A native request names a module address
-and carries an ABI-encoded call; the executor verifies the BLS signature and
-the dispatch shim decodes the call into `module.method(args)`.
+and carries an ABI-encoded call; the executor verifies the BLS signature
+(and a hybrid command's ML-DSA-65 signature) and the dispatch shim decodes the call into `module.method(args)`.
 
 Business logic lives once.
 
@@ -327,7 +327,7 @@ read back fails the block (`VeraError::Corrupt`). `getDevices` and
 `VeraClient::devices` read it as a `DeviceSet` (`entries`, `listed`, `get`,
 `counts`, `decode_records`) without authentication, and
 `VeraClient::read_devices(minimum, trusted)` with proof, as a `DeviceList`
-(revision, timestamp, term, devices). The state layout version is 2. See
+(revision, timestamp, term, devices). The state layout version is 3. See
 docs/consensus-membership.md#device-records.
 
 Four authenticated peer resolvers (channels 9 to 12) serve bounded operation-log ranges. Fetches
@@ -492,7 +492,8 @@ echoed, `Vary: Origin`, `POST`, `content-type`, max-age 600) and its responses
 carry `Access-Control-Allow-Origin`; credentials are never allowed. An
 unlisted origin gets no CORS header, a refused preflight and, on a WebSocket
 upgrade, a `403`; requests without `Origin` are unaffected. An empty list, the
-default, keeps cross-origin calls refused. See
+default, sends no CORS header and answers no preflight, and accepts a
+WebSocket upgrade whatever its `Origin`. See
 docs/operating.md#configuration-knobs-operators-own.
 
 `vera-jsonrpc` serves HTTP + WebSocket JSON-RPC:
@@ -500,7 +501,7 @@ docs/operating.md#configuration-knobs-operators-own.
 | Surface | Methods | Consumer |
 |----------|---------|----------|
 | `vera_subscribeHeaders` | `vera_header` notifications; `vera_unsubscribeHeaders` cancellation | Native verified consumers |
-| `vera_*` | `vera_nodeStatus`, `vera_sendNativeTx`, `vera_call` (unauthenticated module query), `vera_simulateNativeCall` (unauthenticated dry run), `vera_getTransactionReceipt`, `vera_getNativeNonce`, current permission/record proofs and light blocks | Native Defra, Orbis and verification clients |
+| `vera_*` | `vera_nodeStatus`, `vera_sendNativeTx`, `vera_call` (unauthenticated module query), `vera_simulateNativeCall` (unauthenticated dry run), `vera_getTransactionReceipt`, `vera_getNativeNonce`, current permission/record proofs, light blocks, ML-DSA-65 committee and transport evidence, hybrid term certificates and evidence | Native Defra, Orbis and verification clients |
 
 ### Light-client material
 
@@ -518,10 +519,11 @@ recent material within 128 entries and 8 MiB of payload buffer capacity. Older
 keys are recovered from validated epoch-boundary records using the deployment's
 fixed epoch length. These cache limits do not bound total node history.
 
-A `LightBlock` carries the canonical block, the BLS threshold finalization
-certificate, and the epoch's group public key; `vera_domain::verify_light_block`
-verifies it with one aggregate signature, weighting the vote and seed signatures
-with operating-system randomness. Native record, prefix and permission
+A `LightBlock` carries the canonical block, its finalization certificate and,
+for a BLS epoch, the epoch's group public key; `vera_domain::verify_light_block`
+verifies a BLS certificate with one aggregate signature, weighting the vote and seed signatures
+with operating-system randomness, and `Mldsa65TransitionTrust` verifies an
+ML-DSA-65 epoch's certificate under that epoch's committee. Native record, prefix and permission
 evidence authenticates module state against that finalized revision.
 `GossipHeader`s carrying the finalization certificate stream through
 `vera_subscribeHeaders` as revisions finalize.
@@ -621,9 +623,10 @@ admission out again after every finalized block that carries requests and on
 set beyond a tracked set's capacity leaves only the devices that were and
 remain admitted, and a node started with neither a backup nor `switching`
 admits no listed device. A device removed in state is dropped whatever the
-host lists, and readmitted only by `AddDevice`; a backup keeps receiving
-blocks from an active device that state removes, since they come under the
-validator key. A pre-admission lets a
+host lists, and readmitted only by `AddDevice`; every node refuses the
+finality signatures of a device its state holds as removed, the active
+device's included, so a home whose term holder is removed finalizes nothing
+until a term certificate names another device. A pre-admission lets a
 newcomer catch up before the block that lists it, is not time-bounded and
 gives no say in a term change. `EmbeddedNode::set_devices` replaces the
 pre-admissions and the address book on a running node without storing them;
@@ -679,7 +682,8 @@ terms verify under the record of their block's epoch and are refused with
 names how it was certified (`CertifiedBy`: threshold, committee, or home with
 the signing device); a home's anchor of a recorded term by another device is
 refused, and a home's term certificates count the devices of the cut's
-record. Snapshots of ML-DSA anchors are checked against the block the anchor
+record. `HomeTrustRoot::anchor_registration` builds a home's registration
+and identifier. Snapshots of ML-DSA anchors are checked against the block the anchor
 names, under the anchoring deployment's trust alone, BLS or ML-DSA. `vera_getCurrentPolicySnapshot` captures a
 policy record and its relationship, index and object prefixes at one revision.
 `vera_client::anchoring` publishes a snapshot (capture, anchor that revision,
@@ -792,8 +796,8 @@ announces its listener's address on channel 14 every five seconds, signed
 with its transport key, and keeps the backups that answer as followers of
 its term in `term.json` (in a certified term, those holding its certificate
 or a block above the cut). It dials a follower that does not
-answer, under the validator key: Commonware dials no secondary peer, and
-a backup takes the address a validator connection announces, so a backup
+answer, under its own key: Commonware dials no secondary peer, and
+a backup takes the address the connection of the device it follows announces, so a backup
 that dials an address the active device left finds it. A backup that has
 not followed the term is not dialed: `follow` clears what the term voids
 first. Over that connection
@@ -877,13 +881,14 @@ suites run under one genesis-bound namespace; discovery records stay
 Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
-signatures, at most four approvals. See docs/post-quantum.md.
+signatures. See docs/post-quantum.md.
 Every embedded home finalizes under the home rule
 (`CommitteeScheme::HomeMlDsa65`) from genesis: one voter, quorum one, and
 one signature by any device voter key the epoch's certified record lists
 (`home_scheme.rs`; the signature carries the key's index). Genesis writes
 epoch 0's record, listing the creator's voter key, and each epoch's last
-block writes the next one's. A device is paired with `AddDevice` and then
+block writes the next one's; a home refuses `PublishMldsa65Checkpoint` for
+finality and takes the transport one. A device is paired with `AddDevice` and then
 `EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`,
 both approved by the account key; the key counts from the epoch after the
 one that executes the enrollment and is dropped with the device. A client
@@ -892,7 +897,19 @@ derived from the genesis record, and accepts a signature by any listed key;
 `EmbeddedNode::finality_pin` returns the same pin on every device. The
 engine accepts votes only from the holder of the newest term the node knows
 (the creator in term 0, the newest stored certificate's holder later), and
-every node refuses devices its state holds as removed. A finalized home
+every node refuses devices its state holds as removed. Every node tracks
+that holder (a backup: the device it follows) as the only primary peer of
+every epoch and the epoch's participants and the devices as secondary peers,
+so it dials no device that only follows. A backup asks its peers on channel
+15 for the committee evidence of each epoch after the newest it verified.
+A node judges the finalization it starts consensus on or synchronizes from
+(`home_floor.rs`): its epoch's committee must be certified and its signer
+listed there and the holder of the newest term the node knows, or, for the
+block the newest certificate cuts at, not another device than the holder of
+that block's term when the node knows it (term 0, the stored certificate's
+term, or the term a staged takeover replaces). A start on a refused floor
+fails; a backup offered a refused floor by a peer follows block by block
+instead of synchronizing by snapshot. A finalized home
 block signed by a device other than the holder of the block's term, when the
 node knows that holder (term 0 or its newest certificate's term), is refused
 before it is acknowledged with `TermRefusal::NotTermHolder { height, term,
@@ -946,7 +963,7 @@ vera.rs/
         vera-client/            # Rust client library (native requests, verified reads, typed queries)
         vera-config/            # Node configuration types (node, network, rpc, execution)
         vera-consensus/         # Consensus application layer: mempool, proposal, traits
-        vera-crypto/            # BLS12-381, actor keys (secp256k1, Ed25519, P-256), JWT, passkeys
+        vera-crypto/            # BLS12-381, ML-DSA-65, actor keys (secp256k1, Ed25519, P-256), JWT, passkeys
         vera-domain/            # Block, tx, light block, proof, and DKG payload types
         vera-e2e/               # End-to-end test harness (see crates/vera-e2e/README.md)
         vera-executor/          # Block execution: native requests, module call shims, VeraExecutor

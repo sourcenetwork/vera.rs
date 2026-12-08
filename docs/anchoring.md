@@ -58,6 +58,9 @@ or a `finality`; a first record above epoch 0 needs the key that finalizes the
 epochs before it. Registering a key again may add `finality` once, when D
 activates ML-DSA-65; it may not change or drop it. The record's genesis block
 must be the registered one, and a home's record lists at most 16 keys.
+`HomeTrustRoot::anchor_registration(operators)` builds a home's
+registration (no key, no devices, the committee of epoch 0) and the
+identifier its anchors carry.
 
 ### Committees
 

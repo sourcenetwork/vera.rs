@@ -787,6 +787,14 @@ already reaches further is not rolled back by a lower floor.
   opened the epoch is not stored; consensus then starts as Commonware
   recovers it.
 
+A home judges the floor before it starts consensus on it or synchronizes
+from it: its epoch's committee must be certified and list the signer, and
+the signer must hold the newest term the node knows. The block the newest
+certificate cuts at stands on the certificate, unless the node knows the
+holder of that block's term and another device signed it. A start on a
+refused floor fails; see
+[post-quantum](post-quantum.md#home-committees).
+
 This is what lets a device validate again after it followed nobody, take a
 term back after its successor built blocks, and take over after it
 synchronized by snapshot and received no block since.
