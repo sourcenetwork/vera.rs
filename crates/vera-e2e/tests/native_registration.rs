@@ -320,11 +320,24 @@ resources:
             .success()
     );
     if pruning {
-        cluster
-            .observe(Duration::from_millis(100))
-            .wait_for_height(300, Duration::from_secs(180))
-            .await
-            .unwrap();
+        // Archives drop whole sections of 256 heights, so the first is gone
+        // once the floor 18 retained revisions and the two-revision window
+        // below the head passes it. The cluster's cadence differs between
+        // machines; the wait fails when the cluster stops finalizing, not
+        // when it is slow.
+        let stall = vera_e2e::readiness_deadline();
+        let (mut reached, mut progressed) = (0, std::time::Instant::now());
+        while reached < 300 {
+            let height = client.block_number().await.unwrap_or(reached);
+            if height > reached {
+                (reached, progressed) = (height, std::time::Instant::now());
+            }
+            assert!(
+                progressed.elapsed() < stall,
+                "the cluster stopped finalizing at height {reached}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         for index in 0..cluster.node_count() {
             let node = cluster.node(index);
             let logs = std::fs::read_to_string(node.log_dir.join("stdout.log")).unwrap();
