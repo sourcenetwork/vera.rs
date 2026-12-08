@@ -112,6 +112,7 @@ pub async fn run_node_with_options(
         hold,
         keys,
         backup,
+        successor,
         devices,
         roster,
         switching,
@@ -206,10 +207,16 @@ pub async fn run_node_with_options(
     // its votes and its replies to the epoch probe by that key. A backup is in
     // no committee and runs under a key of its own.
     let is_backup = backup.is_some();
-    let signing_key = match (&backup, &keys) {
-        (Some(device), _) => device.signer(),
-        (None, Some(keys)) => keys.signer(),
-        (None, None) => {
+    // A successor votes under its device key, which the published committee
+    // names, and holds no consensus share.
+    let is_successor = successor.is_some();
+    if is_successor && (is_backup || keys.is_some()) {
+        return Err(crate::TermRefusal::ForeignKeys.into());
+    }
+    let signing_key = match (&backup, &successor, &keys) {
+        (Some(device), _, _) | (None, Some(device), _) => device.signer(),
+        (None, None, Some(keys)) => keys.signer(),
+        (None, None, None) => {
             crate::solo::require_file_custody(&config.data_dir)?;
             config.validator_key()?
         }
@@ -286,7 +293,7 @@ pub async fn run_node_with_options(
     let provider = DynamicProvider::default();
     let sharing = epoch_info.output.public().clone();
     let verifier = || ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone());
-    let (store, held_share, epoch_zero) = if is_backup {
+    let (store, held_share, epoch_zero) = if is_backup || is_successor {
         (NodeSecretStore::observer(), None, verifier())
     } else {
         let (mut store, held_share) =
@@ -436,8 +443,32 @@ pub async fn run_node_with_options(
                     runtime.scheme(Epoch::new(required_epoch)).is_some(),
                     "cannot start epoch {required_epoch} without its certified ML-DSA signer",
                 );
+                // A lone validator the committee no longer names was replaced
+                // by another device: it votes for nothing, so it does not start
+                // as one. A validator of a larger deployment follows until its
+                // committee names it.
+                let named = schedule
+                    .checkpoint_at(required_epoch)
+                    .is_some_and(|committee| {
+                        committee
+                            .validators
+                            .iter()
+                            .any(|(identity, _)| *identity == local)
+                    });
+                if (is_successor || (!is_backup && players.len() == 1)) && !named {
+                    return Err(crate::TermRefusal::NotInCommittee {
+                        epoch: required_epoch,
+                    }
+                    .into());
+                }
             }
         }
+    }
+    if is_successor && !restarting_with_mldsa65 {
+        return Err(crate::TermRefusal::NotInCommittee {
+            epoch: history.head_height().saturating_add(1) / blocks_per_epoch.get(),
+        }
+        .into());
     }
     let retirement_arming = seat
         .as_ref()
@@ -944,7 +975,9 @@ pub async fn run_node_with_options(
             manager: manager.clone(),
             blocker: oracle.clone(),
             participants_provider: participants_provider.clone(),
-            secret_store: store,
+            // A committee of one holds the group secret in its share.
+            secret_store: store
+                .silent_from((players.len() == 1).then(|| runtime.activation()).flatten()),
             strategy: Sequential,
             registrar: Registrar::new(provider.clone(), local.clone())
                 .with_held_share(held_share)
@@ -1557,6 +1590,7 @@ pub async fn run_node_with_options(
         upgrader.refresh_device_transports(&modules, block_index.head_block_number());
     }
     if let Some(roster) = &roster {
+        roster.track_removals(runtime.removed());
         roster.read(&modules);
     }
     application_ready.send_replace(true);

@@ -66,6 +66,7 @@ alloy-rlp.workspace = true
 anyhow.workspace = true
 borsh.workspace = true
 bytes.workspace = true
+ed25519-dalek.workspace = true
 futures.workspace = true
 hex.workspace = true
 hpke = { version = "=0.15.2", default-features = false, features = ["chacha", "mlkem", "x25519"] }

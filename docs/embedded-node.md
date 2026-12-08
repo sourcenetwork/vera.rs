@@ -706,6 +706,15 @@ binding and the RPC source a backup refreshes that binding from. The source
 establishes no trust: the node verifies what it fetches under the
 deployment's finality.
 
+A device takes the deployment over under keys it made itself with
+`EmbeddedNode::nominate` and `EmbeddedNode::succeed`, and then runs as
+`DeviceRole::Successor` (`EmbeddedConfig::succeeding`): its device key is
+its consensus identity, its voter seed stays in `mldsa65-voters/`, and it
+holds no consensus share and no other device's key. See
+[a keyless switch](active-term.md#a-keyless-switch). A validator whose
+committee no longer names it refuses to start
+(`TermRefusal::NotInCommittee`).
+
 The custody steps of a stopped home run without starting the node:
 `migrate_legacy_solo_custody` and `migrate_legacy_mldsa65_solo_custody` move
 plaintext key files into host custody, `prepare_solo_transport_pin`,

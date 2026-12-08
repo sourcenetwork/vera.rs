@@ -356,19 +356,9 @@ impl VeraExecutor {
         if let Some(length) = self.config.membership_epoch_length {
             let height = context.height;
             if height % length.get() == length.get() - 1 {
-                let epoch = (height / length.get()).checked_add(3).ok_or_else(|| {
-                    ExecutionError::TxExecution("membership epoch overflow".into())
-                })?;
-                let keys =
-                    crate::dispatch::validator_registry::active_consensus_keys(&modules.vera)
-                        .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
                 modules
                     .vera
-                    .record_consensus_roster(epoch, &keys)
-                    .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
-                modules
-                    .vera
-                    .carry_mldsa65_committee(height / length.get())
+                    .close_membership_epoch(height / length.get(), self.config.genesis_id)
                     .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
             }
         }

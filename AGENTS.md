@@ -822,6 +822,35 @@ Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
 signatures, at most four approvals. See docs/post-quantum.md.
+A device replaces a single validator under keys it made itself: it
+nominates itself (`EmbeddedNode::nominate`, a `SoloSuccessor` whose identity
+is its device key, signed by that key, a fresh ML-DSA-65 voter key whose seed
+stays in `mldsa65-voters/`, its validator transport key and its certified
+device transport key), the operator policy approves `StageSoloSuccessor`
+for an epoch `E` at least three ahead, and the deployment publishes it
+(`VeraModule::close_membership_epoch`): the rosters of `E` and `E + 1` name
+the device, and the last block of `E - 1` replaces the registry's only
+member and writes the finality (and existing transport) directory of `E`.
+One nomination is pending at a time and membership commands wait for it.
+A term certificate cut at that block moves the role; `EmbeddedNode::succeed`
+restarts the device as `DeviceRole::Successor` (no consensus share, refuses
+other devices' key material: `TermRefusal::ForeignKeys`). A single
+validator whose epoch's committee does not name it refuses to start
+(`TermRefusal::NotInCommittee`), a cut off the boundary is
+`TermRefusal::NotAtBoundary`, and from ML-DSA activation a single-validator
+deployment deals nothing in its ceremonies, since its share is the group
+secret. The outgoing validator must finalize up to the boundary; after it,
+the account key certifies the change without it (docs/post-quantum.md#liveness).
+A home can also finalize under the home rule (`CommitteeScheme::HomeMlDsa65`):
+one voter, quorum one, and one signature by any device voter key the
+epoch's record lists (`home_scheme.rs`; the signature carries the key's
+index). Devices enroll their own voter key (`EnrollDeviceVoterKey`, removed
+with the device); genesis writes epoch 0's record and each epoch's last
+block the next one's. A node started as validator accepts only its own key,
+every node refuses devices its state holds as removed, and the light client
+refuses a home revision of the held term not signed by its holder
+(docs/post-quantum.md#home-committees). Embedded homes do not start in this
+mode yet: the boundary switch above is still the device switch.
 
 Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
 of `iverc/commonware-upstream` (the post-quantum stack, head of
@@ -830,8 +859,7 @@ per-epoch probe verification, plan certificate codecs, boundary from
 marshal). `deny.toml` allows only that git source. Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
 consumer move together on fresh state. A release depends only on a published
-Commonware. Per-peer upstream suites (`track_suites`), Falcon-512, the
-keyless handoff and majority term quorum are not on this line.
+Commonware. Falcon-512 is not on this line.
 
 ## Crate Structure
 
