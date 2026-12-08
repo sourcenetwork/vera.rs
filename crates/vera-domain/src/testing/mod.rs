@@ -1,5 +1,10 @@
 //! A deployment with a dealt threshold key that finalizes blocks in tests.
 
+#[cfg(feature = "post-quantum")]
+mod mldsa;
+#[cfg(feature = "post-quantum")]
+pub use mldsa::{MldsaTestDeployment, light};
+
 use alloy_primitives::{B256, Bytes};
 use commonware_codec::Encode as _;
 use commonware_consensus::{
@@ -159,5 +164,23 @@ impl TestDeployment {
     pub fn light_block(&self, block: &Block) -> LightBlock {
         let artifacts = self.finalize(block);
         LightBlock::from_parts(block, &artifacts.finalization, &artifacts.epoch_material)
+    }
+
+    /// A light block of `block` carrying this deployment's genuine epoch
+    /// material and a certificate whose signature is this deployment's valid
+    /// signature of `other`: the consensus key matches and the signature does
+    /// not sign `block`.
+    #[must_use]
+    pub fn light_block_signed_for(&self, block: &Block, other: &Block) -> LightBlock {
+        use commonware_codec::{Copying, DecodeExt as _};
+
+        let decode = |bytes: &[u8]| {
+            Finalization::<LightConsensusScheme, ConsensusDigest>::decode(Copying(bytes))
+                .expect("own finalization")
+        };
+        let artifacts = self.finalize(block);
+        let mut finalization = decode(&artifacts.finalization);
+        finalization.certificate = decode(&self.finalize(other).finalization).certificate;
+        LightBlock::from_parts(block, &finalization.encode(), &artifacts.epoch_material)
     }
 }

@@ -391,6 +391,14 @@ pub fn verify_finalized_block(
     verify_finalized_block_unless(light, trusted_key, |_, _, _| false).map(|(block, _)| block)
 }
 
+/// Decode a light block's canonical block and check its hash and displayed
+/// fields, without verifying its certificate: for a caller that
+/// authenticates the block by its identifier through other evidence, such
+/// as an anchor that names it.
+pub fn decode_light_block_unverified(light: &LightBlock) -> Result<Block, LightBlockError> {
+    decode_light_block(light).map(|(block, _, _)| block)
+}
+
 /// Validate a light block like [`verify_finalized_block`], skipping the
 /// certificate check when `established` says the block with this hash, and
 /// the artifacts it is served with, are ones whose finality the caller has

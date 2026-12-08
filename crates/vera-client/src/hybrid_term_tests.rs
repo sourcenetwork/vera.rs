@@ -224,3 +224,77 @@ fn a_hybrid_device_removed_at_the_cut_neither_approves_nor_counts() {
         Some(TermError::Devices { required: 2 })
     );
 }
+
+#[test]
+fn devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_the_removal() {
+    use vera_domain::TermError;
+    use vera_modules::vera::devices::DeviceSet;
+
+    let (records, change) = listed_state(&[(1, None), (2, None), (3, None)], 3);
+    let devices = |removed: Option<u64>| {
+        let mut list: Vec<_> = [1, 2, 3]
+            .into_iter()
+            .map(|device| fixture::record(device, 0, removed.filter(|_| device != 3)))
+            .collect();
+        list.sort();
+        DeviceSet::decode_records(
+            list.iter()
+                .map(|(key, value)| (key.as_slice(), value.as_slice())),
+        )
+        .unwrap()
+    };
+    let mut approvals: Vec<_> = [1, 2]
+        .into_iter()
+        .map(|device| {
+            HybridDeviceApproval::sign(
+                &fixture::seed(device),
+                &change,
+                u64::from(device),
+                &SigningKey::from_seed(&[device + 10; 32]),
+                &mut commonware_utils::sys_rng(),
+            )
+            .unwrap()
+        })
+        .collect();
+    approvals.sort_by_key(|approval| approval.device);
+    let certificate = HybridTermCertificate {
+        change,
+        devices: approvals,
+    };
+
+    // The evidence holds the list at the cut, where devices 1 and 2 are
+    // listed: it cannot show that they were removed after it.
+    assert_eq!(verify_approved(&records, change, &[1, 2]), None);
+    assert_eq!(
+        vera_permission::judge_hybrid_term_devices(&certificate, &devices(None), 1),
+        Ok(())
+    );
+
+    // A verifier that finalized their removal above the cut in a lower term
+    // refuses them, as it refuses a classical certificate of theirs.
+    let removed = devices(Some(HEIGHT + 5));
+    let refused = vera_permission::judge_hybrid_term_devices(&certificate, &removed, 1);
+    assert!(
+        matches!(refused, Err(TermError::Device(device)) if device == fixture::key(1) || device == fixture::key(2)),
+        "{refused:?}"
+    );
+
+    // In the certificate's term the removal happened after the switch.
+    assert_eq!(
+        vera_permission::judge_hybrid_term_devices(&certificate, &removed, change.term),
+        Ok(())
+    );
+
+    // A holder removed above the cut does not take over either.
+    let handed = HybridTermCertificate {
+        change: TermChange {
+            holder: fixture::key(1),
+            ..change
+        },
+        devices: Vec::new(),
+    };
+    assert_eq!(
+        vera_permission::judge_hybrid_term_devices(&handed, &removed, 1),
+        Err(TermError::Holder(fixture::key(1)))
+    );
+}

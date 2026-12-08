@@ -80,7 +80,7 @@ pub struct VeraGenesis {
 }
 
 const fn default_blocks_per_epoch() -> u64 {
-    192
+    vera_domain::DEFAULT_BLOCKS_PER_EPOCH
 }
 
 const fn default_timestamp() -> u64 {
@@ -451,6 +451,13 @@ mod tests {
         genesis.epoch_info = Some(hex::encode(info.encode()));
         let decoded = genesis.decode_epoch_info().unwrap().expect("epoch info");
         assert_eq!(decoded, info);
+
+        genesis.blocks_per_epoch = 25;
+        let trust =
+            vera_domain::GenesisTrust::from_json(&serde_json::to_vec(&genesis).unwrap()).unwrap();
+        assert_eq!(trust.consensus_key, *info.output.public().public());
+        assert_eq!(trust.chain_id, genesis.chain_id);
+        assert_eq!(trust.epoch_length.get(), 25);
     }
 
     #[test]

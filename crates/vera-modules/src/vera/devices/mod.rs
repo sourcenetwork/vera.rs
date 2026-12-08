@@ -9,20 +9,23 @@
 mod commands;
 mod error;
 mod record;
+mod records;
 mod set;
 #[cfg(test)]
 mod tests;
 mod transport;
 mod voter;
-pub(in crate::vera) use transport::DEVICE_TRANSPORT_KEY_TAG;
 pub use voter::{
     DEVICE_VOTER_PREFIX, DeviceVoter, DeviceVoterEnrollment, DeviceVoterKey, device_voter_key,
 };
 
 pub use error::DeviceError;
 pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};
+pub use records::{DEVICE_RECORDS_PREFIX, DeviceRecords};
 pub use set::{DeviceEntry, DeviceSet};
-pub use transport::{DeviceTransportEnrollment, DeviceTransportKey, device_transport_key};
+pub use transport::{
+    DEVICE_TRANSPORT_PREFIX, DeviceTransportEnrollment, DeviceTransportKey, device_transport_key,
+};
 
 /// Most devices listed at once.
 pub const MAX_DEVICES: usize = 16;

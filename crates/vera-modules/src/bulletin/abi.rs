@@ -21,7 +21,8 @@ sol! {
         function setSealedReader(
             string namespace,
             bytes32 device,
-            bytes publicKey
+            bytes publicKey,
+            bytes possession
         ) external returns (uint64 keyEpoch);
 
         function publishSealedPost(string namespace, bytes payload) external returns (bytes32 postId);

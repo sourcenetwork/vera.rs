@@ -178,9 +178,11 @@ impl BlsSigner {
 
     /// Prepare a hybrid request for an explicitly reserved sequence.
     ///
-    /// The signer keeps its existing DID. The remote deployment must enroll the
-    /// post-quantum key and support this envelope before it can be submitted.
-    /// This method does not advance the local sequence counter.
+    /// The signer keeps its existing DID. Both the BLS and the ML-DSA-65
+    /// signature cover the genesis in `context`, so the request authenticates
+    /// in that deployment only. The remote deployment must enroll the
+    /// post-quantum key before it can be submitted. This method does not
+    /// advance the local sequence counter.
     #[cfg(feature = "post-quantum")]
     pub fn sign_hybrid_native_tx_with_sequence(
         &self,
@@ -191,13 +193,19 @@ impl BlsSigner {
         key: &vera_crypto::mldsa65::SigningKey,
         rng: &mut (impl vera_crypto::mldsa65::TryCryptoRng + ?Sized),
     ) -> Result<Vec<u8>, ClientError> {
-        let native = self.signed_native_tx(target, calldata, sequence)?;
-        vera_domain::HybridNativeTx::sign(native, context, key, rng)
-            .and_then(|request| request.encode_wire())
-            .map_err(|error| ClientError::Signing(error.to_string()))
+        let native = self.unsigned_native_tx(target, calldata, sequence)?;
+        vera_domain::HybridNativeTx::sign(
+            native,
+            context,
+            |message| bls::sign(&self.secret_key, message),
+            key,
+            rng,
+        )
+        .and_then(|request| request.encode_wire())
+        .map_err(|error| ClientError::Signing(error.to_string()))
     }
 
-    fn signed_native_tx(
+    fn unsigned_native_tx(
         &self,
         target: Address,
         calldata: Bytes,
@@ -206,16 +214,23 @@ impl BlsSigner {
         if sequence == u64::MAX {
             return Err(ClientError::Signing("native sequence exhausted".into()));
         }
-
-        let mut tx = NativeTx {
+        Ok(NativeTx {
             chain_id: self.chain_id,
             nonce: sequence,
             bls_pubkey: self.pubkey_bytes,
             target,
             calldata,
             signature: FixedBytes::from([0u8; 96]),
-        };
+        })
+    }
 
+    fn signed_native_tx(
+        &self,
+        target: Address,
+        calldata: Bytes,
+        sequence: u64,
+    ) -> Result<NativeTx, ClientError> {
+        let mut tx = self.unsigned_native_tx(target, calldata, sequence)?;
         let signing_data = tx.signing_data();
         let sig_bytes = bls::sign(&self.secret_key, &signing_data)
             .map_err(|e| ClientError::Bls(e.to_string()))?;
@@ -258,11 +273,17 @@ mod tests {
             .sign_hybrid_native_tx_with_sequence(target, calldata, 14, &context, &key, &mut rng)
             .unwrap();
         let hybrid = HybridNativeTx::decode_wire(&encoded).unwrap();
-        assert_eq!(hybrid.native(), &NativeTx::decode_wire(&legacy).unwrap());
+        let classical = NativeTx::decode_wire(&legacy).unwrap();
+        assert_eq!(hybrid.native().tx_id(), classical.tx_id());
+        assert_eq!(hybrid.native().nonce, 14);
         assert_eq!(
             hybrid.verify(&genesis, &key.public_key()).unwrap(),
             signer.did()
         );
+        // The BLS half covers the genesis: it is not the classical signature
+        // and does not verify for another deployment.
+        assert_ne!(hybrid.native().signature, classical.signature);
+        assert!(hybrid.verify(&[4; 32], &key.public_key()).is_err());
     }
 
     fn test_signer() -> BlsSigner {

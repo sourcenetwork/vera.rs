@@ -19,6 +19,8 @@ use vera_permission::{RecordProof, RecordResponse};
 
 mod open_sessions;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod staged_tests;
 mod suite_manager;
 mod upgrader;

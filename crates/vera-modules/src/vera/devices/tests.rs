@@ -405,3 +405,50 @@ fn hybrid_device_transport_and_command_enrollment_require_distinct_keys() {
     );
     assert!(module.device_transport(&device).unwrap().is_none());
 }
+
+#[test]
+fn validator_and_command_keys_require_distinct_keys() {
+    use vera_crypto::mldsa65::SigningKey;
+
+    let command_signer = blst::min_pk::SecretKey::key_gen(&[7; 32], &[])
+        .unwrap()
+        .sk_to_pk()
+        .to_bytes();
+    let validator = [9; 32];
+    let transport = SigningKey::from_seed(&[27; 32]).public_key();
+
+    // A validator's transport key does not become a command key.
+    let mut module = VeraModule::new();
+    module
+        .seed_validator_transport_keys([(validator, transport)])
+        .unwrap();
+    assert!(
+        module
+            .seed_command_keys([(command_signer, transport)])
+            .is_err()
+    );
+    assert!(module.command_key(&command_signer).unwrap().is_none());
+
+    // Nor does a validator's finality voter key.
+    let mut module = VeraModule::new();
+    let mut finality = [0; 33];
+    finality[1..].copy_from_slice(&validator);
+    assert!(module.claim_mldsa65_key(&transport, &finality).unwrap());
+    assert!(
+        module
+            .seed_command_keys([(command_signer, transport)])
+            .is_err()
+    );
+
+    // A command key does not become a validator's transport key.
+    let mut module = VeraModule::new();
+    module
+        .seed_command_keys([(command_signer, transport)])
+        .unwrap();
+    assert!(
+        module
+            .seed_validator_transport_keys([(validator, transport)])
+            .is_err()
+    );
+    assert!(module.mldsa65_key_binding(&transport).is_none());
+}

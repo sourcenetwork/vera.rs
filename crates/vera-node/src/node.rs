@@ -119,6 +119,7 @@ pub async fn run_node_with_options(
         transport,
         finality_pin,
         term: seat,
+        cut_offs,
     } = options;
     let hold = hold.unwrap_or_default();
     if let RpcMode::Network(Some(listener)) = &rpc {
@@ -615,8 +616,7 @@ pub async fn run_node_with_options(
     let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
-    let registered = Arc::new(parking_lot::Mutex::new(None));
-    let newest = registered.clone();
+    let tracked = devices.clone();
     let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
         devices.clone(),
@@ -626,15 +626,7 @@ pub async fn run_node_with_options(
             retained: tracked_peer_sets.get(),
             peers: has_peers,
         },
-        crate::devices::Registry::suites(
-            oracle.clone(),
-            upgrader.clone(),
-            move |epoch,
-                  peers: &commonware_p2p::TrackedPeers<vera_domain::PublicKey>,
-                  suites: &_| {
-                *newest.lock() = Some((epoch, peers.clone(), suites.clone()));
-            },
-        ),
+        crate::devices::Registry::suites(oracle.clone(), upgrader.clone()),
     );
     upgrader.on_suites_changed(move || {
         if let Err(error) = devices.refresh() {
@@ -702,7 +694,23 @@ pub async fn run_node_with_options(
         state_channel!(3, NativeDb),
         (),
     );
-    let p2p_handle = p2p.start();
+    // A backup that refuses a block of a later term closes this network
+    // before it asks the other devices for the term under the same key.
+    let (close_p2p, p2p_closed) = ::tokio::sync::oneshot::channel::<()>();
+    let p2p_handle = {
+        let network = p2p.start();
+        context.child("p2p_close").spawn(move |_| async move {
+            ::tokio::pin!(network, p2p_closed);
+            ::tokio::select! {
+                result = &mut network => {
+                    if let Err(error) = result {
+                        tracing::error!(?error, "p2p network stopped");
+                    }
+                }
+                Ok(()) = &mut p2p_closed => network.abort(),
+            }
+        })
+    };
     // A backup that starts behind a home learns its later committees from
     // its peers; every node of a home answers with those it archived.
     match (&checkpoint_capture, genesis.is_home()) {
@@ -1072,15 +1080,23 @@ pub async fn run_node_with_options(
         peers.participants.len() as u32,
     );
     let reporting = upgrader.clone();
+    let retained_suites = Arc::new(move || -> crate::transport_cutoff::RetainedSuites {
+        tracked
+            .retained()
+            .into_iter()
+            .map(|(epoch, peers)| {
+                let suites = reporting.suites(epoch, &peers);
+                (epoch, peers, suites)
+            })
+            .collect()
+    });
+    let (status_sets, status_upgrader) = (retained_suites.clone(), upgrader.clone());
     node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
-        let (epoch, peers, suites) = registered.lock().clone()?;
-        Some(crate::transport_suites::status(
-            epoch,
-            reporting.signs_hybrid(),
-            &peers,
-            &suites,
-            &reporting.open_sessions(),
-        ))
+        crate::transport_suites::status(
+            &status_sets(),
+            status_upgrader.signs_hybrid(),
+            &status_upgrader.open_sessions(),
+        )
     }));
     // A lone validator without backups never has a peer to count, so it skips the sampling work.
     if has_peers {
@@ -1089,6 +1105,16 @@ pub async fn run_node_with_options(
             context
                 .child("connectivity")
                 .spawn(move |context| crate::connectivity::run(context, state)),
+        );
+        let sessions = upgrader.clone();
+        let read = move || {
+            crate::transport_cutoff::cut_offs(&retained_suites(), &sessions.open_sessions())
+        };
+        let report = cut_offs.clone();
+        state_resolver_handles.push(
+            context
+                .child("transport_cut_offs")
+                .spawn(move |_| crate::transport_cutoff::run(read, report)),
         );
     }
     if let Some(height) = completed_sync_height {
@@ -1243,6 +1269,7 @@ pub async fn run_node_with_options(
     let handing_off = crate::snapshot_refresh::HandingOff::default();
     let sync_handing_off = handing_off.clone();
     let sync_refused = term_refused.clone();
+    let actor_refused = term_refused.clone();
     let applied = crate::term::Applied::default();
     let sync_applied = applied.clone();
     let (stateful_actor, stateful_mailbox) = Stateful::new(
@@ -1432,17 +1459,53 @@ pub async fn run_node_with_options(
         crate::runtime_engine::start,
     );
 
-    let term_reporter = crate::term::TermReporter::new(
-        crate::finalization_diagnostics::Reporter::new(stateful_mailbox.clone()),
+    // A refused block reaches none of them: the reshare actor, like the
+    // stateful one, panics on a block that does not extend its tip.
+    let reporters = crate::term::TermReporter::new(
+        Reporters::from((
+            crate::finalization_diagnostics::Reporter::new(stateful_mailbox.clone()),
+            Reporters::from((orchestrator_mailbox, reshare_mailbox)),
+        )),
         term.clone(),
         applied.clone(),
         term_refused,
     );
-    let reporters = Reporters::from((
-        term_reporter,
-        Reporters::from((orchestrator_mailbox, reshare_mailbox)),
-    ));
+    // Marshal delivers blocks as soon as it starts, before the recovered
+    // block is read from it below: until then the reporter judges them
+    // against the newest block in finalized history.
+    if !snapshot_sync
+        && let Some(newest) = history
+            .stored_block(history.head_height())?
+            .filter(|block| block.height > 0)
+    {
+        applied.seed(newest.height, newest.digest());
+    }
     let marshal_handle = marshal_actor.start(reporters, buffer, resolver);
+    // A backup that refuses a block of a term it does not hold asks the
+    // other devices for that term's certificate before it stops.
+    let mut inquiry =
+        switching
+            .as_ref()
+            .filter(|_| is_backup)
+            .map(|switching| crate::term::Inquiry {
+                context: context.child("term_inquiry"),
+                close_network: close_p2p,
+                probe: crate::term::Probe {
+                    signer: switching.device_key.signer(),
+                    transport: upgrader.clone(),
+                    data_dir: data_dir.clone(),
+                    cached: Default::default(),
+                    validator: peers.participants[0].clone(),
+                    max_peers: max_peers_per_set,
+                    rate: channel_rate,
+                    timeout: crate::term::Herald::TIMEOUT,
+                },
+                devices: switching.devices.clone(),
+                this: crate::term::device_id(&switching.device_key.public_key()),
+                modules: modules.clone(),
+                genesis_id: genesis_block.id().0,
+                guard: term.clone(),
+            });
     probe_mailbox.attach(marshal.clone(), state_sync);
     if !snapshot_sync {
         let processed_height = marshal
@@ -1601,7 +1664,7 @@ pub async fn run_node_with_options(
                 }
                 databases = &mut subscribe_databases => break databases,
                 Some(refusal) = term_refusals.recv() => {
-                    return Err(crate::term::resync_after(&data_dir, refusal));
+                    return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
                 }
                 _ = stalled => {}
                 _ = ::tokio::time::sleep_until(deadline) => {
@@ -1619,7 +1682,7 @@ pub async fn run_node_with_options(
             }
             databases = &mut subscribe_databases => databases,
             Some(refusal) = term_refusals.recv() => {
-                return Err(crate::term::resync_after(&data_dir, refusal));
+                return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
             }
         }
     };
@@ -1807,6 +1870,7 @@ pub async fn run_node_with_options(
             probe,
             herald,
             gate: wake.clone(),
+            refused: actor_refused,
         };
         state_resolver_handles.push(
             context
@@ -1822,13 +1886,16 @@ pub async fn run_node_with_options(
             anyhow::bail!("validator actor stopped during startup: {result:?}");
         }
         Some(refusal) = term_refusals.recv() => {
-            return Err(crate::term::resync_after(&data_dir, refusal));
+            return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
         }
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
     }
 
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
         .with_max_connections(config.rpc.max_connections.get())
+        .with_allowed_origins(vera_jsonrpc::CorsOrigins::new(
+            config.rpc.allowed_origins.entries(),
+        ))
         .with_tx_submit(tx_submit)
         .with_headers_subscription(headers_tx)
         .with_vera_index_and_modules(block_index, modules.clone())
@@ -1939,7 +2006,7 @@ pub async fn run_node_with_options(
         result = &mut startup_actors => result,
         result = Handle::select(state_resolver_handles) => result,
         Some(refusal) = term_refusals.recv() => {
-            return Err(crate::term::resync_after(&data_dir, refusal));
+            return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
         }
     }
     .map_err(|e| anyhow::anyhow!("validator actor failed: {e:?}"))

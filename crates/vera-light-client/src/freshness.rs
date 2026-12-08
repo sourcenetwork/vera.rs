@@ -1,8 +1,6 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use tokio::time::Instant;
-
-use crate::SyncState;
+use crate::{SyncState, clock::Clock};
 
 /// Local acceptance bounds for authenticated revision timestamps.
 #[derive(Clone, Copy, Debug)]
@@ -24,33 +22,36 @@ impl Default for FreshnessPolicy {
 
 pub(crate) struct ObservedState {
     pub revision: SyncState,
-    observed_at: Instant,
+    observed_at: Duration,
     age_on_arrival: Duration,
 }
 
 impl ObservedState {
-    pub(crate) fn new(revision: SyncState) -> eyre::Result<Self> {
-        let age_on_arrival = unix_now()?.saturating_sub(Duration::from_secs(revision.timestamp));
+    pub(crate) fn new(revision: SyncState, clock: &dyn Clock) -> eyre::Result<Self> {
+        let age_on_arrival =
+            unix_now(clock)?.saturating_sub(Duration::from_secs(revision.timestamp));
         Ok(Self {
             revision,
-            observed_at: Instant::now(),
+            observed_at: clock.monotonic(),
             age_on_arrival,
         })
     }
 
-    pub(crate) fn check(&self, policy: FreshnessPolicy) -> eyre::Result<()> {
+    pub(crate) fn check(&self, policy: FreshnessPolicy, clock: &dyn Clock) -> eyre::Result<()> {
+        let elapsed = clock.monotonic().saturating_sub(self.observed_at);
         check_age(
             policy,
             Duration::from_secs(self.revision.timestamp),
-            unix_now()?,
-            self.age_on_arrival
-                .saturating_add(self.observed_at.elapsed()),
+            unix_now(clock)?,
+            self.age_on_arrival.saturating_add(elapsed),
         )
     }
 }
 
-fn unix_now() -> eyre::Result<Duration> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?)
+fn unix_now(clock: &dyn Clock) -> eyre::Result<Duration> {
+    clock
+        .unix_now()
+        .ok_or_else(|| eyre::eyre!("local clock reads earlier than the Unix epoch"))
 }
 
 fn check_age(

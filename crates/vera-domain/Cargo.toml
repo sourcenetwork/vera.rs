@@ -37,6 +37,10 @@ thiserror.workspace = true
 bytes.workspace = true
 hex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+
+# Signing randomness for the `testing` deployments.
+rand10 = { package = "rand", version = "0.10", optional = true, default-features = false, features = ["std_rng"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 commonware-glue.workspace = true
@@ -44,9 +48,8 @@ commonware-glue.workspace = true
 [dev-dependencies]
 blst = "0.3"
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
-serde_json.workspace = true
 
 [features]
 post-quantum = ["vera-crypto/post-quantum"]
 # A deployment that finalizes blocks with a dealt key, for other crates' tests.
-testing = []
+testing = ["dep:rand10"]

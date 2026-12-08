@@ -137,7 +137,7 @@ impl AcpModule {
             .iter()
             .map(|seed| PlacedPolicy {
                 definition: seed.definition.clone(),
-                marshal_type: seed.marshal_type.clone(),
+                marshal_type: seed.marshal_type,
                 nonce: seed.nonce,
                 owner: creator.to_string(),
             })
@@ -161,7 +161,7 @@ impl AcpModule {
                 .map_err(|error| AcpError::State(format!("seeded policy owner: {error}")))?;
             let (record, compiled) = Self::new_policy_record(
                 &placed.definition,
-                placed.marshal_type.clone(),
+                placed.marshal_type,
                 placed.nonce,
                 RecordMetadata {
                     creation_ts: Timestamp::default(),

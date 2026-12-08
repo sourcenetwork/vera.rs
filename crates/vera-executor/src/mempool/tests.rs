@@ -497,7 +497,8 @@ mod anchors {
         let key = vec![5u8; 96];
         let deployment = deployment_id(&key);
         let registration = AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-            consensus_key: hex::encode(&key),
+            consensus_key: Some(hex::encode(&key)),
+            finality: None,
             genesis_id: [9; 32],
             devices: Vec::new(),
             operators: OperatorPolicy {
@@ -578,7 +579,8 @@ mod anchors {
         let deployment = deployment_id(&key);
         let granted = committed(vec![
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(&key),
+                consensus_key: Some(hex::encode(&key)),
+                finality: None,
                 genesis_id: [9; 32],
                 devices: Vec::new(),
                 operators: OperatorPolicy {

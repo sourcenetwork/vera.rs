@@ -118,7 +118,7 @@ fn start(context: &deterministic::Context, index: u8, names: &[PublicKey]) -> No
             retained,
             peers: true,
         },
-        Registry::suites(oracle, upgrader.clone(), |_, _, _| {}),
+        Registry::suites(oracle, upgrader.clone()),
     );
     upgrader.on_suites_changed(move || devices.refresh().unwrap());
     Node {

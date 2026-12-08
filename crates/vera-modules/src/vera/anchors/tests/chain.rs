@@ -15,7 +15,7 @@ fn anchors_advance_in_order_and_keep_the_latest_revision() {
     assert_eq!(first.record.module_state_root, B256::repeat_byte(1));
     assert_eq!(first.record.anchored_at, 5);
     assert_eq!(first.record.deployment, deployment_id(&key));
-    assert_eq!(first.record.consensus_key.as_ref(), key.as_slice());
+    assert_eq!(first.record.consensus_key, Some(key.clone().into()));
 
     let second = module
         .record_anchor(
@@ -104,15 +104,15 @@ fn stored_records_must_name_their_deployment() {
     );
 
     let mut foreign_key = anchored.record.clone();
-    foreign_key.consensus_key = key(9).into();
+    foreign_key.consensus_key = Some(key(9).into());
     assert_eq!(
         AnchorRecord::decode(&foreign_key.deployment, &foreign_key.encode()),
         Err(AnchorError::MalformedRecord)
     );
 
     let mut short_key = anchored.record;
-    short_key.consensus_key = vec![8; 10].into();
-    short_key.deployment = deployment_id(&short_key.consensus_key);
+    short_key.consensus_key = Some(vec![8; 10].into());
+    short_key.deployment = deployment_id(&[8; 10]);
     assert_eq!(
         AnchorRecord::decode(&short_key.deployment, &short_key.encode()),
         Err(AnchorError::MalformedRecord)

@@ -87,6 +87,8 @@ pub use participants::{RegistryParticipants, validator_address};
 mod peer_capacity;
 mod peer_discovery;
 mod peer_kem;
+mod transport_cutoff;
+pub use transport_cutoff::{CutOffReason, TransportCutOff, TransportCutOffs};
 mod transport_suites;
 mod validator_transport;
 

@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+use crate::AllowedOrigins;
+
 /// Default HTTP RPC address.
 pub const DEFAULT_HTTP_ADDR: &str = "0.0.0.0:8545";
 
@@ -24,6 +26,11 @@ pub struct RpcConfig {
     /// Maximum simultaneous RPC connections; excess connections receive HTTP 429.
     #[serde(default = "default_max_connections")]
     pub max_connections: NonZeroU32,
+
+    /// Browser origins whose pages may call the listener across origins.
+    /// Empty, the default, refuses cross-origin calls.
+    #[serde(default, skip_serializing_if = "AllowedOrigins::is_empty")]
+    pub allowed_origins: AllowedOrigins,
 }
 
 impl Default for RpcConfig {
@@ -32,6 +39,7 @@ impl Default for RpcConfig {
             http_addr: DEFAULT_HTTP_ADDR.to_string(),
             ws_addr: DEFAULT_WS_ADDR.to_string(),
             max_connections: default_max_connections(),
+            allowed_origins: AllowedOrigins::default(),
         }
     }
 }
@@ -65,6 +73,7 @@ mod tests {
             http_addr: "127.0.0.1:8080".to_string(),
             ws_addr: "127.0.0.1:8081".to_string(),
             max_connections: NonZeroU32::new(512).unwrap(),
+            allowed_origins: AllowedOrigins::new(["https://app.example"]).unwrap(),
         };
         let serialized = serde_json::to_string(&config).expect("serialize");
         let deserialized: RpcConfig = serde_json::from_str(&serialized).expect("deserialize");
@@ -114,6 +123,33 @@ mod tests {
         );
         assert!(serde_json::from_str::<RpcConfig>(r#"{"max_connections":0}"#).is_err());
         assert!(serde_json::from_str::<RpcConfig>(r#"{"max_connections":4294967296}"#).is_err());
+    }
+
+    #[test]
+    fn allowed_origins_default_empty_and_validated() {
+        let config: RpcConfig = toml::from_str("").unwrap();
+        assert!(config.allowed_origins.is_empty());
+        assert!(
+            !toml::to_string(&config)
+                .unwrap()
+                .contains("allowed_origins")
+        );
+        let config: RpcConfig =
+            toml::from_str(r#"allowed_origins = ["https://app.example", "http://localhost:5173"]"#)
+                .unwrap();
+        assert_eq!(config.allowed_origins.entries().len(), 2);
+        let config: RpcConfig = toml::from_str(r#"allowed_origins = ["*"]"#).unwrap();
+        assert!(config.allowed_origins.is_any());
+        for refused in [
+            r#"allowed_origins = ["https://app.example/"]"#,
+            r#"allowed_origins = ["https://app.example/rpc"]"#,
+            r#"allowed_origins = [""]"#,
+            r#"allowed_origins = ["null"]"#,
+            r#"allowed_origins = ["*", "https://app.example"]"#,
+            r#"allowed_origin = ["https://app.example"]"#,
+        ] {
+            assert!(toml::from_str::<RpcConfig>(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

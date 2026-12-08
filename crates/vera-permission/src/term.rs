@@ -26,6 +26,11 @@ pub enum TermDevices<'a> {
         devices: &'a DeviceSet,
         /// Term of the block of the revision read.
         term: u64,
+        /// Every listed device held a transport key at the revision read
+        /// ([`vera_modules::vera::devices::DeviceRecords::hybrid_only`]):
+        /// devices approve only hybrid certificates, so a certificate with
+        /// device approvals is refused.
+        hybrid_only: bool,
     },
     /// The device keys an anchoring deployment registered for a deployment.
     /// Every one counts at any cut.
@@ -35,7 +40,7 @@ pub enum TermDevices<'a> {
 impl TermDevices<'_> {
     fn counts(&self, device: &B256, certificate: &TermCertificate) -> bool {
         match self {
-            Self::Listed { devices, term } => devices.counts(
+            Self::Listed { devices, term, .. } => devices.counts(
                 &device.0,
                 certificate.change.cut.height,
                 certificate.change.term,
@@ -50,7 +55,7 @@ impl TermDevices<'_> {
     #[must_use]
     pub fn counting(&self, certificate: &TermCertificate) -> usize {
         match self {
-            Self::Listed { devices, term } => devices.counting(
+            Self::Listed { devices, term, .. } => devices.counting(
                 certificate.change.cut.height,
                 certificate.change.term,
                 *term,
@@ -77,6 +82,10 @@ impl TermDevices<'_> {
 /// approve any switch. A certificate that verifies says who may propose from
 /// its term on; it does not say that its cut is a finalized block.
 ///
+/// Once every listed device holds a transport key, devices approve only
+/// hybrid certificates: a certificate with device approvals is refused with
+/// [`TermError::HybridDevices`], and operators still approve.
+///
 /// A certificate whose JSON encoding exceeds [`MAX_TERM_CERTIFICATE_BYTES`]
 /// does not verify, so a device never holds or sends one that a chain
 /// recording terms would refuse.
@@ -88,6 +97,17 @@ pub fn verify_term_certificate(
     if serde_json::to_vec(certificate).map_or(true, |json| json.len() > MAX_TERM_CERTIFICATE_BYTES)
     {
         return Err(TermError::TooLarge);
+    }
+    if let TermDevices::Listed {
+        devices,
+        hybrid_only: true,
+        ..
+    } = policy.devices
+        && !certificate.devices.is_empty()
+    {
+        return Err(TermError::HybridDevices {
+            listed: devices.listed().count(),
+        });
     }
     let operators = policy.operators;
     certificate.verify(

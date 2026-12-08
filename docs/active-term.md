@@ -104,7 +104,8 @@ devices certify at most one change of a term, as a Raft election elects at
 most one leader of a term. Two groups of devices cut off from each other
 cannot each take the deployment over: only the side holding a majority, or
 the account key, moves the role. The account key remains the override in
-every case: lost devices, a home left with one device, and contests.
+every case: lost devices, a home left with one device, and contests, after
+a [hybrid term](#hybrid-term-certificates) as before one.
 
 Which devices count, and so how many make a majority, is decided by the
 deployment's device list at the cut; see
@@ -195,7 +196,9 @@ term above 0, and is approved in one of the two ways above.
 - `vera_permission::verify_term_certificate` checks a certificate against a
   `TermPolicy`: the `OperatorPolicy` and the devices, as `TermDevices`.
   `TermDevices::Listed` is the device list of the deployment's own state
-  (`DeviceSet`) with the term of the block of the revision it was read at;
+  (`DeviceSet`) with the term of the block of the revision it was read at
+  and whether every listed device held a transport key there
+  (`hybrid_only`, from `DeviceRecords::hybrid_only`);
   `TermDevices::Registered` is the device keys an anchoring deployment
   registered. `TermDevices::counting` and `TermDevices::required` give the
   number of devices that count for a certificate and the majority it needs;
@@ -209,20 +212,23 @@ term above 0, and is approved in one of the two ways above.
   about 3.5 KiB; the 9 a majority of 16 devices needs take about 2 KiB.
 - `VeraClient::verify_term_certificate(certificate, genesis_id, minimum,
   trusted)` makes two certified reads: the operator policy at `minimum` or
-  later, as `read_administration` does, and then the device list at the
+  later, as `read_administration` does, and then the device records at the
   policy's revision or later, as `read_devices` does. It checks the
   certificate against the policy and against the list as
   `TermDevices::Listed` under the term of the block the list was read at
   (`DeviceList::term_devices`), and returns the revision the operator policy
   was read at. The two reads need not name one revision: a certificate is
-  judged under exactly one of the two.
+  judged under exactly one of the two. A certificate that verifies is held
+  ([the signer of a home's revision](#the-signer-of-a-homes-revision)).
 - `VeraClient::read_devices(minimum, trusted)` is the certified
-  complete-prefix read of the device records. It returns a
-  `DeviceList { revision, timestamp, term, devices }`: the `DeviceSet` with
-  the height and timestamp of the revision read and the term of its block.
+  complete-prefix read of the device records (`DEVICE_RECORDS_PREFIX`,
+  `device/`: memberships, transport and voter keys at one root). It returns
+  a `DeviceList { revision, timestamp, term, devices, hybrid_only }`: the
+  `DeviceSet` with the height and timestamp of the revision read, the term
+  of its block and whether every listed device held a transport key.
 - The light client (`ProofClient::verified_term` in `vera-light-client`)
   reads the same way: the operator policy at its minimum height, then the
-  device list at the policy's revision or later.
+  device records at the policy's revision or later.
 - A node verifies every certificate it takes over under, follows or learns
   from another device against the operator policy and device list in its
   own state at its newest block, with that block's term.
@@ -264,6 +270,43 @@ approvals a majority of 16 devices needs take about 62 KiB, and 16 about
 certificates keep the 32 KiB bound. Nodes serve the certified certificate
 with `vera_getHybridTermCertificate`, and `HybridRpcRoute` lets a holder
 prove its RPC endpoint to a fresh challenge.
+
+Devices that can approve with hybrid approvals approve only with them:
+
+- Once every listed device holds a transport key enrolled for its current
+  admission (`DeviceRecords::hybrid_only`), a classical certificate approved
+  by devices is refused with `TermError::HybridDevices { listed }`. A device
+  admitted without a transport key reopens classical device certificates
+  until it enrolls one.
+- After a hybrid term, a classical certificate approved by devices is
+  refused with `TermError::AfterHybridTerm { term }`, by the node
+  (`TermRefusal::Certificate`) and by the light client, whatever the
+  transport keys.
+- The operators' certificate (`TermCertificate::by_operators`, the account
+  key) is accepted in both cases: it settles a contest, recovers a home that
+  lost its device majority and moves the role of a home left with one
+  device. After such a term the node holds no hybrid authorization and signs
+  no `HybridRpcRoute` until devices certify a hybrid term again.
+
+### The signer of a home's revision
+
+A home finalizes with one signature by any device voter key its epoch's
+record lists ([home committees](post-quantum.md#home-committees)), so a
+revision verifies whichever listed device signed it. A verifier that holds
+a term's certificate refuses a revision of that term signed by another
+device (`LightBlockError::NotTermHolder { term }`):
+
+- the light client's header sync, for the newest term it verified;
+- `VeraClient`'s certified reads (records, prefixes, pages, device lists,
+  permission evidence, receipts, revisions) for the term it holds: the
+  newest certificate it verified with `verify_term_certificate` or
+  `read_hybrid_term_evidence`, or one the caller gives it with
+  `VeraClient::hold_term`. `VeraClient::held_term` returns it.
+
+A revision of another term is accepted from any listed key.
+`VeraClient::verify_signed_revision(revision, trusted)` verifies a revision
+and returns its `HomeSigner` (device and term), so a caller that holds a
+certificate of another term compares the signer with its holder.
 
 ### The device list that judges a certificate
 
@@ -781,6 +824,9 @@ between devices.
   in a lower term: such a block comes from a device that was replaced. The
   node stops with `TermRefusal::LowerTerm` before the block reaches
   execution. The block stays in its consensus archive.
+- A backup refuses a finalized block of a term it does not hold that does
+  not extend its newest block, and stops with `TermRefusal::LaterTerm`; see
+  [Starting as a backup without the certificate](#starting-as-a-backup-without-the-certificate).
 - A client sees blocks of both sides of a fork verify: each carries a valid
   finalization by a device key the epoch's committee lists, and neither
   `verify_finalized_block` nor the current-evidence checks compare them with
@@ -1054,6 +1100,37 @@ start, until the directory is replaced. Only a backup is left there by a
 switch: an active device that is told to follow asks the holder.
 
 A rewind also drops an import of history that was interrupted above the cut.
+
+### Starting as a backup without the certificate
+
+A device that was replaced while it was down may be started straight as a
+backup (`EmbeddedConfig::following` or `EmbeddedConfig::backup`) before it
+holds the certificate of the term that replaced it. Its newest blocks are in
+a lower term than the holder's, and the holder's blocks do not extend them.
+The device learns the term instead of applying those blocks:
+
+- A finalized block of a term the device does not hold that does not extend
+  its newest block reaches neither execution nor resharing. The node asks
+  the account's other devices for the term's certificate, under its
+  transport key after it has closed its own network, and stops with
+  `TermRefusal::LaterTerm`.
+- The active device tells a backup whose blocks it does not hold its status,
+  with its certificate, before it turns the backup away. A backup that finds
+  there a certificate of a later term naming another device, which verifies
+  and whose cut is below a block of a lower term the backup holds, or is not
+  the backup's block at that height, stops with `TermRefusal::LaterTerm`
+  as well.
+
+Either way a certificate that verified against the device's state is stored
+in `term.json` and carried in the refusal. The next start as a backup then
+rewinds the directory to the cut as above, and `EmbeddedNode::start` starts
+the node a second time by itself when the refusal comes while it starts. A
+host that sees the refusal from `EmbeddedNode::failed` starts the backup
+again. A refusal without a certificate leaves the directory as it was: no
+device holding the term answered, and the device takes the term through
+`follow` once it has the certificate. A device whose history left the
+holder's below the cut is rewound to nothing by the certificate alone: its
+next start fails with `TermRefusal::Diverged`, as described above.
 
 
 A rewind applies only to a certificate naming another device. While the

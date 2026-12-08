@@ -7,9 +7,11 @@ use super::{DeviceError, device_key, record};
 use crate::kv_store::ModuleKvStore as _;
 use crate::vera::{Result, VeraError, VeraModule};
 
-const KEY_PREFIX: &[u8] = b"device/hybrid-transport/v1/";
+/// Prefix of the device transport keys in the identity partition; the
+/// device's 32-byte Ed25519 key follows it.
+pub const DEVICE_TRANSPORT_PREFIX: &[u8] = b"device/hybrid-transport/v1/";
 const POSSESSION_DOMAIN: &[u8] = b"vera/device-mldsa65-transport-possession/v1\0";
-pub(in crate::vera) const DEVICE_TRANSPORT_KEY_TAG: u8 = 2;
+const DEVICE_TRANSPORT_KEY_TAG: u8 = 2;
 const ENROLLMENT_BYTES: usize = 32 + 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES;
 
 /// Current hybrid key of a device, scoped to one admission.
@@ -44,7 +46,7 @@ impl DeviceTransportKey {
 /// Key to query alongside the corresponding device membership record at the same revision.
 #[must_use]
 pub fn device_transport_key(device: &[u8; 32]) -> Vec<u8> {
-    [KEY_PREFIX, device.as_slice()].concat()
+    [DEVICE_TRANSPORT_PREFIX, device.as_slice()].concat()
 }
 
 /// Proof that a device controls the proposed transport key.
@@ -142,8 +144,8 @@ impl VeraModule {
 
     /// Validate that snapshot records describe only keys bound to active admissions.
     pub fn validate_restored_device_transport(&self) -> std::result::Result<(), DeviceError> {
-        for (storage_key, encoded) in self.store.prefix_iter(KEY_PREFIX) {
-            let device = storage_key[KEY_PREFIX.len()..]
+        for (storage_key, encoded) in self.store.prefix_iter(DEVICE_TRANSPORT_PREFIX) {
+            let device = storage_key[DEVICE_TRANSPORT_PREFIX.len()..]
                 .try_into()
                 .map_err(|_| DeviceError::Corrupt("invalid device transport record key"))?;
             let key = DeviceTransportKey::decode(encoded)?;

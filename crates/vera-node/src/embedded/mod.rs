@@ -18,6 +18,7 @@ mod rpc_socket;
 mod thread;
 mod thread_budget;
 mod thread_setup;
+mod transport_cut_offs;
 mod voter;
 
 use std::net::SocketAddr;
@@ -56,7 +57,23 @@ impl EmbeddedNode {
     ///
     /// Dropping the call before it returns leaves a node that stops by
     /// itself; until it has, the directory is in use.
+    ///
+    /// A backup whose blocks a later term voids learns that term's
+    /// certificate from the device holding it and is started again: the
+    /// second start rewinds the directory to the cut
+    /// ([`TermRefusal::LaterTerm`]).
     pub async fn start(config: EmbeddedConfig) -> Result<Self, EmbedError> {
+        let backup = matches!(config.role, DeviceRole::Backup(_));
+        match Self::open(config.clone()).await {
+            Err(EmbedError::Term(TermRefusal::LaterTerm {
+                certificate: Some(_),
+                ..
+            })) if backup => Self::open(config).await,
+            opened => opened,
+        }
+    }
+
+    async fn open(config: EmbeddedConfig) -> Result<Self, EmbedError> {
         let (mut node, mut ready) = launch::launch(config, None)?;
         let rpc = node.thread.started(&mut ready).await?;
         let genesis_id = match crate::native_genesis::stored_id(&node.data_dir, &node.genesis) {

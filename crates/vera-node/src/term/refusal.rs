@@ -137,6 +137,31 @@ pub enum TermRefusal {
         /// The device whose voter key signed the block's finalization.
         signer: Box<PublicKey>,
     },
+    /// A finalized block of a later term than this device holds does not
+    /// extend the device's newest block: the device was replaced, and the
+    /// term voids its blocks above the cut. It follows the term's holder
+    /// once its directory is brought back to the cut.
+    ///
+    /// With `certificate` the node verified and stored the term's
+    /// certificate, and the next start as a backup rewinds the directory to
+    /// its cut; [`crate::EmbeddedNode::start`] does that by itself when the
+    /// refusal comes while it starts. Without one the node reached no device
+    /// that holds the term, and the directory is left as it was: the device
+    /// takes the term through [`crate::EmbeddedNode::follow`].
+    #[error(
+        "block {height} is in term {term} and does not extend this device's history; this device holds term {held}"
+    )]
+    LaterTerm {
+        /// Height of the refused block, or of the first block above the cut
+        /// when the device learned the term from the active device's status.
+        height: u64,
+        /// The block's term.
+        term: u64,
+        /// The term this device holds.
+        held: u64,
+        /// The later term's certificate, stored for the next start.
+        certificate: Option<Box<TermCertificate>>,
+    },
     /// This device's block at the cut's height is not the cut: its history
     /// left the deployment's below the block the term builds on. The
     /// directory cannot follow; a backup started in an empty one can.

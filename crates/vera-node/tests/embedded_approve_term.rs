@@ -110,6 +110,7 @@ fn the_active_device_approves_only_the_handover_it_announced() {
             devices: TermDevices::Listed {
                 devices: &laptop.devices().unwrap(),
                 term: 0,
+                hybrid_only: false,
             },
         },
     )

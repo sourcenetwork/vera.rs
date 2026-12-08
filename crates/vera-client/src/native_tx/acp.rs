@@ -3,7 +3,6 @@
 use alloy_primitives::FixedBytes;
 use alloy_sol_types::SolCall;
 use vera_modules::acp::abi::IAcp;
-use vera_modules::acp::types::PolicyNonce;
 
 use crate::bls_signer::BlsSigner;
 use crate::client::{ACP_ADDRESS, VeraClient};
@@ -12,24 +11,6 @@ use crate::subject::RelationshipSubject;
 use crate::types::TransactionReceipt;
 
 impl VeraClient {
-    /// Create a new ACP policy via native BLS transaction.
-    pub async fn native_create_policy(
-        &self,
-        signer: &BlsSigner,
-        policy: &[u8],
-        marshal_type: u8,
-        nonce: PolicyNonce,
-    ) -> Result<TransactionReceipt, ClientError> {
-        let calldata = IAcp::createPolicyCall {
-            policy: policy.to_vec().into(),
-            marshalType: marshal_type,
-            nonce: nonce.0.into(),
-        }
-        .abi_encode();
-        self.send_native_precompile_tx(signer, ACP_ADDRESS, calldata.into())
-            .await
-    }
-
     /// Set a relationship in an ACP policy via native BLS transaction.
     pub async fn native_set_relationship(
         &self,

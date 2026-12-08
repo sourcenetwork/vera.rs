@@ -5,7 +5,7 @@ use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_domain::{TermApproval, TermCertificate, TermChange, TermCut};
 use vera_light_client::Voided;
 use vera_modules::vera::administration::{AdministrationState, OperatorPolicy, STATE_KEY};
-use vera_modules::vera::devices::DEVICE_PREFIX;
+use vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
 use vera_permission::{PrefixProof, PrefixResponse};
 
 #[path = "device_terms.rs"]
@@ -102,10 +102,14 @@ fn administered_state(operator: &SigningKey, devices: Vec<(Vec<u8>, Vec<u8>)>) -
                 )
                 .await
                 .unwrap();
-                let devices =
-                    native::prefix_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, DEVICE_PREFIX)
-                        .await
-                        .unwrap();
+                let devices = native::prefix_proof_at(
+                    [&a, &b, &h, &n],
+                    root,
+                    ModuleId::Vera,
+                    DEVICE_RECORDS_PREFIX,
+                )
+                .await
+                .unwrap();
                 StateProofs {
                     root,
                     administration,
@@ -292,7 +296,7 @@ impl Deployment {
     fn client(&self) -> AcpLightClient {
         AcpLightClient::for_deployment(
             self.transport.clone(),
-            &self.key,
+            vera_light_client::decode_consensus_key(&self.key).unwrap(),
             GENESIS,
             10,
             FreshnessPolicy::default(),
@@ -417,7 +421,7 @@ async fn a_client_without_the_deployment_identifier_follows_no_later_term() {
     let deployment = Deployment::new();
     let client = AcpLightClient::with_transport(
         deployment.transport.clone(),
-        &deployment.key,
+        vera_light_client::decode_consensus_key(&deployment.key).unwrap(),
         10,
         FreshnessPolicy::default(),
     )

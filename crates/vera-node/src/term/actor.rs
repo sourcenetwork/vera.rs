@@ -4,6 +4,7 @@ mod ancestry;
 mod announce;
 mod approve;
 mod devices;
+mod voided;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -80,6 +81,8 @@ pub(crate) struct Parts<S, R> {
     pub herald: Option<Herald>,
     /// The check proposals pass; a contest makes the next one ask again.
     pub gate: WakeGate,
+    /// Ends the node with a refusal.
+    pub refused: tokio::sync::mpsc::UnboundedSender<TermRefusal>,
 }
 
 struct Actor<S, R> {
@@ -122,6 +125,7 @@ struct Actor<S, R> {
     /// listening where it announced.
     announced: u64,
     gate: WakeGate,
+    refused: tokio::sync::mpsc::UnboundedSender<TermRefusal>,
     /// The newest answer of each device.
     heard: HashMap<PublicKey, Status>,
     /// Whether this device holds a proposal back while it asks the others.
@@ -173,6 +177,7 @@ where
         unreached: HashMap::new(),
         announced: 0,
         gate: parts.gate,
+        refused: parts.refused,
         heard: HashMap::new(),
         asking: false,
         yielded: None,
@@ -326,6 +331,7 @@ where
             }
             Some(Message::Status(status)) => {
                 self.judge(&peer, &status);
+                self.notice(&status);
                 self.heard.insert(peer, status);
             }
             // A partial answer would read as a fork to the asking device;
@@ -737,25 +743,15 @@ where
         match authorization {
             Authorization::Classical(certificate) => self.verify(certificate),
             #[cfg(feature = "post-quantum")]
-            Authorization::Hybrid(_) => {
-                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())
+            Authorization::Hybrid(hybrid) => {
+                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())?;
+                self.verify_hybrid_devices(&hybrid.certificate)
             }
         }
     }
 
     fn store(&mut self, certificate: Authorization) -> Result<(), TermRefusal> {
-        let record = TermRecord {
-            certificate: Some(certificate.clone()),
-            handed_over: None,
-            taking_over: None,
-            ran: self.record.ran,
-            seating: self.record.seating,
-            resync: self.record.resync,
-            followed: self.record.followed,
-            common: None,
-            approved: self.record.approved_above(certificate.change().term),
-            followers: self.record.followers.clone(),
-        };
+        let record = self.record.under(certificate.clone());
         record.store(&self.data_dir)?;
         self.record = record;
         *self.view.certificate.write() = Some(certificate.clone());

@@ -204,6 +204,73 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(restore(&[&third_evidence, &bytes], 3).is_err());
             assert!(restore(&[&bytes, &bytes, &third_evidence], 3).is_err());
             let restored = restore(&[&bytes, &third_evidence], 3).unwrap();
+            let genesis_trust = vera_domain::GenesisTrust {
+                chain_id: 1,
+                consensus_key: deployment.key(),
+                epoch_length: anchor.epoch_length,
+            };
+            let pin = vera_domain::Mldsa65ActivationPin {
+                epoch: 1,
+                scheme: vera_domain::CommitteeScheme::MlDsa65,
+                commitment: anchor.activation_commitment,
+                archive: None,
+            };
+            let from_genesis = vera_permission::mldsa65::verify_mldsa65_activation_from_genesis(
+                &first_evidence,
+                &genesis_trust,
+                &pin,
+            )
+            .unwrap();
+            assert_eq!(from_genesis.genesis(), genesis);
+            assert_eq!(from_genesis.activation_epoch(), 1);
+            for wrong in [
+                vera_domain::Mldsa65ActivationPin {
+                    epoch: 2,
+                    ..pin.clone()
+                },
+                vera_domain::Mldsa65ActivationPin {
+                    commitment: B256::repeat_byte(9),
+                    ..pin.clone()
+                },
+            ] {
+                assert!(
+                    vera_permission::mldsa65::verify_mldsa65_activation_from_genesis(
+                        &first_evidence,
+                        &genesis_trust,
+                        &wrong,
+                    )
+                    .is_err()
+                );
+            }
+            let other_genesis = vera_domain::GenesisTrust {
+                consensus_key: vera_domain::testing::TestDeployment::new(99).key(),
+                ..genesis_trust
+            };
+            assert!(
+                vera_permission::mldsa65::verify_mldsa65_activation_from_genesis(
+                    &first_evidence,
+                    &other_genesis,
+                    &pin,
+                )
+                .is_err()
+            );
+
+            // The committee's key matches; a signature that does not sign the block is refused.
+            let genuine = certify(&second, &namespace, &rotated);
+            assert_eq!(restored.finalized_block(&genuine).unwrap(), second);
+            let mut tampered = genuine.clone();
+            let last = tampered.finalization.pop().unwrap();
+            tampered
+                .finalization
+                .push(if last == '0' { '1' } else { '0' });
+            assert_eq!(
+                restored.finalized_block(&tampered),
+                Err(LightBlockError::InvalidCertificate)
+            );
+            let foreign = certify(&block, &namespace, &rotated);
+            let mut substituted = genuine.clone();
+            substituted.finalization = foreign.finalization.clone();
+            assert!(restored.finalized_block(&substituted).is_err());
             let live_home = tempfile::tempdir().unwrap();
             let live_store = Mldsa65EvidenceStore::new(live_home.path().join("finality-evidence"));
             live_store
@@ -263,6 +330,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             delayed_store
                 .store_activation(&anchor, &first_evidence)
                 .unwrap();
+            let delayed_client = client.clone();
             let delayed = Mldsa65LiveFinality::new(
                 delayed_store.restore(&anchor, 1).unwrap(),
                 client,
@@ -285,6 +353,24 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 restored.commitment()
             );
             assert!(responses.lock().unwrap().is_empty());
+            responses.lock().unwrap().extend([
+                ("0x1", serde_json::from_slice(&first_evidence).unwrap()),
+                ("0x2", serde_json::from_slice(&bytes).unwrap()),
+                ("0x3", serde_json::from_slice(&third_evidence).unwrap()),
+            ]);
+            let fetched = delayed_client
+                .mldsa65_finality(&genesis_trust, &pin, 3)
+                .await
+                .unwrap();
+            assert_eq!(fetched.commitment(), restored.commitment());
+            assert!(responses.lock().unwrap().is_empty());
+            responses.lock().unwrap().push_back(("0x1", Value::Null));
+            assert!(matches!(
+                delayed_client
+                    .mldsa65_finality(&genesis_trust, &pin, 1)
+                    .await,
+                Err(Mldsa65EvidenceError::MissingArchivedEpoch(1))
+            ));
             server.abort();
             let transport_anchor = TransportAnchor {
                 genesis,

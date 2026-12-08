@@ -5,8 +5,9 @@ use std::num::NonZeroU64;
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
 use vera_domain::{
-    BlockId, CommitteeScheme, ConsensusPublicKey, LightBlockError, Mldsa65Checkpoint,
-    Mldsa65EpochTrust, Mldsa65TransitionTrust, ModuleId, PublicKey, UnknownCommitteeScheme,
+    BlockId, CommitteeScheme, ConsensusPublicKey, GenesisTrust, LightBlockError,
+    Mldsa65ActivationPin, Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust, ModuleId,
+    PublicKey, UnknownCommitteeScheme,
 };
 use vera_modules::vera::mldsa65::{
     CHECKPOINT_KEY, PublishedCheckpoint, ValidatorKey, successor_checkpoint_key,
@@ -119,6 +120,52 @@ pub fn verify_mldsa65_genesis_activation(
     }
     Mldsa65EpochTrust::new(pinned_commitment, checkpoint)
         .map_err(|_| EvidenceError::Invalid("the genesis committee differs from its pin"))
+}
+
+/// Establish ML-DSA-65 finality from a deployment's genesis record and its
+/// activation pin, with the activation committee's record evidence.
+///
+/// `evidence` is the JSON record response a node serves for the activation
+/// epoch (`vera_getMldsa65CommitteeEvidence`); it establishes nothing by
+/// itself. The deployment's identifier is the one the pinned commitment binds,
+/// and the record must be certified under the genesis key before activation.
+/// Revisions before activation verify under the genesis key, revisions of the
+/// activation epoch under the committee; add later committees with
+/// [`verify_mldsa65_successor`].
+pub fn verify_mldsa65_activation_from_genesis(
+    evidence: &[u8],
+    genesis: &GenesisTrust,
+    pin: &Mldsa65ActivationPin,
+) -> Result<Mldsa65TransitionTrust, EvidenceError> {
+    let record = decode_checkpoint_evidence(evidence)?;
+    let bytes = record
+        .record
+        .value
+        .as_deref()
+        .ok_or(EvidenceError::Invalid("missing ML-DSA activation record"))?;
+    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
+    if checkpoint.epoch != pin.epoch {
+        return Err(EvidenceError::Invalid(
+            "ML-DSA activation epoch differs from pin",
+        ));
+    }
+    if checkpoint.scheme != pin.scheme {
+        return Err(EvidenceError::Invalid(
+            "ML-DSA activation scheme differs from pin",
+        ));
+    }
+    let activation = verify_mldsa65_activation(
+        evidence,
+        checkpoint.genesis,
+        genesis.epoch_length,
+        &genesis.consensus_key,
+        pin.commitment,
+    )?;
+    Ok(Mldsa65TransitionTrust::new(
+        genesis.consensus_key,
+        activation,
+        genesis.epoch_length,
+    ))
 }
 
 /// Authenticate a successor directory under the immediately preceding ML-DSA committee.

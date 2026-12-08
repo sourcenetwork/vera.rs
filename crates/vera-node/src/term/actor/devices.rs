@@ -81,45 +81,39 @@ where
 
     /// Verify `certificate` against the operator policy and the device list
     /// of this node's finalized state, read in the term of its newest block.
+    ///
+    /// After a hybrid term, and once every listed device holds a transport
+    /// key, devices approve only hybrid certificates; the operators' approval
+    /// is accepted in either case.
     pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
-        if self
+        if let Some(held) = self
             .record
             .deciding()
-            .is_some_and(|held| held.classical().is_none())
+            .filter(|held| held.classical().is_none())
         {
-            return Err(TermRefusal::Policy(
-                "a hybrid term cannot revert to classical authorization".into(),
-            ));
+            certificate.check_after_hybrid(held.change().term)?;
         }
-        let (operators, devices) = {
-            let modules = self
-                .modules
-                .read()
-                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?;
-            let operators = modules
-                .vera
-                .administration()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?
-                .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
-                .policy;
-            let devices = modules
-                .vera
-                .devices()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
-            (operators, devices)
-        };
-        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
-        vera_permission::verify_term_certificate(
-            certificate,
+        super::super::verify(
+            &self.modules,
             &self.genesis_id,
-            &vera_permission::TermPolicy {
-                operators: &operators,
-                devices: vera_permission::TermDevices::Listed {
-                    devices: &devices,
-                    term,
-                },
-            },
-        )?;
+            &self.view.guard,
+            certificate,
+        )
+    }
+
+    /// Judge the devices of a hybrid certificate, whose evidence proved them
+    /// at its cut, again under the device list of this node's finalized
+    /// state, read in the term of its newest block: a removal above the cut
+    /// that this node finalized defeats the removed device, as it does a
+    /// classical certificate's.
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn verify_hybrid_devices(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), TermRefusal> {
+        let devices = self.listed()?;
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        vera_permission::judge_hybrid_term_devices(certificate, &devices, term)?;
         Ok(())
     }
 }

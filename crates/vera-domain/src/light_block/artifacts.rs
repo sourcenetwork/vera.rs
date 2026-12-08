@@ -55,4 +55,13 @@ impl FinalizedArtifacts {
         }
         Ok(())
     }
+
+    /// Epoch of the certified block, the last descendant or else the block,
+    /// as that block states it. Nothing is verified: a verifier uses it to
+    /// choose the committee it then verifies the certificate under.
+    pub fn certified_epoch(&self) -> Result<u64, LightBlockError> {
+        self.check_limits()?;
+        let certified = self.descendants.last().unwrap_or(&self.block);
+        Ok(super::decode_block(certified)?.context.round.epoch().get())
+    }
 }

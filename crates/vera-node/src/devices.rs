@@ -56,13 +56,9 @@ impl Registry {
     }
 
     /// Register each set with the suites `upgrader` gives its epoch's peers.
-    /// `report` sees every set registered; the last one is the newest.
     pub(crate) fn suites<S>(
         mut oracle: S,
         upgrader: crate::validator_transport::ValidatorUpgrader,
-        report: impl Fn(u64, &TrackedPeers<PublicKey>, &crate::transport_suites::Suites)
-        + Send
-        + 'static,
     ) -> Self
     where
         S: crate::transport_suites::TrackSuites + Send + 'static,
@@ -70,9 +66,7 @@ impl Registry {
         let fingerprint = upgrader.clone();
         Self {
             register: Box::new(move |number, epoch, peers| {
-                let suites = upgrader.suites(epoch, &peers);
-                report(epoch, &peers, &suites);
-                oracle.track_suites(number, suites)
+                oracle.track_suites(number, upgrader.suites(epoch, &peers))
             }),
             fingerprint: Some(Box::new(move |epoch, peers| {
                 use std::hash::{Hash as _, Hasher as _};
@@ -181,8 +175,20 @@ impl DeviceList {
     /// changed, evicting the sets they superseded.
     pub(crate) fn refresh(&self) -> Result<(), DeviceRefusal> {
         let mut admitted = self.lock();
+        admitted.keep_predecessor();
         admitted.evict_superseded();
         admitted.register_again()
+    }
+
+    /// The retained sets, oldest first, each with its epoch and the devices
+    /// as it is registered.
+    pub(crate) fn retained(&self) -> Vec<(u64, TrackedPeers<PublicKey>)> {
+        let admitted = self.lock();
+        admitted
+            .epochs
+            .iter()
+            .map(|(epoch, peers, _)| (*epoch, admitted.with_devices(peers)))
+            .collect()
     }
 }
 
@@ -251,8 +257,10 @@ impl Admitted {
         )
     }
 
-    /// Drop the retained sets older than the newest set's predecessor that
-    /// register other suites than the newest. Whether any was dropped.
+    /// Drop the retained sets of epochs before the newest set's predecessor
+    /// epoch that register other suites than the newest. Whether any was
+    /// dropped. Only the set of the epoch just before the newest keeps old
+    /// suites, also after the node skipped epochs.
     fn evict_superseded(&mut self) -> bool {
         let Some(fingerprint) = self
             .network
@@ -261,22 +269,52 @@ impl Admitted {
         else {
             return false;
         };
-        let prints: Vec<u64> = self
+        let Some((newest_epoch, newest_peers, _)) = self.epochs.back() else {
+            return false;
+        };
+        let newest_epoch = *newest_epoch;
+        let newest = fingerprint(newest_epoch, &self.with_devices(newest_peers));
+        let candidates = self
             .epochs
             .iter()
-            .map(|(epoch, peers, _)| fingerprint(*epoch, &self.with_devices(peers)))
-            .collect();
-        let Some((&newest, older)) = prints.split_last() else {
-            return false;
-        };
-        let Some((_, superseded)) = older.split_last() else {
-            return false;
-        };
-        let Some(last) = superseded.iter().rposition(|print| *print != newest) else {
+            .take_while(|(epoch, ..)| epoch.saturating_add(1) < newest_epoch)
+            .count();
+        let Some(last) = (0..candidates).rev().find(|&index| {
+            let (epoch, peers, _) = &self.epochs[index];
+            fingerprint(*epoch, &self.with_devices(peers)) != newest
+        }) else {
             return false;
         };
         self.epochs.drain(..=last);
         true
+    }
+
+    /// Retain the set of the epoch before the newest when the suites change
+    /// at the newest epoch and no set of that epoch is retained, as a node
+    /// that ran through the change holds it: one that started, or skipped
+    /// epochs, before it learned of the change.
+    fn keep_predecessor(&mut self) {
+        let Some((epoch, peers, _)) = self.epochs.back().cloned() else {
+            return;
+        };
+        let Some(previous) = epoch.checked_sub(1) else {
+            return;
+        };
+        if self
+            .epochs
+            .iter()
+            .any(|(retained, ..)| *retained == previous)
+            || !self.suites_change_at(epoch, &peers)
+        {
+            return;
+        }
+        // Its number is assigned when the retained sets are registered again.
+        self.epochs
+            .insert(self.epochs.len() - 1, (previous, peers, 0));
+        let retained = self.network.as_ref().map_or(1, |network| network.retained);
+        while self.epochs.len() > retained {
+            self.epochs.pop_front();
+        }
     }
 
     /// Whether a set of `peers` registers other suites at `epoch` than at
@@ -301,11 +339,16 @@ impl Admitted {
         if self.epochs.back().is_some_and(|(last, ..)| epoch <= *last) {
             return Feedback::Ok;
         }
-        if self.epochs.is_empty() && self.suites_change_at(epoch, &peers) {
-            // A node that starts in the epoch of a change keeps the suites
-            // of the epoch before it, as a node that ran through the
-            // boundary does, so a peer that has not moved on is reached
-            // until the next epoch evicts them.
+        if self
+            .epochs
+            .back()
+            .is_none_or(|(last, ..)| last.saturating_add(1) < epoch)
+            && self.suites_change_at(epoch, &peers)
+        {
+            // A node that starts in the epoch of a change, or skips to it,
+            // keeps the suites of the epoch before it, as a node that ran
+            // through the boundary does, so a peer that has not moved on is
+            // reached until the next epoch evicts them.
             let Some((number, _)) = self.register(epoch - 1, peers.clone()) else {
                 return Feedback::Closed;
             };

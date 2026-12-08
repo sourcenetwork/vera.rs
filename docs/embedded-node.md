@@ -363,11 +363,16 @@ let address = backup.active_moved(configured).await;
   stands, and announces itself only to a backup its own blocks extend: one
   that knows of no later term held by another device, and whose newest
   block the active device holds. A backup that fails this would stop on the
-  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::Diverged`),
-  so the active device stops admitting it as a peer for as long as the node
-  runs, before it closes the connection. Such a backup finds nothing at the
-  address it was pointed to, and finalizes nothing, until the device it
-  follows dials it. A backup that is ahead of the active device is admitted
+  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::LaterTerm`,
+  `TermRefusal::Diverged`), so the active device sends it its status and
+  stops admitting it as a peer for as long as the node runs, before it closes
+  the connection. Such a backup finds nothing at the address it was pointed
+  to, and finalizes nothing, until the device it follows dials it. A backup
+  whose newest blocks the active device's term voids learns the term from
+  that status and stops with `TermRefusal::LaterTerm`, holding the
+  certificate; started again, it rewinds and follows (see
+  [Starting as a backup without the certificate](active-term.md#starting-as-a-backup-without-the-certificate)).
+  A backup that is ahead of the active device is admitted
   again once the active device holds the block the backup stood on. A later
   term the active device can verify also demotes it, as an answer to its
   wake check does.
@@ -644,6 +649,39 @@ approved, or a `HybridTermAuthorization` a majority of the listed devices
 approved), and `take_over_routed` and `follow_routed` also restore the
 hybrid RPC route. See [post-quantum](post-quantum.md#home-committees) and
 [active term](active-term.md).
+
+### Moving a deployment to hybrid transport
+
+A deployment created without a validator transport seed starts classical.
+To move it to hybrid transport, the operator enrolls the validator's
+transport key (`EnrollMldsa65TransportKey`) and each backup's device key
+(`EnrollDeviceTransportKey`) and chooses the activation epoch `A`; the
+digest of the directory of epoch `A` is the pin's commitment. The host
+stops the active device, calls `prepare_solo_transport_pin` on its
+directory, and starts it again with the validator seed in
+`HostTransport::validator`; each backup with a device key does the same
+with its device seed in `HostTransport::device`. The directory is
+published during epoch `A - 2` (`PublishMldsa65TransportCheckpoint`).
+
+`prepare_solo_transport_pin` takes the deployment's genesis ID, `A` and
+the commitment. It refuses another deployment's directory, a home that
+already holds a different pin (it already moves to hybrid transport), and
+a pin whose boundary, the last block of epoch `A - 1`, is the next block to
+finalize or already finalized. Preparing the same pin again changes
+nothing. On a deployment hybrid from genesis it prepares the capture of a
+successor directory the same way.
+
+A backup without a certified device binding is reached over the classical
+suite during epoch `A` and cut off from epoch `A + 1`. During epoch `A` the
+active device lists it: `vera_nodeStatus.transport` names the epoch in the
+device's `cutOffAt`, `EmbeddedNode::transport_cut_offs` returns it as a
+`TransportCutOff` (device key, role, epoch, `CutOffReason::Unbound`),
+`EmbeddedNode::transport_cut_off_watch` lets the host wait for one with
+`TransportCutOffs::due`, and the node logs a warning naming the device and
+the epoch. A device listed with a binding is not reported. The host keeps
+the device by enrolling its key and giving it the seed before epoch `A + 1`;
+a device cut off follows again once it does. The list empties once the
+epoch evicts the classical suite.
 
 ## Calling the node
 

@@ -17,9 +17,12 @@ use super::TermRefusal;
 pub(crate) struct Applied(Arc<Mutex<Option<(u64, ConsensusDigest)>>>);
 
 impl Applied {
-    /// Record the block the node starts from.
+    /// Record the block the node starts from, unless a later one was applied.
     pub(crate) fn seed(&self, height: u64, digest: ConsensusDigest) {
-        *self.0.lock() = Some((height, digest));
+        let mut applied = self.0.lock();
+        if applied.is_none_or(|(applied, _)| height >= applied) {
+            *applied = Some((height, digest));
+        }
     }
 }
 
@@ -29,9 +32,11 @@ impl Applied {
 /// device that was replaced. A block that does not extend the node's newest
 /// block comes from a history this device left: it missed a switch whose cut
 /// was below blocks it kept. The application or Commonware's stateful actor
-/// would panic on either. This reporter ends the node with
-/// [`TermRefusal::LowerTerm`] or [`TermRefusal::Diverged`] instead. The
-/// block stays in the consensus archive.
+/// would panic on either, and so would the reshare actor, so the reporter
+/// wraps every consumer of marshal's updates. It ends the node with
+/// [`TermRefusal::LowerTerm`], [`TermRefusal::LaterTerm`] when the block is
+/// in a term this device does not hold yet, or [`TermRefusal::Diverged`]
+/// instead. The block stays in the consensus archive.
 #[derive(Clone)]
 pub(crate) struct TermReporter<R> {
     inner: R,
@@ -68,9 +73,18 @@ impl<R> TermReporter<R> {
             });
         }
         let applied = *self.applied.0.lock();
+        let held = self.guard.term();
         applied
             .filter(|(height, digest)| height + 1 == block.height && *digest != parent)
-            .map(|(height, _)| TermRefusal::Diverged { height })
+            .map(|(height, _)| match block.term > held {
+                true => TermRefusal::LaterTerm {
+                    height: block.height,
+                    term: block.term,
+                    held,
+                    certificate: None,
+                },
+                false => TermRefusal::Diverged { height },
+            })
     }
 }
 
@@ -166,13 +180,35 @@ mod tests {
         let next = block(6, first.id(), 0);
         deliver(&mut reporter, &next);
         // The holder's history left this device's below its newest block.
-        let foreign = block(7, BlockId(B256::repeat_byte(9)), 1);
+        let foreign = block(7, BlockId(B256::repeat_byte(9)), 0);
         deliver(&mut reporter, &foreign);
-        deliver(&mut reporter, &block(8, foreign.id(), 1));
+        deliver(&mut reporter, &block(8, foreign.id(), 0));
         assert_eq!(*delivered.0.lock(), [6]);
         assert!(matches!(
             refusals.try_recv(),
             Ok(TermRefusal::Diverged { height: 6 })
+        ));
+        assert!(refusals.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_block_of_a_later_term_that_does_not_extend_the_applied_block_reaches_no_reporter() {
+        let (mut reporter, delivered, applied, _, mut refusals) = reporter();
+        let head = block(5, BlockId(B256::repeat_byte(1)), 0);
+        applied.seed(5, head.digest());
+        // A later term built on a block below this device's newest one.
+        let holder = block(6, BlockId(B256::repeat_byte(9)), 1);
+        deliver(&mut reporter, &holder);
+        deliver(&mut reporter, &block(7, holder.id(), 1));
+        assert!(delivered.0.lock().is_empty());
+        assert!(matches!(
+            refusals.try_recv(),
+            Ok(TermRefusal::LaterTerm {
+                height: 6,
+                term: 1,
+                held: 0,
+                certificate: None
+            })
         ));
         assert!(refusals.try_recv().is_err());
     }

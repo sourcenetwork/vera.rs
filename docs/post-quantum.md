@@ -5,7 +5,13 @@ finality from an operator-approved epoch, hybrid validator and device
 transport, certified device credentials and the device-approved hybrid term.
 Hybrid native commands are described in
 [hybrid native commands](hybrid-native-commands.md); sealed bulletin posts in
-[sealed bulletin](sealed-bulletin.md).
+[sealed bulletin](sealed-bulletin.md). What each boundary trusts and checks
+is reviewed in [post-quantum trust boundaries](post-quantum-trust-boundaries.md).
+Both halves of a hybrid command sign one message that binds the genesis, so
+neither half authenticates in another deployment. A sealed post's header
+commits to its content key, so all its recipients read the same body, and a
+reader key is listed only with the device's own Ed25519 proof that it
+accepts the key.
 
 This is a preview line. It runs on a temporary Commonware fork pin (see
 [Commonware pin](#commonware-pin)); a release depends only on a published
@@ -131,12 +137,36 @@ bytes, so every signature names the device that made it.
   the block it signed (`HomeSigner`), and `HomeSigner::check_holder`
   refuses another device (`LightBlockError::NotTermHolder`). The light
   client's header sync refuses a home revision of the term whose
-  certificate it holds unless the term's holder signed it.
+  certificate it holds unless the term's holder signed it, and so do
+  `VeraClient`'s certified reads for the term it holds
+  (`VeraClient::hold_term`, or the newest certificate it verified);
+  `VeraClient::verify_signed_revision` returns the signer
+  ([active term](active-term.md#the-signer-of-a-homes-revision)).
 
 Trust: a verifier that holds no term information accepts a block finalized
-by any device the epoch's record lists. A stolen listed device can finalize
+by any device the epoch's record lists: `Mldsa65TransitionTrust` alone and a
+`VeraClient` that holds no term. A stolen listed device can finalize
 a fork that such a verifier accepts until a term change moves the holder
 and the device is removed; each such signature names the device's key.
+
+Measured certificate and command sizes, dissemination load and the
+batching comparison are in [post-quantum measurements](post-quantum-measurements.md).
+
+### Anchored ML-DSA deployments
+
+A deployment that anchors another ([anchoring.md](anchoring.md)) holds the
+anchored deployment's committee records: the first one at registration (a
+home's genesis record, or the activation record of a deployment that
+finalized with BLS before), and each later one from the same successor
+evidence a verifier reads, submitted with `advanceCommittee`, at most eight
+epochs per request. An anchor, fork report or term change verifies under the
+record of its block's epoch. A deployment registered without a BLS key is
+named by its genesis block and the commitment of its first record. For a
+home, the anchor records which device key signed it, an anchor of a recorded
+term by any other device is refused, and its term certificates are approved
+by a majority of the devices of the cut's record. A reader of a snapshot of
+such a deployment trusts only the anchoring deployment's finality, which may
+itself be BLS or ML-DSA.
 
 ## Verification
 
@@ -145,10 +175,38 @@ and the device is removed; each such signature names the device's key.
 `verify_before_mldsa65_activation` keeps BLS verification for earlier
 revisions. `vera_permission::mldsa65` verifies the activation record and each
 successor from record evidence; the client and light client
-(`ProofClient::with_transition`, `with_live_finality`) use it. `vera-domain`
-and `vera-permission` build for `wasm32-unknown-unknown` with the feature, so
-a browser verifies both schemes; CI checks that build. The browser
-application enables `getrandom`'s `wasm_js` feature itself.
+(`ProofClient::with_transition`, `with_live_finality`,
+`with_followed_schedule`) use it.
+
+`vera-domain`, `vera-permission` and `vera-light-client` build for
+`wasm32-unknown-unknown` with the feature, and the light client runs there
+with its own networking: `BrowserTransport` calls the node with the host's
+`fetch` and follows `vera_subscribeHeaders` over its `WebSocket`, under the
+native response limits, envelope checks and ten-second deadlines. A browser
+client verifies BLS and ML-DSA-65 finality, validator and home committees
+alike, with the same code as a native one, under a fixed schedule (`with_transition`) or a `FollowedSchedule`, which
+fetches each missing successor committee from the node, verifies it under the
+committee before it and keeps it in memory. `Mldsa65LiveFinality` and
+`with_live_finality` stay native: they keep evidence in files and fetch through
+`vera-client`, which does not build for WebAssembly, so a browser does not sign
+or submit requests. A page on another origin reaches the node's RPC when the
+node lists that origin in `[rpc] allowed_origins` (see
+[operating.md](operating.md#configuration-knobs-operators-own)); without it the
+node sends no CORS headers and a page needs the same origin, for instance
+through a reverse proxy. Commonware enables `getrandom`'s JavaScript backend on
+`wasm32`, so the application needs no `getrandom` feature of its own.
+
+CI builds the three crates for `wasm32-unknown-unknown`, runs strict Clippy on
+the light client there, and runs `vera-light-client`'s
+`tests/memory_transport.rs` under Node.js 22 with `wasm-bindgen-test`: header
+following, freshness under a supplied clock, response limits, record and
+absence reads, BLS and ML-DSA-65 finality across the activation, and a
+followed schedule across a committee rotation, a home certificate by
+either listed device (a misnamed, unlisted or out-of-range signer refused),
+against an in-memory node whose
+record proofs come from native QMDB storage. See
+[the light client's README](../crates/vera-light-client/README.md#in-a-browser)
+for what works in a browser and what does not.
 
 ## Validator transport
 
@@ -207,7 +265,20 @@ suite where only its hybrid suite is registered is refused. A node whose
 first set after a start is of the epoch of a change registers the set of the
 epoch before it as well, so a restart during the activation epoch keeps the
 old suite for the rest of that epoch, as a node that ran through the
-boundary does.
+boundary does. So does a node that skips to the epoch of a change, and one
+that learns of the directory only after its first set of that epoch (from
+the archive or on replay). Only the set of the epoch just before the newest
+keeps old suites: a node that starts in or skips to a later epoch does not
+admit them again.
+
+During the epoch of a change the node names the peers the next epoch cuts
+off (`transport_cutoff.rs`): a device the newest set does not admit while
+the set before still does, and a peer registered hybrid whose only session
+is classical. `vera_nodeStatus.transport` gives the epoch in each peer's
+`cutOffAt`; an embedded host reads the same through
+`EmbeddedNode::transport_cut_offs` and `transport_cut_off_watch`; the node
+logs a warning naming the peer and the epoch once two samples a second apart
+find it.
 
 A validator a directory does not name stays classical and is accepted
 classically. Full post-quantum transport needs a directory naming every
@@ -232,7 +303,9 @@ An embedded backup or switching device authenticates with its own ML-DSA-65
 transport key, enrolled per admission with `EnrollDeviceTransportKey` (a
 possession proof binding deployment, operator sequence, Ed25519 device
 identity and admission). Removal deletes the active record and keeps a key
-assignment, so a retired key is not enrolled again. A backup verifies its
+assignment, so a retired key is not enrolled again. A validator likewise
+stages again only its current finality or transport key: a key a rotation
+or the validator's removal retired is refused. A backup verifies its
 `device-transport-proof.json` under the deployment's finality before its
 first connection, and a removed or rotated binding closes the device's
 sessions. Wake and ancestry probes authenticate with the device's key.
@@ -243,7 +316,11 @@ sessions. Wake and ancestry probes authenticate with the device's key.
 ML-DSA-65 signatures of a majority of the devices listed at the cut, each
 under its admission, at most `MAX_HYBRID_APPROVALS` (16) approvals within
 `MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB). Its evidence carries the
-device list at the cut. Nodes serve the certified certificate
+device list at the cut. Once every listed device holds a transport key,
+devices approve only hybrid certificates (`TermError::HybridDevices`), and
+after a hybrid term a classical certificate is accepted only from the
+operators, the account key (`TermError::AfterHybridTerm` for devices). Nodes
+serve the certified certificate
 and the holder's evidence over `vera_getHybridTermCertificate`,
 `vera_getHybridTermEvidence` and `vera_answerHybridTermQuery`;
 `HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.
@@ -272,10 +349,10 @@ cut its newest block reaches, once the epoch after the cut lists it.
 ## Commonware pin
 
 Every `commonware-*` crate pins `https://github.com/iverc/commonware-upstream`
-branch `vera/pq-glue` by revision `1b679f7cbf`. That is Commonware's
-post-quantum stack (`commonwarexyz/monorepo` #5914 to #5999, head
-`27b5591cfd`, package version 2026.11.0) plus seven Glue commits Vera needs
-and upstream does not carry yet:
+branch `vera/pq-glue-v2` by revision `d3966e7189`. That is Commonware's
+post-quantum stack (`commonwarexyz/monorepo` #6026 to #6041 with #6048 to
+#6050, head `df32e88326`, package version 2026.11.0) plus four Glue commits
+Vera needs and upstream does not carry yet:
 
 | Upstream stack | Fork commits (Glue only) |
 | --- | --- |
@@ -301,6 +378,8 @@ revision together, on fresh state.
 - A validator whose own transport key changes keeps one ML-DSA-65 signer,
   its new key: a peer that still registers the old key reaches it only after
   installing the successor directory.
+- A validator that is not connected during the epoch of a change is not
+  named as about to be cut off: the node cannot tell whether it moved.
 - A validator cut off at the eviction before it finalized the last block of
   the activation epoch has no share of the next epoch; once upgraded it
   follows at once and votes from the next epoch whose dealing it observed.

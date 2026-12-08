@@ -108,3 +108,7 @@ pub(crate) fn binding(record: &CommandKeyRecord) -> (u64, alloy_primitives::B256
         alloy_primitives::keccak256(record.public_key),
     )
 }
+
+#[cfg(test)]
+#[path = "native_authentication_tests.rs"]
+mod tests;

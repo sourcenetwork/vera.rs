@@ -95,12 +95,13 @@ impl Baby {
             .client
             .native_create_policy(
                 author,
-                POLICY.as_bytes(),
-                1,
+                POLICY,
+                vera_client::PolicyMarshalingType::ShortYaml,
                 vera_client::random_policy_nonce(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .receipt;
         assert!(created.success);
         let policy = self.client.get_policy_ids().await.unwrap().remove(0);
         let id = vera_client::parse_policy_id(&policy).unwrap();

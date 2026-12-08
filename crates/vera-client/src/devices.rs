@@ -1,11 +1,13 @@
 //! The deployment's device list: the certified read and the unauthenticated query.
 
 use alloy_sol_types::SolCall as _;
+use vera_domain::FinalityTrust as _;
 use vera_modules::vera::abi::IVera;
 use vera_permission::{ModuleId, RECORD_PROOF_BYTES, TermDevices};
 
 pub use vera_modules::vera::devices::{
-    DEVICE_PREFIX, DeviceEntry, DeviceSet, MAX_DEVICE_RECORDS, MAX_DEVICES, device_key,
+    DEVICE_PREFIX, DEVICE_RECORDS_PREFIX, DeviceEntry, DeviceRecords, DeviceSet,
+    MAX_DEVICE_RECORDS, MAX_DEVICES, device_key,
 };
 
 #[cfg(feature = "post-quantum")]
@@ -107,6 +109,10 @@ pub struct DeviceList {
     pub term: u64,
     /// Every device record, removed ones included.
     pub devices: DeviceSet,
+    /// Whether every listed device held a transport key at that revision
+    /// ([`DeviceRecords::hybrid_only`]): devices then approve only hybrid
+    /// term certificates.
+    pub hybrid_only: bool,
 }
 
 impl DeviceList {
@@ -117,16 +123,18 @@ impl DeviceList {
         TermDevices::Listed {
             devices: &self.devices,
             term: self.term,
+            hybrid_only: self.hybrid_only,
         }
     }
 }
 
 impl VeraClient {
     /// Read every device record from certified state at `minimum` or later,
-    /// with the term of the block of the revision read.
+    /// with the term of the block of the revision read and whether every
+    /// listed device held a transport key there.
     ///
-    /// The proof shows the list is complete at that revision. A record that
-    /// is not a device record is an error.
+    /// The proof shows the records are complete at that revision. A device
+    /// record or transport key that does not decode is an error.
     pub async fn read_devices(
         &self,
         minimum: u64,
@@ -156,26 +164,29 @@ impl VeraClient {
         let (response, evidence) = self
             .verified_prefix(
                 ModuleId::Vera,
-                DEVICE_PREFIX,
+                DEVICE_RECORDS_PREFIX,
                 minimum,
                 trusted,
                 RECORD_PROOF_BYTES,
             )
             .await?;
-        let devices = DeviceSet::decode_records(
+        let records = DeviceRecords::decode_records(
             evidence
                 .entries
                 .iter()
                 .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
         )
         .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
-        let block = trusted.finalized_block(&response.revision)?;
+        let block = self
+            .holder_checked(trusted)
+            .finalized_block(&response.revision)?;
         Ok((
             DeviceList {
                 revision: block.height,
                 timestamp: block.timestamp,
                 term: block.term,
-                devices,
+                hybrid_only: records.hybrid_only(),
+                devices: records.devices,
             },
             block.id(),
         ))
