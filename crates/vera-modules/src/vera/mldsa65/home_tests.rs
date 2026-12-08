@@ -106,6 +106,19 @@ fn genesis_lists_every_device_voter_under_the_home_rule() {
 }
 
 #[test]
+fn a_home_executes_without_a_sole_finality_identity() {
+    let module = home(&[1, 2]);
+    assert_eq!(
+        module.current_solo_mldsa65_identity(GENESIS, 0).unwrap(),
+        None
+    );
+    assert_eq!(
+        module.current_solo_mldsa65_identity(GENESIS, 1).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn a_genesis_voter_must_be_a_listed_device_with_a_fresh_key() {
     let mut module = VeraModule::new();
     module.seed_devices([device(1)]).unwrap();
