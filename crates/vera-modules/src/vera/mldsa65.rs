@@ -33,6 +33,7 @@ const SUCCESSOR_PREFIX: &[u8] = b"consensus-mldsa65-successor/v1/";
 pub const TRANSPORT_CHECKPOINT_KEY: &[u8] = b"transport-mldsa65-checkpoint/v1";
 
 const KEY_PURPOSE_PREFIX: &[u8] = b"mldsa65-validator-key-purpose/v1/";
+const CURRENT_KEY_PREFIX: &[u8] = b"mldsa65-validator-key-current/v1/";
 
 fn mldsa65_key_binding(key: &[u8; PUBLIC_KEY_BYTES]) -> Vec<u8> {
     let digest = Sha256::digest(key);
@@ -368,7 +369,9 @@ impl VeraModule {
         let mut binding = [0; 33];
         binding[0] = purpose.tag();
         binding[1..].copy_from_slice(&enrollment.identity);
+        self.refuse_retired_key(&enrollment.public_key, &binding)?;
         self.claim_mldsa65_key(&enrollment.public_key, &binding)?;
+        self.set_current_key(&enrollment.public_key, &binding);
 
         let record = StagedKey {
             admission: enrollment.admission,
@@ -399,8 +402,29 @@ impl VeraModule {
             binding[0] = KeyPurpose::Transport.tag();
             binding[1..].copy_from_slice(&identity);
             self.claim_mldsa65_key(&key, &binding)?;
+            self.set_current_key(&key, &binding);
         }
         Ok(())
+    }
+
+    /// Refuse a key the validator `binding` names held for that purpose
+    /// before and no longer holds: a rotation or the validator's removal
+    /// retired it, and only its current key may be staged again.
+    fn refuse_retired_key(&self, key: &[u8; PUBLIC_KEY_BYTES], binding: &[u8; 33]) -> Result<()> {
+        let digest = Sha256::digest(key);
+        if self.mldsa65_key_binding(key) == Some(binding.as_slice())
+            && self.store.get_ref(&current_key(binding)) != Some(digest.as_slice())
+        {
+            return Err(invalid(
+                "a validator ML-DSA key it retired cannot be staged again",
+            ));
+        }
+        Ok(())
+    }
+
+    fn set_current_key(&mut self, key: &[u8; PUBLIC_KEY_BYTES], binding: &[u8; 33]) {
+        self.store
+            .put(&current_key(binding), Sha256::digest(key).to_vec());
     }
 
     pub(in crate::vera) fn claim_mldsa65_key(
@@ -428,9 +452,23 @@ impl VeraModule {
         self.store.get_ref(&mldsa65_key_binding(key))
     }
 
+    /// Remove the staged keys of the member at `address` and retire every
+    /// key it holds, so a later admission of the same identity stages new
+    /// ones. Called before the member record is deleted.
     pub(crate) fn remove_staged_mldsa65_key(&mut self, address: Address) {
+        let identity = self
+            .registry_member(address)
+            .ok()
+            .flatten()
+            .map(|member| member.consensus_key);
         for purpose in [KeyPurpose::Finality, KeyPurpose::Transport] {
             self.store.delete(&purpose.directory().staged_key(address));
+            if let Some(identity) = identity {
+                let mut binding = [0; 33];
+                binding[0] = purpose.tag();
+                binding[1..].copy_from_slice(&identity);
+                self.store.delete(&current_key(&binding));
+            }
         }
     }
 
@@ -662,6 +700,10 @@ impl VeraModule {
             },
         ))
     }
+}
+
+fn current_key(binding: &[u8; 33]) -> Vec<u8> {
+    [CURRENT_KEY_PREFIX, binding.as_slice()].concat()
 }
 
 fn hash_admission(hash: &mut Sha256, identity: &[u8; 32], address: &Address, admission: u64) {
