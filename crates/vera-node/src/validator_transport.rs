@@ -24,6 +24,8 @@ use crate::transport_suites::TransportPublicKey;
 
 mod open_sessions;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod staged_tests;
 mod suite_manager;
 mod upgrader;
@@ -392,6 +394,13 @@ pub(crate) fn retired_boundary_proof(
         "validator transport proof differs from the certified retirement cut",
     );
     Ok(proof)
+}
+
+/// The activation epoch and commitment of the transport pin `home` holds.
+#[cfg(feature = "post-quantum")]
+pub(crate) fn installed_pin(home: &Path) -> anyhow::Result<Option<(NonZeroU64, B256)>> {
+    Ok(activation_pin(home, &home.join("transport-evidence"))?
+        .map(|pin| (pin.activation_epoch, pin.commitment)))
 }
 
 #[cfg(feature = "post-quantum")]

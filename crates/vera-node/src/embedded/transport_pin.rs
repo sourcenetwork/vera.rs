@@ -10,10 +10,15 @@ use vera_domain::BlockId;
 
 use crate::Mldsa65ActivationPin;
 
-/// Prepare live transport evidence capture on a stopped, genesis-hybrid solo home.
+/// Prepare live transport evidence capture on a stopped single-validator home.
 ///
-/// The commitment must come from the operator. The durable history must show
-/// that the boundary block is still later than the next block to finalize.
+/// For a deployment that started classical, the pin names the activation of
+/// its first certified transport directory, which moves it to hybrid
+/// transport; for one hybrid from genesis, the activation of a published
+/// successor directory. The commitment must come from the operator. The
+/// home must hold no other transport pin, and its durable history must
+/// show that the boundary block is still later than the next block to
+/// finalize. Preparing the same pin again changes nothing.
 pub fn prepare_solo_transport_pin(
     home: &Path,
     expected_genesis: B256,
@@ -33,9 +38,15 @@ pub fn prepare_solo_transport_pin(
     );
     let genesis: vera_genesis::VeraGenesis = serde_json::from_slice(&public.record)?;
     ensure!(
-        genesis.validators.len() == 1 && genesis.validator_transport_keys()?.is_some(),
-        "transport capture preparation requires genesis-hybrid solo transport"
+        genesis.validators.len() == 1,
+        "transport pin preparation requires a single-validator deployment"
     );
+    if let Some((epoch, installed)) = crate::validator_transport::installed_pin(home)? {
+        ensure!(
+            epoch == activation_epoch && installed == commitment,
+            "the deployment already moves to hybrid transport under the pin of epoch {epoch}"
+        );
+    }
     let boundary = activation_epoch
         .get()
         .checked_mul(public.blocks_per_epoch.get())
