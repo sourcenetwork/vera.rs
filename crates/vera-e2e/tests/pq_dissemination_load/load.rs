@@ -1,0 +1,194 @@
+//! Offer pre-signed commands at a fixed rate and time each from submission to
+//! the first moment node 0 reports its block finalized.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use alloy_primitives::B256;
+use alloy_sol_types::SolCall;
+use rand10::{SeedableRng, rngs::StdRng};
+use serde::Serialize;
+use tokio::time::Instant;
+use vera_client::{ACP_ADDRESS, BlsSigner, VeraClient};
+use vera_crypto::mldsa65::SigningKey;
+use vera_domain::HybridSigningContext;
+use vera_modules::acp::abi::IAcp;
+
+/// A signer of the workload: classical, or enrolled with an ML-DSA-65 key.
+pub(super) struct Account {
+    pub(super) bls: BlsSigner,
+    pub(super) mldsa: Option<SigningKey>,
+    pub(super) next: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(super) enum Envelope {
+    Bls,
+    Hybrid,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Run {
+    pub(super) finality: &'static str,
+    pub(super) envelope: Envelope,
+    pub(super) signers: usize,
+    pub(super) offered_per_second: u32,
+    pub(super) commands: usize,
+    pub(super) refused: usize,
+    pub(super) unfinished: usize,
+    pub(super) request_bytes: usize,
+    pub(super) committed_per_second: f64,
+    pub(super) p50_ms: f64,
+    pub(super) p95_ms: f64,
+    pub(super) p99_ms: f64,
+    pub(super) blocks: u64,
+    pub(super) load_average: Option<[f64; 3]>,
+}
+
+/// Sign `count` ACP policy creations round-robin across `accounts`, before timing.
+pub(super) fn sign(
+    accounts: &mut [Account],
+    count: usize,
+    context: &HybridSigningContext,
+    label: &str,
+) -> Vec<Vec<u8>> {
+    let mut rng = StdRng::seed_from_u64(count as u64);
+    (0..count)
+        .map(|index| {
+            let account = &mut accounts[index % accounts.len()];
+            let calldata = IAcp::createPolicyCall {
+                policy: format!("name: {label}{index}\nresources:\n  - name: file\n")
+                    .into_bytes()
+                    .into(),
+                marshalType: 1,
+                nonce: B256::from(alloy_primitives::U256::from(index)).into(),
+            }
+            .abi_encode()
+            .into();
+            let sequence = account.next;
+            account.next += 1;
+            match &account.mldsa {
+                Some(key) => account
+                    .bls
+                    .sign_hybrid_native_tx_with_sequence(
+                        ACP_ADDRESS,
+                        calldata,
+                        sequence,
+                        context,
+                        key,
+                        &mut rng,
+                    )
+                    .unwrap(),
+                None => account
+                    .bls
+                    .sign_native_tx_with_sequence(ACP_ADDRESS, calldata, sequence)
+                    .unwrap(),
+            }
+        })
+        .collect()
+}
+
+/// Submit `requests` evenly over time and wait for every accepted one to finalize.
+pub(super) async fn offer(
+    url: &str,
+    requests: Vec<Vec<u8>>,
+    per_second: u32,
+    deadline: Duration,
+) -> (Vec<Option<Duration>>, usize, u64) {
+    let first_seen = Arc::new(Mutex::new(BTreeMap::<u64, Instant>::new()));
+    let client = VeraClient::new(url.to_owned());
+    let watcher = tokio::spawn(watch_finality(
+        VeraClient::new(url.to_owned()),
+        first_seen.clone(),
+    ));
+    let start_height = client
+        .node_status()
+        .await
+        .unwrap()
+        .finalized_height
+        .unwrap();
+    let interval = Duration::from_secs(1) / per_second;
+    let started = Instant::now();
+    let mut submissions = Vec::with_capacity(requests.len());
+    for (index, request) in requests.iter().enumerate() {
+        tokio::time::sleep_until(started + interval * index as u32).await;
+        let submitted = Instant::now();
+        submissions.push(
+            client
+                .send_native_tx(request)
+                .await
+                .ok()
+                .map(|hash| (hash, submitted)),
+        );
+    }
+    let refused = submissions.iter().filter(|entry| entry.is_none()).count();
+    let mut heights = vec![None; submissions.len()];
+    let wait_until = Instant::now() + deadline;
+    for (slot, entry) in heights.iter_mut().zip(&submissions) {
+        let Some((hash, _)) = entry else { continue };
+        while Instant::now() < wait_until {
+            if let Ok(Some(receipt)) = client.get_transaction_receipt(*hash).await {
+                *slot = Some(receipt.block_number);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let end_height = client
+        .node_status()
+        .await
+        .unwrap()
+        .finalized_height
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    watcher.abort();
+    let seen = first_seen.lock().unwrap();
+    let latencies = submissions
+        .iter()
+        .zip(heights)
+        .map(|(entry, height)| {
+            let (_, submitted) = (*entry)?;
+            let finalized = seen.range(height?..).next()?.1;
+            Some(finalized.saturating_duration_since(submitted))
+        })
+        .collect();
+    (latencies, refused, end_height - start_height)
+}
+
+/// Record when each finalized height is first observed, every 10 ms.
+async fn watch_finality(client: VeraClient, seen: Arc<Mutex<BTreeMap<u64, Instant>>>) {
+    loop {
+        if let Ok(Some(height)) = client
+            .node_status()
+            .await
+            .map(|status| status.finalized_height)
+        {
+            let now = Instant::now();
+            let mut seen = seen.lock().unwrap();
+            let floor = seen.last_key_value().map_or(height, |(last, _)| last + 1);
+            for missed in floor..=height {
+                seen.entry(missed).or_insert(now);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Quantiles of the finished commands and the committed rate over the offered span.
+pub(super) fn summarize(latencies: &[Option<Duration>], span: Duration) -> (usize, f64, [f64; 3]) {
+    let mut finished: Vec<_> = latencies.iter().flatten().copied().collect();
+    finished.sort_unstable();
+    let unfinished = latencies.len() - finished.len();
+    if finished.is_empty() {
+        return (unfinished, 0.0, [f64::NAN; 3]);
+    }
+    let quantile = |percent: usize| {
+        let index = (finished.len() * percent).div_ceil(100) - 1;
+        finished[index].as_secs_f64() * 1000.0
+    };
+    let rate = finished.len() as f64 / span.as_secs_f64();
+    (unfinished, rate, [quantile(50), quantile(95), quantile(99)])
+}
