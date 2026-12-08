@@ -797,8 +797,12 @@ byte 1. Every tracked peer set registers a suite per peer through
 Commonware's `track_suites`, from the certified transport directory of its
 epoch or genesis `validator_transport`; the set before a suite change is
 evicted with the next epoch's set, so a peer without the hybrid suite is
-reached over the classical one until then. Both suites run under one
-genesis-bound namespace; discovery records stay Ed25519-signed.
+reached over the classical one until then (one epoch, not configurable; a
+start in the epoch of a change registers the set before it too). A
+validator a directory does not name stays classical; `vera_nodeStatus`
+reports each peer's registered and connected suite under `transport`. Both
+suites run under one genesis-bound namespace; discovery records stay
+Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
 signatures, at most four approvals. See docs/post-quantum.md.

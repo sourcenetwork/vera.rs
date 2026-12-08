@@ -105,7 +105,9 @@ frozen epoch, with `PublishMldsa65TransportSuccessor` for replacements.
 Both suites of a network run under one namespace that binds the genesis
 block ID (`/runtime/v1/`), or the launch configuration during the genesis
 ceremony (`/bootstrap/v1/`); SAKE V2 commits each suite's scheme byte, which
-separates them, and a listener accepts either under the one namespace.
+separates them, and a listener accepts either under the one namespace. The
+classical handshake is therefore bound to the genesis too: a peer of another
+deployment fails either suite.
 
 ### Suites per peer
 
@@ -126,11 +128,23 @@ accepts it under any suite a tracked set still registers; a newer set's
 suite replaces an existing connection. When the suites change, the set of
 the epoch before the change stays tracked for one epoch and is evicted with
 the next epoch's set (`DeviceList::refresh`), and Commonware closes the
-connections made under it. So during the activation epoch a validator that
-has not installed its seed or the directory is still reached over the
+connections made under it. The old suite is accepted for exactly one epoch;
+the window is not configurable. So during the activation epoch a validator
+that has not installed its seed or the directory is still reached over the
 classical suite; from the epoch after it, a classical dial is refused and the
 validator is cut off until it installs both. A peer that offers the classical
-suite where only its hybrid suite is registered is refused.
+suite where only its hybrid suite is registered is refused. A node whose
+first set after a start is of the epoch of a change registers the set of the
+epoch before it as well, so a restart during the activation epoch keeps the
+old suite for the rest of that epoch, as a node that ran through the
+boundary does.
+
+A validator a directory does not name stays classical and is accepted
+classically. Full post-quantum transport needs a directory naming every
+validator. `vera_nodeStatus` reports under `transport` the suite of each peer
+of the newest set, the suite of the session open with it and whether the
+node signs the hybrid suite (`TransportStatus::classical_validators` lists
+the validators still classical).
 
 A set of an epoch more than one before the newest directory the node holds,
 as a node that restarts or joins behind registers, takes the newest
@@ -202,12 +216,12 @@ revision together, on fresh state.
 
 ## Limits
 
-- The staged classical-to-hybrid upgrade has unit and handshake coverage
-  (`upgrader_tests.rs`, `devices_tests.rs`); the four-validator and
-  embedded-device scenarios of a rolling upgrade are not written yet.
-- A validator whose own key changes keeps one ML-DSA-65 signer: a peer that
-  still registers the old key reaches it only after installing the successor
-  directory.
+- A validator whose own transport key changes keeps one ML-DSA-65 signer,
+  its new key: a peer that still registers the old key reaches it only after
+  installing the successor directory.
+- A validator cut off at the eviction before it finalized the last block of
+  the activation epoch has no share of the next epoch; once upgraded it
+  follows at once and votes from the next epoch whose dealing it observed.
 - Falcon-512 is not selectable: records and pins carry the scheme byte, but
   enrollment, staging and verification exist for ML-DSA-65 only.
 - The keyless handoff (nomination to live committee publication, start on

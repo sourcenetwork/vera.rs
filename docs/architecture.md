@@ -283,7 +283,8 @@ independently provisioned pin. Peers authenticate with SAKE V2 in a
 classical (X25519, Ed25519) or hybrid (X-Wing, ML-DSA-65) suite that each
 tracked peer set registers per peer from the certified transport directory
 of its epoch, so the suites change one epoch at a time; devices use their own enrolled
-ML-DSA-65 transport keys. The line runs on a temporary Commonware fork pin
+ML-DSA-65 transport keys. Node status reports the suite of every peer, so an
+operator sees which validators are still classical. The line runs on a temporary Commonware fork pin
 whose storage formats differ from Commonware 2026.10. See
 [post-quantum](post-quantum.md).
 
