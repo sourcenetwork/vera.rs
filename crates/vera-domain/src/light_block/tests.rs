@@ -102,6 +102,8 @@ fn artifacts(seed: u64, configure: impl FnOnce(&mut Block)) -> (Block, Vec<u8>, 
 }
 
 mod encoded;
+#[cfg(feature = "post-quantum")]
+mod home;
 
 fn trusted_key() -> ConsensusPublicKey {
     *fixture(42).2.sharing.public()

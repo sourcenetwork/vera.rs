@@ -1586,6 +1586,7 @@ pub async fn run_node_with_options(
         upgrader.refresh_device_transports(&modules, block_index.head_block_number());
     }
     if let Some(roster) = &roster {
+        roster.track_removals(runtime.removed());
         roster.read(&modules);
     }
     application_ready.send_replace(true);

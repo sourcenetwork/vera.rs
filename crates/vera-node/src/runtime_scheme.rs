@@ -6,11 +6,12 @@ use tokio::sync::watch;
 use vera_domain::{Mldsa65TransitionTrust, PublicKey};
 
 use crate::{
-    activation::{Activation, ActivationError, VotingScheme},
+    activation::{Activation, ActivationError, EpochCertificateConfig, EpochScheme, VotingScheme},
+    home_scheme::RemovedDevices,
     provider::{ConsensusProvider, DynamicProvider},
 };
 
-pub(crate) type RuntimeScheme = either::Scheme<vera_app::ConsensusScheme, VotingScheme>;
+pub(crate) type RuntimeScheme = either::Scheme<vera_app::ConsensusScheme, EpochScheme>;
 pub(crate) type RuntimeCertificateConfig =
     <<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate as commonware_codec::Read>::Cfg;
 
@@ -20,6 +21,7 @@ pub(crate) struct RuntimeSchedule {
     schedule: Arc<watch::Sender<Option<Activation>>>,
     voter: Option<(PublicKey, PathBuf)>,
     retirement: Arc<watch::Sender<Option<Retirement>>>,
+    removed: RemovedDevices,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +41,13 @@ impl RuntimeSchedule {
             schedule: Arc::new(schedule),
             voter,
             retirement: Arc::new(retirement),
+            removed: RemovedDevices::default(),
         }
+    }
+
+    /// Devices whose removal this node executed: no home epoch accepts their keys.
+    pub(crate) fn removed(&self) -> RemovedDevices {
+        self.removed.clone()
     }
 
     pub(crate) fn install(&self, trust: &Mldsa65TransitionTrust) -> Result<(), ActivationError> {
@@ -50,7 +58,7 @@ impl RuntimeSchedule {
         self.schedule.send_if_modified(|slot| {
             result = match slot {
                 Some(installed) => installed.extend_verified_schedule(trust),
-                None => Activation::from_verified_schedule(trust).map(|activation| {
+                None => Activation::with_removed(trust, self.removed.clone()).map(|activation| {
                     *slot = Some(activation);
                 }),
             };
@@ -155,9 +163,32 @@ impl either::Selector for RuntimeSchedule {
     }
 }
 
+/// Names, per post-quantum epoch, whether a committee or a home signs it.
+#[derive(Debug)]
+struct EpochKinds(RuntimeSchedule);
+
+impl either::Selector for EpochKinds {
+    fn side(&self, epoch: Epoch) -> Option<either::Side> {
+        let home = self.0.schedule.borrow().as_ref()?.is_home(epoch)?;
+        Some(if home {
+            either::Side::Right
+        } else {
+            either::Side::Left
+        })
+    }
+}
+
 impl Provider for RuntimeSchedule {
     type Scope = Epoch;
-    type Scheme = VotingScheme;
+    type Scheme = EpochScheme;
+
+    fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
+        either::Config::Select {
+            selector: Arc::new(EpochKinds(self.clone())),
+            left: <VotingScheme as commonware_cryptography::certificate::Verifier>::certificate_codec_config_unbounded(),
+            right: (),
+        }
+    }
 
     fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Scheme>> {
         self.schedule.borrow().as_ref()?.scoped(epoch)
