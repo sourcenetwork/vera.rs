@@ -11,6 +11,7 @@ use crate::revision_cache::{DEFAULT_VERIFIED_REVISIONS, RevisionCache};
 use crate::types::{NodeStatus, TransactionReceipt};
 
 mod admission;
+mod certified;
 mod envelope;
 mod simulation;
 mod submission;

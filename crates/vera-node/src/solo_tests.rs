@@ -182,9 +182,10 @@ fn hybrid_genesis_reopens_only_with_its_transport_seed_after_interruption() {
     assert_eq!(std::fs::read(&genesis).unwrap(), record);
 }
 
+/// Prepare a transport pin on a stopped solo home created with `seed`, or
+/// classical without one, and check every refusal.
 #[cfg(feature = "post-quantum")]
-#[test]
-fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
+fn check_transport_pin_preparation(seed: Option<&crate::TransportSeed>) {
     use alloy_primitives::B256;
     use commonware_glue::dkg::types::Payload;
     use commonware_runtime::{Runner as _, buffer::paged::CacheRef, tokio};
@@ -192,9 +193,12 @@ fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();
-    let seed = crate::TransportSeed::new(zeroize::Zeroizing::new([21; 32]));
     let (mut genesis, _) =
-        super::prepare_solo_with_transport(&config(home), &identity(), Some(&seed)).unwrap();
+        super::prepare_solo_with_transport(&config(home), &identity(), seed).unwrap();
+    assert_eq!(
+        genesis.validator_transport_keys().unwrap().is_some(),
+        seed.is_some()
+    );
     genesis.blocks_per_epoch = 4;
     std::fs::write(
         home.join(GENESIS_FILE),
@@ -213,34 +217,44 @@ fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
             .with_payload(Payload::EpochInfo(epoch));
     let genesis_id = block.id().0;
     let expected_commitment = B256::repeat_byte(8);
-    let prepare = |genesis, commitment| {
-        crate::prepare_solo_transport_pin(home, genesis, NZU64!(1), commitment)
+    let prepare = |genesis, epoch, commitment| {
+        crate::prepare_solo_transport_pin(home, genesis, epoch, commitment)
     };
+    let refusal =
+        |genesis, epoch, commitment| prepare(genesis, epoch, commitment).unwrap_err().to_string();
     let pin = home.join("transport-activation.json");
     let history_path = home.join("history");
     std::fs::create_dir(&history_path).unwrap();
-    assert!(prepare(genesis_id, expected_commitment).is_err());
+    assert!(prepare(genesis_id, NZU64!(1), expected_commitment).is_err());
     assert!(!history_path.join("regolith").exists());
     assert!(!pin.exists());
     drop(crate::FinalizedHistory::open(&history_path, &block).unwrap());
 
     assert!(
-        prepare(B256::repeat_byte(9), expected_commitment)
-            .unwrap_err()
-            .to_string()
+        refusal(B256::repeat_byte(9), NZU64!(1), expected_commitment)
             .contains("another solo deployment")
     );
-    assert!(prepare(genesis_id, B256::ZERO).is_err());
+    assert!(prepare(genesis_id, NZU64!(1), B256::ZERO).is_err());
     assert!(!pin.exists());
-    prepare(genesis_id, expected_commitment).unwrap();
+    prepare(genesis_id, NZU64!(1), expected_commitment).unwrap();
     let installed = std::fs::read(&pin).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&installed).unwrap();
+    assert_eq!(json["activation_epoch"], 1);
     assert!(json["through_epoch"].is_null());
     assert!(json["archive_url"].is_null());
     assert_eq!(json["capture_only"], false);
     assert!(!home.join("transport-evidence").exists());
-    prepare(genesis_id, expected_commitment).unwrap();
-    assert!(prepare(genesis_id, B256::repeat_byte(10)).is_err());
+    prepare(genesis_id, NZU64!(1), expected_commitment).unwrap();
+
+    // A home that already holds a pin moves to hybrid transport under it.
+    for (epoch, commitment) in [
+        (NZU64!(1), B256::repeat_byte(10)),
+        (NZU64!(2), expected_commitment),
+    ] {
+        assert!(
+            refusal(genesis_id, epoch, commitment).contains("already moves to hybrid transport"),
+        );
+    }
     assert_eq!(std::fs::read(&pin).unwrap(), installed);
 
     let history = crate::FinalizedHistory::open(&history_path, &block).unwrap();
@@ -256,10 +270,22 @@ fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
     drop(history);
     std::fs::remove_file(&pin).unwrap();
     assert!(
-        prepare(genesis_id, expected_commitment)
-            .unwrap_err()
-            .to_string()
+        refusal(genesis_id, NZU64!(1), expected_commitment)
             .contains("activation boundary is already due")
     );
     assert!(!pin.exists());
+    prepare(genesis_id, NZU64!(2), expected_commitment).unwrap();
+}
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
+    let seed = crate::TransportSeed::new(zeroize::Zeroizing::new([21; 32]));
+    check_transport_pin_preparation(Some(&seed));
+}
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn a_classical_solo_home_prepares_its_move_to_hybrid_transport() {
+    check_transport_pin_preparation(None);
 }

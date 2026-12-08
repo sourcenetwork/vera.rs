@@ -25,6 +25,11 @@ pub use types::{
     ReceiptResponseError, Refusal, RefusalKind, RefusingModule, TermCertificate, VerifiedReceipt,
     VerifiedRecord,
 };
+pub use vera_domain::{
+    GenesisTrust, GenesisTrustError, decode_consensus_key, encode_consensus_key,
+};
+#[cfg(feature = "post-quantum")]
+pub use vera_domain::{Mldsa65ActivationPin, Mldsa65PinError};
 pub use vera_modules::acp::types::RelationPair;
 pub use vera_permission::{
     AccessDecision, AccessRequest, Actor, AssignmentSelector, DecisionRequest, Object,
@@ -69,7 +74,9 @@ impl AcpLightClient {
     ///
     /// `rpc_url` — HTTP JSON-RPC endpoint (e.g., `http://127.0.0.1:9944`)
     /// `ws_url` — WebSocket endpoint (e.g., `ws://127.0.0.1:9944`)
-    /// `trusted_key_hex` — consensus public key from operator configuration
+    /// `trusted` — the deployment's consensus key, or the
+    /// [`GenesisTrust`](vera_domain::GenesisTrust) read from its genesis record,
+    /// from operator configuration
     /// `staleness_threshold` — max blocks behind before a cached entry is stale
     ///
     /// Revision freshness defaults to 30 seconds with up to 15 seconds of future clock skew.
@@ -77,55 +84,63 @@ impl AcpLightClient {
     pub async fn new(
         rpc_url: &str,
         ws_url: &str,
-        trusted_key_hex: &str,
+        trusted: impl Into<ConsensusPublicKey>,
         staleness_threshold: u64,
     ) -> eyre::Result<Self> {
         Self::new_with_freshness(
             rpc_url,
             ws_url,
-            trusted_key_hex,
+            trusted,
             staleness_threshold,
             FreshnessPolicy::default(),
         )
         .await
     }
 
-    /// Create a client with explicit local revision age and clock-skew bounds.
-    pub async fn new_with_freshness(
+    /// Create a client as [`Self::new`] does under a consensus key written in
+    /// hexadecimal, as configuration files carry it.
+    pub async fn from_hex(
         rpc_url: &str,
         ws_url: &str,
         trusted_key_hex: &str,
         staleness_threshold: u64,
+    ) -> eyre::Result<Self> {
+        let trusted = proof_client::decode_trusted_key(trusted_key_hex)?;
+        Self::new(rpc_url, ws_url, trusted, staleness_threshold).await
+    }
+
+    /// Create a client with explicit local revision age and clock-skew bounds.
+    #[allow(clippy::unused_async)]
+    pub async fn new_with_freshness(
+        rpc_url: &str,
+        ws_url: &str,
+        trusted: impl Into<ConsensusPublicKey>,
+        staleness_threshold: u64,
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
-        Self::with_transport(
+        Ok(Self::with_transport(
             Arc::new(HttpWsTransport::new(rpc_url, ws_url)?),
-            trusted_key_hex,
+            trusted,
             staleness_threshold,
             freshness,
-        )
+        )?)
     }
 
     /// Create a client that reaches the node through `transport`.
     ///
     /// Verification does not depend on the transport: every response and header
-    /// is checked against `trusted_key_hex`. Must be called inside a Tokio runtime.
+    /// is checked against `trusted`. Must be called inside a Tokio runtime.
     ///
     /// This client follows a deployment whose active device never changes: it
     /// refuses a revision of any term above 0. See [`Self::for_deployment`].
     pub fn with_transport(
         transport: Arc<dyn AcpTransport>,
-        trusted_key_hex: &str,
+        trusted: impl Into<ConsensusPublicKey>,
         staleness_threshold: u64,
         freshness: FreshnessPolicy,
-    ) -> eyre::Result<Self> {
-        let proof_client = ProofClient::with_transport(transport.clone(), trusted_key_hex)?;
-        Ok(Self::start(
-            transport,
-            proof_client,
-            staleness_threshold,
-            freshness,
-        )?)
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_transport(transport.clone(), trusted);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
     /// Create a client of the deployment whose genesis block is `genesis_id`,
@@ -140,19 +155,14 @@ impl AcpLightClient {
     /// `genesis_id`, like the consensus key, must not come from the node.
     pub fn for_deployment(
         transport: Arc<dyn AcpTransport>,
-        trusted_key_hex: &str,
+        trusted: impl Into<ConsensusPublicKey>,
         genesis_id: B256,
         staleness_threshold: u64,
         freshness: FreshnessPolicy,
-    ) -> eyre::Result<Self> {
-        let proof_client = ProofClient::with_transport(transport.clone(), trusted_key_hex)?
-            .for_deployment(genesis_id);
-        Ok(Self::start(
-            transport,
-            proof_client,
-            staleness_threshold,
-            freshness,
-        )?)
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client =
+            ProofClient::with_transport(transport.clone(), trusted).for_deployment(genesis_id);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
     /// Start a deployment client with independently pinned mixed-era finality.

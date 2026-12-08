@@ -36,6 +36,7 @@ tokio-tungstenite.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+vera-client.workspace = true
 vera-backend = { path = "../vera-backend" }
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true

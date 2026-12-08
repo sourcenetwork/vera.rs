@@ -10,7 +10,7 @@ use vera_client::{
 };
 use vera_domain::ConsensusPublicKey;
 
-const POLICY: &[u8] = b"name: membership_load\nresources:\n  - name: document\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n";
+const POLICY: &str = "name: membership_load\nresources:\n  - name: document\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n";
 
 pub(super) struct Load {
     stop: watch::Sender<Option<u64>>,
@@ -32,9 +32,15 @@ impl Load {
         let reader = BlsSigner::new(74u64.into(), deployment).unwrap();
         let before = client.get_policy_ids().await.unwrap();
         let created = client
-            .native_create_policy(&owner, POLICY, 1, Default::default())
+            .native_create_policy(
+                &owner,
+                POLICY,
+                vera_client::PolicyMarshalingType::ShortYaml,
+                Default::default(),
+            )
             .await
-            .unwrap();
+            .unwrap()
+            .receipt;
         receipt(&client, created.transaction_hash, &trusted).await;
         let policies: Vec<_> = client
             .get_policy_ids()

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::Subcommand;
-use vera_client::PolicyNonce;
+use vera_client::{PolicyMarshalingType, PolicyNonce};
 
 use super::{context::ClientContext, parse::bytes_to_json};
 
@@ -153,11 +153,16 @@ impl AcpCommand {
             Self::CreatePolicy { yaml, file, nonce } => {
                 let policy_bytes = read_policy_input(yaml, file)?;
                 let bls = ctx.require_bls_signer().await?;
-                let receipt = ctx
+                let policy = std::str::from_utf8(&policy_bytes)
+                    .map_err(|_| eyre::eyre!("policy definition is not UTF-8"))?;
+                let created = ctx
                     .client
-                    .native_create_policy(bls, &policy_bytes, 1, nonce)
+                    .native_create_policy(bls, policy, PolicyMarshalingType::ShortYaml, nonce)
                     .await?;
-                ctx.print_json(&receipt)?;
+                ctx.print_json(&serde_json::json!({
+                    "policyId": created.policy_id,
+                    "receipt": created.receipt,
+                }))?;
             }
             Self::GetPolicy { policy_id } => {
                 let id = vera_client::parse_policy_id(&policy_id)?;
@@ -171,7 +176,10 @@ impl AcpCommand {
             }
             Self::ValidatePolicy { yaml, file } => {
                 let policy_bytes = read_policy_input(yaml, file)?;
-                let (valid, reason) = ctx.client.validate_policy(&policy_bytes, 1).await?;
+                let (valid, reason) = ctx
+                    .client
+                    .validate_policy(&policy_bytes, PolicyMarshalingType::ShortYaml)
+                    .await?;
                 ctx.print_json(&serde_json::json!({ "valid": valid, "reason": reason }))?;
             }
             Self::RegisterObject {

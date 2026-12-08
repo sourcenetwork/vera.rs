@@ -74,7 +74,7 @@ fn the_status_lists_each_peer_with_its_role_and_suite() {
         (classical.clone(), PeerSuite::Classical),
         (refused.clone(), PeerSuite::Classical),
     ]);
-    let status = status(7, true, &peers, &suites, &open);
+    let status = status(&[(7, peers, suites)], true, &open).unwrap();
     assert_eq!((status.epoch, status.hybrid_signer), (7, true));
     let entry = |peer: &PublicKey| {
         let peer = hex::encode(peer.as_ref());
@@ -83,6 +83,7 @@ fn the_status_lists_each_peer_with_its_role_and_suite() {
             .iter()
             .find(|entry| entry.peer == peer)
             .unwrap();
+        assert!(entry.cut_off_at.is_none());
         (entry.role, entry.suite, entry.connected)
     };
     use TransportSuite::{Classical, Hybrid};
@@ -98,4 +99,51 @@ fn the_status_lists_each_peer_with_its_role_and_suite() {
         .map(|peer| peer.peer.clone())
         .collect();
     assert_eq!(classical_validators, [hex::encode(classical.as_ref())]);
+}
+
+#[test]
+fn the_status_names_the_epoch_a_peer_is_cut_off_at() {
+    use commonware_utils::ordered::{Map, Set};
+
+    let [validator, unbound, bound] =
+        [1, 2, 3].map(|seed| ed25519::PrivateKey::from_seed(seed).public_key());
+    let peers = TrackedPeers::new(
+        Set::from_iter_dedup([validator.clone()]),
+        Set::from_iter_dedup([unbound.clone(), bound.clone()]),
+    );
+    let classical = Suites::new(
+        Map::from_iter_dedup([(validator.clone(), PeerSuite::Classical)]),
+        Map::from_iter_dedup([
+            (unbound.clone(), PeerSuite::Classical),
+            (bound.clone(), PeerSuite::Classical),
+        ]),
+    );
+    let hybrid = Suites::new(
+        Map::from_iter_dedup([(validator.clone(), PeerSuite::hybrid(key(1)))]),
+        Map::from_iter_dedup([(bound.clone(), PeerSuite::hybrid(key(3)))]),
+    );
+    let open = BTreeMap::from([
+        (validator.clone(), PeerSuite::Classical),
+        (bound.clone(), PeerSuite::hybrid(key(3))),
+    ]);
+    let reported = status(
+        &[(4, peers.clone(), classical), (5, peers, hybrid)],
+        true,
+        &open,
+    )
+    .unwrap();
+    let cut: Vec<_> = reported
+        .peers
+        .iter()
+        .map(|peer| (peer.peer.clone(), peer.cut_off_at))
+        .collect();
+    assert_eq!(
+        cut,
+        [
+            (hex::encode(validator.as_ref()), Some(6)),
+            (hex::encode(unbound.as_ref()), Some(6)),
+            (hex::encode(bound.as_ref()), None),
+        ]
+    );
+    assert!(status(&[], false, &open).is_none());
 }

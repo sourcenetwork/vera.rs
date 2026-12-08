@@ -26,30 +26,7 @@ use crate::{
     DeviceTransportAnchor, HostTransport, validator_transport::read_cached_device_transport,
 };
 
-/// Trust pin for the first ML-DSA finality committee of a deployment.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mldsa65ActivationPin {
-    /// Epoch whose first block requires ML-DSA finality.
-    pub epoch: NonZeroU64,
-    /// Signature scheme of the activation committee, which its commitment
-    /// also binds.
-    pub scheme: vera_domain::CommitteeScheme,
-    /// Independently provisioned commitment to the activation checkpoint.
-    pub commitment: B256,
-    /// Optional network source of checkpoint evidence for a joining node.
-    pub archive: Option<Mldsa65EvidenceArchive>,
-}
-
-/// Source and minimum coverage of checkpoint evidence needed at startup.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mldsa65EvidenceArchive {
-    /// Vera JSON-RPC endpoint serving checkpoint evidence.
-    pub url: String,
-    /// Last epoch whose committee must be verified before startup completes.
-    pub through_epoch: NonZeroU64,
-}
+pub use vera_domain::{Mldsa65ActivationPin, Mldsa65EvidenceArchive};
 
 fn resolve_pin(
     home: &Path,
@@ -76,8 +53,9 @@ fn resolve_pin_matching(
     let disk = match File::open(home.join("mldsa65-activation.json")) {
         Ok(file) => {
             let mut bytes = Vec::new();
-            file.take(4097).read_to_end(&mut bytes)?;
-            if bytes.len() > 4096 {
+            file.take(vera_domain::MAX_ACTIVATION_PIN_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > vera_domain::MAX_ACTIVATION_PIN_BYTES {
                 return Err(CaptureError::PinSize);
             }
             Some(serde_json::from_slice(&bytes)?)
