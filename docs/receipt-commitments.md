@@ -225,6 +225,9 @@ version's rules, and none falls back to a default.
 | Block encoding | First byte, `vera_domain::BLOCK_FORMAT_VERSION` | 2 | `UnsupportedVersion`, the source of the codec error |
 | State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 3 | `UnsupportedVersion` (`EmbedError::UnsupportedVersion` for an embedded node), before any journal is opened; the marker and journals are left unchanged |
 | Native request | First byte, `vera_domain::NATIVE_TX_TYPE` | `0x45` | `NativeTxDecodeError::UnsupportedType` |
+| Hybrid native request (`post-quantum`) | First byte, `vera_domain::HYBRID_NATIVE_TX_TYPE`; signing domain `vera/native-command-hybrid/v2` | `0x47` | `NativeTxDecodeError::UnsupportedType` for `0x46` and any other type |
+| Sealed bulletin envelope | Fourth byte of the `VSB` prefix, `vera_modules::bulletin::sealed::FORMAT_VERSION` | `2` | `EnvelopeError::UnsupportedVersion`, by the client and at execution |
+| Module calls | Solidity selector of the call's signature, such as `setSealedReader(string,bytes32,bytes,bytes)` | Per method | Refused receipt, `UnknownSelector` |
 | Receipt commitment | Hash domain | `vera/receipts/v3` | Re-execution and history reject the block's commitment |
 | Genesis fingerprint | Hash domain | `vera/native-genesis/v3` | The genesis record does not match the node's configuration |
 | Finalized history | `format` key | 1 (appended), 3 (imported) | `UnsupportedHistoryFormat` |
@@ -256,6 +259,21 @@ deployment identity and of every block identifier.
 The request type fixes a native request's signing scheme and field layout. The
 type byte leads both the wire encoding and the signed bytes, so a signature
 under one type does not verify under another.
+
+The hybrid request raised its type from `0x46` to `0x47` when its BLS half
+moved from the native signing data to the hybrid message, which binds the
+genesis: a signing scheme that changes takes its own type byte, so a
+request of the earlier scheme is refused by its type instead of failing
+signature verification. The sealed envelope raised its version from 1 to 2
+when the header gained the content-key commitment. `setSealedReader` gained
+the device's possession proof, which changes its selector. None of these
+changes a block field, a record's placement, a receipt field or the genesis
+configuration, so `BLOCK_FORMAT_VERSION`, `STATE_LAYOUT_VERSION`, the
+receipt commitment domain and the genesis fingerprint are unchanged: blocks
+carry requests and post payloads as opaque bytes, the sealed reader record
+keeps its layout, and the possession refusal uses the existing
+`InvalidProof` kind. BLS-only requests keep type `0x45` and their signing
+data.
 
 ### Adding a component
 

@@ -21,6 +21,25 @@ ML-DSA-65 key, a cryptographic RNG and the reserved native sequence. Use `VeraCl
 verify the current binding and generation against a trusted consensus key. Send the encoded command through `vera_sendNativeTx` and
 verify its receipt through the existing native receipt API.
 
+A hybrid command is request type `0x47`: the type byte, the key generation
+(eight bytes, big-endian), the 3,309-byte ML-DSA-65 signature and the
+native request's wire encoding. Both signatures cover the same message:
+
+```text
+"vera/native-command-hybrid/v2\0" || 0x47 || genesis ID (32 bytes)
+  || generation (u64, big-endian) || native signing data
+```
+
+The native signing data is `0x45 || RLP(chain ID, sequence, BLS key,
+target, calldata)`, the bytes a BLS-only request signs. The BLS signature
+inside a hybrid command therefore covers the genesis too: stripped of its
+ML-DSA half, it is not a valid BLS-only request in this deployment or in
+any other, even one that shares the chain ID. `HybridNativeTx::signing_message`
+returns the message; `HybridNativeTx::sign` takes a closure that signs it
+with the BLS key, so a remote BLS signer can produce the half. Type `0x46`,
+whose BLS half signed the native signing data alone, is refused with
+`NativeTxDecodeError::UnsupportedType`.
+
 The existing DID, sequence and receipt ID remain the same. RPC and peer
 admission authenticate both signatures before reserving a sequence. Block
 execution enforces the same policy. A BLS-only command from an enrolled
