@@ -130,9 +130,11 @@ fetches each missing successor committee from the node, verifies it under the
 committee before it and keeps it in memory. `Mldsa65LiveFinality` and
 `with_live_finality` stay native: they keep evidence in files and fetch through
 `vera-client`, which does not build for WebAssembly, so a browser does not sign
-or submit requests. The node's RPC sends no CORS headers, so a page reaches it
-from the same origin, for instance through a reverse proxy; the WebSocket is not
-subject to CORS. Commonware enables `getrandom`'s JavaScript backend on
+or submit requests. A page on another origin reaches the node's RPC when the
+node lists that origin in `[rpc] allowed_origins` (see
+[operating.md](operating.md#configuration-knobs-operators-own)); without it the
+node sends no CORS headers and a page needs the same origin, for instance
+through a reverse proxy. Commonware enables `getrandom`'s JavaScript backend on
 `wasm32`, so the application needs no `getrandom` feature of its own.
 
 CI builds the three crates for `wasm32-unknown-unknown`, runs strict Clippy on

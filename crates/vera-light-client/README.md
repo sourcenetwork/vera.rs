@@ -162,10 +162,13 @@ What differs or does not work:
   falls more than 64 headers behind the node, it goes on from the node's
   newest header; skipped heights are not replayed and need no replay, since
   each header is verified on its own.
-- The node's RPC sends no CORS headers and refuses preflight requests, so a
-  page can call it only from the same origin, for instance through a reverse
-  proxy that serves the page and forwards the RPC path. The WebSocket is not
-  subject to CORS.
+- A page calls the node's RPC from another origin only when the node lists
+  that origin in `[rpc] allowed_origins` (`EmbeddedConfig::rpc_allowed_origins`
+  for an embedded node); see the configuration knobs in `docs/operating.md`.
+  Without it the node sends no CORS headers and refuses preflight requests, so
+  a page needs the same origin, for instance through a reverse proxy that
+  serves the page and forwards the RPC path. With a list, a WebSocket upgrade
+  from an unlisted origin is refused too.
 - `with_live_finality` and `Mldsa65LiveFinality` are native only: they keep
   committee evidence in files and fetch through `vera-client`. Use
   `FollowedSchedule`.

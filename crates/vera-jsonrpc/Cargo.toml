@@ -21,6 +21,8 @@ workspace = true
 # JSON-RPC
 jsonrpsee.workspace = true
 jsonrpsee-server = { path = "../../vendor/jsonrpsee-server" }
+http.workspace = true
+tower.workspace = true
 
 # Alloy types
 alloy-primitives = { workspace = true, features = ["serde"] }
