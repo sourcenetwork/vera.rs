@@ -866,10 +866,7 @@ pub async fn run_node_with_options(
     {
         let home_holders = home_backup
             .map(|_| {
-                crate::term::TermHolders::new(
-                    crate::solo::creator(&genesis)?,
-                    term_record.deciding(),
-                )
+                crate::term::TermHolders::of_record(crate::solo::creator(&genesis)?, &term_record)
             })
             .transpose()?;
         if let Some(capture) = home_backup {
@@ -1018,10 +1015,8 @@ pub async fn run_node_with_options(
         .or_else(|| plan.floor().filter(|_| snapshot_sync));
     if let Some(floor) = start_floor {
         if genesis.is_home() {
-            let holders = crate::term::TermHolders::new(
-                crate::solo::creator(&genesis)?,
-                term_record.deciding(),
-            )?;
+            let holders =
+                crate::term::TermHolders::of_record(crate::solo::creator(&genesis)?, &term_record)?;
             let epoch = floor.proposal.round.epoch();
             let signer = runtime.home_signer(epoch, &floor.certificate);
             let deciding = term_record.deciding().map(|held| held.change());
