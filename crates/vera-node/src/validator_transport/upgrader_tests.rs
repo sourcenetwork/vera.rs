@@ -400,3 +400,95 @@ fn finalized_device_removal_retires_only_its_authenticated_sessions() {
         );
     });
 }
+
+/// `dialer` dials `listener` under `suite` in `dial_scope`, while the
+/// listener runs under `listen_scope` and accepts `accepted`.
+async fn connect_across(
+    context: &deterministic::Context,
+    (dialer, dial_scope, suite): (&ValidatorUpgrader, TransportScope, PeerSuite),
+    (listener, listen_scope, accepted): (&ValidatorUpgrader, TransportScope, Vec<PeerSuite>),
+) -> (bool, bool) {
+    let (dial_sink, listen_stream) = mocks::Channel::init();
+    let (listen_sink, dial_stream) = mocks::Channel::init();
+    let expected = dialer.name();
+    let dial_namespace = dial_scope.namespace(b"transport");
+    let listen_namespace = listen_scope.namespace(b"transport");
+    let (dial, listen) = futures::join!(
+        dialer.clone().dial(
+            context.child("dial"),
+            &dial_namespace,
+            64,
+            listener.name(),
+            suite,
+            dial_stream,
+            dial_sink,
+        ),
+        listener.clone().listen(
+            context.child("listen"),
+            &listen_namespace,
+            64,
+            |name| async move {
+                (name == expected)
+                    .then(|| NonEmptyVec::try_from(accepted).ok())
+                    .flatten()
+            },
+            listen_stream,
+            listen_sink,
+        ),
+    );
+    (dial.is_ok(), listen.is_ok())
+}
+
+#[test]
+fn a_peer_of_another_deployment_or_of_the_genesis_ceremony_fails_either_suite() {
+    let runtime = deterministic::Runner::new(
+        deterministic::Config::default().with_timeout(Some(Duration::from_secs(20))),
+    );
+    runtime.start(|context| async move {
+        let ([first, second], _homes, keys) = hybrid_pair();
+        let hybrid = PeerSuite::hybrid(keys[0].clone());
+        let accepted = vec![hybrid.clone(), PeerSuite::Classical];
+        let other = TransportScope::Runtime(BlockId(B256::repeat_byte(8)));
+        let ceremony = TransportScope::Bootstrap(B256::repeat_byte(7));
+        assert_ne!(SCOPE.namespace(b"transport"), other.namespace(b"transport"));
+        assert_ne!(
+            SCOPE.namespace(b"transport"),
+            ceremony.namespace(b"transport")
+        );
+
+        // Under one namespace both suites connect.
+        for (label, suite) in [
+            ("same_classical", PeerSuite::Classical),
+            ("same_hybrid", PeerSuite::hybrid(keys[1].clone())),
+        ] {
+            let connected = connect_across(
+                &context.child(label),
+                (&first, SCOPE, suite),
+                (&second, SCOPE, accepted.clone()),
+            )
+            .await;
+            assert_eq!(connected, (true, true), "{label}");
+        }
+
+        // A dialer bound to another genesis, or to the launch configuration
+        // of the ceremony with the same identifier, is refused under either suite.
+        for (label, scope, suite) in [
+            ("other_classical", other, PeerSuite::Classical),
+            ("other_hybrid", other, PeerSuite::hybrid(keys[1].clone())),
+            ("ceremony_classical", ceremony, PeerSuite::Classical),
+            (
+                "ceremony_hybrid",
+                ceremony,
+                PeerSuite::hybrid(keys[1].clone()),
+            ),
+        ] {
+            let (_, listened) = connect_across(
+                &context.child(label),
+                (&first, scope, suite),
+                (&second, SCOPE, accepted.clone()),
+            )
+            .await;
+            assert!(!listened, "{label}");
+        }
+    });
+}

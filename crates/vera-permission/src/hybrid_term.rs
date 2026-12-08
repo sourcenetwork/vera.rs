@@ -57,6 +57,43 @@ pub struct HybridTermEvidence {
     pub devices: PrefixProof,
 }
 
+/// Judge the devices of a hybrid certificate under the device list of the
+/// verifier's own finalized state, read at a revision whose block is in
+/// `read_term`, by the rule classical device certificates follow
+/// ([`DeviceSet::counts`]).
+///
+/// [`HybridTermEvidence::verify_holder`] judges the certificate under the
+/// list at its cut, which holds no removal above it. A verifier that
+/// finalized such a removal in a term below the certificate's must also
+/// apply this check: otherwise devices removed after the cut undo their
+/// removal by choosing an earlier cut.
+#[cfg(feature = "post-quantum")]
+pub fn judge_hybrid_term_devices(
+    certificate: &HybridTermCertificate,
+    devices: &DeviceSet,
+    read_term: u64,
+) -> Result<(), TermError> {
+    let change = &certificate.change;
+    let counts =
+        |device: &B256| devices.counts(&device.0, change.cut.height, change.term, read_term);
+    if !counts(&change.holder) {
+        return Err(TermError::Holder(change.holder));
+    }
+    if let Some(approval) = certificate
+        .devices
+        .iter()
+        .find(|approval| !counts(&approval.device))
+    {
+        return Err(TermError::Device(approval.device));
+    }
+    let counting = devices.counting(change.cut.height, change.term, read_term);
+    let required = vera_domain::term_device_quorum(counting);
+    if certificate.devices.len() < required {
+        return Err(TermError::Devices { required });
+    }
+    Ok(())
+}
+
 /// Failure to authenticate the cut, enrolled credentials or hybrid signatures.
 #[cfg(feature = "post-quantum")]
 #[derive(Debug, thiserror::Error)]

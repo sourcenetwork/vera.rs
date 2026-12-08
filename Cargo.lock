@@ -6367,6 +6367,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "k256 0.14.0",
+ "rand 0.10.2",
  "rstest",
  "serde",
  "serde_json",

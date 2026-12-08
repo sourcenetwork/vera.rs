@@ -492,4 +492,106 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn a_publication_for_another_context_or_admission_is_refused() {
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let mut vera = VeraModule::new();
+        let device = SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes();
+        vera.seed_devices([device]).unwrap();
+        let owner = Did::new("did:key:owner").unwrap();
+        let other = Did::new("did:key:other").unwrap();
+        let block = BlockExecCtx {
+            deployment_id: 9,
+            genesis_id: [1; 32],
+            ..Default::default()
+        };
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.to_string(),
+        };
+        let namespace = bulletin
+            .register_namespace(&mut acp, &block, &tx, &owner, "team")
+            .unwrap();
+        bulletin
+            .register_namespace(&mut acp, &block, &tx, &owner, "elsewhere")
+            .unwrap();
+        bulletin
+            .enable_sealed_namespace(&mut acp, &owner, &namespace.id)
+            .unwrap();
+
+        // Only the namespace owner binds a reader key.
+        assert!(matches!(
+            bulletin.set_sealed_reader(
+                &mut acp,
+                &vera,
+                &other,
+                &namespace.id,
+                &device,
+                Some([4; 1216]),
+            ),
+            Err(BulletinError::Unauthorized { .. })
+        ));
+        bulletin
+            .set_sealed_reader(
+                &mut acp,
+                &vera,
+                &owner,
+                &namespace.id,
+                &device,
+                Some([4; 1216]),
+            )
+            .unwrap();
+        let recipient = bulletin
+            .sealed_reader(&namespace.id, &device)
+            .unwrap()
+            .unwrap()
+            .recipient;
+        let envelope = SealedPost {
+            header: Header {
+                deployment_id: block.deployment_id,
+                genesis_id: block.genesis_id,
+                namespace: namespace.id.clone(),
+                publisher: owner.to_string(),
+                envelope_id: [1; 32],
+                nonce: [2; 12],
+                recipients: vec![recipient],
+            },
+            wraps: vec![KeyWrap {
+                encapsulated: [3; 1120],
+                ciphertext: [4; 48],
+            }],
+            ciphertext: vec![5; 20],
+        };
+        let altered: [fn(&mut Header); 5] = [
+            |header| header.publisher = "did:key:other".into(),
+            |header| header.deployment_id += 1,
+            |header| header.genesis_id = [2; 32],
+            |header| header.namespace = keys::namespace_id("elsewhere"),
+            |header| header.recipients[0].admission += 1,
+        ];
+        for alter in altered {
+            let mut refused = envelope.clone();
+            alter(&mut refused.header);
+            let payload = refused.encode().unwrap();
+            assert!(matches!(
+                bulletin.publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &payload),
+                Err(BulletinError::Unauthorized { .. })
+            ));
+            let id = keys::generate_post_id(&namespace.id, &payload);
+            assert!(bulletin.get_post(&namespace.id, &id).unwrap().is_none());
+        }
+        // The same envelope submitted by another signer names another publisher.
+        let payload = envelope.encode().unwrap();
+        assert!(matches!(
+            bulletin.publish_sealed_post(&acp, &vera, &block, &other, &namespace.id, &payload),
+            Err(BulletinError::Unauthorized { .. })
+        ));
+        bulletin
+            .publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &payload)
+            .unwrap();
+    }
 }

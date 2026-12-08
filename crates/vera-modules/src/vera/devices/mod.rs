@@ -14,7 +14,6 @@ mod set;
 mod tests;
 mod transport;
 mod voter;
-pub(in crate::vera) use transport::DEVICE_TRANSPORT_KEY_TAG;
 pub use voter::{
     DEVICE_VOTER_PREFIX, DeviceVoter, DeviceVoterEnrollment, DeviceVoterKey, device_voter_key,
 };
