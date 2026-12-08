@@ -45,7 +45,7 @@ impl AcpModule {
         )?;
         let result = self.create_policy_with_options_and_budget(
             &request.policy,
-            request.marshal_type.clone(),
+            request.marshal_type,
             request.nonce,
             RecordMetadata {
                 creation_ts: block.timestamp.clone(),

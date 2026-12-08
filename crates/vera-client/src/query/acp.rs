@@ -128,11 +128,11 @@ impl VeraClient {
     pub async fn validate_policy(
         &self,
         policy: &[u8],
-        marshal_type: u8,
+        marshal_type: crate::PolicyMarshalingType,
     ) -> Result<(bool, String), ClientError> {
         let calldata = IAcp::validatePolicyCall {
             policy: policy.to_vec().into(),
-            marshalType: marshal_type,
+            marshalType: marshal_type.code(),
         }
         .abi_encode();
         let result = self.view_call(ACP_ADDRESS, calldata.into()).await?;

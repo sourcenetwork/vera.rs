@@ -31,6 +31,14 @@ required-features = ["post-quantum"]
 name = "hybrid_transport_rollout"
 required-features = ["post-quantum"]
 
+[[test]]
+name = "pq_dissemination_load"
+required-features = ["post-quantum"]
+
+[[example]]
+name = "pq_command_auth"
+required-features = ["post-quantum"]
+
 [dependencies]
 vera-genesis.workspace = true
 vera-harness.workspace = true
@@ -38,6 +46,8 @@ vera-node.workspace = true
 
 [dev-dependencies]
 zeroize = "1.8"
+ark-bls12-381.workspace = true
+libc.workspace = true
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-cli.workspace = true
 orbis-reporting.workspace = true

@@ -7,7 +7,6 @@ mod term;
 use std::sync::Arc;
 
 use alloy_primitives::B256;
-use commonware_codec::DecodeExt as _;
 use eyre::{WrapErr, ensure};
 use vera_domain::{Block, ExecutionReceipt, FinalityTrust, LightBlockError, ReceiptResponse};
 use vera_permission::ObjectRegistration;
@@ -35,26 +34,32 @@ impl std::fmt::Debug for ProofClient {
 }
 
 impl ProofClient {
-    /// `trusted_key_hex` must come from operator configuration, not the RPC endpoint.
-    pub fn new(rpc_url: &str, trusted_key_hex: &str) -> eyre::Result<Self> {
-        let trusted_key = decode_trusted_key(trusted_key_hex)?;
-        Ok(Self {
-            transport: Arc::new(HttpWsTransport::calls_only(rpc_url)?),
-            finality: ConfiguredFinality::Legacy(Arc::new(trusted_key)),
-            genesis: None,
-        })
+    /// Verify under `trusted`, the deployment's consensus key or the
+    /// [`GenesisTrust`](vera_domain::GenesisTrust) it is read from. It must come
+    /// from operator configuration, not the RPC endpoint.
+    pub fn new(rpc_url: &str, trusted: impl Into<ConsensusPublicKey>) -> eyre::Result<Self> {
+        Ok(Self::with_transport(
+            Arc::new(HttpWsTransport::calls_only(rpc_url)?),
+            trusted,
+        ))
+    }
+
+    /// Verify under a consensus key written in hexadecimal, as configuration
+    /// files carry it.
+    pub fn from_hex(rpc_url: &str, trusted_key_hex: &str) -> eyre::Result<Self> {
+        Self::new(rpc_url, decode_trusted_key(trusted_key_hex)?)
     }
 
     /// Fetch through `transport`. The trust anchor is still configured here, not by the node.
     pub fn with_transport(
         transport: Arc<dyn AcpTransport>,
-        trusted_key_hex: &str,
-    ) -> eyre::Result<Self> {
-        Ok(Self {
+        trusted: impl Into<ConsensusPublicKey>,
+    ) -> Self {
+        Self {
             transport,
-            finality: ConfiguredFinality::Legacy(Arc::new(decode_trusted_key(trusted_key_hex)?)),
+            finality: ConfiguredFinality::Legacy(Arc::new(trusted.into())),
             genesis: None,
-        })
+        }
     }
 
     /// Connect using a historical key and an independently pinned ML-DSA-65 transition.
@@ -426,11 +431,6 @@ pub(crate) fn revision_state(light: &LightBlock) -> eyre::Result<SyncState> {
     })
 }
 
-fn decode_trusted_key(trusted_key_hex: &str) -> eyre::Result<ConsensusPublicKey> {
-    let bytes = decode_hex(trusted_key_hex).wrap_err("invalid trusted consensus key hex")?;
-    ConsensusPublicKey::decode(bytes).wrap_err("invalid trusted consensus key")
-}
-
-fn decode_hex(value: &str) -> Result<Vec<u8>, hex::FromHexError> {
-    hex::decode(value.strip_prefix("0x").unwrap_or(value))
+pub(crate) fn decode_trusted_key(trusted_key_hex: &str) -> eyre::Result<ConsensusPublicKey> {
+    vera_domain::decode_consensus_key(trusted_key_hex).wrap_err("invalid trusted consensus key")
 }
