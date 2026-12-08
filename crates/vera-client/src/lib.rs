@@ -60,6 +60,9 @@ pub mod term;
 pub mod threshold_objects;
 /// Certified token lifecycle reads.
 pub mod tokens;
+/// Owner-authorized ZK ticket-authorization side-record: durable encoding
+/// and certified reads.
+pub mod zk_ticket_auth;
 pub use vera_domain::{
     ExecutionReceipt, MAX_REFUSAL_MESSAGE_BYTES, NativeCallRequest, NativeCallSimulation,
     ReceiptResponse, ReceiptResponseError, Refusal, RefusalKind, RefusingModule, SimulatedLog,

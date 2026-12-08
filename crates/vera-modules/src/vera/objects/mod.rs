@@ -4,10 +4,16 @@
 mod types;
 pub use types::*;
 
+#[cfg(feature = "runtime")]
+mod zk_ticket_auth;
+pub use zk_ticket_auth::*;
+
 #[cfg(all(test, feature = "runtime"))]
 mod tests;
 
-#[cfg(feature = "runtime")]
+#[cfg(test)]
+mod zk_ticket_auth_tests;
+
 use super::{Result, VeraError, VeraModule, rings::RingState};
 #[cfg(feature = "runtime")]
 use crate::kv_store::ModuleKvStore;

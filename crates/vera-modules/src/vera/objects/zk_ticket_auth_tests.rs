@@ -1,0 +1,238 @@
+use super::*;
+use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
+use crate::kv_store::ModuleKvStore;
+use crate::types::{BlockExecCtx, Timestamp, TxExecCtx};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use k256::ecdsa::{Signature, SigningKey, signature::Signer as _};
+use vera_crypto::jwt::JwtClaims;
+use vera_crypto::operation::{OperationClaim, OperationId};
+use vera_identity::Did;
+
+fn secret(n: u8) -> SigningKey {
+    SigningKey::from_slice(&[n; 32]).unwrap()
+}
+
+fn did_for(key: &SigningKey) -> Did {
+    Did::new(
+        vera_crypto::secp256k1::did_from_secp256k1_pubkey(
+            key.verifying_key().to_sec1_bytes().as_ref(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+fn context() -> BlockExecCtx {
+    BlockExecCtx {
+        genesis_id: [1; 32],
+        deployment_id: 9001,
+        timestamp: Timestamp {
+            seconds: 100,
+            block_height: 2,
+        },
+    }
+}
+
+fn submission() -> TxExecCtx {
+    TxExecCtx {
+        signer: "did:key:worker".into(),
+        sequence: 0,
+        tx_hash: vec![8; 32],
+    }
+}
+
+fn delegated_token(operation: DelegatedOperation<'_>, entropy: u8, key: &SigningKey) -> String {
+    let at = context();
+    let issuer = did_for(key).to_string();
+    let mut id = [entropy; 32];
+    id[..8].copy_from_slice(&(at.timestamp.seconds + 100).to_be_bytes());
+    let claims = JwtClaims {
+        iss: issuer,
+        sub: submission().signer,
+        exp: at.timestamp.seconds + 100,
+        aud: "vera:9001".into(),
+        scope: operation.scope(),
+        iat: at.timestamp.seconds,
+        nbf: at.timestamp.seconds,
+        relay: None,
+        request: Some(OperationClaim {
+            id: OperationId(id),
+            digest: operation.digest().unwrap(),
+            genesis_id: at.genesis_id,
+        }),
+    };
+    let message = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256K","typ":"vera-delegation-v1+jwt"}"#),
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    );
+    let signature: Signature = key.sign(message.as_bytes());
+    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+}
+
+fn seed_key_derivation(vera: &mut VeraModule, creator: &str) -> String {
+    let object = ThresholdObject::KeyDerivation(KeyDerivation {
+        ring_id: "e".repeat(64),
+        derivation: "m/0/1".into(),
+        policy_id: "f".repeat(64),
+        resource: "resource".into(),
+        permission: "derive".into(),
+    });
+    let id = object.validated_id().unwrap();
+    let record = ObjectRecord {
+        id: id.clone(),
+        deployment_root: context().genesis_id,
+        creator: creator.to_string(),
+        revision: context().timestamp,
+        object,
+    };
+    vera.store.put(
+        &object_key(ObjectKind::KeyDerivation, &id).unwrap(),
+        serde_json::to_vec(&record).unwrap(),
+    );
+    id
+}
+
+fn payload(commitment: &str) -> ZkTicketAuthPayload {
+    ZkTicketAuthPayload {
+        owner_secret_commitment: commitment.into(),
+        suite_id: "groth16-bls12-381-v1".into(),
+        circuit_version: 1,
+        verifying_key: "bb".into(),
+        proving_artifacts_digest: Some("cc".into()),
+    }
+}
+
+fn set_request(
+    object_id: &str,
+    expected_revision: u64,
+    commitment: &str,
+) -> SetZkTicketAuthRequest {
+    SetZkTicketAuthRequest {
+        object_id: object_id.to_string(),
+        expected_revision,
+        payload: payload(commitment),
+    }
+}
+
+fn retire_request(object_id: &str, expected_revision: u64) -> RetireZkTicketAuthRequest {
+    RetireZkTicketAuthRequest {
+        object_id: object_id.to_string(),
+        expected_revision,
+    }
+}
+
+#[test]
+fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revisions() {
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let other = secret(2);
+    let owner_did = did_for(&owner);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str());
+
+    // Target doesn't exist.
+    let missing_object_id = "f".repeat(64);
+    let request = set_request(&missing_object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 10, &owner);
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+
+    // Non-owner cannot install.
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 11, &other);
+    let before = vera.store().serialize();
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+    assert_eq!(vera.store().serialize(), before);
+
+    // Owner installs for the first time.
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 12, &owner);
+    let record = vera
+        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+    assert_eq!(record.revision, 1);
+    assert_eq!(record.payload.owner_secret_commitment, "aa");
+    assert_eq!(vera.zk_ticket_auth(&object_id).unwrap().unwrap(), record);
+
+    // Stale expected_revision is rejected and leaves the record untouched.
+    let request = set_request(&object_id, 0, "dd");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 13, &owner);
+    let before = vera.store().serialize();
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+    assert_eq!(vera.store().serialize(), before);
+
+    // Correctly-sequenced update bumps the revision.
+    let request = set_request(&object_id, 1, "dd");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 14, &owner);
+    let record2 = vera
+        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+    assert_eq!(record2.revision, 2);
+    assert_eq!(record2.payload.owner_secret_commitment, "dd");
+}
+
+#[test]
+fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let other = secret(2);
+    let owner_did = did_for(&owner);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str());
+
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 20, &owner);
+    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+
+    // Retiring with the wrong owner is rejected.
+    let request = retire_request(&object_id, 1);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 21, &other);
+    assert!(
+        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+    assert!(vera.zk_ticket_auth(&object_id).unwrap().is_some());
+
+    // Retiring with a stale expected_revision is rejected.
+    let request = retire_request(&object_id, 0);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 22, &owner);
+    assert!(
+        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+
+    // The owner retires it.
+    let request = retire_request(&object_id, 1);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 23, &owner);
+    vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+    assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
+
+    // Retiring again (already gone) is an error.
+    let request = retire_request(&object_id, 0);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 24, &owner);
+    assert!(
+        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+}
