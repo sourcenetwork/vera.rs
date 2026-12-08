@@ -68,6 +68,9 @@ ML-DSA epochs keep the epoch's DKG and resharing: the BLS share still exists
 but no longer signs finality. Certificates grow with the committee (3,309
 bytes per signature plus the signer bitmap).
 
+Measured certificate and command sizes, dissemination load and the
+batching comparison are in [post-quantum measurements](post-quantum-measurements.md).
+
 ## Verification
 
 `vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and
