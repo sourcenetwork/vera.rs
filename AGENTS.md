@@ -892,6 +892,16 @@ refuses a home revision of the held term not signed by its holder, as do
 newest certificate it verified); `VeraClient::verify_signed_revision`
 returns the `HomeSigner` (docs/post-quantum.md#home-committees). Embedded homes do not start in this
 mode yet: the boundary switch above is still the device switch.
+Enrolled native signers send hybrid commands (type `0x47`): the BLS and the
+ML-DSA-65 signature both cover `HybridNativeTx::signing_message` (domain,
+type, genesis ID, key generation, native signing data), so a stripped BLS
+half is no BLS-only request in any deployment; type `0x46` is refused
+(docs/hybrid-native-commands.md). Sealed bulletin envelopes are `VSB2`: the
+header commits to the content key and `open` refuses a wrapped key that
+does not match (`SealedPostError::KeyCommitment`); `setSealedReader` needs
+the device's Ed25519 `ReaderPossessionScope` signature over genesis,
+namespace, admission and key digest, refused as `InvalidProof` otherwise
+(docs/sealed-bulletin.md).
 
 Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
 of `iverc/commonware-upstream` (the post-quantum stack, head of

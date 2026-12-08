@@ -7,6 +7,7 @@ mod collections;
 pub mod error;
 /// Key prefixes and builders for Bulletin KV storage.
 pub mod keys;
+pub mod reader_possession;
 pub mod sealed;
 mod sealed_commands;
 pub(crate) use sealed_commands::is_sealed_reader_policy;

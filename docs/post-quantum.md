@@ -7,6 +7,11 @@ Hybrid native commands are described in
 [hybrid native commands](hybrid-native-commands.md); sealed bulletin posts in
 [sealed bulletin](sealed-bulletin.md). What each boundary trusts and checks
 is reviewed in [post-quantum trust boundaries](post-quantum-trust-boundaries.md).
+Both halves of a hybrid command sign one message that binds the genesis, so
+neither half authenticates in another deployment. A sealed post's header
+commits to its content key, so all its recipients read the same body, and a
+reader key is listed only with the device's own Ed25519 proof that it
+accepts the key.
 
 This is a preview line. It runs on a temporary Commonware fork pin (see
 [Commonware pin](#commonware-pin)); a release depends only on a published

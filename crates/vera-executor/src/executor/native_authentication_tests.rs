@@ -44,18 +44,27 @@ fn native(seed: u64, nonce: u64) -> NativeTx {
 }
 
 fn hybrid(native: NativeTx, genesis_id: [u8; 32], generation: u64, key: &SigningKey) -> Vec<u8> {
+    let (secret, public) = bls_signer(signer_seed(&native.bls_pubkey));
+    assert_eq!(public, native.bls_pubkey);
     HybridNativeTx::sign(
         native,
         &HybridSigningContext {
             genesis_id,
             generation,
         },
+        |message| bls::sign(&secret, message),
         key,
         &mut StdRng::from_seed([9; 32]),
     )
     .unwrap()
     .encode_wire()
     .unwrap()
+}
+
+fn signer_seed(public: &FixedBytes<48>) -> u64 {
+    (1..=16)
+        .find(|seed| &bls_signer(*seed).1 == public)
+        .expect("a test signer")
 }
 
 fn record(key: &SigningKey, generation: u64) -> CommandKeyRecord {
@@ -86,17 +95,14 @@ fn an_enrolled_signers_command_needs_both_halves_under_its_current_key() {
         lookup,
     )
     .unwrap();
-    assert_eq!(accepted.native_tx, command);
+    assert_eq!(accepted.native_tx.tx_id(), command.tx_id());
     assert_eq!(accepted.command_key, Some(binding(&record(&enrolled, 2))));
 
     // The BLS half alone, stripped from a hybrid command, is refused.
+    let stripped = stripped(&hybrid(command.clone(), GENESIS, 2, &enrolled));
     assert!(
-        refusal(authenticate_native_tx(
-            &config(GENESIS),
-            &command.encode_wire(),
-            lookup
-        ))
-        .contains("must use a hybrid command signature")
+        refusal(authenticate_native_tx(&config(GENESIS), &stripped, lookup))
+            .contains("must use a hybrid command signature")
     );
     // A command signed for another deployment does not verify here.
     assert!(
@@ -173,4 +179,29 @@ fn another_signers_enrolled_key_does_not_authenticate_a_command() {
         ))
         .contains("hybrid signature")
     );
+}
+
+fn stripped(hybrid: &[u8]) -> Vec<u8> {
+    HybridNativeTx::decode_wire(hybrid)
+        .unwrap()
+        .into_native()
+        .encode_wire()
+}
+
+#[test]
+fn a_stripped_bls_half_is_no_request_in_a_deployment_that_shares_the_chain_id() {
+    let enrolled = SigningKey::from_seed(&[26; 32]);
+    let command = hybrid(native(9, 0), GENESIS, 1, &enrolled);
+    // Another deployment with the same chain ID, where the signer is not
+    // enrolled and its sequence matches: the BLS half covers the genesis, so
+    // it does not verify as the signer's BLS-only request.
+    let unenrolled = |_: &[u8; 48]| Ok(None);
+    for genesis in [GENESIS, [6; 32]] {
+        assert!(matches!(
+            authenticate_native_tx(&config(genesis), &stripped(&command), unenrolled),
+            Err(ExecutionError::BlsVerification(_))
+        ));
+    }
+    // The signer's own BLS-only request still authenticates there.
+    authenticate_native_tx(&config([6; 32]), &native(9, 0).encode_wire(), unenrolled).unwrap();
 }
