@@ -1,5 +1,11 @@
 //! A single-validator node hosted in the test process.
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{net::SocketAddr, path::Path, time::Duration};
 
 use alloy_primitives::B256;
@@ -26,10 +32,7 @@ resources:
 ";
 
 fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    support::listen_address()
 }
 
 fn config(directory: &Path, chain_id: u64, account: &str) -> EmbeddedConfig {

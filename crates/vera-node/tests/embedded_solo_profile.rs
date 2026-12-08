@@ -1,6 +1,12 @@
 //! Measures an embedded single-validator node. Run explicitly:
 //! `cargo test --release -p vera-node --test embedded_solo_profile -- --ignored --nocapture`
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -164,10 +170,7 @@ async fn profile_solo_writes_and_idle_cost() {
             .unwrap()
             .as_secs(),
     };
-    let listen = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listen = support::listen_address();
     let mut config = EmbeddedConfig::new(directory.path(), genesis, listen);
     // `PROFILE_IDLE_SECONDS` lengthens the idle period that follows the writes.
     let idle = Duration::from_secs(

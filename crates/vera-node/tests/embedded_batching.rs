@@ -1,5 +1,11 @@
 //! A lone validator batches requests only while a block is in flight.
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -33,10 +39,7 @@ async fn start(directory: &std::path::Path, chain_id: u64, settled: Duration) ->
             .unwrap()
             .as_secs(),
     };
-    let listen = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listen = support::listen_address();
     let mut config = EmbeddedConfig::new(directory, genesis, listen);
     config.pacing = Some(SoloPacing {
         idle: EmbeddedConfig::HEARTBEAT,

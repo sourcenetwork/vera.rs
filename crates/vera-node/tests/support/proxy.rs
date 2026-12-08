@@ -80,9 +80,11 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-    /// Forward from a port the system chooses.
+    /// Forward from a free port outside the system's ephemeral range, so
+    /// that no outgoing connection takes it while a test has dropped the
+    /// forwarder and means to open it again.
     pub(crate) fn new(target: SocketAddr) -> Self {
-        Self::at("127.0.0.1:0".parse().unwrap(), target)
+        Self::at(super::support::listen_address(), target)
     }
 
     /// Forward from `address`, which an earlier forwarder may have held.

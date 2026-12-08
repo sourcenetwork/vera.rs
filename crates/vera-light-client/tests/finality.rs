@@ -33,6 +33,13 @@ use vera_light_client::{
 };
 
 const HEIGHT: u64 = 10;
+/// The freshness of clients in tests that are not about it. A fixture's
+/// revision is stamped before its state is built, which on a loaded machine
+/// can take longer than the default window.
+const UNHURRIED: FreshnessPolicy = FreshnessPolicy {
+    max_age: Duration::from_secs(3_600),
+    max_future_skew: Duration::from_secs(15),
+};
 const KEY: &[u8] = b"policy/objs/policy-1";
 
 struct Fixture {
@@ -507,7 +514,7 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
         }
     });
     let key = server.fixture.read().key.clone();
-    let client = AcpLightClient::new(&server.url, &ws_url, &key, 10)
+    let client = AcpLightClient::new_with_freshness(&server.url, &ws_url, &key, 10, UNHURRIED)
         .await
         .unwrap();
     send.send(header.clone()).await.unwrap();
@@ -521,7 +528,10 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
     assert!(client.read_policy("policy-1").await.is_err());
     assert!(client.cache().is_empty());
     let root = server.fixture.read().root;
-    for timestamp in [light.timestamp - 60, light.timestamp + 60] {
+    // Far enough outside the window that the time this test takes to rebuild
+    // its fixtures cannot bring either back inside it.
+    let window = UNHURRIED.max_age.as_secs();
+    for timestamp in [light.timestamp - 2 * window, light.timestamp + window] {
         *server.fixture.write() = fixture_records_at(
             42,
             vec![(KEY.to_vec(), b"allowed".to_vec())],
@@ -573,7 +583,7 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
     assert_eq!(cached.module_state_root, root);
     assert!(cached.proof.is_none());
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::advance(UNHURRIED.max_age + Duration::from_secs(1)).await;
     tokio::time::resume();
     // Replaying the same valid certificate must not renew a cached grant.
     send.send(GossipHeader {
@@ -648,7 +658,7 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
     );
     task.abort();
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::advance(UNHURRIED.max_age + Duration::from_secs(1)).await;
     assert!(client.read_policy("policy-1").await.is_err());
 }
 
@@ -1153,8 +1163,7 @@ async fn injected_transport_is_verified_like_a_network_endpoint() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client =
-        AcpLightClient::with_transport(transport, &key, 10, FreshnessPolicy::default()).unwrap();
+    let client = AcpLightClient::with_transport(transport, &key, 10, UNHURRIED).unwrap();
 
     let genuine = GossipHeader {
         chain_id: 9001,
@@ -1224,9 +1233,7 @@ async fn injected_transport_errors_reach_the_caller_with_their_text_and_type() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client =
-        AcpLightClient::with_transport(transport.clone(), &key, 10, FreshnessPolicy::default())
-            .unwrap();
+    let client = AcpLightClient::with_transport(transport.clone(), &key, 10, UNHURRIED).unwrap();
     send.send(GossipHeader {
         chain_id: 9001,
         height: HEIGHT,
