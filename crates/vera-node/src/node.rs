@@ -887,20 +887,21 @@ pub async fn run_node_with_options(
                 };
                 let epoch = artifact.floor.proposal.round.epoch();
                 let signer = runtime.home_signer(epoch, &artifact.floor.certificate);
-                let cut_block_term = crate::home_floor::cut_block_term(
+                let (at_cut, cut_block_term) = crate::home_floor::cut_block(
                     &history,
                     &artifact.floor.proposal.payload,
                     term_record.deciding().map(|held| held.change()),
                 )
                 .unwrap_or_else(|error| {
                     tracing::warn!(%error, "cannot read the block a term certificate cuts at");
-                    None
+                    (false, None)
                 });
                 let floor = crate::home_floor::Floor {
                     epoch: epoch.get(),
                     signer: signer.as_ref(),
                     next_committee_epoch: capture.next_committee_epoch(),
                     blocks_per_epoch: blocks_per_epoch.get(),
+                    at_cut,
                     cut_block_term,
                 };
                 let cut = term_record
@@ -1020,6 +1021,8 @@ pub async fn run_node_with_options(
             let epoch = floor.proposal.round.epoch();
             let signer = runtime.home_signer(epoch, &floor.certificate);
             let deciding = term_record.deciding().map(|held| held.change());
+            let (at_cut, cut_block_term) =
+                crate::home_floor::cut_block(&history, &floor.proposal.payload, deciding)?;
             let judged = crate::home_floor::Floor {
                 epoch: epoch.get(),
                 signer: signer.as_ref(),
@@ -1027,11 +1030,8 @@ pub async fn run_node_with_options(
                     .as_ref()
                     .map_or(u64::MAX, |capture| capture.next_committee_epoch()),
                 blocks_per_epoch: blocks_per_epoch.get(),
-                cut_block_term: crate::home_floor::cut_block_term(
-                    &history,
-                    &floor.proposal.payload,
-                    deciding,
-                )?,
+                at_cut,
+                cut_block_term,
             };
             let cut = deciding.map(|change| (change.term, change.cut.height));
             crate::home_floor::judge(&judged, &holders, cut).map_err(|refusal| {

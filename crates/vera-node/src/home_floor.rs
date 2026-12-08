@@ -4,9 +4,10 @@
 //! one a peer reported, and synchronizing skips the term checks that run
 //! block by block. The floor must be one the node would have accepted block
 //! by block: its epoch's committee is certified, its signer is listed there,
-//! and its signer holds the term of the floor's block. That is the newest
-//! term the node knows, or, for the block the newest certificate cuts at,
-//! the term that block was finalized in.
+//! and its signer holds the newest term the node knows. The block the newest
+//! certificate cuts at was finalized in an earlier term: the certificate
+//! names it, and its signer must be the holder of that block's term when the
+//! node knows that holder.
 
 use vera_domain::{BlockId, ConsensusDigest, PublicKey, TermChange};
 
@@ -34,8 +35,9 @@ pub(crate) struct Floor<'a> {
     /// The epoch after the newest committee the node verified.
     pub next_committee_epoch: u64,
     pub blocks_per_epoch: u64,
-    /// The term of the floor's block when the floor is the block the
-    /// newest certificate cuts at and the node knows that block's term.
+    /// Whether the floor is the block the newest certificate cuts at.
+    pub at_cut: bool,
+    /// The term that block was finalized in, when the node knows it.
     pub cut_block_term: Option<u64>,
 }
 
@@ -54,10 +56,13 @@ pub(crate) fn judge(
     if signer == holders.current() {
         return Ok(());
     }
-    if let Some(term) = floor.cut_block_term {
-        return match holders.of(term) {
-            Some(holder) if holder == signer => Ok(()),
-            _ => Err(FloorRefusal::NotHolder { term }),
+    if floor.at_cut {
+        return match floor
+            .cut_block_term
+            .and_then(|term| holders.of(term).map(|holder| (term, holder)))
+        {
+            Some((term, holder)) if holder != signer => Err(FloorRefusal::NotHolder { term }),
+            _ => Ok(()),
         };
     }
     let first_height = epoch.saturating_mul(floor.blocks_per_epoch);
@@ -68,26 +73,23 @@ pub(crate) fn judge(
     }
 }
 
-/// The term of the block `digest` names, when it is the block `change` cuts
-/// at and this node knows the term that block was finalized in: from the
-/// block its history keeps, or, below the first certificate, term 0.
-pub(crate) fn cut_block_term(
+/// Whether `digest` names the block `change` cuts at, and the term that
+/// block was finalized in when this node knows it: from the block its
+/// history keeps, or, below the first certificate, term 0.
+pub(crate) fn cut_block(
     history: &FinalizedHistory,
     digest: &ConsensusDigest,
     change: Option<&TermChange>,
-) -> anyhow::Result<Option<u64>> {
-    let Some(change) = change else {
-        return Ok(None);
+) -> anyhow::Result<(bool, Option<u64>)> {
+    let Some(change) = change.filter(|change| BlockId(change.cut.block).digest() == *digest) else {
+        return Ok((false, None));
     };
-    if BlockId(change.cut.block).digest() != *digest {
-        return Ok(None);
-    }
     if let Some(block) = history.stored_block(change.cut.height)?
         && block.id().0 == change.cut.block
     {
-        return Ok(Some(block.term));
+        return Ok((true, Some(block.term)));
     }
-    Ok((change.term == 1).then_some(0))
+    Ok((true, (change.term == 1).then_some(0)))
 }
 
 #[cfg(test)]
