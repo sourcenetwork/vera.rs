@@ -84,7 +84,7 @@ fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
     assert_eq!(
         signer.unwrap(),
         HomeSigner {
-            device: other.clone(),
+            device: other,
             term: 2
         }
     );
