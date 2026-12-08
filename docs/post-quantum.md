@@ -68,6 +68,47 @@ ML-DSA epochs keep the epoch's DKG and resharing: the BLS share still exists
 but no longer signs finality. Certificates grow with the committee (3,309
 bytes per signature plus the signer bitmap).
 
+### Home committees
+
+A single-validator deployment ("home") can finalize under the home rule
+(`CommitteeScheme::HomeMlDsa65`, byte 2, `"home-ml-dsa-65"`): the home is one
+voter, every listed device has its own ML-DSA-65 voter key
+([device voter keys](consensus-membership.md#device-voter-keys)), the
+epoch's record lists every device voter key that counts, and one signature
+by any listed key finalizes. The signature is the key's index in the record
+(one byte) and its ML-DSA-65 signature over the finalize message, 3,310
+bytes, so every signature names the device that made it.
+
+- Records: genesis writes the committee of epoch 0 from the genesis
+  devices' voter keys (`VeraModule::seed_home_committee`) under the
+  finality checkpoint key. At the last block of each epoch `E` the
+  deployment writes the committee of `E + 1` from the devices listed with a
+  voter key at that block, under the successor key of `E + 1`: the full
+  record when it changed, its 32-byte digest when it did not. A device
+  enrolled during `E` counts from `E + 1`; a removed device is dropped from
+  the record of `E + 1`.
+- Node: `home_scheme.rs` implements Commonware's certificate scheme for a
+  home: one participant, quorum one, `is_attributable` true. Each
+  post-quantum epoch's scheme is `either<ML-DSA committee, home>`, chosen by
+  the epoch's record, so the runtime scheme nests three ways
+  (`either<BLS, either<ML-DSA, home>>`) and stored certificates decode by
+  epoch. A node started as the validator signs with its own voter key and
+  accepts only that key; any other node accepts every listed key. Every node
+  refuses, from the block that removed it, a device its state holds as
+  removed.
+- Verifiers: `Mldsa65TransitionTrust` accepts a home certificate by any
+  listed key; `finalized_artifacts_signed` and
+  `FinalityTrust::finalized_block_signed` return the device and the term of
+  the block it signed (`HomeSigner`), and `HomeSigner::check_holder`
+  refuses another device (`LightBlockError::NotTermHolder`). The light
+  client's header sync refuses a home revision of the term whose
+  certificate it holds unless the term's holder signed it.
+
+Trust: a verifier that holds no term information accepts a block finalized
+by any device the epoch's record lists. A stolen listed device can finalize
+a fork that such a verifier accepts until a term change moves the holder
+and the device is removed; each such signature names the device's key.
+
 ## Verification
 
 `vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and

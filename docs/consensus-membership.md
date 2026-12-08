@@ -239,6 +239,25 @@ device, removing that device is one account-key request to the new active
 device. An embedded node follows the list as blocks finalize; see
 [embedded-node.md](embedded-node.md#how-devices-are-listed).
 
+### Device voter keys
+
+In a home (a single-validator deployment whose committee uses the home
+rule, see [post-quantum](post-quantum.md#home-committees)) each listed device
+votes with its own ML-DSA-65 key. `EnrollDeviceVoterKey(enrollment)`,
+approved by the operator policy, stores it under
+`device/home-voter/v1/<32-byte device key>` as Borsh (`genesis_id`,
+`admission`, `public_key`). The enrollment (`DeviceVoterEnrollment`) is the
+device key, the key record and an ML-DSA-65 signature by the voter key over
+`vera/device-mldsa65-voter-possession/v1\0`, the genesis identifier, the
+request's operator sequence, the device key, its admission and the voter
+key; genesis devices sign at sequence 0. It is refused for another
+deployment, sequence or admission, for a device that already has a voter
+key, and for a key enrolled before for any device or purpose (the shared
+ML-DSA key registry, assignment tag 3). `RemoveDevice` deletes the voter
+record with the device; a home refuses to remove the device that holds its
+only voter key (`DeviceError::LastVoter`). A restored snapshot whose voter
+record has no matching admission is refused.
+
 ### Operator keys
 
 The operator policy is the deployment's administrative policy. It approves

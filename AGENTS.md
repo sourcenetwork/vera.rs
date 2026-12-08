@@ -838,6 +838,16 @@ validator whose epoch's committee does not name it refuses to start
 deployment deals nothing in its ceremonies, since its share is the group
 secret. The outgoing validator must finalize up to the boundary; after it,
 the account key certifies the change without it (docs/post-quantum.md#liveness).
+A home can also finalize under the home rule (`CommitteeScheme::HomeMlDsa65`):
+one voter, quorum one, and one signature by any device voter key the
+epoch's record lists (`home_scheme.rs`; the signature carries the key's
+index). Devices enroll their own voter key (`EnrollDeviceVoterKey`, removed
+with the device); genesis writes epoch 0's record and each epoch's last
+block the next one's. A node started as validator accepts only its own key,
+every node refuses devices its state holds as removed, and the light client
+refuses a home revision of the held term not signed by its holder
+(docs/post-quantum.md#home-committees). Embedded homes do not start in this
+mode yet: the boundary switch above is still the device switch.
 
 Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
 of `iverc/commonware-upstream` (the post-quantum stack, head of
