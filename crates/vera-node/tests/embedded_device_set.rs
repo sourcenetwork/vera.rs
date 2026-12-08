@@ -85,7 +85,7 @@ fn a_running_active_device_admits_an_added_backup_and_drops_a_removed_one() {
 #[test]
 fn a_node_sized_for_no_peer_admits_no_device() {
     let directory = tempfile::tempdir().unwrap();
-    let dealt = deployment(9_602, 202);
+    let dealt = short_epochs::deployment_listing(9_602, 202, 1);
     let settings = backup::active(directory.path(), &dealt, &[]);
     let mut node = block_on(EmbeddedNode::start(settings)).unwrap();
     let key = DeviceKey::generate().unwrap();

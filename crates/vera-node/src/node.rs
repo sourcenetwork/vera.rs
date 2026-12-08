@@ -235,10 +235,14 @@ pub async fn run_node_with_options(
         return Err(crate::TermRefusal::NotCertified.into());
     }
     let validator_index = match peers.participants.iter().position(|pk| *pk == local) {
-        Some(_) if is_backup => anyhow::bail!("a backup cannot run under a validator key"),
-        Some(index) => index,
+        // A home's registry names its creator, which follows as a backup
+        // once it hands the term over.
+        Some(_) if is_backup && !genesis.is_home() => {
+            anyhow::bail!("a backup cannot run under a validator key")
+        }
         // A backup reports the validator it follows.
-        None if is_backup => 0,
+        _ if is_backup => 0,
+        Some(index) => index,
         None => anyhow::bail!("validator key is not in peers.json"),
     };
     // A node that follows the device list sizes its network for the devices
@@ -445,6 +449,7 @@ pub async fn run_node_with_options(
         let holders =
             crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
         runtime.hold_term(holders.current().clone());
+        devices.hold(holders.current().clone());
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;

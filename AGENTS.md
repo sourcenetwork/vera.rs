@@ -56,7 +56,8 @@ stops:
 - **P2P:** `commonware_p2p::authenticated::discovery` network bootstrapped from
   `peers.json`, with registered channels for votes, certificates, the marshal
   resolver, backfill, block broadcast, DKG, DKG probe, mempool, history,
-  authenticated state transfer, and the devices' term exchange. Each channel permits 1,000 messages/second per
+  authenticated state transfer, the devices' term exchange, and a home's
+  committee evidence. Each channel permits 1,000 messages/second per
   peer with a burst of 64. Commonware sizes queues from retained-peer count
   times burst size, so the burst also controls startup queue allocation.
   The listener and the genesis DKG run Commonware's recommended discovery

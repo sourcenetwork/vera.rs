@@ -103,6 +103,9 @@ struct Admitted {
     epochs: VecDeque<(u64, TrackedPeers<PublicKey>, u64)>,
     next: u64,
     network: Option<Network>,
+    /// A home's device holding the newest term this node knows: the
+    /// deployment's validator, whatever device the registry names.
+    holder: Option<PublicKey>,
 }
 
 /// What the list registers sets with once the node's network exists.
@@ -147,6 +150,12 @@ impl DeviceList {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Admitted> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Track `holder` as a primary peer of every epoch: the device that
+    /// validates a home under the newest term this node knows.
+    pub(crate) fn hold(&self, holder: PublicKey) {
+        self.lock().holder = Some(holder);
     }
 
     /// The devices admitted now.
@@ -219,6 +228,7 @@ impl Admitted {
             .filter(|device| **device != network.local)
             .cloned();
         let secondary = Set::from_iter_dedup(secondary.into_iter().chain(devices));
+        let primary = Set::from_iter_dedup(primary.into_iter().chain(self.holder.clone()));
         let number = self.next;
         self.next += 1;
         Some((
@@ -236,7 +246,7 @@ impl Admitted {
             .filter(|device| Some(*device) != local)
             .cloned();
         TrackedPeers::new(
-            peers.primary.clone(),
+            Set::from_iter_dedup(peers.primary.iter().cloned().chain(self.holder.clone())),
             Set::from_iter_dedup(peers.secondary.iter().cloned().chain(devices)),
         )
     }

@@ -120,7 +120,7 @@ fn a_device_key_approves_no_administrative_request() {
 fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_712;
-    let dealt = short_epochs::deployment(chain_id, 312);
+    let dealt = short_epochs::deployment_listing(chain_id, 312, 3);
     let [first, second, third] = three(&directories, &dealt, WINDOW);
     let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
     let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
@@ -184,7 +184,7 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
 fn a_removal_above_the_cut_contests_the_takeover_until_the_account_key_settles_it() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_713;
-    let dealt = short_epochs::deployment(chain_id, 313);
+    let dealt = short_epochs::deployment_listing(chain_id, 313, 3);
     let [first, second, third] = three(&directories, &dealt, AWAKE);
     let keys = [&second, &third].map(|device| device.key.public_key());
     let settings = [second.backup, third.backup];

@@ -94,9 +94,12 @@ bytes, so every signature names the device that made it.
   epoch. A node started as the validator signs with its own voter key. The
   consensus engine of every node accepts votes only from the holder of the
   newest term the node knows: the creator, the registry's only member, in
-  term 0, and later the holder its newest stored certificate names. Marshal
-  accepts a certificate by any listed key. Every node refuses, from the
-  block that removed it, a device its state holds as removed.
+  term 0, and later the holder its newest stored certificate names, and
+  tracks that holder as a primary peer of every epoch. The finalization of
+  the block consensus starts on is accepted by any listed key, since an
+  earlier term's holder may have signed it. Marshal accepts a certificate
+  by any listed key. Every node refuses, from the block that removed it, a
+  device its state holds as removed.
 - Holder check: before a finalized home block is acknowledged, a validator
   or backup names the device that signed its finalization and refuses the
   block with `TermRefusal::NotTermHolder { height, term, signer }` when it
@@ -118,7 +121,10 @@ bytes, so every signature names the device that made it.
   the genesis record and the genesis block id, so no device vouches for it;
   `EmbeddedNode::finality_pin` returns the same pin on every device. Later
   committees come from `vera_getMldsa65CommitteeEvidence`, each certified by
-  its predecessor.
+  its predecessor. Nodes answer the same evidence on p2p channel 15, and a
+  backup asks its peers there for each committee after the newest it
+  verified, so one that starts behind the deployment verifies its later
+  epochs without an RPC source.
 - Verifiers: `Mldsa65TransitionTrust` accepts a home certificate by any
   listed key; `finalized_artifacts_signed` and
   `FinalityTrust::finalized_block_signed` return the device and the term of
