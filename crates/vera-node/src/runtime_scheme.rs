@@ -73,6 +73,11 @@ impl RuntimeSchedule {
         either::Provider::new(self.clone(), classic, self.clone())
     }
 
+    /// First epoch with ML-DSA finality, when the node holds a pin.
+    pub(crate) const fn activation(&self) -> Option<Epoch> {
+        self.activation
+    }
+
     pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
         self.activation
             .is_some_and(|activation| epoch >= activation)

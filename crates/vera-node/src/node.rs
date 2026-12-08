@@ -944,7 +944,9 @@ pub async fn run_node_with_options(
             manager: manager.clone(),
             blocker: oracle.clone(),
             participants_provider: participants_provider.clone(),
-            secret_store: store,
+            // A committee of one holds the group secret in its share.
+            secret_store: store
+                .silent_from((players.len() == 1).then(|| runtime.activation()).flatten()),
             strategy: Sequential,
             registrar: Registrar::new(provider.clone(), local.clone())
                 .with_held_share(held_share)
