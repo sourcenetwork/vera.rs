@@ -227,6 +227,37 @@ fn the_holder_accepts_an_earlier_holders_finalization_of_the_floor_alone() {
 }
 
 #[test]
+fn a_floor_signed_by_a_key_the_home_never_listed_is_refused() {
+    let home = Home::new(3);
+    let removed = RemovedDevices::default();
+    let floor_block = block(home.identity(0), 5);
+    let holder = home
+        .holder(1, &removed)
+        .with_floor(Some(proposal(&floor_block).encode()));
+    let outsider = ed25519::PrivateKey::from_seed(90).public_key();
+    let key = VoterSigningKey::decode(Copying([77; 32].as_slice())).unwrap();
+    let mut wider: Vec<_> = home.voters.iter().cloned().collect();
+    wider.push((outsider.clone(), key.public_key()));
+    wider.sort_by(|left, right| left.0.cmp(&right.0));
+    let signer = HomeScheme::signer(
+        &home.checkpoint.simplex_namespace(),
+        wider.into(),
+        &outsider,
+        key,
+        RemovedDevices::default(),
+    )
+    .unwrap();
+    let floor = finalize(&signer, &floor_block);
+    let mut rng = TestRng::new(6);
+    assert!(!floor.verify(&mut rng, &holder, &Sequential));
+    for device in 0..=3 {
+        let mut claimed = floor.clone();
+        claimed.certificate.device = device;
+        assert!(!claimed.verify(&mut rng, &holder, &Sequential));
+    }
+}
+
+#[test]
 fn a_removed_device_is_refused_at_once_and_unlisted_keys_never_count() {
     let home = Home::new(2);
     let removed = RemovedDevices::default();
