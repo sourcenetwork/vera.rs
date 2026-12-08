@@ -6,6 +6,8 @@ pub mod abi;
 pub mod administration;
 /// Anchors of other deployments' finalized revisions.
 pub mod anchors;
+/// Enrolled native signer keys and post-quantum key changes.
+pub mod command_keys;
 mod delegation;
 pub mod devices;
 /// Vera error types.
@@ -15,6 +17,8 @@ mod issuer_revocation;
 pub mod keys;
 /// Finalized rosters selected for future consensus epochs.
 pub mod membership;
+/// Operator-published post-quantum finality checkpoints.
+pub mod mldsa65;
 /// Threshold-service node registration and controller authority.
 pub mod nodes;
 /// Encrypted documents and signing derivations.

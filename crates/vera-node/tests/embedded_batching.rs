@@ -21,6 +21,7 @@ const BATCH: Duration = Duration::from_secs(4);
 
 async fn start(directory: &std::path::Path, chain_id: u64, settled: Duration) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

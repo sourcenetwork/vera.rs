@@ -478,6 +478,7 @@ mod tests {
 
     fn switching(directory: &std::path::Path) -> (EmbeddedConfig, B256) {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {
                 threshold: 1,

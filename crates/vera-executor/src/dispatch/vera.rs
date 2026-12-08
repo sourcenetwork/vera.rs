@@ -201,6 +201,26 @@ pub(super) fn dispatch(
                 Err(error) => Ok(err_dispatch(error)),
             }
         }
+        IVera::rotateHybridCommandKeyCall::SELECTOR => {
+            if gas_limit < 500_000 {
+                return Ok(oog_dispatch());
+            }
+            let call =
+                IVera::rotateHybridCommandKeyCall::abi_decode(input).map_err(decode_error)?;
+            let change = borsh::from_slice(&call.request).map_err(|error| {
+                super::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
+            })?;
+            match module.rotate_command_key(
+                &change,
+                &block_ctx.genesis_id,
+                block_ctx.timestamp.block_height,
+                &tx_ctx.signer,
+            ) {
+                Ok(()) => Ok(ok_dispatch(500_000, Vec::new(), vec![])),
+                Err(VeraError::Corrupt(reason)) => Err(super::internal_fault(reason)),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
         IVera::applyAdministrationCall::SELECTOR => {
             if gas_limit < 500_000 {
                 return Ok(oog_dispatch());

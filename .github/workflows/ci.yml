@@ -129,6 +129,7 @@ jobs:
         run: |
           cargo test --frozen --workspace --exclude vera-e2e
           cargo test --frozen -p vera-domain --example verify_status
+          cargo test --frozen -p vera-light-client --features post-quantum
 
       - name: Build verad
         run: cargo build --frozen -p verad
@@ -505,10 +506,11 @@ jobs:
           - suite: lifecycle
             exact: ""
             binary-features: ""
-            test-features: "--features sealed-bulletin"
+            test-features: "--features sealed-bulletin,post-quantum"
             tests: >-
               --test native_permission
               --test native_signed_operation
+              --test native_hybrid_commands
               --test delegated_policy
               --test owed_operation
               --test actor_key_types

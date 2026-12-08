@@ -3,9 +3,9 @@ use alloy_primitives::B256;
 use commonware_consensus::types::Height;
 use commonware_cryptography::Digestible as _;
 use commonware_utils::NZUsize;
-use vera_domain::{ConsensusPublicKey, LightBlock, verify_finalized_block};
+use vera_domain::{FinalityTrust, LightBlock};
 
-/// A fixed synchronization selection authenticated against an independent consensus key.
+/// A fixed synchronization selection authenticated under a trusted finality policy.
 #[derive(Clone, Debug)]
 pub struct OrderedCheckpoint {
     anchor: Anchor<Digest>,
@@ -15,13 +15,14 @@ pub struct OrderedCheckpoint {
 
 impl OrderedCheckpoint {
     /// Authenticate finality, native log roots and ranges before opening destination storage.
-    /// Callers select a sufficiently recent revision and supply its trusted consensus key.
+    /// The caller selects a sufficiently recent revision and supplies the independently configured policy.
     pub fn verify(
         light: &LightBlock,
-        trusted_key: &ConsensusPublicKey,
+        trust: &(impl FinalityTrust + ?Sized),
         proof: &native::SyncProof,
     ) -> Result<Self, AppError> {
-        let block = verify_finalized_block(light, trusted_key)
+        let block = trust
+            .finalized_block(light)
             .map_err(|e| AppError::Execution(e.to_string()))?;
         if !<OrderedState as crate::ApplicationState>::accepts(&block) {
             return Err(AppError::RootMismatch("native checkpoint commitments"));

@@ -75,7 +75,8 @@ fn dropped_and_peer_rejected_initial_delivery_remains_retryable() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(tx.id(), tx.clone()).await;
@@ -112,7 +113,8 @@ fn peer_transactions_and_pruned_local_entries_are_not_reannounced() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(local.id(), local.clone()).await;

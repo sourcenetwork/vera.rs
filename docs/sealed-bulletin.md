@@ -7,7 +7,9 @@ Plain posts keep their existing API. An enabled namespace reserves the
 `VSB1` payload prefix for sealed publication. Validators and replicas see the public
 recipient metadata and ciphertext. Start a new deployment with
 `"sealed_bulletin": true` in genesis and use compatible binaries for every
-validator. The genesis option defaults to disabled.
+validator. The genesis option defaults to disabled. Hosts creating a
+single-validator deployment set `SoloGenesis::sealed_bulletin` at creation.
+The saved genesis carries that setting through restart and backup adoption.
 
 1. Register the bulletin namespace and submit
    `bulletin::sealed::encode_enable_namespace` to the bulletin address.
@@ -32,6 +34,15 @@ validator. The genesis option defaults to disabled.
    `SealedPost`, and open it with the matching device key and verified
    publication context. The read checks a certified marker written by the
    sealed publication operation.
+
+A verified DefraDB consumer can prepare and open posts through its
+`VeraDocumentACP`. Preparation requires the current namespace policy,
+reader permission, device admission and encryption key to verify at one
+active state root. Opening requires the content-addressed post and its
+sealed-publication marker at one active state root. If the root changes
+during a read, retry the operation with current proofs. Preserve the
+exact ciphertext when retrying a publication that may already have been
+submitted.
 
 The envelope uses ChaCha20-Poly1305 for the body and HPKE base mode with
 X-Wing, HKDF-SHA256 and ChaCha20-Poly1305 for recipient key wraps. The native

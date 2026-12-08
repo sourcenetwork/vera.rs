@@ -300,6 +300,7 @@ mod tests {
     #[test]
     fn the_node_configuration_states_the_local_discovery_settings() {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_271,
             operators: OperatorPolicy {
                 threshold: 1,
@@ -327,6 +328,7 @@ mod tests {
     #[test]
     fn a_forwarded_address_is_announced_in_place_of_the_listener() {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {
                 threshold: 1,

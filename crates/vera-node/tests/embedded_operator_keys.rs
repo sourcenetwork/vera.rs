@@ -80,6 +80,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
         .local_addr()
         .unwrap();
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

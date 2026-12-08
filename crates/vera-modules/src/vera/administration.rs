@@ -155,6 +155,40 @@ pub enum AdministrativeCommand {
     AddDevice([u8; 32]),
     /// Remove the listed device with this transport key.
     RemoveDevice([u8; 32]),
+    /// Enroll an unregistered native signer using a Borsh command-key possession proof.
+    EnrollHybridCommandKey(Vec<u8>),
+    /// Stage a validator's ML-DSA-65 key using a hex-encoded possession proof.
+    EnrollMldsa65ValidatorKey(String),
+    /// Publish the initial ML-DSA-65 key directory for the newest frozen roster.
+    PublishMldsa65Checkpoint {
+        /// Epoch of the newest finalized roster.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Publish the frozen ML-DSA-65 committee for the next epoch after the last checkpoint.
+    PublishMldsa65Successor {
+        /// Epoch authorized by the successor directory.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Stage a validator's dedicated ML-DSA-65 transport key with a possession proof.
+    EnrollMldsa65TransportKey(String),
+    /// Authorize the first hybrid handshake directory for a frozen roster.
+    PublishMldsa65TransportCheckpoint {
+        /// Frozen epoch in which this directory can be used.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Authorize a replacement transport directory for the next epoch.
+    PublishMldsa65TransportSuccessor {
+        /// Epoch of the replacement directory.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -331,6 +365,67 @@ impl VeraModule {
             AdministrativeCommand::RemoveDevice(device) => {
                 self.remove_device(device, block.block_height)
                     .map_err(device_refusal)?;
+            }
+            AdministrativeCommand::EnrollHybridCommandKey(bytes) => {
+                let change = borsh::from_slice(bytes).map_err(invalid)?;
+                self.enroll_command_key(&change, &genesis_id, block.block_height)?;
+            }
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(encoded)
+            | AdministrativeCommand::EnrollMldsa65TransportKey(encoded) => {
+                use super::mldsa65::{KeyPurpose, ValidatorKeyEnrollment};
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::EnrollMldsa65TransportKey(_)
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                let enrollment = ValidatorKeyEnrollment::decode(encoded)?;
+                self.enroll_mldsa65_validator_key(
+                    &enrollment,
+                    &genesis_id,
+                    request.sequence,
+                    purpose,
+                )?;
+            }
+            AdministrativeCommand::PublishMldsa65Checkpoint {
+                epoch,
+                checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+                epoch,
+                checkpoint_digest,
+            } => {
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportCheckpoint { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest, purpose)?;
+            }
+            AdministrativeCommand::PublishMldsa65Successor {
+                epoch,
+                checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportSuccessor {
+                epoch,
+                checkpoint_digest,
+            } => {
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportSuccessor { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest, purpose)?;
             }
             _ => {}
         }

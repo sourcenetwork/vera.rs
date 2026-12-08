@@ -606,3 +606,360 @@ fn receipt_evidence_commits_the_refusal_kind_but_not_its_message() {
     };
     assert!(contradictory.verify(submission, &trusted_key()).is_err());
 }
+
+#[cfg(feature = "post-quantum")]
+mod mldsa {
+    use super::*;
+    use commonware_cryptography::certificate::Signers;
+    use commonware_utils::Participant;
+    use rand10::{SeedableRng as _, rngs::StdRng};
+    use vera_crypto::mldsa65::SigningKey;
+
+    fn epoch_committee() -> (Mldsa65Checkpoint, Vec<SigningKey>) {
+        let mut identities: Vec<_> = (4..8)
+            .map(|seed| ed25519::PrivateKey::from_seed(seed).public_key())
+            .collect();
+        identities.sort_unstable();
+        let signing_keys: Vec<_> = (1..=4)
+            .map(|seed| SigningKey::from_seed(&[seed; 32]))
+            .collect();
+        let validators = identities
+            .into_iter()
+            .zip(signing_keys.iter().map(SigningKey::public_key))
+            .collect();
+        (
+            Mldsa65Checkpoint {
+                genesis: BlockId(B256::repeat_byte(0x31)),
+                epoch: 4,
+                validators,
+            },
+            signing_keys,
+        )
+    }
+
+    fn certificate(
+        checkpoint: &Mldsa65Checkpoint,
+        proposal: &Proposal<ConsensusDigest>,
+        keys: &[SigningKey],
+    ) -> Vec<u8> {
+        use commonware_consensus::simplex::scheme::Namespace;
+        use commonware_utils::union_unique;
+
+        let namespace = Namespace::new(&checkpoint.simplex_namespace());
+        let message = union_unique(&namespace.finalize, &proposal.encode());
+        let bitmap = Signers::new(4, (0..keys.len()).map(Participant::from_usize)).unwrap();
+        let mut rng = StdRng::seed_from_u64(8);
+        let signatures: Vec<_> = keys
+            .iter()
+            .map(|key| key.sign(&message, &mut rng).unwrap())
+            .collect();
+        let mut bytes = proposal.encode().to_vec();
+        bytes.extend_from_slice(&bitmap.encode());
+        bytes.extend_from_slice(&signatures.encode());
+        bytes
+    }
+
+    #[test]
+    fn pinned_checkpoint_rejects_other_deployments_epochs_and_committees() {
+        let (checkpoint, _) = epoch_committee();
+        let pinned = checkpoint.commitment();
+        let (mut different_deployment, _) = epoch_committee();
+        different_deployment.genesis = BlockId(B256::repeat_byte(0x32));
+        let (mut different_epoch, _) = epoch_committee();
+        different_epoch.epoch += 1;
+        let (mut different_committee, _) = epoch_committee();
+        different_committee.validators[0].1 = SigningKey::from_seed(&[8; 32]).public_key();
+
+        for untrusted in [different_deployment, different_epoch, different_committee] {
+            assert!(matches!(
+                Mldsa65EpochTrust::new(pinned, untrusted),
+                Err(Mldsa65CheckpointError::CommitmentMismatch)
+            ));
+        }
+
+        let (mut duplicate, _) = epoch_committee();
+        duplicate.validators[1].1 = duplicate.validators[0].1;
+        assert!(matches!(
+            Mldsa65EpochTrust::new(duplicate.commitment(), duplicate),
+            Err(Mldsa65CheckpointError::DuplicateSigningKey)
+        ));
+        let (mut reordered, _) = epoch_committee();
+        reordered.validators.swap(0, 1);
+        assert!(matches!(
+            Mldsa65EpochTrust::new(reordered.commitment(), reordered),
+            Err(Mldsa65CheckpointError::ValidatorOrder)
+        ));
+        assert!(Mldsa65EpochTrust::new(pinned, checkpoint).is_ok());
+    }
+
+    #[test]
+    fn pinned_epoch_verifies_the_certified_descendant_and_returns_the_requested_block() {
+        let (checkpoint, signing_keys) = epoch_committee();
+        let (historical, historical_certificate, material) = artifacts(42, |block| {
+            block.height = 99;
+            block.ancestry = crate::testing::ancestry(99);
+            epoch_end(block);
+        });
+        let mut descendant = historical.clone();
+        descendant.parent = historical.id();
+        descendant.height += 1;
+        descendant.ancestry = crate::testing::ancestry(descendant.height);
+        descendant.context.round = Round::new(Epoch::new(4), View::new(18));
+        descendant.context.parent.0 = historical.context.round.view();
+        descendant.payload = None;
+
+        let bytes = descendant.encode().to_vec();
+        let proposal = CertificationTarget::from_ancestry(
+            &historical,
+            historical.id().0,
+            std::slice::from_ref(&bytes),
+        )
+        .unwrap()
+        .proposal;
+        let finalization = certificate(&checkpoint, &proposal, &signing_keys[..3]);
+        let below_quorum = certificate(&checkpoint, &proposal, &signing_keys[..2]);
+        let mut unbound = proposal.clone();
+        unbound.round = Round::new(Epoch::new(5), proposal.round.view());
+        let wrong_epoch = certificate(&checkpoint, &unbound, &signing_keys[..3]);
+        let mut foreign = epoch_committee().0;
+        foreign.genesis = BlockId(B256::repeat_byte(0x42));
+        let wrong_deployment = certificate(&foreign, &proposal, &signing_keys[..3]);
+        let trust = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+
+        let light = LightBlock::from_parts(&descendant, &finalization, &[]);
+        assert_eq!(trust.finalized_block(&light).unwrap(), descendant);
+
+        let mut historical_light = LightBlock::from_parts(&historical, &finalization, &[]);
+        historical_light.descendants.push(encode_hex(&bytes));
+        assert_eq!(
+            trust.finalized_block(&historical_light).unwrap(),
+            historical
+        );
+        let mut raw = historical_light.artifacts().unwrap();
+        assert_eq!(
+            trust.finalized_artifacts(&raw).unwrap(),
+            (historical.clone(), historical.id().0)
+        );
+        let mut trailing = raw.finalization.clone();
+        trailing.push(0);
+        for rejected in [below_quorum, wrong_deployment, trailing] {
+            raw.finalization = rejected;
+            assert_eq!(
+                trust.finalized_artifacts(&raw),
+                Err(LightBlockError::InvalidCertificate)
+            );
+        }
+        raw.finalization = wrong_epoch;
+        assert_eq!(
+            trust.finalized_artifacts(&raw),
+            Err(LightBlockError::ProposalMismatch)
+        );
+        raw.finalization = finalization;
+        raw.epoch_material = material.clone();
+        assert!(matches!(
+            trust.finalized_artifacts(&raw),
+            Err(LightBlockError::EpochMaterial(_))
+        ));
+
+        let historical_light =
+            LightBlock::from_parts(&historical, &historical_certificate, &material);
+        assert_eq!(
+            trust.finalized_block(&historical_light),
+            Err(LightBlockError::UntrustedFinalityEpoch(3))
+        );
+        assert_eq!(
+            verify_finalized_block(&historical_light, &trusted_key()).unwrap(),
+            historical
+        );
+
+        let checkpoint = epoch_committee().0;
+        let pinned = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        let pq_only =
+            Mldsa65TransitionTrust::post_quantum_only(pinned, commonware_utils::NZU64!(25));
+        assert_eq!(
+            pq_only.finalized_block(&historical_light),
+            Err(LightBlockError::UntrustedFinalityEpoch(3))
+        );
+        assert_eq!(pq_only.finalized_block(&light).unwrap(), descendant);
+        raw.epoch_material.clear();
+        assert_eq!(
+            pq_only.finalized_artifacts(&raw).unwrap(),
+            (historical.clone(), historical.id().0)
+        );
+
+        let epoch_length = commonware_utils::NZU64!(25);
+        assert_eq!(
+            trust
+                .finalized_before_activation(&historical_light, &trusted_key(), epoch_length)
+                .unwrap(),
+            historical
+        );
+        let mut late_bls = historical_light.clone();
+        late_bls.descendants.push(encode_hex(&bytes));
+        late_bls.finalization = signed_finalization(&descendant, 42);
+        assert!(verify_finalized_block(&late_bls, &trusted_key()).is_ok());
+        assert_eq!(
+            trust.finalized_before_activation(&late_bls, &trusted_key(), epoch_length),
+            Err(LightBlockError::UntrustedFinalityEpoch(4))
+        );
+
+        let mixed = Mldsa65TransitionTrust::new(trusted_key(), trust, epoch_length);
+        assert_eq!(
+            mixed.finalized_block(&historical_light).unwrap(),
+            historical
+        );
+        assert_eq!(mixed.finalized_block(&light).unwrap(), descendant);
+        assert_eq!(
+            mixed.finalized_for_successor(&light, 5).unwrap(),
+            descendant
+        );
+        assert_eq!(
+            mixed.finalized_for_successor(&historical_light, 4),
+            Err(LightBlockError::UntrustedFinalityEpoch(3))
+        );
+        assert_eq!(
+            mixed.finalized_for_successor(&light, 6),
+            Err(LightBlockError::UntrustedFinalityEpoch(4))
+        );
+        assert!(mixed.finalized_for_successor(&late_bls, 5).is_err());
+
+        raw.epoch_material.clear();
+        assert_eq!(
+            mixed.finalized_artifacts(&raw).unwrap(),
+            (historical.clone(), historical.id().0)
+        );
+        let post_activation_bls = signed_finalization(&descendant, 42);
+        raw.finalization = decode_hex("finalization", &post_activation_bls).unwrap();
+        raw.epoch_material = material.clone();
+        assert_eq!(
+            verify_finalized_artifacts(&raw, &trusted_key()).unwrap().0,
+            historical
+        );
+        assert!(matches!(
+            mixed.finalized_artifacts(&raw),
+            Err(LightBlockError::EpochMaterial(_))
+        ));
+
+        let mut retrograde = descendant.clone();
+        retrograde.context.round = Round::new(Epoch::new(3), View::new(19));
+        let retrograde = LightBlock::from_parts(
+            &retrograde,
+            &decode_hex("finalization", &signed_finalization(&retrograde, 42)).unwrap(),
+            &material,
+        );
+        assert!(verify_finalized_block(&retrograde, &trusted_key()).is_ok());
+        assert_eq!(
+            mixed.finalized_block(&retrograde),
+            Err(LightBlockError::EpochAtHeight {
+                height: 100,
+                expected: 4,
+                actual: 3,
+            })
+        );
+
+        let mut later = descendant;
+        later.height = 125;
+        later.ancestry = crate::testing::ancestry(125);
+        later.context.round = Round::new(Epoch::new(5), View::new(20));
+        let later = LightBlock::from_parts(&later, &raw.finalization, &[]);
+        assert_eq!(
+            mixed.finalized_block(&later),
+            Err(LightBlockError::UntrustedFinalityEpoch(5))
+        );
+    }
+
+    #[test]
+    fn transition_uses_the_pinned_committee_for_each_certifying_epoch() {
+        let (checkpoint, old_keys) = epoch_committee();
+        let (mut successor, _) = epoch_committee();
+        successor.epoch = 6;
+        let new_keys: Vec<_> = (9..13)
+            .map(|seed| SigningKey::from_seed(&[seed; 32]))
+            .collect();
+        for (binding, key) in successor.validators.iter_mut().zip(&new_keys) {
+            binding.1 = key.public_key();
+        }
+        let (mut block, _, _) = artifacts(42, |_| {});
+        block.height = 150;
+        block.ancestry = crate::testing::ancestry(block.height);
+        block.context.round = Round::new(Epoch::new(6), View::new(20));
+        let proposal = CertificationTarget::from_ancestry(&block, block.id().0, &[])
+            .unwrap()
+            .proposal;
+        let new_certificate = certificate(&successor, &proposal, &new_keys[..3]);
+        let old_committee_certificate = certificate(&checkpoint, &proposal, &old_keys[..3]);
+        let light = LightBlock::from_parts(&block, &new_certificate, &[]);
+        let activation = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        let transition =
+            Mldsa65TransitionTrust::new(trusted_key(), activation, commonware_utils::NZU64!(25));
+        assert_eq!(
+            transition.finalized_block(&light),
+            Err(LightBlockError::UntrustedFinalityEpoch(6))
+        );
+
+        let successor = Mldsa65EpochTrust::new(successor.commitment(), successor).unwrap();
+        let transition = transition.with_successor(successor).unwrap();
+        assert_eq!(transition.finalized_block(&light).unwrap(), block);
+        let mut raw = light.artifacts().unwrap();
+        assert_eq!(
+            transition.finalized_artifacts(&raw).unwrap(),
+            (block.clone(), block.id().0)
+        );
+        raw.finalization = old_committee_certificate;
+        assert_eq!(
+            transition.finalized_artifacts(&raw),
+            Err(LightBlockError::InvalidCertificate)
+        );
+
+        block.height = 149;
+        block.ancestry = crate::testing::ancestry(block.height);
+        block.context.round = Round::new(Epoch::new(5), View::new(19));
+        let unpinned = LightBlock::from_parts(&block, &new_certificate, &[]);
+        assert_eq!(
+            transition.finalized_block(&unpinned),
+            Err(LightBlockError::UntrustedFinalityEpoch(5))
+        );
+    }
+
+    #[test]
+    fn transition_refuses_foreign_or_conflicting_successor_pins() {
+        fn transition() -> Mldsa65TransitionTrust {
+            let activation = epoch_committee().0;
+            let activation = Mldsa65EpochTrust::new(activation.commitment(), activation).unwrap();
+            Mldsa65TransitionTrust::new(trusted_key(), activation, commonware_utils::NZU64!(25))
+        }
+
+        fn successor(epoch: u64, deployment: u8, first_seed: u8) -> Mldsa65EpochTrust {
+            let (mut checkpoint, _) = epoch_committee();
+            checkpoint.epoch = epoch;
+            checkpoint.genesis = BlockId(B256::repeat_byte(deployment));
+            checkpoint.validators[0].1 = SigningKey::from_seed(&[first_seed; 32]).public_key();
+            Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+        }
+
+        assert_eq!(
+            transition()
+                .with_successor(successor(5, 0x32, 8))
+                .unwrap_err(),
+            Mldsa65CheckpointError::WrongDeployment
+        );
+        for epoch in [3, 4] {
+            assert_eq!(
+                transition()
+                    .with_successor(successor(epoch, 0x31, 8))
+                    .unwrap_err(),
+                Mldsa65CheckpointError::BeforeSuccessorEpoch {
+                    epoch,
+                    activation: 4
+                }
+            );
+        }
+        let transition = transition().with_successor(successor(5, 0x31, 8)).unwrap();
+        assert_eq!(
+            transition
+                .with_successor(successor(5, 0x31, 9))
+                .unwrap_err(),
+            Mldsa65CheckpointError::DuplicateEpoch(5)
+        );
+    }
+}

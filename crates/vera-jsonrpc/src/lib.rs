@@ -17,7 +17,8 @@ mod header_subscribe;
 
 mod vera_api;
 pub use vera_api::{
-    AncestryProofLookup, LightBlockLookup, ReceiptProofLookup, VeraApiImpl, VeraApiServer,
+    AncestryProofLookup, LightBlockLookup, Mldsa65EvidenceLookup, ReceiptProofLookup, VeraApiImpl,
+    VeraApiServer,
 };
 
 #[cfg(feature = "nuclei-rpc")]

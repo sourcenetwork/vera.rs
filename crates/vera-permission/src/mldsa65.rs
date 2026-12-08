@@ -1,0 +1,168 @@
+//! Offline verification of ML-DSA-65 committee publications.
+
+use std::num::NonZeroU64;
+
+use alloy_primitives::B256;
+use commonware_codec::{Copying, DecodeExt as _};
+use vera_domain::{
+    BlockId, ConsensusPublicKey, LightBlockError, Mldsa65Checkpoint, Mldsa65EpochTrust,
+    Mldsa65TransitionTrust, ModuleId, PublicKey,
+};
+use vera_modules::vera::mldsa65::{
+    CHECKPOINT_KEY, PublishedCheckpoint, ValidatorKey, successor_checkpoint_key,
+};
+
+use crate::{PermissionError, RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordResponse};
+
+/// Failure to authenticate a committee publication.
+#[derive(Debug, thiserror::Error)]
+pub enum EvidenceError {
+    /// The evidence JSON could not be decoded.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// The supplied proof failed verification or exceeded the size limit.
+    #[error(transparent)]
+    Proof(#[from] PermissionError),
+    /// The finalization certificate failed verification.
+    #[error(transparent)]
+    Finalization(#[from] LightBlockError),
+    /// The record is missing, malformed, or disagrees with trusted configuration.
+    #[error("{0}")]
+    Invalid(&'static str),
+}
+
+/// Decode a native checkpoint record before checking an independently trusted commitment.
+pub fn decode_mldsa65_checkpoint(bytes: &[u8]) -> Result<Mldsa65Checkpoint, EvidenceError> {
+    let checkpoint = PublishedCheckpoint::decode(bytes)
+        .map_err(|_| EvidenceError::Invalid("invalid ML-DSA checkpoint record"))?;
+    let validators = checkpoint
+        .validators
+        .into_iter()
+        .map(|validator| {
+            PublicKey::decode(Copying(&validator.identity))
+                .map(|identity| (identity, validator.public_key))
+                .map_err(|_| EvidenceError::Invalid("invalid ML-DSA validator identity"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Mldsa65Checkpoint {
+        genesis: BlockId(checkpoint.genesis_id.into()),
+        epoch: checkpoint.epoch,
+        validators,
+    })
+}
+
+/// Authenticate an offline ML-DSA-65 activation record against deployment trust.
+///
+/// `evidence` is a JSON-encoded [`RecordResponse`]. Inputs over
+/// [`RECORD_RESPONSE_BYTES`] are rejected before parsing.
+/// This requires the exact directory to have been certified by the BLS quorum
+/// before activation. Obtain the commitment, deployment, and epoch length from
+/// trusted configuration. Update them only by an authenticated operator action.
+pub fn verify_mldsa65_activation(
+    evidence: &[u8],
+    genesis: BlockId,
+    epoch_length: NonZeroU64,
+    historical_key: &ConsensusPublicKey,
+    pinned_commitment: B256,
+) -> Result<Mldsa65EpochTrust, EvidenceError> {
+    let evidence = decode_checkpoint_evidence(evidence)?;
+    let bytes = evidence
+        .record
+        .value
+        .as_deref()
+        .ok_or(EvidenceError::Invalid("missing ML-DSA activation record"))?;
+    let checkpoint = decode_mldsa65_checkpoint(bytes)?;
+    if checkpoint.genesis != genesis {
+        return Err(EvidenceError::Invalid(
+            "ML-DSA activation deployment differs",
+        ));
+    }
+    let trust = Mldsa65EpochTrust::new(pinned_commitment, checkpoint)
+        .map_err(|_| EvidenceError::Invalid("ML-DSA activation checkpoint differs from pin"))?;
+    let block =
+        trust.finalized_before_activation(&evidence.revision, historical_key, epoch_length)?;
+    evidence.record.verify(
+        block.module_state_root,
+        ModuleId::Vera,
+        CHECKPOINT_KEY,
+        RECORD_PROOF_BYTES,
+    )?;
+    Ok(trust)
+}
+
+/// Authenticate a successor directory under the immediately preceding ML-DSA committee.
+///
+/// `evidence` is a JSON-encoded native record response captured before the successor
+/// epoch starts. The caller supplies a trusted verification policy for its predecessor.
+pub fn verify_mldsa65_successor(
+    evidence: &[u8],
+    policy: &Mldsa65TransitionTrust,
+    epoch: u64,
+) -> Result<Mldsa65EpochTrust, EvidenceError> {
+    let evidence = decode_checkpoint_evidence(evidence)?;
+    let block = policy.finalized_for_successor(&evidence.revision, epoch)?;
+    let key = successor_checkpoint_key(epoch);
+    evidence.record.verify(
+        block.module_state_root,
+        ModuleId::Vera,
+        &key,
+        RECORD_PROOF_BYTES,
+    )?;
+    let bytes = evidence
+        .record
+        .value
+        .as_deref()
+        .ok_or(EvidenceError::Invalid("missing ML-DSA successor record"))?;
+    let checkpoint = if bytes.len() == 32 {
+        let previous = epoch
+            .checked_sub(1)
+            .and_then(|epoch| policy.checkpoint_at(epoch))
+            .ok_or(EvidenceError::Invalid("missing authenticated predecessor"))?;
+        let unchanged = PublishedCheckpoint {
+            genesis_id: policy.genesis().0.0,
+            epoch,
+            validators: previous
+                .validators
+                .iter()
+                .map(|(identity, public_key)| ValidatorKey {
+                    identity: identity
+                        .as_ref()
+                        .try_into()
+                        .expect("fixed-width Ed25519 identity"),
+                    public_key: *public_key,
+                })
+                .collect(),
+        };
+        if unchanged
+            .publication_digest()
+            .map_err(|_| EvidenceError::Invalid("invalid unchanged ML-DSA successor"))?
+            .as_slice()
+            != bytes.as_ref()
+        {
+            return Err(EvidenceError::Invalid(
+                "ML-DSA successor digest differs from predecessor",
+            ));
+        }
+        Mldsa65Checkpoint {
+            genesis: previous.genesis,
+            epoch,
+            validators: previous.validators.clone(),
+        }
+    } else {
+        decode_mldsa65_checkpoint(bytes)?
+    };
+    if checkpoint.genesis != policy.genesis() || checkpoint.epoch != epoch {
+        return Err(EvidenceError::Invalid(
+            "ML-DSA successor deployment or epoch differs",
+        ));
+    }
+    Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
+        .map_err(|_| EvidenceError::Invalid("invalid certified ML-DSA successor"))
+}
+
+fn decode_checkpoint_evidence(evidence: &[u8]) -> Result<RecordResponse, EvidenceError> {
+    if evidence.len() > RECORD_RESPONSE_BYTES {
+        return Err(PermissionError::Limit.into());
+    }
+    Ok(serde_json::from_slice(evidence)?)
+}

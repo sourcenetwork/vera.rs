@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use super::*;
-use vera_domain::{ConsensusPublicKey, PublicKey, verify_finalized_block};
+use vera_domain::{ConsensusPublicKey, PublicKey};
 
 pub(crate) struct SnapshotHistory {
     pub history: Arc<FinalizedHistory>,
@@ -33,6 +33,7 @@ impl SnapshotHistory {
             let deferred_floor = (self.defer && self.history.head_height() == 0)
                 .then(|| selected.height - selected.height % length.get())
                 .filter(|floor| *floor > 1);
+            let trust_id = self.history.history_trust_id(&self.trusted);
             let mut selection = Err(anyhow::anyhow!("no history peers available"));
             let mut preferred = 0;
             for (index, peer) in peers.iter().enumerate() {
@@ -41,7 +42,7 @@ impl SnapshotHistory {
                         .proof_from(peer, selected.height, self.deadline)
                         .await?;
                     ensure!(
-                        verify_finalized_block(&proof, &self.trusted)? == *selected,
+                        self.history.verify_history_finality(&proof, &trust_id)? == *selected,
                         "snapshot history selection mismatch"
                     );
                     self.history.begin_import(&proof, &self.trusted)

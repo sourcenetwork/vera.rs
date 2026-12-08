@@ -47,12 +47,13 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<DeviceList, ClientError> {
+        let trusted = self.established(trusted);
         let (response, evidence) = self
             .verified_prefix(
                 ModuleId::Vera,
                 DEVICE_PREFIX,
                 minimum,
-                trusted,
+                &trusted,
                 RECORD_PROOF_BYTES,
             )
             .await?;
@@ -63,9 +64,7 @@ impl VeraClient {
                 .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
         )
         .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
-        let block = self
-            .established(trusted)
-            .finalized_block(&response.revision)?;
+        let block = trusted.finalized_block(&response.revision)?;
         Ok(DeviceList {
             revision: block.height,
             timestamp: block.timestamp,

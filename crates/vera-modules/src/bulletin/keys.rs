@@ -13,17 +13,17 @@ fn sanitize_key_part(part: &str) -> String {
 
 /// Singleton key for the module's ACP policy ID.
 pub const POLICY_ID_KEY: &[u8] = b"policy_id";
-
-/// Key for the sealed-reader policy ID of a canonical bulletin namespace.
-pub fn sealed_namespace_policy_key(namespace_id: &str) -> Vec<u8> {
-    [b"sealed/enabled/".as_slice(), namespace_id.as_bytes()].concat()
-}
 /// Post storage prefix.
 pub const POST_PREFIX: &[u8] = b"post/";
 /// Namespace storage prefix.
 pub const NAMESPACE_PREFIX: &[u8] = b"namespace/";
 /// Collaborator storage prefix.
 pub const COLLABORATOR_PREFIX: &[u8] = b"collaborator/";
+
+/// Policy identifier for an enabled sealed namespace.
+pub fn sealed_namespace_policy_key(namespace_id: &str) -> Vec<u8> {
+    [b"sealed/enabled/".as_slice(), namespace_id.as_bytes()].concat()
+}
 
 /// Certified recipient key record for a namespace and device.
 pub fn sealed_reader_key(namespace_id: &str, device: &[u8; 32]) -> Vec<u8> {

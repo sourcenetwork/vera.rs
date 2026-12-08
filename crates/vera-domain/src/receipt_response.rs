@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
 
-use crate::{ConsensusPublicKey, ExecutionReceipt, LightBlock, LightBlockError};
+use crate::{ConsensusPublicKey, ExecutionReceipt, FinalityTrust, LightBlock, LightBlockError};
 
 /// Transport budget for a finalized revision and its committed receipts.
 pub const RECEIPT_RESPONSE_BYTES: usize = crate::LIGHT_BLOCK_RESPONSE_BYTES + (8 << 20);
@@ -73,7 +73,16 @@ impl ReceiptResponse {
         submission: B256,
         trusted: &ConsensusPublicKey,
     ) -> Result<&ExecutionReceipt, ReceiptResponseError> {
-        let block = crate::verify_finalized_block(&self.revision, trusted)?;
+        self.verify_with_finality(submission, trusted)
+    }
+
+    /// Verify the complete receipt commitment under an independently configured finality policy.
+    pub fn verify_with_finality(
+        &self,
+        submission: B256,
+        trusted: &impl FinalityTrust,
+    ) -> Result<&ExecutionReceipt, ReceiptResponseError> {
+        let block = trusted.finalized_block(&self.revision)?;
         if self.receipts.len() != block.txs.len() {
             return Err(ReceiptResponseError::Invalid("receipt count"));
         }

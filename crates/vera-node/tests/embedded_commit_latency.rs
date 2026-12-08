@@ -143,6 +143,7 @@ async fn commit_latency_breakdown() {
     let directory = tempfile::tempdir().unwrap();
     let chain_id = 9412;
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

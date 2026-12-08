@@ -12,7 +12,7 @@ use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
 use rand::RngCore;
 use rand10::SeedableRng;
 use sha2::{Digest, Sha256};
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
 pub use vera_modules::bulletin::sealed::RegisteredKey;
 use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS};
@@ -50,6 +50,23 @@ impl crate::VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<super::BulletinRecord<RegisteredKey>, crate::ClientError> {
+        self.read_sealed_bulletin_reader_with_trust(
+            namespace,
+            device,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Read a certified sealed-bulletin recipient key under deployment trust.
+    pub async fn read_sealed_bulletin_reader_with_trust(
+        &self,
+        namespace: &str,
+        device: &[u8; 32],
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<super::BulletinRecord<RegisteredKey>, crate::ClientError> {
         let namespace = super::namespace_id(namespace)?;
         self.bulletin_record(
             keys::sealed_reader_key(&namespace, device),
@@ -74,6 +91,26 @@ impl crate::VeraClient {
         trusted: &ConsensusPublicKey,
         plaintext: &[u8],
     ) -> Result<SealedPost, SealedPostError> {
+        self.prepare_sealed_bulletin_post_with_trust(
+            publication,
+            devices,
+            minimum,
+            &self.established(trusted),
+            plaintext,
+        )
+        .await
+    }
+
+    /// Seal a body for recipient bindings certified under deployment trust.
+    /// The publication's deployment and genesis must match the supplied trust.
+    pub async fn prepare_sealed_bulletin_post_with_trust(
+        &self,
+        publication: Publication<'_>,
+        devices: &[[u8; 32]],
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+        plaintext: &[u8],
+    ) -> Result<SealedPost, SealedPostError> {
         if !(1..=MAX_RECIPIENTS).contains(&devices.len()) {
             return Err(SealedPostError::RecipientKeys);
         }
@@ -84,7 +121,7 @@ impl crate::VeraClient {
             return Err(SealedPostError::RecipientKeys);
         }
         let policy = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Bulletin,
                 &keys::sealed_namespace_policy_key(&namespace),
                 minimum,
@@ -108,7 +145,7 @@ impl crate::VeraClient {
         for device in devices {
             let reader_key = keys::sealed_reader_key(&namespace, &device);
             let reader = self
-                .read_current_record(
+                .read_current_record_with_trust(
                     ModuleId::Bulletin,
                     &reader_key,
                     minimum,
@@ -127,7 +164,7 @@ impl crate::VeraClient {
                 .ok_or(SealedPostError::RecipientKeys)?;
 
             let admission = self
-                .read_current_record(
+                .read_current_record_with_trust(
                     ModuleId::Vera,
                     &device_key(&device),
                     minimum,
@@ -148,7 +185,13 @@ impl crate::VeraClient {
 
             let request = reader_access(&namespace, &device)?;
             let (revision, allowed) = self
-                .verify_current_access(policy_id, &request, minimum, trusted, PERMISSION_LIMITS)
+                .verify_current_access_with_trust(
+                    policy_id,
+                    &request,
+                    minimum,
+                    trusted,
+                    PERMISSION_LIMITS,
+                )
                 .await?;
             require_same_root(root, &revision.module_state_root)?;
             if !allowed {
@@ -176,8 +219,25 @@ impl crate::VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<super::BulletinRecord<super::Post>, crate::ClientError> {
+        self.read_sealed_bulletin_post_with_trust(
+            namespace,
+            id,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Authenticate the post and its sealed marker under the same deployment trust.
+    pub async fn read_sealed_bulletin_post_with_trust(
+        &self,
+        namespace: &str,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<super::BulletinRecord<super::Post>, crate::ClientError> {
         let post = self
-            .read_bulletin_post(namespace, id, minimum, trusted)
+            .read_bulletin_post_with_trust(namespace, id, minimum, trusted)
             .await?;
         if let Some(record) = &post.value {
             let marker = self
@@ -342,6 +402,7 @@ impl DeviceEncryptionKey {
         let encapsulated = <XWing as Kem>::EncappedKey::from_bytes(&wrap.encapsulated)
             .map_err(|_| SealedPostError::Authentication)?;
         let aad = header.authenticated_bytes()?;
+        let ciphertext_digest = Sha256::digest(&post.ciphertext).into();
         let key = Zeroizing::new(
             hpke::single_shot_open::<HpkeAead, HkdfSha256, XWing>(
                 &OpModeR::Base,
@@ -349,7 +410,7 @@ impl DeviceEncryptionKey {
                 &encapsulated,
                 WRAP_DOMAIN,
                 &wrap.ciphertext,
-                &wrap_aad(&aad, &post.ciphertext, index),
+                &wrap_aad(&aad, &ciphertext_digest, index),
             )
             .map_err(|_| SealedPostError::Authentication)?,
         );
@@ -411,6 +472,7 @@ pub fn seal(
             },
         )
         .map_err(|_| SealedPostError::Authentication)?;
+    let ciphertext_digest = Sha256::digest(&ciphertext).into();
     let mut rng = rand10::rngs::StdRng::from_seed(*seed);
     let mut wraps = Vec::with_capacity(keys.len());
     for (index, recipient) in keys.iter().enumerate() {
@@ -422,7 +484,7 @@ pub fn seal(
                 &public,
                 WRAP_DOMAIN,
                 &*key,
-                &wrap_aad(&aad, &ciphertext, index),
+                &wrap_aad(&aad, &ciphertext_digest, index),
                 &mut rng,
             )
             .map_err(|_| SealedPostError::Authentication)?;
@@ -442,10 +504,10 @@ pub fn seal(
     Ok(post)
 }
 
-fn wrap_aad(header: &[u8], ciphertext: &[u8], index: usize) -> Vec<u8> {
+fn wrap_aad(header: &[u8], ciphertext_digest: &[u8; 32], index: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(header.len() + 36);
     bytes.extend_from_slice(header);
-    bytes.extend_from_slice(&Sha256::digest(ciphertext));
+    bytes.extend_from_slice(ciphertext_digest);
     bytes.extend_from_slice(&(index as u32).to_le_bytes());
     bytes
 }

@@ -35,7 +35,7 @@ impl ProofClient {
         term: u64,
         minimum_height: u64,
     ) -> eyre::Result<TermCertificate> {
-        let genesis = self.genesis.ok_or_else(|| {
+        let genesis = self.genesis().ok_or_else(|| {
             eyre::eyre!("term {term} cannot be checked: no deployment identifier is configured")
         })?;
         let certificate = rpc::term_certificate(self.transport.as_ref())
@@ -80,13 +80,17 @@ impl ProofClient {
             minimum_height,
         )
         .await?;
-        let evidence = response.verify(
-            ModuleId::Vera,
-            devices::DEVICE_PREFIX,
-            minimum_height,
-            &self.trusted_key,
-            RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    ModuleId::Vera,
+                    devices::DEVICE_PREFIX,
+                    minimum_height,
+                    finality,
+                    RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let devices = devices::DeviceSet::decode_records(
             evidence
                 .entries

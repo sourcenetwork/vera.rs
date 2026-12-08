@@ -12,7 +12,7 @@ readme = "README.md"
 
 [dependencies]
 sourcenetwork-acp.workspace = true
-vera-crypto.workspace = true
+vera-crypto = { workspace = true, features = ["post-quantum"] }
 vera-identity.workspace = true
 orbis-reporting.workspace = true
 
@@ -32,6 +32,7 @@ prost = "0.14"
 thiserror.workspace = true
 
 [dev-dependencies]
+rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-crypto = { workspace = true, features = ["testing"] }
 jubjub.workspace = true
 group.workspace = true

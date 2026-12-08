@@ -16,7 +16,7 @@ pub mod verify;
 
 pub use cache::AcpCache;
 pub use freshness::FreshnessPolicy;
-pub use header_sync::{HeaderChain, SyncState};
+pub use header_sync::{HeaderChain, HeaderStartError, SyncState};
 pub use proof_client::{AssignmentReadError, ProofClient};
 pub use term::Voided;
 pub use transport::{AcpTransport, HeaderStream, HttpWsTransport, TransportError};
@@ -37,6 +37,11 @@ use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::B256;
 use tracing::info;
+
+/// Failure to read authenticated state at the active revision.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot verify current Vera record: {0}")]
+pub struct CurrentRecordError(#[source] Box<dyn std::error::Error + Send + Sync>);
 
 /// Top-level ACP light client.
 ///
@@ -115,7 +120,12 @@ impl AcpLightClient {
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
         let proof_client = ProofClient::with_transport(transport.clone(), trusted_key_hex)?;
-        Self::start(transport, proof_client, staleness_threshold, freshness)
+        Ok(Self::start(
+            transport,
+            proof_client,
+            staleness_threshold,
+            freshness,
+        )?)
     }
 
     /// Create a client of the deployment whose genesis block is `genesis_id`,
@@ -137,6 +147,38 @@ impl AcpLightClient {
     ) -> eyre::Result<Self> {
         let proof_client = ProofClient::with_transport(transport.clone(), trusted_key_hex)?
             .for_deployment(genesis_id);
+        Ok(Self::start(
+            transport,
+            proof_client,
+            staleness_threshold,
+            freshness,
+        )?)
+    }
+
+    /// Start a deployment client with independently pinned mixed-era finality.
+    ///
+    /// Header sync and reads share this policy. The cache belongs to this client
+    /// and is created fresh with the configured trust.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_transition(
+        transport: Arc<dyn AcpTransport>,
+        trust: vera_domain::Mldsa65TransitionTrust,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_transition(transport.clone(), trust);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
+    }
+
+    /// Start a client that can follow authenticated ML-DSA committee rotations.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_live_finality(
+        transport: Arc<dyn AcpTransport>,
+        trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_live_finality(transport.clone(), trust);
         Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
@@ -145,8 +187,8 @@ impl AcpLightClient {
         proof_client: ProofClient,
         staleness_threshold: u64,
         freshness: FreshnessPolicy,
-    ) -> eyre::Result<Self> {
-        let header_chain = HeaderChain::start(transport, proof_client.clone(), freshness)?;
+    ) -> Result<Self, HeaderStartError> {
+        let header_chain = HeaderChain::start_checked(transport, proof_client.clone(), freshness)?;
         let cache = AcpCache::new(staleness_threshold);
 
         Ok(Self {
@@ -302,6 +344,27 @@ impl AcpLightClient {
     /// Read a policy record at the verified revision.
     pub async fn read_policy(&self, policy_id: &str) -> eyre::Result<VerifiedRecord> {
         self.read_key(cache::keys::policy_key(policy_id)).await
+    }
+
+    /// Read a record or prove its absence at a fresh, verified active revision.
+    pub async fn read_current_record(
+        &self,
+        module: ModuleId,
+        key: &[u8],
+    ) -> Result<RecordResponse, CurrentRecordError> {
+        let failure = |error: eyre::Report| CurrentRecordError(error.into());
+        let minimum = self.header_chain.fresh_state().map_err(failure)?.height;
+        let response = self
+            .proof_client
+            .fetch_and_verify_record(module, key, minimum)
+            .await
+            .map_err(failure)?;
+        let revision = proof_client::revision_state(&response.revision).map_err(failure)?;
+        self.header_chain
+            .accept_response(revision)
+            .await
+            .map_err(failure)?;
+        Ok(response)
     }
 
     async fn read_key(&self, key: Vec<u8>) -> eyre::Result<VerifiedRecord> {

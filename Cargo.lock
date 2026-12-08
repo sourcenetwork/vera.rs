@@ -3464,6 +3464,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8 0.11.0",
+ "shake",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "ml-kem"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4993,9 +5009,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6145,10 +6161,13 @@ dependencies = [
  "ark-ff 0.4.2",
  "ark-serialize 0.4.2",
  "ark-std 0.4.0",
+ "axum",
  "base64",
  "borsh",
  "chacha20poly1305",
  "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
  "commonware-glue",
  "commonware-runtime",
  "commonware-utils",
@@ -6158,6 +6177,7 @@ dependencies = [
  "hpke",
  "k256 0.14.0",
  "p256",
+ "parking_lot",
  "rand 0.10.2",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -6213,6 +6233,7 @@ dependencies = [
  "ark-ff 0.4.2",
  "ark-serialize 0.4.2",
  "ark-std 0.4.0",
+ "aws-lc-rs",
  "base64",
  "blst",
  "borsh",
@@ -6222,6 +6243,7 @@ dependencies = [
  "hex",
  "jubjub",
  "k256 0.14.0",
+ "ml-dsa",
  "p256",
  "serde",
  "serde_json",
@@ -6236,6 +6258,7 @@ version = "0.2.0"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "blst",
  "bytes",
  "commonware-codec",
  "commonware-consensus",
@@ -6245,6 +6268,7 @@ dependencies = [
  "commonware-storage",
  "commonware-utils",
  "hex",
+ "rand 0.10.2",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -6271,6 +6295,7 @@ dependencies = [
  "k256 0.14.0",
  "orbis-reporting",
  "p256",
+ "rand 0.10.2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6286,6 +6311,7 @@ dependencies = [
  "vera-modules",
  "vera-node",
  "vera-permission",
+ "zeroize",
 ]
 
 [[package]]
@@ -6300,6 +6326,7 @@ dependencies = [
  "ark-serialize 0.4.2",
  "ark-std 0.4.0",
  "base64",
+ "borsh",
  "commonware-codec",
  "commonware-parallel",
  "ed25519-dalek",
@@ -6335,6 +6362,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "vera-crypto",
  "vera-domain",
  "vera-modules",
 ]
@@ -6435,6 +6463,7 @@ dependencies = [
  "hex",
  "k256 0.14.0",
  "parking_lot",
+ "rand 0.10.2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6444,6 +6473,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "vera-backend",
+ "vera-client",
+ "vera-crypto",
  "vera-domain",
  "vera-modules",
  "vera-permission",
@@ -6470,6 +6501,7 @@ dependencies = [
  "orbis-reporting",
  "p256",
  "prost",
+ "rand 0.10.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",

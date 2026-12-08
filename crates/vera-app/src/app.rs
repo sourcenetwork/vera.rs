@@ -8,7 +8,7 @@ use std::{
 
 use crate::{ApplicationState, ordered_state::OrderedState};
 use commonware_consensus::{Handoff, marshal::ancestry::Ancestry};
-use commonware_cryptography::Digestible as _;
+use commonware_cryptography::{Digestible as _, certificate::Scheme};
 use commonware_glue::stateful::{Application, Finality, Input, Proposed};
 use commonware_runtime::Clock as _;
 use futures::StreamExt as _;
@@ -27,9 +27,12 @@ pub const MAX_TIMESTAMP_STEP_SECS: u64 = 5;
 const MAX_PENDING_ANCESTORS: usize = 64;
 
 /// Vera block production and verification on top of glue-managed state.
-#[derive(Clone)]
-pub struct StatefulVeraApp<S: FinalizedSink, D: ApplicationState = OrderedState> {
-    storage: PhantomData<D>,
+pub struct StatefulVeraApp<
+    S: FinalizedSink,
+    D: ApplicationState = OrderedState,
+    F: Scheme = ConsensusScheme,
+> {
+    types: PhantomData<fn() -> (D, F)>,
     executor: VeraExecutor,
     genesis: Block,
     mempool: InMemoryMempool,
@@ -42,7 +45,27 @@ pub struct StatefulVeraApp<S: FinalizedSink, D: ApplicationState = OrderedState>
     term: crate::TermGuard,
 }
 
-impl<S: FinalizedSink, D: ApplicationState> std::fmt::Debug for StatefulVeraApp<S, D> {
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Clone for StatefulVeraApp<S, D, F> {
+    fn clone(&self) -> Self {
+        Self {
+            types: PhantomData,
+            executor: self.executor.clone(),
+            genesis: self.genesis.clone(),
+            mempool: self.mempool.clone(),
+            sink: self.sink.clone(),
+            max_txs: self.max_txs,
+            gas_limit: self.gas_limit,
+            proposal_batch_wait: self.proposal_batch_wait,
+            settled_batch_wait: self.settled_batch_wait,
+            timestamp_step: self.timestamp_step,
+            term: self.term.clone(),
+        }
+    }
+}
+
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> std::fmt::Debug
+    for StatefulVeraApp<S, D, F>
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StatefulVeraApp")
             .field("max_txs", &self.max_txs)
@@ -51,7 +74,7 @@ impl<S: FinalizedSink, D: ApplicationState> std::fmt::Debug for StatefulVeraApp<
     }
 }
 
-impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> {
     /// Create the application around an executor and the genesis block.
     pub fn new(
         executor: VeraExecutor,
@@ -66,7 +89,7 @@ impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
             "genesis storage layout does not match application"
         );
         Self {
-            storage: PhantomData,
+            types: PhantomData,
             executor,
             genesis,
             mempool,
@@ -177,8 +200,10 @@ fn require_validity_decision(error: &AppError) {
     );
 }
 
-impl<S: FinalizedSink, D: ApplicationState> Application<Ctx> for StatefulVeraApp<S, D> {
-    type SigningScheme = ConsensusScheme;
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
+    for StatefulVeraApp<S, D, F>
+{
+    type SigningScheme = F;
     type Context = ConsensusContext;
     type Block = Block;
     type Databases = D;

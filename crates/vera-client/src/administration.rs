@@ -4,13 +4,256 @@ use alloy_sol_types::SolCall;
 use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 use vera_modules::vera::abi::IVera;
 
+#[cfg(feature = "post-quantum")]
+pub use crate::administration_evidence::{
+    Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65LiveFinality,
+};
 pub use crate::passkey_approval::webauthn_approval;
+#[cfg(feature = "post-quantum")]
+pub use vera_domain::HybridSigningContext;
 pub use vera_modules::vera::administration::{
     AdministrationState, AdministrativeCommand, AdministrativeRequest, OperatorApproval,
     OperatorPolicy, PasskeyAssertion, SignedAdministrativeRequest,
 };
+#[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::command_keys::{CommandKeyChange, CommandKeyRecord};
+#[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::mldsa65::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
 
 use crate::{BlsSigner, ClientError, TransactionReceipt, VERA_ADDRESS, VeraClient};
+
+#[cfg(feature = "post-quantum")]
+impl VeraClient {
+    /// Read the operator-published ML-DSA-65 checkpoint, or its verified absence.
+    ///
+    /// This reads a record certified by the legacy BLS key. The checkpoint's
+    /// commitment must be independently provisioned before post-quantum bootstrap.
+    pub async fn read_mldsa65_checkpoint(
+        &self,
+        minimum: u64,
+        trusted: &vera_domain::ConsensusPublicKey,
+    ) -> Result<(u64, Option<vera_domain::Mldsa65Checkpoint>), ClientError> {
+        let response = self
+            .read_current_record(
+                vera_domain::ModuleId::Vera,
+                vera_modules::vera::mldsa65::CHECKPOINT_KEY,
+                minimum,
+                trusted,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let checkpoint = response
+            .record
+            .value
+            .as_deref()
+            .map(|bytes| decode_mldsa65_checkpoint(bytes))
+            .transpose()?;
+        Ok((response.revision.height, checkpoint))
+    }
+
+    /// Fetch and durably install the pinned activation proof from a Vera node.
+    ///
+    /// Capture this while the node still serves revisions certified before activation.
+    /// The endpoint supplies evidence only. The anchor is provisioned separately.
+    pub async fn capture_mldsa65_activation(
+        &self,
+        store: &Mldsa65EvidenceStore,
+        anchor: &Mldsa65ScheduleAnchor,
+        minimum_height: u64,
+    ) -> Result<u64, Mldsa65EvidenceError> {
+        let (height, proof) = self
+            .fetch_mldsa65_evidence(vera_modules::vera::mldsa65::CHECKPOINT_KEY, minimum_height)
+            .await?;
+        let (store, anchor) = (store.clone(), *anchor);
+        tokio::task::spawn_blocking(move || store.store_activation(&anchor, &proof)).await??;
+        Ok(height)
+    }
+
+    /// Fetch and durably install the next committee's proof from a Vera node.
+    ///
+    /// The store must already authenticate the preceding committee. Capture
+    /// this while the node can still serve a certificate from that committee.
+    pub async fn capture_mldsa65_successor(
+        &self,
+        store: &Mldsa65EvidenceStore,
+        anchor: &Mldsa65ScheduleAnchor,
+        epoch: u64,
+        minimum_height: u64,
+    ) -> Result<u64, Mldsa65EvidenceError> {
+        let key = vera_modules::vera::mldsa65::successor_checkpoint_key(epoch);
+        let (height, proof) = self.fetch_mldsa65_evidence(&key, minimum_height).await?;
+        let (store, anchor) = (store.clone(), *anchor);
+        tokio::task::spawn_blocking(move || store.store_successor(&anchor, epoch, &proof))
+            .await??;
+        Ok(height)
+    }
+
+    async fn fetch_mldsa65_evidence(
+        &self,
+        key: &[u8],
+        minimum_height: u64,
+    ) -> Result<(u64, Vec<u8>), ClientError> {
+        let response: vera_permission::RecordResponse = self
+            .rpc_call_bounded(
+                "vera_getCurrentRecordProof",
+                serde_json::json!([
+                    vera_domain::ModuleId::Vera,
+                    alloy_primitives::Bytes::copy_from_slice(key),
+                    minimum_height
+                ]),
+                vera_permission::RECORD_RESPONSE_BYTES + 1024,
+            )
+            .await?;
+        let height = response.revision.height;
+        if height < minimum_height {
+            return Err(vera_permission::PermissionError::Invalid(
+                "revision precedes required minimum",
+            )
+            .into());
+        }
+        // The store authenticates the recorded height and proof together before publication.
+        Ok((height, serde_json::to_vec(&response)?))
+    }
+
+    /// Verify the enrolled command key, or its absence, at a finalized revision.
+    pub async fn read_hybrid_command_key(
+        &self,
+        signer: &[u8; 48],
+        minimum: u64,
+        trusted: &vera_domain::ConsensusPublicKey,
+    ) -> Result<(u64, Option<CommandKeyRecord>), ClientError> {
+        self.read_hybrid_command_key_with_trust(signer, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify the command key binding against the deployment's configured finality policy.
+    pub async fn read_hybrid_command_key_with_trust(
+        &self,
+        signer: &[u8; 48],
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<(u64, Option<CommandKeyRecord>), ClientError> {
+        let key = vera_modules::vera::command_keys::command_key_record_key(signer);
+        let response = self
+            .read_current_record_with_trust(
+                vera_domain::ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+            .await?;
+        let record = response
+            .record
+            .value
+            .as_deref()
+            .map(|bytes| CommandKeyRecord::decode(bytes))
+            .transpose()
+            .map_err(|_| ClientError::InvalidResponse("invalid hybrid command key record"))?;
+        Ok((response.revision.height, record))
+    }
+}
+
+/// Decode a native checkpoint record before checking an independently trusted commitment.
+#[cfg(feature = "post-quantum")]
+pub fn decode_mldsa65_checkpoint(
+    bytes: &[u8],
+) -> Result<vera_domain::Mldsa65Checkpoint, ClientError> {
+    Ok(vera_permission::mldsa65::decode_mldsa65_checkpoint(bytes)?)
+}
+
+/// Verify a pre-activation BLS certificate and native record against a trusted pin.
+#[cfg(feature = "post-quantum")]
+pub fn verify_mldsa65_activation(
+    evidence: &[u8],
+    genesis: vera_domain::BlockId,
+    epoch_length: std::num::NonZeroU64,
+    historical_key: &vera_domain::ConsensusPublicKey,
+    pinned_commitment: alloy_primitives::B256,
+) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
+    Ok(vera_permission::mldsa65::verify_mldsa65_activation(
+        evidence,
+        genesis,
+        epoch_length,
+        historical_key,
+        pinned_commitment,
+    )?)
+}
+
+/// Authenticate a successor directory under the immediately preceding ML-DSA committee.
+#[cfg(feature = "post-quantum")]
+pub fn verify_mldsa65_successor(
+    evidence: &[u8],
+    policy: &vera_domain::Mldsa65TransitionTrust,
+    epoch: u64,
+) -> Result<vera_domain::Mldsa65EpochTrust, ClientError> {
+    Ok(vera_permission::mldsa65::verify_mldsa65_successor(
+        evidence, policy, epoch,
+    )?)
+}
+
+/// Independently authenticated inputs for restoring a validator schedule.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Copy, Debug)]
+pub struct Mldsa65ScheduleAnchor {
+    /// The configured genesis identifier.
+    pub genesis: vera_domain::BlockId,
+    /// The epoch length recorded in that genesis configuration.
+    pub epoch_length: std::num::NonZeroU64,
+    /// The deployment's historical BLS group key.
+    pub historical_key: vera_domain::ConsensusPublicKey,
+    /// The independently pinned initial ML-DSA checkpoint commitment.
+    pub activation_commitment: alloy_primitives::B256,
+}
+
+/// Restore the exact certificate schedule before opening retained finality archives.
+///
+/// Supply one bounded JSON record response for each successive epoch, in order.
+/// `required_through` is the latest epoch the caller must replay or recover.
+/// Each successor is checked immediately, so callers can load evidence incrementally.
+#[cfg(feature = "post-quantum")]
+pub fn restore_mldsa65_schedule<E: AsRef<[u8]>>(
+    anchor: &Mldsa65ScheduleAnchor,
+    activation: &[u8],
+    successors: impl IntoIterator<Item = Result<E, ClientError>>,
+    required_through: u64,
+) -> Result<vera_domain::Mldsa65TransitionTrust, ClientError> {
+    let activation = verify_mldsa65_activation(
+        activation,
+        anchor.genesis,
+        anchor.epoch_length,
+        &anchor.historical_key,
+        anchor.activation_commitment,
+    )?;
+    let mut epoch = activation.checkpoint().epoch;
+    let mut policy = vera_domain::Mldsa65TransitionTrust::new(
+        anchor.historical_key,
+        activation,
+        anchor.epoch_length,
+    );
+    for evidence in successors {
+        epoch = epoch
+            .checked_add(1)
+            .ok_or(ClientError::InvalidResponse("ML-DSA epoch overflow"))?;
+        let successor = verify_mldsa65_successor(evidence?.as_ref(), &policy, epoch)?;
+        policy = policy
+            .with_successor(successor)
+            .map_err(|_| ClientError::InvalidResponse("invalid ML-DSA successor schedule"))?;
+    }
+    if epoch < required_through {
+        return Err(vera_domain::LightBlockError::UntrustedFinalityEpoch(required_through).into());
+    }
+    Ok(policy)
+}
+
+/// Encode a co-signed rotation for submission by the currently enrolled signer.
+#[cfg(feature = "post-quantum")]
+pub fn encode_hybrid_command_key_rotation(change: &CommandKeyChange) -> Vec<u8> {
+    IVera::rotateHybridCommandKeyCall {
+        request: change.encode().into(),
+    }
+    .abi_encode()
+}
 
 /// Sign an explicit request using this key's index in the current operator policy.
 pub fn approve_administration(
@@ -156,8 +399,18 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<AdministrationRecord, ClientError> {
+        self.read_administration_with_trust(minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify the operator policy and sequence against the deployment's configured finality policy.
+    pub async fn read_administration_with_trust(
+        &self,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<AdministrationRecord, ClientError> {
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 vera_permission::ModuleId::Vera,
                 vera_modules::vera::administration::STATE_KEY,
                 minimum,
@@ -210,6 +463,38 @@ impl VeraClient {
 #[cfg(test)]
 mod certified_tests {
     use super::*;
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn operator_checkpoint_record_decodes_into_pinned_epoch_trust() {
+        use commonware_codec::{Copying, DecodeExt as _};
+        use vera_crypto::mldsa65::SigningKey as PostQuantumKey;
+        use vera_domain::{BlockId, Mldsa65Checkpoint, Mldsa65EpochTrust};
+        let mut identity_bytes = [0x66; 32];
+        identity_bytes[0] = 0x58; // Compressed Ed25519 basepoint.
+        let identity = vera_domain::PublicKey::decode(Copying(&identity_bytes)).unwrap();
+        let public_key = PostQuantumKey::from_seed(&[3; 32]).public_key();
+        let independently_known = Mldsa65Checkpoint {
+            genesis: BlockId([7; 32].into()),
+            epoch: 4,
+            validators: vec![(identity, public_key)],
+        };
+        let published = PublishedCheckpoint {
+            genesis_id: [7; 32],
+            epoch: 4,
+            validators: vec![ValidatorKey {
+                identity: identity_bytes,
+                public_key,
+            }],
+        };
+        let record = borsh::to_vec(&published).unwrap();
+        let decoded = decode_mldsa65_checkpoint(&record).unwrap();
+        assert!(Mldsa65EpochTrust::new(independently_known.commitment(), decoded).is_ok());
+
+        let mut malformed = record;
+        malformed[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_mldsa65_checkpoint(&malformed).is_err());
+    }
 
     #[test]
     fn operator_signature_matches_previous_version() {

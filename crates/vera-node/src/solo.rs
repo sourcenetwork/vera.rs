@@ -45,6 +45,8 @@ const PENDING_FILE: &str = "solo-genesis.pending";
 pub struct SoloGenesis {
     /// Deployment chain identifier.
     pub chain_id: u64,
+    /// Enable sealed bulletin operations at genesis.
+    pub sealed_bulletin: bool,
     /// The account's administrative keys; they authorize later membership changes.
     pub operators: OperatorPolicy,
     /// Genesis timestamp in Unix seconds, used only when the deployment is first created.
@@ -157,6 +159,9 @@ fn check_identity(
     if genesis.placed_policies != identity.policies {
         return Err(SoloError::Mismatch("seeded policies"));
     }
+    if genesis.sealed_bulletin != identity.sealed_bulletin {
+        return Err(SoloError::Mismatch("sealed bulletin setting"));
+    }
     if genesis.devices != record::device_keys(&identity.devices) {
         return Err(SoloError::Mismatch("devices"));
     }
@@ -230,7 +235,8 @@ fn deal(
         operators: Some(identity.operators.clone()),
         timestamp: identity.timestamp,
         devices: record::device_keys(&identity.devices),
-        sealed_bulletin: false,
+        sealed_bulletin: identity.sealed_bulletin,
+        hybrid_command_keys: Vec::new(),
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),

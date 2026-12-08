@@ -171,6 +171,38 @@ impl BlsSigner {
         calldata: Bytes,
         sequence: u64,
     ) -> Result<Vec<u8>, ClientError> {
+        Ok(self
+            .signed_native_tx(target, calldata, sequence)?
+            .encode_wire())
+    }
+
+    /// Prepare a hybrid request for an explicitly reserved sequence.
+    ///
+    /// The signer keeps its existing DID. The remote deployment must enroll the
+    /// post-quantum key and support this envelope before it can be submitted.
+    /// This method does not advance the local sequence counter.
+    #[cfg(feature = "post-quantum")]
+    pub fn sign_hybrid_native_tx_with_sequence(
+        &self,
+        target: Address,
+        calldata: Bytes,
+        sequence: u64,
+        context: &vera_domain::HybridSigningContext,
+        key: &vera_crypto::mldsa65::SigningKey,
+        rng: &mut (impl vera_crypto::mldsa65::TryCryptoRng + ?Sized),
+    ) -> Result<Vec<u8>, ClientError> {
+        let native = self.signed_native_tx(target, calldata, sequence)?;
+        vera_domain::HybridNativeTx::sign(native, context, key, rng)
+            .and_then(|request| request.encode_wire())
+            .map_err(|error| ClientError::Signing(error.to_string()))
+    }
+
+    fn signed_native_tx(
+        &self,
+        target: Address,
+        calldata: Bytes,
+        sequence: u64,
+    ) -> Result<NativeTx, ClientError> {
         if sequence == u64::MAX {
             return Err(ClientError::Signing("native sequence exhausted".into()));
         }
@@ -189,7 +221,7 @@ impl BlsSigner {
             .map_err(|e| ClientError::Bls(e.to_string()))?;
         tx.signature = FixedBytes::from_slice(&sig_bytes);
 
-        Ok(tx.encode_wire())
+        Ok(tx)
     }
 }
 
@@ -201,6 +233,37 @@ mod tests {
     use vera_domain::NativeTx;
 
     use super::*;
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn hybrid_signing_preserves_the_reserved_sequence_did_and_receipt_hash() {
+        use rand10::{SeedableRng, rngs::StdRng};
+        use vera_crypto::mldsa65::SigningKey;
+        use vera_domain::HybridNativeTx;
+
+        let signer = BlsSigner::new(42u64.into(), 130).unwrap();
+        let key = SigningKey::from_seed(&[1; 32]);
+        let mut rng = StdRng::from_seed([2; 32]);
+        let genesis = [3; 32];
+        let context = vera_domain::HybridSigningContext {
+            genesis_id: genesis,
+            generation: 1,
+        };
+        let target = Address::repeat_byte(4);
+        let calldata = Bytes::from_static(b"native command");
+        let legacy = signer
+            .sign_native_tx_with_sequence(target, calldata.clone(), 14)
+            .unwrap();
+        let encoded = signer
+            .sign_hybrid_native_tx_with_sequence(target, calldata, 14, &context, &key, &mut rng)
+            .unwrap();
+        let hybrid = HybridNativeTx::decode_wire(&encoded).unwrap();
+        assert_eq!(hybrid.native(), &NativeTx::decode_wire(&legacy).unwrap());
+        assert_eq!(
+            hybrid.verify(&genesis, &key.public_key()).unwrap(),
+            signer.did()
+        );
+    }
 
     fn test_signer() -> BlsSigner {
         let mut rng = test_rng();

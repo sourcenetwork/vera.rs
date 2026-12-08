@@ -5,7 +5,7 @@ pub mod sealed;
 
 use alloy_primitives::{B256, Bytes};
 use borsh::BorshDeserialize;
-use vera_domain::ConsensusPublicKey;
+use vera_domain::{ConsensusPublicKey, FinalityTrust};
 use vera_modules::bulletin::keys;
 pub use vera_modules::bulletin::types::{Collaborator, Namespace, Post};
 use vera_permission::{
@@ -87,8 +87,18 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<BulletinRecord<B256>, ClientError> {
+        self.read_bulletin_policy_id_with_trust(minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Discover the bulletin's ACP policy under deployment trust.
+    pub async fn read_bulletin_policy_id_with_trust(
+        &self,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<BulletinRecord<B256>, ClientError> {
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Bulletin,
                 keys::POLICY_ID_KEY,
                 minimum,
@@ -108,12 +118,24 @@ impl VeraClient {
             value,
         })
     }
+
     /// Read a namespace by its unprefixed name, including certified absence.
     pub async fn read_bulletin_namespace(
         &self,
         namespace: &str,
         minimum: u64,
         trusted: &ConsensusPublicKey,
+    ) -> Result<BulletinRecord<Namespace>, ClientError> {
+        self.read_bulletin_namespace_with_trust(namespace, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Read a namespace by its unprefixed name under deployment trust.
+    pub async fn read_bulletin_namespace_with_trust(
+        &self,
+        namespace: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<BulletinRecord<Namespace>, ClientError> {
         let namespace = namespace_id(namespace)?;
         self.bulletin_record(
@@ -132,6 +154,18 @@ impl VeraClient {
         id: &str,
         minimum: u64,
         trusted: &ConsensusPublicKey,
+    ) -> Result<BulletinRecord<Post>, ClientError> {
+        self.read_bulletin_post_with_trust(namespace, id, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Read a post and verify its namespace, identifier and content hash under deployment trust.
+    pub async fn read_bulletin_post_with_trust(
+        &self,
+        namespace: &str,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<BulletinRecord<Post>, ClientError> {
         let namespace = namespace_id(namespace)?;
         if id.len() != 64
@@ -165,6 +199,23 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<BulletinRecord<Collaborator>, ClientError> {
+        self.read_bulletin_collaborator_with_trust(
+            namespace,
+            did,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Read one collaborator record under deployment trust.
+    pub async fn read_bulletin_collaborator_with_trust(
+        &self,
+        namespace: &str,
+        did: &str,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<BulletinRecord<Collaborator>, ClientError> {
         let namespace = namespace_id(namespace)?;
         if did.len() > MAX_KEY_BYTES {
             return Err(vera_permission::PermissionError::Limit.into());
@@ -187,6 +238,18 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<BulletinPage<Namespace>, ClientError> {
+        self.list_bulletin_namespaces_with_trust(cursor, limit, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// List namespaces in certified storage-key order under deployment trust.
+    pub async fn list_bulletin_namespaces_with_trust(
+        &self,
+        cursor: Option<Bytes>,
+        limit: u16,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<BulletinPage<Namespace>, ClientError> {
         self.bulletin_page(
             keys::NAMESPACE_PREFIX.to_vec(),
             cursor,
@@ -208,6 +271,25 @@ impl VeraClient {
         limit: u16,
         minimum: u64,
         trusted: &ConsensusPublicKey,
+    ) -> Result<BulletinPage<Post>, ClientError> {
+        self.list_bulletin_posts_with_trust(
+            namespace,
+            cursor,
+            limit,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// List posts in a namespace under deployment trust.
+    pub async fn list_bulletin_posts_with_trust(
+        &self,
+        namespace: &str,
+        cursor: Option<Bytes>,
+        limit: u16,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<BulletinPage<Post>, ClientError> {
         let namespace = namespace_id(namespace)?;
         self.bulletin_page(
@@ -234,6 +316,25 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<BulletinPage<Collaborator>, ClientError> {
+        self.list_bulletin_collaborators_with_trust(
+            namespace,
+            cursor,
+            limit,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// List stored collaborator grants under deployment trust.
+    pub async fn list_bulletin_collaborators_with_trust(
+        &self,
+        namespace: &str,
+        cursor: Option<Bytes>,
+        limit: u16,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<BulletinPage<Collaborator>, ClientError> {
         let namespace = namespace_id(namespace)?;
         self.bulletin_page(
             keys::collaborator_prefix(&namespace),
@@ -253,11 +354,11 @@ impl VeraClient {
         &self,
         key: Vec<u8>,
         minimum: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         valid: impl FnOnce(&T) -> bool,
     ) -> Result<BulletinRecord<T>, ClientError> {
         let response = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Bulletin,
                 &key,
                 minimum,
@@ -283,7 +384,7 @@ impl VeraClient {
         cursor: Option<Bytes>,
         limit: u16,
         minimum: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         valid: impl Fn(&[u8], &T) -> bool,
     ) -> Result<BulletinPage<T>, ClientError> {
         let prefix = Bytes::from(prefix);

@@ -81,6 +81,7 @@ async fn profile_backup_catch_up_and_idle_cost() {
     }
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: 9_451,

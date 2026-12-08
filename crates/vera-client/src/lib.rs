@@ -15,6 +15,8 @@
 
 /// Operator approval types, signing and submission.
 pub mod administration;
+#[cfg(feature = "post-quantum")]
+mod administration_evidence;
 /// Certified ownership-amendment history.
 pub mod amendments;
 /// Anchors in another deployment and policy snapshots verified against them.
@@ -60,6 +62,9 @@ pub mod term;
 pub mod threshold_objects;
 /// Certified token lifecycle reads.
 pub mod tokens;
+/// Authenticated validator transport directories.
+#[cfg(feature = "post-quantum")]
+pub mod validator_transport;
 pub use vera_domain::{
     ExecutionReceipt, MAX_REFUSAL_MESSAGE_BYTES, NativeCallRequest, NativeCallSimulation,
     ReceiptResponse, ReceiptResponseError, Refusal, RefusalKind, RefusingModule, SimulatedLog,

@@ -24,6 +24,11 @@ pub use unsupported_version::UnsupportedVersion;
 mod ancestry;
 pub use ancestry::{Ancestry, AncestryError, AncestryProof, MAX_ANCESTRY_PROOF_BYTES};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod portable_dkg;
+#[cfg(target_arch = "wasm32")]
+pub use portable_dkg::EpochInfo as DkgEpochInfo;
+
 mod block;
 pub use block::{
     BLOCK_FORMAT_VERSION, Block, BlockCfg, DKG_PAYLOAD_CFG, DkgDirectory, DkgPayload,
@@ -45,7 +50,15 @@ pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APP
 mod idents;
 pub use idents::{BlockId, Idents, TxId};
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_native;
+mod native_request;
 mod native_tx;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_native::{
+    HYBRID_NATIVE_TX_TYPE, HybridNativeError, HybridNativeTx, HybridSigningContext,
+};
+pub use native_request::{NativeRequest, NativeRequestError};
 pub use native_tx::{NATIVE_TX_TYPE, NativeTx, NativeTxDecodeError, NativeTxPayload};
 
 mod native_simulation;
@@ -60,6 +73,10 @@ pub use light_block::{
     LIGHT_BLOCK_NAMESPACE, LIGHT_BLOCK_RESPONSE_BYTES, LightBlock, LightBlockError,
     LightConsensusScheme, verify_finalized_artifacts, verify_finalized_block,
     verify_finalized_block_unless, verify_light_block,
+};
+#[cfg(feature = "post-quantum")]
+pub use light_block::{
+    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
 };
 
 #[cfg(any(test, feature = "testing"))]
