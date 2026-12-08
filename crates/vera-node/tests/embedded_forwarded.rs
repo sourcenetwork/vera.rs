@@ -34,8 +34,10 @@ fn forward(devices: &mut [Paired; 2], forwarders: &[Forwarder; 2]) {
     let keys = [devices[0].key.clone(), devices[1].key.clone()];
     for (this, other) in [(0, 1), (1, 0)] {
         let device = &mut devices[this];
-        device.active.p2p_listen = "127.0.0.1:0".parse().unwrap();
-        device.active.p2p_dialable = Some(forwarders[this].address());
+        for config in [&mut device.active, &mut device.backup] {
+            config.p2p_listen = "127.0.0.1:0".parse().unwrap();
+            config.p2p_dialable = Some(forwarders[this].address());
+        }
         reach_at(device, &keys[other], forwarders[other].address());
     }
 }

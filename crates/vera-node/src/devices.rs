@@ -146,8 +146,10 @@ impl DeviceList {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Track `holder` as a primary peer of every epoch: the device that
-    /// validates a home under the newest term this node knows.
+    /// Track `holder` as the only primary peer of every epoch: the device
+    /// that validates a home under the newest term this node knows. The
+    /// epoch's own participants stay accepted as secondary peers, so a node
+    /// dials no device that only follows.
     pub(crate) fn hold(&self, holder: PublicKey) {
         self.lock().holder = Some(holder);
     }
@@ -226,34 +228,47 @@ impl Admitted {
 
     /// Register `peers` of `epoch` with the devices under the next number.
     fn register(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Option<(u64, Feedback)> {
+        let local = self.network.as_ref()?.local.clone();
+        let tracked = self.tracked(&peers, Some(&local));
         let network = self.network.as_mut()?;
-        let TrackedPeers { primary, secondary } = peers;
-        let devices = self
-            .devices
-            .iter()
-            .filter(|device| **device != network.local)
-            .cloned();
-        let secondary = Set::from_iter_dedup(secondary.into_iter().chain(devices));
-        let primary = Set::from_iter_dedup(primary.into_iter().chain(self.holder.clone()));
         let number = self.next;
         self.next += 1;
-        Some((
-            number,
-            (network.registry.register)(number, epoch, TrackedPeers::new(primary, secondary)),
-        ))
+        Some((number, (network.registry.register)(number, epoch, tracked)))
     }
 
     /// The set an epoch registers, with the devices, as [`Self::register`] would.
     fn with_devices(&self, peers: &TrackedPeers<PublicKey>) -> TrackedPeers<PublicKey> {
-        let local = self.network.as_ref().map(|network| &network.local);
+        self.tracked(peers, self.network.as_ref().map(|network| &network.local))
+    }
+
+    /// `peers` with the devices other than `local` as secondary peers and,
+    /// once a holder is known, the holder as the only primary peer.
+    fn tracked(
+        &self,
+        peers: &TrackedPeers<PublicKey>,
+        local: Option<&PublicKey>,
+    ) -> TrackedPeers<PublicKey> {
         let devices = self
             .devices
             .iter()
             .filter(|device| Some(*device) != local)
             .cloned();
+        let Some(holder) = &self.holder else {
+            return TrackedPeers::new(
+                peers.primary.clone(),
+                Set::from_iter_dedup(peers.secondary.iter().cloned().chain(devices)),
+            );
+        };
+        let accepted = peers
+            .secondary
+            .iter()
+            .chain(peers.primary.iter())
+            .cloned()
+            .chain(devices)
+            .filter(|peer| peer != holder);
         TrackedPeers::new(
-            Set::from_iter_dedup(peers.primary.iter().cloned().chain(self.holder.clone())),
-            Set::from_iter_dedup(peers.secondary.iter().cloned().chain(devices)),
+            Set::from_iter_dedup([holder.clone()]),
+            Set::from_iter_dedup(accepted),
         )
     }
 

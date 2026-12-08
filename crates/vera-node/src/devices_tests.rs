@@ -81,6 +81,18 @@ fn every_tracked_set_gains_the_devices_as_secondary_peers() {
 }
 
 #[test]
+fn a_known_holder_is_the_only_primary_peer_and_the_participants_stay_accepted() {
+    let (recorded, list, mut manager) = manager(&[1, 2]);
+    list.hold(key(2));
+
+    let _ = manager.track(3, TrackedPeers::new(set(&[1]), set(&[5])));
+
+    let tracked = recorded.taken();
+    assert_eq!(tracked[0].1.primary, set(&[2]));
+    assert_eq!(tracked[0].1.secondary, set(&[1, 5]));
+}
+
+#[test]
 fn a_node_without_devices_tracks_what_it_was_given() {
     let (recorded, _, mut manager) = manager(&[]);
     let peers = TrackedPeers::new(set(&[1]), set(&[2]));
