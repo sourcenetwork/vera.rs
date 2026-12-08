@@ -2287,6 +2287,14 @@ async fn hybrid_backup_after_activation(
         follower.stop().await?;
         let activated = follower_settings.activated(dealt.keys().clone())?;
         let reopened = EmbeddedNode::start(activated.clone()).await?;
+        // The reopened holder serves on a port of its own, and once the deployment
+        // enters another epoch only it serves that epoch's committee.
+        schedule.sources.lock().unwrap().push(format!(
+            "http://{}",
+            reopened
+                .rpc_addr()
+                .expect("the restarted holder serves RPC")
+        ));
         assert_eq!(
             reopened.hybrid_term_authorization(),
             Some(authorization.clone())
