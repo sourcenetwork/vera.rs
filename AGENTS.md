@@ -773,10 +773,13 @@ that dialed in by its answers. A device that may not propose announces
 nothing. A backup takes an announcement from a listed device that holds the
 term it follows (`EmbeddedNode::active_address`, `active_moved`); nothing is
 stored. See docs/embedded-node.md#an-active-device-that-moved. Devices ask each other where
-they stand on channel 14. An active device whose newest block is older than
-`Switching::freshness` asks the others under its transport key before it
-builds and again before a built block reaches consensus, and an active device
-asks again every `Switching::freshness` in the background. A question carries
+they stand on channel 14. An active device that lists other devices asks
+them under its transport key before its first proposal after every start,
+whatever the age of its newest block, and so does one whose newest block is
+older than `Switching::freshness`: before it builds and again before a built
+block reaches consensus. Nobody answering within `Switching::answer_timeout`
+lets it propose. An active device asks again every `Switching::freshness` in
+the background. A question carries
 the asker's standing and is answered while the asked device asks itself.
 An answer stops the proposal: a verified later certificate demotes the device
 (`EmbeddedNode::demoted`), anything else is a `Contest`
