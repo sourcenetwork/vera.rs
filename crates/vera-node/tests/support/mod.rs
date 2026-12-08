@@ -36,12 +36,22 @@ resources:
 /// `:0` can be taken by another node's outgoing connection before the device
 /// that was given it binds, so the ports come from a range the system does
 /// not assign; each process starts at its own offset in it.
+///
+/// A port is free between this check and the node's bind, and test processes
+/// started together have neighbouring offsets, so a process takes a port only
+/// under a lock file it holds until it exits.
 pub(crate) fn listen_address() -> std::net::SocketAddr {
-    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU16, Ordering},
+    };
 
     const FIRST: u16 = 20_000;
     const SPAN: u16 = 12_000;
     static NEXT: AtomicU16 = AtomicU16::new(0);
+    static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    let locks = std::env::temp_dir().join("vera-node-test-ports");
+    std::fs::create_dir_all(&locks).unwrap();
     let start = u16::try_from(std::process::id() % u32::from(SPAN)).unwrap();
     loop {
         let step = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -50,7 +60,19 @@ pub(crate) fn listen_address() -> std::net::SocketAddr {
             "no free loopback port below the ephemeral range"
         );
         let port = FIRST + (start + step) % SPAN;
+        let Ok(lock) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(locks.join(port.to_string()))
+        else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
         if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            HELD.lock().unwrap().push(lock);
             return listener.local_addr().unwrap();
         }
     }

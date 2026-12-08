@@ -81,16 +81,18 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-    /// Forward from a port the system chooses to `target`.
+    /// Forward to `target` from a free port outside the system's ephemeral
+    /// range, so that no outgoing connection takes it while a test has
+    /// dropped the forwarder and means to open it again.
     pub(crate) fn new(target: SocketAddr) -> Self {
-        Self::listen("127.0.0.1:0".parse().unwrap(), Some(target))
+        Self::listen(super::support::listen_address(), Some(target))
     }
 
-    /// Hold a port the system chooses and refuse connections until
-    /// [`Self::retarget`] names the listener to forward to, as for a node
-    /// that binds its own port when it starts.
+    /// Hold such a port and refuse connections until [`Self::retarget`]
+    /// names the listener to forward to, as for a node that binds its own
+    /// port when it starts.
     pub(crate) fn pending() -> Self {
-        Self::listen("127.0.0.1:0".parse().unwrap(), None)
+        Self::listen(super::support::listen_address(), None)
     }
 
     /// Forward from `address`, which an earlier forwarder may have held.

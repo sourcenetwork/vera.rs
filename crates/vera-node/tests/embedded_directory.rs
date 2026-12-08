@@ -1,5 +1,11 @@
 //! The directory of an embedded node: free once the node stops, refused while one runs.
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{net::SocketAddr, path::Path, time::Duration};
 
 use vera_jsonrpc::LocalRpcError;
@@ -20,10 +26,7 @@ fn config(directory: &Path) -> EmbeddedConfig {
         },
         timestamp: 1_800_000_000,
     };
-    let listen: SocketAddr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listen: SocketAddr = support::listen_address();
     EmbeddedConfig::new(directory, genesis, listen)
 }
 

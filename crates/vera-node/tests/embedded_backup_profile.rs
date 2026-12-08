@@ -1,6 +1,12 @@
 //! Measures a backup following an embedded single-validator node. Run explicitly:
 //! `cargo test --release -p vera-node --test embedded_backup_profile -- --ignored --nocapture`
 
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
+
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -50,10 +56,7 @@ fn seconds(variable: &str, default: u64) -> Duration {
 }
 
 fn listen() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    support::listen_address()
 }
 
 async fn status(node: &EmbeddedNode) -> NodeStatus {

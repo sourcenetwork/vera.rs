@@ -17,11 +17,12 @@ mod support;
 
 use std::time::Duration;
 
+use alloy_primitives::B256;
 use devices::{Paired, certify, hand_over, pair, reach_at};
 use proxy::Forwarder;
-use short_epochs::height;
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
+use vera_domain::ReceiptResponse;
 use vera_node::EmbeddedNode;
 
 const FRESHNESS: Duration = Duration::from_secs(30);
@@ -46,14 +47,25 @@ fn start_behind(config: &vera_node::EmbeddedConfig, forwarder: &Forwarder) -> Em
     node
 }
 
-/// Whether `node` finalizes nothing for `quiet` while its active device
-/// keeps finalizing at the daemon's cadence.
-fn cut_off(node: &EmbeddedNode, quiet: Duration) -> bool {
-    // Blocks already on their way arrive first.
-    std::thread::sleep(Duration::from_secs(2));
-    let reached = height(node);
+/// Have `active` finalize a write and return it if `node` still has no
+/// receipt for it `quiet` later. A backup that lags behind its active device
+/// goes on applying blocks it received before it was cut off, so its height
+/// does not tell; a write submitted after the cut can reach it only through
+/// a connection.
+fn cut_off(
+    node: &EmbeddedNode,
+    active: &EmbeddedNode,
+    signer: &BlsSigner,
+    quiet: Duration,
+) -> Option<B256> {
+    let written = finalize_a_write(active, signer);
     std::thread::sleep(quiet);
-    height(node) == reached
+    let receipt: Option<ReceiptResponse> = block_on(
+        node.rpc()
+            .request("vera_getReceiptProof", vec![serde_json::json!(written)]),
+    )
+    .unwrap();
+    receipt.is_none().then_some(written)
 }
 
 #[test]
@@ -83,8 +95,8 @@ fn devices_known_by_forwarded_addresses_reconnect_and_switch_through_them() {
     let [to_laptop, to_phone] = forwarders;
     let laptop_address = to_laptop.address();
     drop(to_laptop);
-    assert!(cut_off(&phone, Duration::from_secs(10)));
-    let while_away = finalize_a_write(&laptop, &signer);
+    let while_away = cut_off(&phone, &laptop, &signer, Duration::from_secs(10))
+        .expect("the phone must not reach the laptop");
     let to_laptop = Forwarder::at(laptop_address, listeners[0]);
     await_certified_receipt(&phone, while_away);
 
@@ -100,8 +112,8 @@ fn devices_known_by_forwarded_addresses_reconnect_and_switch_through_them() {
     // device the same way, and comes back through it.
     let phone_address = to_phone.address();
     drop(to_phone);
-    assert!(cut_off(&laptop, Duration::from_secs(10)));
-    let while_away = finalize_a_write(&phone, &signer);
+    let while_away = cut_off(&laptop, &phone, &signer, Duration::from_secs(10))
+        .expect("the laptop must not reach the phone");
     let _to_phone = Forwarder::at(phone_address, listeners[1]);
     await_certified_receipt(&laptop, while_away);
     drop(to_laptop);
@@ -141,7 +153,10 @@ fn a_forwarded_address_that_changes_takes_a_restart_of_both_devices() {
     let moved_address = moved.address();
     drop(moved);
     let moved = Forwarder::at(moved_address, laptop.p2p_addr());
-    assert!(cut_off(&phone, Duration::from_secs(10)));
+    assert!(
+        cut_off(&phone, &laptop, &signer, Duration::from_secs(10)).is_some(),
+        "the phone must dial the address the laptop announces"
+    );
 
     // Restarted, the laptop announces the new address, and the restarted
     // phone comes back through it after the forwarder is dropped again.
@@ -153,8 +168,8 @@ fn a_forwarded_address_that_changes_takes_a_restart_of_both_devices() {
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     let address = moved.address();
     drop(moved);
-    assert!(cut_off(&phone, Duration::from_secs(5)));
-    let while_away = finalize_a_write(&laptop, &signer);
+    let while_away = cut_off(&phone, &laptop, &signer, Duration::from_secs(5))
+        .expect("the phone must not reach the laptop");
     let _forwarders = [Forwarder::at(address, laptop.p2p_addr()), to_phone];
     await_certified_receipt(&phone, while_away);
     block_on(phone.stop()).unwrap();

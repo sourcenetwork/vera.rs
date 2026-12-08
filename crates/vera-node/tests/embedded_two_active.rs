@@ -58,10 +58,7 @@ fn stays_at(node: &EmbeddedNode, quiet: Duration) -> bool {
 
 /// A loopback address no node listens on yet.
 fn fresh_listen() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    support::listen_address()
 }
 
 /// `backup` on an address of its own for a first run. The active device

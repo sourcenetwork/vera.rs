@@ -2,6 +2,11 @@
 
 #[path = "support/home_trust.rs"]
 mod home_trust;
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
+mod support;
 
 use std::{
     collections::BTreeSet,
@@ -37,10 +42,7 @@ async fn start(directory: &std::path::Path, chain_id: u64, settled: Duration) ->
             .unwrap()
             .as_secs(),
     };
-    let listen = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let listen = support::listen_address();
     let mut config = EmbeddedConfig::new(directory, genesis, listen);
     config.pacing = Some(SoloPacing {
         idle: EmbeddedConfig::HEARTBEAT,

@@ -1415,8 +1415,6 @@ async fn recover_mldsa65_snapshot(
     // A four-member deployment needs three signatures. With another validator
     // stopped, the restarted validator is required for the successor quorum.
     cluster.kill_node(0);
-    // A block finalized before the kill may lack the restarted validator's vote,
-    // so its signature is checked on a height certified after it.
     let minimum_recovered_height =
         minimum_recovered_height.max(validator.block_number().await.unwrap() + 3);
     let rotated_height = successor_boundary + 2;
@@ -1432,36 +1430,56 @@ async fn recover_mldsa65_snapshot(
         use commonware_codec::{Copying, Read as _, ReadExt as _};
         use commonware_consensus::simplex::types::Proposal;
         use commonware_cryptography::certificate::Signers;
-        let schedule = Mldsa65EvidenceStore::new(&evidence_dir)
-            .restore_for_startup(
-                &anchor,
-                published.epoch,
-                minimum_recovered_height / epoch_length,
-            )
-            .unwrap()
-            .unwrap();
-        let revision = finalized_with_trust(&validator, minimum_recovered_height, &schedule)
-            .await
-            .unwrap();
-        let artifacts = revision.artifacts().unwrap();
-        let mut certificate = Copying(&artifacts.finalization);
-        let proposal = Proposal::<vera_domain::ConsensusDigest>::read(&mut certificate).unwrap();
-        let checkpoint = schedule
-            .checkpoint_at(proposal.round.epoch().get())
-            .unwrap();
+        // Votes the stopped validator sent before it was killed can still
+        // complete certificates above any height read after the kill, and a
+        // certificate holds the first quorum of votes. The first certificate
+        // without the stopped validator was formed by the three that remain.
         let recovered = &keys.participants()[node_index];
-        let position = checkpoint
-            .validators
-            .iter()
-            .position(|(identity, _)| identity == recovered)
-            .expect("the resumed validator still belongs to the quorum");
-        let signers = Signers::read_cfg(&mut certificate, &checkpoint.validators.len()).unwrap();
-        assert!(
-            signers
-                .iter()
-                .any(|signer| signer.get() as usize == position),
-            "the resumed validator must sign the certificate"
-        );
+        let stopped = &keys.participants()[0];
+        let mut height = minimum_recovered_height;
+        let signed = tokio::time::timeout(deadline, async {
+            loop {
+                while validator.block_number().await.unwrap() < height {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let schedule = Mldsa65EvidenceStore::new(&evidence_dir)
+                    .restore_for_startup(&anchor, published.epoch, height / epoch_length)
+                    .unwrap()
+                    .unwrap();
+                let revision = finalized_with_trust(&validator, height, &schedule)
+                    .await
+                    .unwrap();
+                let artifacts = revision.artifacts().unwrap();
+                let mut certificate = Copying(&artifacts.finalization);
+                let proposal =
+                    Proposal::<vera_domain::ConsensusDigest>::read(&mut certificate).unwrap();
+                let checkpoint = schedule
+                    .checkpoint_at(proposal.round.epoch().get())
+                    .unwrap();
+                let position = |identity| {
+                    checkpoint
+                        .validators
+                        .iter()
+                        .position(|(member, _)| member == identity)
+                        .expect("the validator belongs to the quorum")
+                };
+                let signers =
+                    Signers::read_cfg(&mut certificate, &checkpoint.validators.len()).unwrap();
+                let signed = |identity| {
+                    let position = position(identity);
+                    signers
+                        .iter()
+                        .any(|signer| signer.get() as usize == position)
+                };
+                if !signed(stopped) {
+                    return signed(recovered);
+                }
+                height += 1;
+            }
+        })
+        .await
+        .expect("a certificate formed without the stopped validator");
+        assert!(signed, "the resumed validator must sign the certificate");
     }
 
     let consumer_state = consumer
