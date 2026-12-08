@@ -13,7 +13,6 @@ mod set;
 #[cfg(test)]
 mod tests;
 mod transport;
-pub(in crate::vera) use transport::DEVICE_TRANSPORT_KEY_TAG;
 
 pub use error::DeviceError;
 pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};

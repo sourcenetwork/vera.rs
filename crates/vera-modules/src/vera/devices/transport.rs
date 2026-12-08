@@ -9,7 +9,7 @@ use crate::vera::{Result, VeraError, VeraModule};
 
 const KEY_PREFIX: &[u8] = b"device/hybrid-transport/v1/";
 const POSSESSION_DOMAIN: &[u8] = b"vera/device-mldsa65-transport-possession/v1\0";
-pub(in crate::vera) const DEVICE_TRANSPORT_KEY_TAG: u8 = 2;
+const DEVICE_TRANSPORT_KEY_TAG: u8 = 2;
 const ENROLLMENT_BYTES: usize = 32 + 32 + 8 + PUBLIC_KEY_BYTES + SIGNATURE_BYTES;
 
 /// Current hybrid key of a device, scoped to one admission.

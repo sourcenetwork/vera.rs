@@ -218,11 +218,9 @@ impl VeraModule {
         generation: u64,
         changed_at: u64,
     ) -> Result<()> {
-        if self
-            .mldsa65_key_binding(&public_key)
-            .and_then(|binding| binding.first())
-            == Some(&super::devices::DEVICE_TRANSPORT_KEY_TAG)
-        {
+        // A key bound to a validator's finality or transport identity, or to
+        // a device's transport admission, signs nothing else.
+        if self.mldsa65_key_binding(&public_key).is_some() {
             return Err(invalid("hybrid command signing must use a dedicated key"));
         }
         let record = CommandKeyRecord {

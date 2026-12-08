@@ -358,6 +358,11 @@ impl VeraModule {
         )
         .map_err(invalid)?;
 
+        if self.has_command_public_key(&enrollment.public_key)? {
+            return Err(invalid(
+                "a validator ML-DSA key must differ from every command key",
+            ));
+        }
         let mut binding = [0; 33];
         binding[0] = purpose.tag();
         binding[1..].copy_from_slice(&enrollment.identity);
@@ -383,6 +388,11 @@ impl VeraModule {
         keys: impl IntoIterator<Item = ([u8; 32], [u8; PUBLIC_KEY_BYTES])>,
     ) -> Result<()> {
         for (identity, key) in keys {
+            if self.has_command_public_key(&key)? {
+                return Err(invalid(
+                    "a validator ML-DSA key must differ from every command key",
+                ));
+            }
             let mut binding = [0; 33];
             binding[0] = KeyPurpose::Transport.tag();
             binding[1..].copy_from_slice(&identity);
