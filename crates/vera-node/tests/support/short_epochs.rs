@@ -19,8 +19,9 @@ use super::support::block_on;
 
 pub(crate) const BLOCKS_PER_EPOCH: u64 = 32;
 
-/// How many devices a home's genesis lists with voter keys.
-pub(crate) const LISTED: usize = 3;
+/// How many devices a home's genesis lists with voter keys unless a test
+/// names another count.
+pub(crate) const LISTED: usize = 2;
 
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
@@ -32,6 +33,15 @@ pub(crate) struct Home {
 }
 
 impl Home {
+    /// The home whose record is `record`, created by [`home`] from `seed`
+    /// with `listed` devices: what a test's child process rebuilds.
+    pub(crate) fn restore(record: Vec<u8>, seed: u64, listed: usize) -> Self {
+        Self {
+            record,
+            devices: listed_devices(seed, listed),
+        }
+    }
+
     pub(crate) fn record(&self) -> &[u8] {
         &self.record
     }
@@ -44,9 +54,22 @@ impl Home {
         SoloGenesis::of_record(&self.record).unwrap()
     }
 
+    /// This home with `genesis` as its record, its devices unchanged.
+    pub(crate) fn with_genesis(&self, genesis: &VeraGenesis) -> Self {
+        Self {
+            record: serde_json::to_vec_pretty(genesis).unwrap(),
+            devices: self.devices.clone(),
+        }
+    }
+
     /// The transport key of listed device `index`.
     pub(crate) fn device(&self, index: usize) -> &DeviceKey {
         &self.devices[index].0
+    }
+
+    /// How many devices the genesis lists with voter keys.
+    pub(crate) const fn listed(&self) -> usize {
+        self.devices.len()
     }
 
     /// The device that created the home and holds term 0.
@@ -55,15 +78,21 @@ impl Home {
     }
 
     /// Give `directory` the voter key of listed device `index`, as that device
-    /// created it there, and the device's transport key.
+    /// created it there, and the device's transport key, unless it holds them.
     pub(crate) fn install(&self, directory: &Path, index: usize) {
         let (key, seed) = &self.devices[index];
         let public = vera_crypto::mldsa65::SigningKey::from_seed(seed).public_key();
         let voters = directory.join("mldsa65-voters");
         std::fs::create_dir_all(&voters).unwrap();
         let name = hex::encode(Sha256::hash(&[public.as_slice()]).0);
-        vera_cli::write_private(voters.join(format!("{name}.seed")), seed).unwrap();
-        vera_cli::write_private(directory.join("transport.key"), &key.encode()).unwrap();
+        let seed_file = voters.join(format!("{name}.seed"));
+        if !seed_file.exists() {
+            vera_cli::write_private(seed_file, seed).unwrap();
+        }
+        let transport = directory.join("transport.key");
+        if !transport.exists() {
+            vera_cli::write_private(transport, &key.encode()).unwrap();
+        }
     }
 }
 
@@ -75,6 +104,17 @@ fn seeded(seed: u64, index: usize, purpose: u8) -> [u8; 32] {
     Sha256::hash(&[bytes.as_slice()]).0
 }
 
+fn listed_devices(seed: u64, listed: usize) -> Vec<(DeviceKey, [u8; 32])> {
+    (0..listed)
+        .map(|index| {
+            (
+                DeviceKey::decode(&seeded(seed, index, 1)).unwrap(),
+                seeded(seed, index, 2),
+            )
+        })
+        .collect()
+}
+
 /// A home created from `seed` with [`LISTED`] devices.
 pub(crate) fn deployment(chain_id: u64, seed: u64) -> Home {
     deployment_under(
@@ -84,6 +124,20 @@ pub(crate) fn deployment(chain_id: u64, seed: u64) -> Home {
             threshold: 1,
             keys: vec![ACCOUNT_KEY.into()],
         },
+    )
+}
+
+/// [`deployment`] listing `listed` devices.
+pub(crate) fn deployment_listing(chain_id: u64, seed: u64, listed: usize) -> Home {
+    home(
+        chain_id,
+        seed,
+        OperatorPolicy {
+            threshold: 1,
+            keys: vec![ACCOUNT_KEY.into()],
+        },
+        listed,
+        &[],
     )
 }
 
@@ -101,14 +155,7 @@ pub(crate) fn home(
     listed: usize,
     others: &[vera_domain::PublicKey],
 ) -> Home {
-    let devices: Vec<_> = (0..listed)
-        .map(|index| {
-            (
-                DeviceKey::decode(&seeded(seed, index, 1)).unwrap(),
-                seeded(seed, index, 2),
-            )
-        })
-        .collect();
+    let devices = listed_devices(seed, listed);
     let creator = devices[0].0.public_key();
     let (epoch_info, _) = vera_node::trusted_setup(seed, [creator.clone()]).unwrap();
     let genesis = VeraGenesis {

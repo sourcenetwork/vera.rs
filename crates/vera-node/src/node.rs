@@ -222,6 +222,14 @@ pub async fn run_node_with_options(
         (None, None) => config.validator_key()?,
     };
     let local = signing_key.public_key();
+    // Term 0 is its creator's. Another device validates only under a
+    // certificate naming it, which the stored term record checks.
+    if is_home_validator
+        && term_record.deciding().is_none()
+        && local != crate::solo::creator(&genesis)?
+    {
+        return Err(crate::TermRefusal::NotCertified.into());
+    }
     let validator_index = match peers.participants.iter().position(|pk| *pk == local) {
         Some(_) if is_backup => anyhow::bail!("a backup cannot run under a validator key"),
         Some(index) => index,

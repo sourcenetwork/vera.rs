@@ -2,7 +2,7 @@
 
 #[path = "support/backup.rs"]
 mod backup;
-#[expect(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;

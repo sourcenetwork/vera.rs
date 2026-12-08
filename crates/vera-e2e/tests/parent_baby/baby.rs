@@ -6,7 +6,7 @@ use alloy_primitives::B256;
 use vera_client::{BlsSigner, VeraClient};
 use vera_domain::{ConsensusPublicKey, LightBlock, TermCertificate, TermChange};
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis};
+use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis};
 
 const POLICY: &str = "\
 name: shared-home
@@ -52,9 +52,9 @@ pub(crate) fn operators() -> OperatorPolicy {
     }
 }
 
-/// A new deployment dealt in memory, as a host keeps it in its keystore.
-pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
-    let identity = SoloGenesis {
+/// The identity of a new home, which the device that opens it creates.
+pub(crate) fn deal(chain_id: u64) -> SoloGenesis {
+    SoloGenesis {
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
@@ -64,20 +64,16 @@ pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs(),
-    };
-    SoloDeployment::create(&identity, loopback()).unwrap()
+    }
 }
 
 impl Baby {
-    /// Open `deployment` in `directory`. `continuous` proposes at the daemon's
-    /// cadence instead of waiting for requests, so the chain grows on its own.
-    pub(crate) async fn open(
-        directory: &Path,
-        deployment: SoloDeployment,
-        continuous: bool,
-    ) -> Self {
-        let chain_id = deployment.identity().unwrap().chain_id;
-        let mut config = EmbeddedConfig::adopt(directory, deployment, loopback()).unwrap();
+    /// Open the home `identity` names in `directory`, creating it there.
+    /// `continuous` proposes at the daemon's cadence instead of waiting for
+    /// requests, so the chain grows on its own.
+    pub(crate) async fn open(directory: &Path, identity: SoloGenesis, continuous: bool) -> Self {
+        let chain_id = identity.chain_id;
+        let mut config = EmbeddedConfig::new(directory, identity, loopback());
         config.rpc_listen = Some(loopback());
         if continuous {
             config.pacing = None;

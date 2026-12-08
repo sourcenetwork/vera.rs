@@ -104,11 +104,12 @@ pub enum TermRefusal {
     #[cfg(feature = "post-quantum")]
     #[error("another device holds hybrid term {0}")]
     SupersededHybrid(u64),
-    /// This device followed the deployment as a backup and has accepted no
-    /// certificate naming it since. It becomes active through a term
+    /// This device followed the deployment as a backup, or did not create
+    /// it, and has accepted no certificate naming it since. It becomes
+    /// active through a term
     /// certificate, or by resuming as the holder of its term
     /// (`EmbeddedNode::resume_stopped`).
-    #[error("this device was a backup and has accepted no term certificate naming it since")]
+    #[error("this device has accepted no term certificate naming it as the validator")]
     NotCertified,
     /// This device holds the newest term it knows of and was marked to take
     /// its stores again from another device. Its stores hold the votes and

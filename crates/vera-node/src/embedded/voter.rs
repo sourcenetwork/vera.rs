@@ -23,13 +23,10 @@ impl EmbeddedNode {
     /// record and [`Self::genesis_id`] determine: epoch 0, the home rule and
     /// the committee's commitment. Every device of the home returns the same.
     pub fn finality_pin(&self) -> Result<Mldsa65ActivationPin, EmbedError> {
-        HomeGenesis::of(
-            &self.node.genesis,
-            vera_domain::BlockId(self.genesis_id.into()),
-        )
-        .map_err(|error| SoloError::Genesis(format!("{error:#}")))?
-        .map(|home| home.pin())
-        .ok_or_else(|| SoloError::Genesis("the deployment is not a home".into()).into())
+        HomeGenesis::of(&self.node.genesis, vera_domain::BlockId(self.genesis_id))
+            .map_err(|error| SoloError::Genesis(format!("{error:#}")))?
+            .map(|home| home.pin())
+            .ok_or_else(|| SoloError::Genesis("the deployment is not a home".into()).into())
     }
 
     /// This device's voter key enrollment, for the account key to approve

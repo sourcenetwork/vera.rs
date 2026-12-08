@@ -434,7 +434,7 @@ impl EmbeddedNode {
     }
 
     /// Refuse a call on a node that a switch stopped and did not start again.
-    fn running(&self) -> Result<(), EmbedError> {
+    const fn running(&self) -> Result<(), EmbedError> {
         if self.interrupted {
             return Err(EmbedError::Interrupted);
         }

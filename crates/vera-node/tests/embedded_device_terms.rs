@@ -4,9 +4,10 @@
 #[expect(dead_code, reason = "these tests change no device")]
 #[path = "support/device_terms.rs"]
 mod device_terms;
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -19,20 +20,16 @@ use short_epochs::height;
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
 use vera_domain::{TermCertificate, TermError};
-use vera_genesis::VeraGenesis;
-use vera_node::{EmbedError, EmbeddedNode, SoloDeployment, TermRefusal};
+use vera_node::{EmbedError, EmbeddedNode, TermRefusal};
 
 const WINDOW: Duration = Duration::from_secs(30);
 
-/// `deployment` with epochs long enough for its peer sets to hold four
-/// backups beside the validator.
-fn tracking_four_backups(deployment: &SoloDeployment) -> SoloDeployment {
-    let mut genesis: VeraGenesis = serde_json::from_slice(deployment.record()).unwrap();
+/// `home` with epochs long enough for its peer sets to hold four backups
+/// beside the validator.
+fn tracking_four_backups(home: &short_epochs::Home) -> short_epochs::Home {
+    let mut genesis = home.genesis();
     genesis.blocks_per_epoch = 2 * short_epochs::BLOCKS_PER_EPOCH;
-    SoloDeployment::new(
-        serde_json::to_vec_pretty(&genesis).unwrap(),
-        deployment.keys().clone(),
-    )
+    home.with_genesis(&genesis)
 }
 
 #[test]
@@ -60,7 +57,7 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
     );
     assert!(certificate.approvals.is_empty());
 
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     assert_eq!(phone.term(), 1);
     assert!(
         block_on(laptop.follow(certificate.clone()))
@@ -83,7 +80,7 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
 fn two_backups_take_the_deployment_over_while_the_active_device_is_stopped() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_702;
-    let dealt = short_epochs::deployment(chain_id, 302);
+    let dealt = short_epochs::deployment_listing(chain_id, 302, 3);
     let [first, second, third] = devices::devices(
         [
             directories[0].path(),
@@ -115,7 +112,7 @@ fn two_backups_take_the_deployment_over_while_the_active_device_is_stopped() {
             approve(&backups[other], &change),
         ],
     );
-    block_on(backups[taker].take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(backups[taker].take_over(certificate.clone())).unwrap();
     assert_eq!(backups[taker].term(), 1);
     // The other backup followed the stopped device and now follows the taker.
     block_on(backups[other].follow(certificate)).unwrap();
@@ -148,7 +145,7 @@ fn one_device_does_not_take_over_alone_and_does_with_the_account_key() {
     let change = takeover_change(&phone);
     let alone = TermCertificate::by_devices(change, vec![approve(&phone, &change)]);
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), alone.clone())),
+        block_on(phone.take_over(alone.clone())),
         Err(EmbedError::Term(TermRefusal::Certificate(
             TermError::Devices { required: 2 }
         )))
@@ -157,12 +154,12 @@ fn one_device_does_not_take_over_alone_and_does_with_the_account_key() {
     let mut mixed = certify(change);
     mixed.devices = alone.devices;
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), mixed)),
+        block_on(phone.take_over(mixed)),
         Err(EmbedError::Term(TermRefusal::Certificate(TermError::Mixed)))
     ));
     assert_eq!(phone.term(), 0);
 
-    block_on(phone.take_over(dealt.keys().clone(), certify(change))).unwrap();
+    block_on(phone.take_over(certify(change))).unwrap();
     assert_eq!(phone.term(), 1);
     let after = finalize_a_write(&phone, &signer);
     for written in [before, after] {
@@ -175,7 +172,7 @@ fn one_device_does_not_take_over_alone_and_does_with_the_account_key() {
 fn two_of_five_devices_do_not_take_the_deployment_over_and_three_do() {
     let directories = [(); 5].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_704;
-    let dealt = tracking_four_backups(&short_epochs::deployment(chain_id, 304));
+    let dealt = tracking_four_backups(&short_epochs::deployment_listing(chain_id, 304, 5));
     let [first, rest @ ..] = devices::devices(
         directories.each_ref().map(|directory| directory.path()),
         &dealt,
@@ -201,7 +198,7 @@ fn two_of_five_devices_do_not_take_the_deployment_over_and_three_do() {
         ],
     );
     assert!(matches!(
-        block_on(backups[taker].take_over(dealt.keys().clone(), pair)),
+        block_on(backups[taker].take_over(pair)),
         Err(EmbedError::Term(TermRefusal::Certificate(
             TermError::Devices { required: 3 }
         )))
@@ -216,7 +213,7 @@ fn two_of_five_devices_do_not_take_the_deployment_over_and_three_do() {
             approve(&backups[others[1]], &change),
         ],
     );
-    block_on(backups[taker].take_over(dealt.keys().clone(), majority.clone())).unwrap();
+    block_on(backups[taker].take_over(majority.clone())).unwrap();
     assert_eq!(backups[taker].term(), 1);
     block_on(backups[others[2]].follow(majority)).unwrap();
 
@@ -233,7 +230,7 @@ fn two_of_five_devices_do_not_take_the_deployment_over_and_three_do() {
 fn the_outgoing_and_the_incoming_device_of_four_need_a_third() {
     let directories = [(); 4].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_705;
-    let dealt = short_epochs::deployment(chain_id, 305);
+    let dealt = short_epochs::deployment_listing(chain_id, 305, 4);
     let [first, second, rest @ ..] = devices::devices(
         directories.each_ref().map(|directory| directory.path()),
         &dealt,
@@ -255,7 +252,7 @@ fn the_outgoing_and_the_incoming_device_of_four_need_a_third() {
         vec![approve(&laptop, &change), approve(&phone, &change)],
     );
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), two.clone())),
+        block_on(phone.take_over(two.clone())),
         Err(EmbedError::Term(TermRefusal::Certificate(
             TermError::Devices { required: 3 }
         )))
@@ -264,7 +261,7 @@ fn the_outgoing_and_the_incoming_device_of_four_need_a_third() {
     three.push(approve(&others[0], &change));
     let certificate = TermCertificate::by_devices(change, three);
 
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     assert_eq!(phone.term(), 1);
     assert!(block_on(laptop.follow(certificate)).unwrap().is_empty());
     let after = finalize_a_write(&phone, &signer);

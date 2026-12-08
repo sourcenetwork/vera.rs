@@ -3,17 +3,17 @@
 #[expect(dead_code, reason = "these tests do not wait for heights")]
 #[path = "support/backup.rs"]
 mod backup;
-#[expect(dead_code, reason = "these tests hand over without reading blocks")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
 
 use std::time::Duration;
 
-use devices::{certify, devices_with, hand_over};
+use devices::{certify, devices, hand_over};
 use short_epochs::{deployment, height};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
@@ -112,18 +112,11 @@ fn a_device_added_at_runtime_takes_over_and_the_set_outlives_both_switches() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_603;
     let dealt = deployment(chain_id, 203);
-    let keys = [
-        DeviceKey::generate().unwrap(),
-        DeviceKey::generate().unwrap(),
-    ];
-    let addresses = [0, 1]
-        .map(|index| short_epochs::settings(directories[index].path(), &dealt, true).p2p_listen);
-    let mut devices = devices_with(
+    let keys = [dealt.device(0).clone(), dealt.device(1).clone()];
+    let mut devices = devices(
         [directories[0].path(), directories[1].path()],
         &dealt,
         FRESHNESS,
-        keys.clone(),
-        addresses,
     );
     // The laptop starts as the only device; the phone lists the laptop.
     let phone_device = devices[0]
@@ -141,7 +134,7 @@ fn a_device_added_at_runtime_takes_over_and_the_set_outlives_both_switches() {
         Vec::new(),
         vec![Device {
             key: keys[0].public_key(),
-            address: addresses[0],
+            address: devices[0].active.p2p_listen,
         }],
     ));
     assert!(matches!(
@@ -165,7 +158,7 @@ fn a_device_added_at_runtime_takes_over_and_the_set_outlives_both_switches() {
         refused,
         Err(EmbedError::Devices(DeviceRefusal::Successor(_)))
     ));
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     block_on(laptop.follow(certificate)).unwrap();
     await_certified_receipt(&laptop, finalize_a_write(&phone, &signer));
 
@@ -179,7 +172,7 @@ fn a_device_added_at_runtime_takes_over_and_the_set_outlives_both_switches() {
     // Started again as the active device, the laptop admits the phone from
     // the list it was given while it ran.
     let certificate = certify(hand_over(&phone, &keys[0].public_key()));
-    block_on(laptop.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(laptop.take_over(certificate.clone())).unwrap();
     block_on(phone.follow(certificate)).unwrap();
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     block_on(phone.stop()).unwrap();

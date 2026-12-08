@@ -156,16 +156,6 @@ fn a_directory_holding_several_voter_keys_is_refused() {
 }
 
 #[test]
-fn another_device_cannot_validate_a_home_from_the_creators_directory() {
-    let directory = tempfile::tempdir().unwrap();
-    let creator = DeviceKey::generate().unwrap();
-    prepare_home(&config(directory.path()), &identity(), &creator).unwrap();
-    let other = DeviceKey::generate().unwrap();
-
-    assert!(prepare_home(&config(directory.path()), &identity(), &other).is_err());
-}
-
-#[test]
 fn a_resumed_start_still_rejects_a_different_identity() {
     let directory = tempfile::tempdir().unwrap();
     let device = DeviceKey::generate().unwrap();

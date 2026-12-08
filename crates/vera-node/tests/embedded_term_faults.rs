@@ -2,9 +2,10 @@
 //! finalization certificate stored without its block, and a start
 //! interrupted while consensus storage is cleared.
 
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -146,7 +147,7 @@ fn a_backup_takes_over_past_the_certificate_of_a_block_it_never_received() {
     let cut = height(&phone);
     let certificate = certify(takeover_change(&phone));
     assert_eq!(certificate.change.cut.height, cut);
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     let other = BlsSigner::new(82u64.into(), chain_id).unwrap();
     let after = finalize_a_write(&phone, &other);
     // The first block of the term is certified as the phone built it.
@@ -168,7 +169,7 @@ fn a_backup_takes_over_past_the_certificate_of_a_block_it_never_received() {
     // The phone restarts on the journal it began at the cut, and from here
     // builds a block only for a request.
     block_on(phone.stop()).unwrap();
-    let mut quiet = second.backup.activated(dealt.keys().clone()).unwrap();
+    let mut quiet = second.backup.validating();
     quiet.pacing = Some(vera_node::SoloPacing {
         idle: vera_node::EmbeddedConfig::HEARTBEAT,
         batch: vera_node::SoloPacing::BATCH,
@@ -208,16 +209,13 @@ fn a_takeover_interrupted_while_it_clears_consensus_storage_is_finished_by_the_n
     let interrupt = directories[1].path().join("seating-interrupt");
     std::fs::write(&interrupt, []).unwrap();
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), certificate)),
+        block_on(phone.take_over(certificate)),
         Err(EmbedError::Term(TermRefusal::Io { .. }))
     ));
     assert!(!interrupt.exists());
     assert!(directories[1].path().join("kept-finalizations").is_file());
 
-    let phone = block_on(EmbeddedNode::start(
-        second.backup.activated(dealt.keys().clone()).unwrap(),
-    ))
-    .unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup.validating())).unwrap();
     assert!(!directories[1].path().join("kept-finalizations").exists());
     assert_eq!(phone.term(), 1);
     let other = BlsSigner::new(84u64.into(), chain_id).unwrap();
@@ -254,7 +252,7 @@ fn a_holder_stopped_between_marshals_writes_keeps_its_first_block_across_a_spell
 
     let mut phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
     let out = certify(change);
-    block_on(phone.take_over(dealt.keys().clone(), out.clone())).unwrap();
+    block_on(phone.take_over(out.clone())).unwrap();
     block_on(laptop.follow(out.clone())).unwrap();
     block_on(laptop.stop()).unwrap();
     let signer = BlsSigner::new(85u64.into(), chain_id).unwrap();
@@ -287,7 +285,7 @@ fn a_holder_stopped_between_marshals_writes_keeps_its_first_block_across_a_spell
     let follower = block_on(EmbeddedNode::start(backup.clone())).unwrap();
     assert!(height(&follower) >= cut);
     block_on(follower.stop()).unwrap();
-    let active = backup.activated(dealt.keys().clone()).unwrap();
+    let active = backup.validating();
     EmbeddedNode::resume_stopped(&active).unwrap();
     let resumed = block_on(EmbeddedNode::start(active)).unwrap();
 

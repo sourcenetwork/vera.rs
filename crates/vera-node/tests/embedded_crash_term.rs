@@ -9,13 +9,10 @@
 )]
 #[path = "support/crash.rs"]
 mod crash;
-#[expect(
-    dead_code,
-    reason = "shared with tests that switch without being killed"
-)]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -53,8 +50,7 @@ fn a_handover_killed_once_announced_is_certified_on_the_next_start() {
     };
     let mut phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
     let certificate = certify(change);
-    let keys = spec.deployment().keys().clone();
-    block_on(phone.take_over(keys, certificate)).unwrap();
+    block_on(phone.take_over(certificate)).unwrap();
     let laptop = block_on(EmbeddedNode::start(
         first.active.following(&second.key.public_key()).unwrap(),
     ))
@@ -93,7 +89,7 @@ fn take_over_and_wait(spec: &Spec) -> ! {
         certificate: Some(certificate.clone()),
     });
     arm();
-    let _ = block_on(phone.take_over(spec.deployment().keys().clone(), certificate));
+    let _ = block_on(phone.take_over(certificate));
     survived();
 }
 
@@ -109,8 +105,7 @@ fn a_takeover_killed_at_each_step_completes_on_the_next_start() {
         spec.crash(TEST, &spec.directories[1], point);
         let [first, second] = spec.pair();
         let certificate = spec.seen("certificate").certificate.unwrap();
-        let keys = spec.deployment().keys().clone();
-        let phone = block_on(EmbeddedNode::start(second.backup.activated(keys).unwrap())).unwrap();
+        let phone = block_on(EmbeddedNode::start(second.backup.validating())).unwrap();
         assert_eq!(phone.term_certificate(), Some(certificate.clone()));
         let signer = spec.signer(97);
         signer.set_next_sequence(1);
@@ -153,7 +148,7 @@ fn rewind_and_wait(spec: &Spec) -> ! {
 
     let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
     let certificate = certify(takeover_change(&phone));
-    block_on(phone.take_over(spec.deployment().keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     let after = finalize_a_write(&phone, &spec.signer(99));
     note_written(spec, "after", after);
     std::thread::sleep(Duration::from_secs(3));
@@ -175,8 +170,7 @@ fn a_rewind_killed_at_each_step_reports_the_discarded_request_once() {
         let spec = Spec::new(scratch.path(), 2, 9_538, seed);
         spec.crash(TEST, &spec.directories[0], point);
         let [first, second] = spec.pair();
-        let keys = spec.deployment().keys().clone();
-        let phone = block_on(EmbeddedNode::start(second.backup.activated(keys).unwrap())).unwrap();
+        let phone = block_on(EmbeddedNode::start(second.backup.validating())).unwrap();
         let laptop = block_on(EmbeddedNode::start(
             first.active.following(&second.key.public_key()).unwrap(),
         ))
@@ -258,7 +252,7 @@ fn an_approval_killed_once_stored_binds_the_device_on_the_next_start() {
     assert_eq!(
         approval,
         vera_client::term::device_term_approval(
-            &<[u8; 32]>::try_from(spec.devices[1].as_slice()).unwrap(),
+            &<[u8; 32]>::try_from(spec.device_key(1).encode().as_slice()).unwrap(),
             &change
         )
     );

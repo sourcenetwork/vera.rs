@@ -262,7 +262,7 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         .store_activation(
             &anchor,
             &serde_json::to_vec(&RecordResponse {
-                revision: initial_revision.clone(),
+                revision: initial_revision,
                 record: initial_record,
             })
             .unwrap(),

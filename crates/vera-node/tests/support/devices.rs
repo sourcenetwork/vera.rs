@@ -50,17 +50,40 @@ pub(crate) fn devices_at<const N: usize>(
     freshness: Duration,
     addresses: [std::net::SocketAddr; N],
 ) -> [Paired; N] {
+    let keys = std::array::from_fn(|index| home.device(index).clone());
+    devices_keyed(directories, home, freshness, keys, addresses)
+}
+
+/// [`devices_at`] under the transport `keys`. A device whose key is not the
+/// home's listed device at its index holds no voter key in its directory:
+/// it follows until the account key enrolls one.
+pub(crate) fn devices_keyed<const N: usize>(
+    directories: [&Path; N],
+    home: &Home,
+    freshness: Duration,
+    keys: [DeviceKey; N],
+    addresses: [std::net::SocketAddr; N],
+) -> [Paired; N] {
     std::array::from_fn(|this| {
         let others = (0..N)
             .filter(|other| *other != this)
             .map(|other| Device {
-                key: home.device(other).public_key(),
+                key: keys[other].public_key(),
                 address: addresses[other],
             })
             .collect();
-        let mut switching = Switching::new(home.device(this).clone(), others);
+        let mut switching = Switching::new(keys[this].clone(), others);
         switching.freshness = freshness;
-        let mut active = short_epochs::device_settings(directories[this], home, this);
+        let listed =
+            this < home.listed() && home.device(this).public_key() == keys[this].public_key();
+        let mut active = if listed {
+            short_epochs::device_settings(directories[this], home, this)
+        } else {
+            let mut config = super::support::config(directories[this], 0);
+            config.genesis = home.identity();
+            config.pacing = None;
+            config
+        };
         active.p2p_listen = addresses[this];
         active.switching = Some(switching);
         let followed = usize::from(this == 0);
@@ -68,10 +91,10 @@ pub(crate) fn devices_at<const N: usize>(
         backup.role = DeviceRole::Backup(Box::new(Backup {
             record: home.record().to_vec(),
             active: addresses[followed],
-            transport_key: Some(home.device(this).clone()),
+            transport_key: Some(keys[this].clone()),
         }));
         Paired {
-            key: home.device(this).clone(),
+            key: keys[this].clone(),
             active,
             backup,
         }

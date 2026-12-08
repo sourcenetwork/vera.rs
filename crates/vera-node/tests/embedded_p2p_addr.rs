@@ -4,10 +4,10 @@
 #[expect(dead_code, reason = "these tests do not wait for heights")]
 #[path = "support/backup.rs"]
 mod backup;
-#[expect(dead_code, reason = "these tests hand over without reading blocks")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -58,7 +58,7 @@ fn a_system_chosen_port_is_reported_and_a_backup_dials_it() {
 fn an_explicit_port_is_reported_as_given_and_one_in_use_fails_the_start() {
     let directory = tempfile::tempdir().unwrap();
     let dealt = short_epochs::deployment(9_592, 192);
-    let settings = short_epochs::settings(directory.path(), &dealt, true);
+    let settings = short_epochs::settings(directory.path(), &dealt);
     assert_ne!(settings.p2p_listen.port(), 0);
     let node = block_on(EmbeddedNode::start(settings.clone())).unwrap();
     assert_eq!(node.p2p_addr(), settings.p2p_listen);
@@ -100,7 +100,7 @@ fn a_chosen_port_stays_across_a_takeover_and_a_follow() {
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
 
     let certificate = certify(hand_over(&laptop, &devices[1].key.public_key()));
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     block_on(laptop.follow(certificate)).unwrap();
     assert_eq!(laptop.p2p_addr(), address);
     await_certified_receipt(&laptop, finalize_a_write(&phone, &signer));
@@ -108,7 +108,7 @@ fn a_chosen_port_stays_across_a_takeover_and_a_follow() {
     // The phone follows the laptop again at the address the laptop reported
     // before either switch.
     let certificate = certify(hand_over(&phone, &laptop_key.public_key()));
-    block_on(laptop.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(laptop.take_over(certificate.clone())).unwrap();
     block_on(phone.follow(certificate)).unwrap();
     assert_eq!(laptop.p2p_addr(), address);
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));

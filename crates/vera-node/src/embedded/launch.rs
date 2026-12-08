@@ -324,13 +324,15 @@ fn holder_route(
 ) -> Result<crate::PeerSet, EmbedError> {
     use commonware_codec::DecodeExt as _;
     let record = crate::term::TermRecord::load(directory)?;
-    let holder = match record.deciding() {
-        Some(certificate) => PublicKey::decode(commonware_codec::Copying(
-            certificate.change().holder.as_slice(),
-        ))
-        .ok(),
-        None => crate::solo::creator(genesis).ok(),
-    };
+    let holder = record.deciding().map_or_else(
+        || crate::solo::creator(genesis).ok(),
+        |certificate| {
+            PublicKey::decode(commonware_codec::Copying(
+                certificate.change().holder.as_slice(),
+            ))
+            .ok()
+        },
+    );
     if let Some(holder) = holder
         && holder != this.public_key()
     {

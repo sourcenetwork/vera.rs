@@ -9,10 +9,10 @@ mod backup;
 #[allow(dead_code, reason = "this test uses only the administration helpers")]
 #[path = "support/device_terms.rs"]
 mod device_terms;
-#[allow(dead_code, reason = "this test uses only the shared block reader")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[allow(dead_code, reason = "this test keeps its keys in the host")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -20,7 +20,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use alloy_primitives::B256;
-use short_epochs::{BLOCKS_PER_EPOCH, deployment, height, run_until};
+use short_epochs::{BLOCKS_PER_EPOCH, height, run_until};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::{
     BlsSigner,
@@ -30,7 +30,7 @@ use vera_client::{
 };
 use vera_crypto::mldsa65::SigningKey;
 use vera_jsonrpc::{NodeStatus, TransportSuite};
-use vera_node::{DeviceKey, EmbeddedNode, SoloPacing, TransportSeed};
+use vera_node::{EmbeddedNode, SoloPacing, TransportSeed};
 use zeroize::Zeroizing;
 
 const VALIDATOR_SEED: [u8; 32] = [91; 32];
@@ -65,12 +65,9 @@ fn wait_for(node: &EmbeddedNode, what: &str, holds: impl Fn(&EmbeddedNode) -> bo
 fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_off() {
     let directories: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
     let chain_id = 9_481;
-    let upgraded = DeviceKey::generate().unwrap();
-    let stale = DeviceKey::generate().unwrap();
-    let dealt = short_epochs::listing(
-        &deployment(chain_id, 91),
-        &[upgraded.public_key(), stale.public_key()],
-    );
+    let dealt = short_epochs::deployment_listing(chain_id, 91, 3);
+    let upgraded = dealt.device(1).clone();
+    let stale = dealt.device(2).clone();
     let mut active_settings = backup::active(directories[0].path(), &dealt, &[&upgraded, &stale]);
     active_settings.rpc_listen = Some("127.0.0.1:0".parse().unwrap());
     active_settings.pacing = Some(SoloPacing {

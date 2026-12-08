@@ -82,7 +82,7 @@ pub fn home_activation_pin(
     genesis_id: B256,
 ) -> anyhow::Result<Option<Mldsa65ActivationPin>> {
     let genesis: VeraGenesis = serde_json::from_slice(record)?;
-    Ok(HomeGenesis::of(&genesis, BlockId(genesis_id.into()))?.map(|home| home.pin()))
+    Ok(HomeGenesis::of(&genesis, BlockId(genesis_id))?.map(|home| home.pin()))
 }
 
 /// What a client of a home pins to verify its finality: the schedule anchor
@@ -104,7 +104,7 @@ pub struct HomeTrustRoot {
 /// fetches them.
 pub fn home_trust_root(record: &[u8], genesis_id: B256) -> anyhow::Result<Option<HomeTrustRoot>> {
     let genesis: VeraGenesis = serde_json::from_slice(record)?;
-    let Some(home) = HomeGenesis::of(&genesis, BlockId(genesis_id.into()))? else {
+    let Some(home) = HomeGenesis::of(&genesis, BlockId(genesis_id))? else {
         return Ok(None);
     };
     let historical_key = *genesis
@@ -117,7 +117,7 @@ pub fn home_trust_root(record: &[u8], genesis_id: B256) -> anyhow::Result<Option
         .ok_or_else(|| anyhow::anyhow!("a home's epochs have blocks"))?;
     Ok(Some(HomeTrustRoot {
         anchor: vera_client::administration::Mldsa65ScheduleAnchor {
-            genesis: BlockId(genesis_id.into()),
+            genesis: BlockId(genesis_id),
             epoch_length,
             historical_key,
             activation_commitment: home.checkpoint.commitment(),
