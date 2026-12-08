@@ -195,6 +195,8 @@ pub enum AdministrativeCommand {
     },
     /// Enroll or rotate a listed device's hybrid transport key using a possession proof.
     EnrollDeviceTransportKey(Vec<u8>),
+    /// Enroll a listed device's own ML-DSA-65 voter key with its possession proof.
+    EnrollDeviceVoterKey(Vec<u8>),
     /// Stage the exact device-bound nomination for a future solo ML-DSA epoch.
     StageSoloSuccessor(#[serde(with = "super::solo_successor::encoded")] Vec<u8>),
 }
@@ -456,6 +458,9 @@ impl VeraModule {
             }
             AdministrativeCommand::EnrollDeviceTransportKey(bytes) => {
                 self.enroll_device_transport(bytes, &genesis_id, request.sequence)?;
+            }
+            AdministrativeCommand::EnrollDeviceVoterKey(bytes) => {
+                self.enroll_device_voter(bytes, &genesis_id, request.sequence)?;
             }
             AdministrativeCommand::StageSoloSuccessor(bytes) => {
                 let solo =

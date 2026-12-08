@@ -67,7 +67,11 @@ impl VeraModule {
             self.publish_solo_successor(genesis_id, &nomination.binding, &authority)?;
             self.store.delete(&staged_solo_successor_key(next));
         }
-        self.carry_mldsa65_committee(completed)
+        if self.is_home()? {
+            self.publish_home_committee(completed, genesis_id)
+        } else {
+            self.carry_mldsa65_committee(completed)
+        }
     }
 
     /// Refuse a nomination unless the registry's only active member is the
