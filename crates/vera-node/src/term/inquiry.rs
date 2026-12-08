@@ -100,9 +100,7 @@ pub(crate) async fn refused(
         // A certificate the term actor learned is stored already.
         return match refusal {
             // The conflicting evidence is removed already; the stores stand.
-            TermRefusal::LaterTerm { .. } | TermRefusal::CommitteeConflict { .. } => {
-                refusal.into()
-            }
+            TermRefusal::LaterTerm { .. } | TermRefusal::CommitteeConflict { .. } => refusal.into(),
             refusal => resync_after(directory, refusal),
         };
     };

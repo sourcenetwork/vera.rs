@@ -97,7 +97,7 @@ async fn unlisted_origin_sees_no_cors_headers() {
 }
 
 #[tokio::test]
-async fn without_allowed_origins_nothing_changes() {
+async fn without_allowed_origins_http_carries_no_cors_headers() {
     let server = start(&[]);
     let address = server.local_addr();
 
@@ -142,8 +142,12 @@ async fn websocket_upgrades_check_a_browser_origin() {
     assert!(websocket(address, Some(OTHER)).await.is_err());
     server.stop();
 
+    // Without listed origins every origin is unlisted; a client that sends
+    // none, as non-browser clients do, is unaffected.
     let server = start(&[]);
     let address = server.local_addr();
-    assert_eq!(websocket(address, Some(OTHER)).await.unwrap().chain_id, 1);
+    assert!(websocket(address, Some(OTHER)).await.is_err());
+    assert!(websocket(address, Some(APP)).await.is_err());
+    assert_eq!(websocket(address, None).await.unwrap().chain_id, 1);
     server.stop();
 }

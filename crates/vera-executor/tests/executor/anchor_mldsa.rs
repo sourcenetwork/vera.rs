@@ -60,8 +60,8 @@ fn finality(first: &Mldsa65Checkpoint) -> FinalityRegistration {
     FinalityRegistration {
         epoch_length: EPOCH,
         checkpoint: hex::encode(borsh::to_vec(&published(first)).unwrap()),
-        creator: (first.scheme == vera_domain::CommitteeScheme::HomeMlDsa65)
-            .then(|| first.validators[0].0.as_ref().try_into().unwrap()),
+        // Device 1 created every home of these tests and holds term 0.
+        creator: (first.scheme == vera_domain::CommitteeScheme::HomeMlDsa65).then(|| device(1)),
     }
 }
 
@@ -313,14 +313,15 @@ fn the_record_commitment_is_the_one_verifiers_pin() {
 }
 
 #[test]
-fn a_home_is_anchored_across_epochs_by_any_listed_device_once_its_committees_are_shown() {
+fn a_home_is_anchored_across_epochs_once_its_committees_are_shown() {
     let (before, after, root, proofs) = admitting_third_device();
     let first = before.checkpoint(0);
     let deployment = keyless_id(&first);
     let chain = after.chain(12, 0, 1);
-    let third = after.index_of(&device(3));
-    let epoch_one = evidence(&before, 0, 1, root, proofs[0].clone());
-    let epoch_two = evidence(&before, 1, 2, root, proofs[1].clone());
+    let creator = before.index_of(&device(1));
+    let later = after.index_of(&device(1));
+    let epoch_one = evidence(&before, creator, 1, root, proofs[0].clone());
+    let epoch_two = evidence(&before, creator, 2, root, proofs[1].clone());
     let (receipts, modules) = run(
         administered(vec![home_registration(&first)]),
         vec![
@@ -329,12 +330,12 @@ fn a_home_is_anchored_across_epochs_by_any_listed_device_once_its_committees_are
                 &chain,
                 2,
                 2,
-                before.finalize(&chain[2], before.index_of(&device(1))),
+                before.finalize(&chain[2], creator),
             ),
             // Epoch 2's committee is not shown yet.
-            anchor_of(deployment, &chain, 2, 9, after.finalize(&chain[9], third)),
+            anchor_of(deployment, &chain, 2, 9, after.finalize(&chain[9], later)),
             advance(deployment, &[epoch_one.clone(), epoch_two.clone()]),
-            anchor_of(deployment, &chain, 2, 9, after.finalize(&chain[9], third)),
+            anchor_of(deployment, &chain, 2, 9, after.finalize(&chain[9], later)),
             // Committees already held are skipped.
             advance(deployment, &[epoch_one, epoch_two]),
         ],
@@ -359,7 +360,7 @@ fn a_home_is_anchored_across_epochs_by_any_listed_device_once_its_committees_are
         CertifiedBy::Home {
             epoch: 2,
             committee: after.checkpoint(2).commitment(),
-            device: B256::from(device(3)),
+            device: B256::from(device(1)),
         }
     );
     let entry = vera.anchor_entry(&deployment, 1).unwrap().unwrap();
@@ -378,7 +379,13 @@ fn a_committee_not_certified_by_its_predecessor_is_refused() {
     let first = before.checkpoint(0);
     let deployment = keyless_id(&first);
     let third = after.index_of(&device(3));
-    let epoch_one = evidence(&before, 0, 1, root, proofs[0].clone());
+    let epoch_one = evidence(
+        &before,
+        before.index_of(&device(1)),
+        1,
+        root,
+        proofs[0].clone(),
+    );
     // Epoch 2's record certified by a device that only epoch 2 lists.
     let by_newcomer = evidence(&after, third, 2, root, proofs[1].clone());
     // Epoch 1's record proven under another key.
@@ -412,22 +419,25 @@ fn a_changed_committee_is_admitted_only_when_the_holder_of_its_term_certified_it
     let (before, _, root, proofs) = admitting_third_device();
     let first = before.checkpoint(0);
     let deployment = keyless_id(&first);
-    // An unchanged committee is the one already held, whichever listed
-    // device certified it.
-    let epoch_one = evidence(&before, 1, 1, root, proofs[0].clone());
-    // The listed device at index 1 holds no term. It certifies a committee
-    // with a key added, which would let it finalize alone from epoch 2 on.
-    let by_listed = evidence(&before, 1, 2, root, proofs[1].clone());
-    let by_holder = evidence(&before, 0, 2, root, proofs[1].clone());
+    let [holder, listed] = [1, 2].map(|seed| before.index_of(&device(seed)));
+    let epoch_one = evidence(&before, holder, 1, root, proofs[0].clone());
+    // Device 2 is listed and holds no term. It certifies a committee with a
+    // key added, which would let that key finalize alone from epoch 2 on.
+    let by_listed = evidence(&before, listed, 2, root, proofs[1].clone());
+    let by_holder = evidence(&before, holder, 2, root, proofs[1].clone());
+    // Nor does it certify the committee the verifier already holds.
+    let unchanged_by_listed = evidence(&before, listed, 1, root, proofs[0].clone());
     let (receipts, modules) = run(
         administered(vec![home_registration(&first)]),
         vec![
             advance(deployment, &[epoch_one.clone(), by_listed]),
+            advance(deployment, &[unchanged_by_listed]),
             advance(deployment, &[epoch_one, by_holder]),
         ],
     );
     assert_refused(&receipts[0], RefusalKind::InvalidProof, ANCHOR_GAS);
-    assert_success(&receipts[1]);
+    assert_refused(&receipts[1], RefusalKind::InvalidProof, ANCHOR_GAS);
+    assert_success(&receipts[2]);
     let registered = modules.registered_deployment(&deployment).unwrap();
     assert_eq!(registered.finality.unwrap().known_epoch, 2);
 }
@@ -456,7 +466,13 @@ fn a_signature_by_a_key_the_committee_does_not_list_is_refused() {
                 2,
                 listed.finalize_as(&chain[2], 2, &outsider),
             ),
-            anchor_of(deployment, &chain, 2, 2, listed.finalize(&chain[2], 1)),
+            anchor_of(
+                deployment,
+                &chain,
+                2,
+                2,
+                listed.finalize(&chain[2], listed.index_of(&device(1))),
+            ),
         ],
     );
     assert_refused(&receipts[0], RefusalKind::InvalidProof, HOME_ANCHOR_GAS);
@@ -500,6 +516,7 @@ fn a_recorded_term_admits_anchors_signed_by_its_holder_only() {
         chain.push(next);
     }
     let [one, two] = [1, 2].map(|seed| after.index_of(&device(seed)));
+    let creator = before.index_of(&device(1));
     let (receipts, modules) = run(
         administered(vec![home_registration(&first)]),
         vec![
@@ -515,8 +532,8 @@ fn a_recorded_term_admits_anchors_signed_by_its_holder_only() {
             advance(
                 deployment,
                 &[
-                    evidence(&before, 0, 1, root, proofs[0].clone()),
-                    evidence(&before, 0, 2, root, proofs[1].clone()),
+                    evidence(&before, creator, 1, root, proofs[0].clone()),
+                    evidence(&before, creator, 2, root, proofs[1].clone()),
                 ],
             ),
             // Two of the three devices epoch 2 lists approve; one does not,

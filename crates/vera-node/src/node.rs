@@ -449,8 +449,7 @@ pub async fn run_node_with_options(
     // a backup's, from the device it follows. The sink still refuses a block
     // signed by another device than its term's holder, where the node knows it.
     if genesis.is_home() {
-        let holders =
-            crate::term::TermHolders::kept(
+        let holders = crate::term::TermHolders::kept(
             crate::solo::creator(&genesis)?,
             &term_record,
             &config.data_dir,
@@ -749,9 +748,9 @@ pub async fn run_node_with_options(
                 None
             };
             state_resolver_handles.push(
-                context.child("committee_peer").spawn(move |_| {
-                    crate::committee_peer::run(sender, receiver, capture, source)
-                }),
+                context
+                    .child("committee_peer")
+                    .spawn(move |_| crate::committee_peer::run(sender, receiver, capture, source)),
             );
         }
         _ => drop(committee_network),
@@ -812,8 +811,7 @@ pub async fn run_node_with_options(
     // term, which serves it; the registry names only the creator.
     let mut probe_participants = epoch_info.participants();
     if genesis.is_home() {
-        let holders =
-            crate::term::TermHolders::kept(
+        let holders = crate::term::TermHolders::kept(
             crate::solo::creator(&genesis)?,
             &term_record,
             &config.data_dir,
@@ -1053,12 +1051,11 @@ pub async fn run_node_with_options(
         .or_else(|| plan.floor().filter(|_| snapshot_sync));
     if let Some(floor) = start_floor {
         if genesis.is_home() {
-            let holders =
-                crate::term::TermHolders::kept(
-                    crate::solo::creator(&genesis)?,
-                    &term_record,
-                    &config.data_dir,
-                )?;
+            let holders = crate::term::TermHolders::kept(
+                crate::solo::creator(&genesis)?,
+                &term_record,
+                &config.data_dir,
+            )?;
             let epoch = floor.proposal.round.epoch();
             let signer = runtime.home_signer(epoch, &floor.certificate);
             let deciding = term_record.deciding().map(|held| held.change());
@@ -1309,8 +1306,7 @@ pub async fn run_node_with_options(
             }
             if found.is_none() {
                 for height in (above + 1..).take(CERTIFIER_SCAN) {
-                    let Some(finalization) =
-                        marshal.get_finalization(Height::new(height)).await
+                    let Some(finalization) = marshal.get_finalization(Height::new(height)).await
                     else {
                         continue;
                     };

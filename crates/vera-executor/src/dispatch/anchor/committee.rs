@@ -85,8 +85,8 @@ fn home_terms(
     let Some(creator) = registered.finality.and_then(|finality| finality.creator) else {
         return Ok(HomeTerms::unknown());
     };
-    let creator = PublicKey::decode(Copying(creator.as_slice()))
-        .map_err(|_| AnchorError::MalformedRecord)?;
+    let creator =
+        PublicKey::decode(Copying(creator.as_slice())).map_err(|_| AnchorError::MalformedRecord)?;
     let mut terms = HomeTerms::new(creator);
     for term in [certifying, registered.term] {
         if term == 0 || term > registered.term {

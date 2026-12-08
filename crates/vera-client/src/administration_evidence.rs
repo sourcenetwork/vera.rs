@@ -185,7 +185,8 @@ impl Mldsa65EvidenceStore {
             .ok_or(vera_domain::LightBlockError::UntrustedFinalityEpoch(epoch))
             .map_err(ClientError::from)?;
         let policy = self.restore(anchor, predecessor)?;
-        self.store_successor_under(&policy, epoch, evidence).map(|_| ())
+        self.store_successor_under(&policy, epoch, evidence)
+            .map(|_| ())
     }
 
     /// Authenticate a successor under `policy`, which already holds its

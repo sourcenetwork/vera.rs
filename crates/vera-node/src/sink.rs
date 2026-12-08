@@ -305,10 +305,14 @@ fn committee_refusal(
 
     let height = block.height;
     match error {
-        CaptureError::KeptConflict { epoch } => crate::TermRefusal::CommitteeConflict { epoch, height },
+        CaptureError::KeptConflict { epoch } => {
+            crate::TermRefusal::CommitteeConflict { epoch, height }
+        }
         CaptureError::Uncertified { .. } => crate::TermRefusal::Uncertified { height },
         error if error.is_local() => {
-            panic!("save authenticated committee evidence before acknowledging its boundary: {error}")
+            panic!(
+                "save authenticated committee evidence before acknowledging its boundary: {error}"
+            )
         }
         error => crate::TermRefusal::CommitteeRefused {
             height,

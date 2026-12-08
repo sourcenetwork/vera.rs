@@ -905,9 +905,11 @@ the creator and the term changes the verifier holds): a successor never
 changes the scheme (`LightBlockError::SchemeChange`); its certifying block
 must lie where the terms held place a block of its term (not above the
 newest certificate, not at or below its own term's cut, not above a later
-term's cut); a committee that differs from the one before must be certified
-by the known holder of that block's term, and an unchanged one, which the
-verifier holds already, by any listed key. `Mldsa65EvidenceStore`,
+term's cut); the block's signer must be the holder of its term when the
+verifier knows that holder; and a committee that differs from the one before
+needs that holder known, while an unchanged one, which the verifier holds
+already, is also taken from a listed key of a term whose holder it does not
+know. `Mldsa65EvidenceStore`,
 `Mldsa65LiveFinality` and the light client's `FollowedSchedule` take the
 terms with `with_home_terms` and `hold_term`, and the light client gives its
 schedule every certificate it verifies; a verifier without them follows a

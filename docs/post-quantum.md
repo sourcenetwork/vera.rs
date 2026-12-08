@@ -144,9 +144,11 @@ bytes, so every signature names the device that made it.
   `E + 1` from the record a block of `E` proves, under the committee of
   `E`. In a home the certifying block must lie where the verifier's terms
   (`HomeTerms`: the creator and the term changes it holds) place one of its
-  term; a committee that differs from the one before must be certified by
-  the known holder of that term; an unchanged committee is taken from any
-  listed key; and a successor never changes the scheme. A listed device
+  term; its signer must be the holder of that term when the verifier knows
+  the holder; a committee that differs from the one before needs the holder
+  known, while an unchanged one is also taken from a listed key of a term
+  whose holder the verifier does not know; and a successor never changes
+  the scheme. A listed device
   that does not hold the term therefore cannot add a key of its own. An
   epoch's last block that reaches the node without a finalization must
   publish the committee the node verified already, and evidence kept for

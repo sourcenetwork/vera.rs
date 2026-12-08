@@ -87,7 +87,7 @@ fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
         HomeSigner {
             device: other,
             term: 2,
-            height: 1,
+            height: 12,
         }
     );
     assert!(

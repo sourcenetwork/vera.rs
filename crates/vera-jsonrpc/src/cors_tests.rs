@@ -159,8 +159,7 @@ async fn closed_policy_sends_no_cors_headers_over_http() {
     assert_eq!(calls, 1);
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert!(response.headers().is_empty());
-    let (response, calls) =
-        answer(&[], request(Method::POST, Some(APP)).body(()).unwrap()).await;
+    let (response, calls) = answer(&[], request(Method::POST, Some(APP)).body(()).unwrap()).await;
     assert_eq!(calls, 1);
     assert_eq!(header(&response, ACCESS_CONTROL_ALLOW_ORIGIN), None);
     assert!(response.headers().is_empty());
@@ -177,7 +176,10 @@ async fn closed_policy_refuses_a_websocket_upgrade_that_names_an_origin() {
         assert_eq!(header(&response, ACCESS_CONTROL_ALLOW_ORIGIN), None);
     }
     let (response, calls) = answer(&[], upgrade_request(None)).await;
-    assert_eq!(calls, 1, "a client that is not a browser page sends no origin");
+    assert_eq!(
+        calls, 1,
+        "a client that is not a browser page sends no origin"
+    );
     assert!(response.headers().is_empty());
 }
 

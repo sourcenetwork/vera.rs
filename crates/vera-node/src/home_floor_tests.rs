@@ -163,7 +163,10 @@ fn the_holder_signs_no_floor_below_the_cut_of_its_term() {
             term: 2
         })
     );
-    assert_eq!(judge(&floor(4, Some(&phone)), &moved, Some((2, 40))), Ok(()));
+    assert_eq!(
+        judge(&floor(4, Some(&phone)), &moved, Some((2, 40))),
+        Ok(())
+    );
 }
 
 #[test]

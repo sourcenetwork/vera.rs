@@ -86,8 +86,8 @@ committee that differs from the one before is admitted only when the holder
 of the certifying block's term signed that block: the registration's
 `creator` in term 0, and the holder a term S recorded names later. A block
 of a term S has not recorded, or placed against a recorded cut, certifies
-nothing; an unchanged committee is taken from any listed device; a successor
-that changes the scheme is refused. An anchor of term 0 is likewise the
+nothing, an unchanged committee included; a successor that changes the
+scheme is refused. An anchor of term 0 is likewise the
 creator's. The call returns the latest epoch S holds afterwards.
 
 A dedicated call, rather than successors carried by each anchor, keeps an

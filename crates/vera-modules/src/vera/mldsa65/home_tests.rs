@@ -221,11 +221,7 @@ fn validator_enrollment(
 ) -> super::super::ValidatorKeyEnrollment {
     let identity = device(1);
     let address = consensus_address(&identity);
-    let admission = module
-        .registry_member(address)
-        .unwrap()
-        .unwrap()
-        .admission;
+    let admission = module.registry_member(address).unwrap().unwrap().admission;
     let mut rng = StdRng::seed_from_u64(9);
     match purpose {
         KeyPurpose::Finality => super::super::ValidatorKeyEnrollment::sign(
@@ -257,7 +253,9 @@ fn no_operator_command_changes_a_homes_finality_committee() {
     let refused = |result: std::result::Result<(), crate::vera::VeraError>| {
         let error = result.unwrap_err();
         assert!(
-            error.to_string().contains("a home's committee is its device voter keys"),
+            error
+                .to_string()
+                .contains("a home's committee is its device voter keys"),
             "{error}"
         );
     };

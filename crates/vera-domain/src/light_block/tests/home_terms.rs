@@ -36,9 +36,18 @@ fn only_the_holder_of_a_blocks_term_signs_it() {
         .holding(change(3, &creator, 90));
 
     assert_eq!(terms.current(), Some(creator.clone()));
-    assert_eq!(terms.judge(&signed(&creator, 0, 40)), Ok(HomeStanding::Holder));
-    assert_eq!(terms.judge(&signed(&phone, 1, 41)), Ok(HomeStanding::Holder));
-    assert_eq!(terms.judge(&signed(&creator, 3, 91)), Ok(HomeStanding::Holder));
+    assert_eq!(
+        terms.judge(&signed(&creator, 0, 40)),
+        Ok(HomeStanding::Holder)
+    );
+    assert_eq!(
+        terms.judge(&signed(&phone, 1, 41)),
+        Ok(HomeStanding::Holder)
+    );
+    assert_eq!(
+        terms.judge(&signed(&creator, 3, 91)),
+        Ok(HomeStanding::Holder)
+    );
     for (signer, term) in [
         (signed(&tablet, 0, 12), 0),
         (signed(&phone, 0, 12), 0),
@@ -103,7 +112,10 @@ fn a_term_whose_certificate_was_never_held_has_no_known_holder() {
         Err(LightBlockError::TermHolderUnknown { term: 1 })
     );
     assert_eq!(
-        terms.clone().from_followed_device().certifies(&earlier, true),
+        terms
+            .clone()
+            .from_followed_device()
+            .certifies(&earlier, true),
         Ok(())
     );
     assert_eq!(

@@ -612,10 +612,12 @@ files.
     term: not in a term above the newest certificate
     (`TermNotCertified`), not at or below its own term's cut
     (`TermBelowCut`), not above a later term's cut (`VoidedTerm`);
-  - a committee that differs from the one before is certified by the known
-    holder of the block's term (`NotTermHolder`, `TermHolderUnknown`);
-  - an unchanged committee, which the verifier holds already, is taken
-    from any listed key.
+  - the block's signer is the holder of its term when the verifier knows
+    that holder (`NotTermHolder`);
+  - a committee that differs from the one before needs that holder known
+    (`TermHolderUnknown`); an unchanged committee, which the verifier holds
+    already, is also taken from a listed key of a term whose holder the
+    verifier does not know.
   `Mldsa65EvidenceStore`, `Mldsa65LiveFinality` and the light client's
   `FollowedSchedule` hold the terms (`with_home_terms`, `hold_term`).
   `advanceCommittee` builds them from the creator the registration names
@@ -815,8 +817,9 @@ its boundary is.
   the known holder of the certifying block's term certified it, on the
   node, in `VeraClient`'s stores, in the light client and in
   `advanceCommittee`; a successor never changes the scheme. An unchanged
-  committee is admitted from any listed key. A verifier therefore holds the
-  home's creator and the certificates of the terms it crosses.
+  committee is also admitted from a listed key of a term whose holder the
+  verifier does not know. A verifier therefore holds the home's creator and
+  the certificates of the terms it crosses.
 - **Committee evidence between devices.** A backup verifies evidence only
   from the device it follows, one message per ask after a failure, and
   keeps no file a peer sent that its own finalized block contradicts.
