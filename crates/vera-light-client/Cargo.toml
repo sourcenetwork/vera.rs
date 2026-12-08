@@ -73,6 +73,7 @@ k256 = { workspace = true, features = ["ecdsa"] }
 wasm-bindgen-test = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+vera-client.workspace = true
 vera-backend = { path = "../vera-backend" }
 commonware-glue.workspace = true
 commonware-runtime.workspace = true

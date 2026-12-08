@@ -237,6 +237,12 @@ jobs:
         run: cargo test --frozen -p vera-e2e --test vera_e2e_canonical -- --nocapture
         timeout-minutes: 15
 
+      - name: SDK consumer against a devnet
+        run: |
+          cargo build --frozen -p vera-light-client --example sdk_consumer
+          bash .github/scripts/run-sdk-consumer.sh "$VERAD_BINARY" target/debug/examples/sdk_consumer
+        timeout-minutes: 15
+
       - name: Cleanup
         if: always()
         run: |

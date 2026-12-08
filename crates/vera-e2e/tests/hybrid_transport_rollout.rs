@@ -271,6 +271,17 @@ async fn validators_move_to_hybrid_transport_one_at_a_time() {
     .await;
     let status = clients[0].node_status().await.unwrap().transport.unwrap();
     assert!(status.hybrid_signer);
+    // It names the classical validator as cut off from the next epoch.
+    let cut_off = |status: &vera_client::TransportStatus| {
+        status
+            .cut_off()
+            .map(|peer| (peer.peer.clone(), peer.cut_off_at))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        cut_off(&status),
+        [(identities[BEHIND].clone(), Some(activation + 1))]
+    );
     let behind = clients[BEHIND]
         .node_status()
         .await
@@ -341,6 +352,15 @@ async fn validators_move_to_hybrid_transport_one_at_a_time() {
         }),
         "the upgraded validator never refused a classical handshake"
     );
+    assert!(
+        log.lines().map(plain).any(|line| {
+            line.contains("classical transport suite and is cut off from epoch")
+                && line.contains(&identities[BEHIND])
+        }),
+        "the upgraded validator never warned that it cuts the classical one off"
+    );
+    let status = clients[0].node_status().await.unwrap().transport.unwrap();
+    assert!(cut_off(&status).is_empty());
 
     // Once it upgrades, it is back over the hybrid suite.
     cluster.kill_node(BEHIND);

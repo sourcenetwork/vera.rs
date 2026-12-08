@@ -109,6 +109,9 @@ by any device the epoch's record lists. A stolen listed device can finalize
 a fork that such a verifier accepts until a term change moves the holder
 and the device is removed; each such signature names the device's key.
 
+Measured certificate and command sizes, dissemination load and the
+batching comparison are in [post-quantum measurements](post-quantum-measurements.md).
+
 ## Verification
 
 `vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and
@@ -204,7 +207,20 @@ suite where only its hybrid suite is registered is refused. A node whose
 first set after a start is of the epoch of a change registers the set of the
 epoch before it as well, so a restart during the activation epoch keeps the
 old suite for the rest of that epoch, as a node that ran through the
-boundary does.
+boundary does. So does a node that skips to the epoch of a change, and one
+that learns of the directory only after its first set of that epoch (from
+the archive or on replay). Only the set of the epoch just before the newest
+keeps old suites: a node that starts in or skips to a later epoch does not
+admit them again.
+
+During the epoch of a change the node names the peers the next epoch cuts
+off (`transport_cutoff.rs`): a device the newest set does not admit while
+the set before still does, and a peer registered hybrid whose only session
+is classical. `vera_nodeStatus.transport` gives the epoch in each peer's
+`cutOffAt`; an embedded host reads the same through
+`EmbeddedNode::transport_cut_offs` and `transport_cut_off_watch`; the node
+logs a warning naming the peer and the epoch once two samples a second apart
+find it.
 
 A validator a directory does not name stays classical and is accepted
 classically. Full post-quantum transport needs a directory naming every
@@ -343,6 +359,8 @@ revision together, on fresh state.
 - A validator whose own transport key changes keeps one ML-DSA-65 signer,
   its new key: a peer that still registers the old key reaches it only after
   installing the successor directory.
+- A validator that is not connected during the epoch of a change is not
+  named as about to be cut off: the node cannot tell whether it moved.
 - A validator cut off at the eviction before it finalized the last block of
   the activation epoch has no share of the next epoch; once upgraded it
   follows at once and votes from the next epoch whose dealing it observed.
