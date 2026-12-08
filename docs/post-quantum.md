@@ -101,7 +101,11 @@ bytes, so every signature names the device that made it.
   consensus engine of every node accepts votes only from the holder of the
   newest term the node knows: the creator, the registry's only member, in
   term 0, and later the holder its newest stored certificate names, and
-  tracks that holder as a primary peer of every epoch. The finalization of
+  tracks that holder as a primary peer of every epoch. A backup tracks the
+  device it follows instead: that holder, or, when the holder is the backup
+  itself, the listed device at the address it was told; it also learns the
+  current epoch from that device. Devices asking each other about the term
+  expect the asked device's own key. The finalization of
   the block consensus starts on is accepted by any listed key, since an
   earlier term's holder may have signed it. Marshal accepts a certificate
   by any listed key. Every node refuses, from the block that removed it, a
@@ -131,6 +135,15 @@ bytes, so every signature names the device that made it.
   backup asks its peers there for each committee after the newest it
   verified, so one that starts behind the deployment verifies its later
   epochs without an RPC source.
+- Restart behind retention: a home's backup restarted behind the active
+  device's retention first certifies the later committees from that
+  evidence, then asks the device it follows for its newest finalization and
+  synchronizes by snapshot from it only when the certified committees cover
+  its epoch, its signer is listed there and not removed, and its signer
+  holds the newest term the backup knows; a finalization above the cut of
+  the backup's newest certificate by an earlier holder is refused. Snapshot
+  synchronization skips the term checks that run block by block, so a
+  refused floor leaves the backup following block by block.
 - Verifiers: `Mldsa65TransitionTrust` accepts a home certificate by any
   listed key; `finalized_artifacts_signed` and
   `FinalityTrust::finalized_block_signed` return the device and the term of

@@ -17,6 +17,7 @@ pub use checkpoint_capture::{
 };
 
 mod activation;
+mod home_floor;
 mod home_scheme;
 mod voter_key;
 pub use voter_key::{StagedVoterKey, VoterKeyError, device_voter_key, stage_voter_key};

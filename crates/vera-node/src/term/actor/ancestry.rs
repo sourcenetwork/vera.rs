@@ -202,7 +202,7 @@ where
         else {
             return Ok(());
         };
-        let address = holder.address;
+        let holder = holder.clone();
         let probe = probe
             .prepare()
             .await
@@ -211,11 +211,12 @@ where
         let context = self.context.child("term_probes");
         let ask = |heights: Vec<u64>| {
             let (probe, context) = (probe.clone(), context.child("term_ancestry"));
+            let holder = holder.clone();
             async move {
                 probe
                     .exchange(
                         context,
-                        address,
+                        &holder,
                         &Message::Ancestry { heights },
                         |message| match message {
                             Message::Blocks { floor, blocks } => Some((floor, blocks)),

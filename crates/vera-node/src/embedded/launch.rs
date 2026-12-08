@@ -90,12 +90,32 @@ pub(super) fn launch(
                 &backup.record,
                 backup.active,
             )?;
-            let peers = holder_route(&config.data_dir, &genesis, peers, &device, backup.active)?;
+            let peers = holder_route(
+                &config.data_dir,
+                &genesis,
+                peers,
+                &device,
+                backup.active,
+                config
+                    .switching
+                    .as_ref()
+                    .map_or(&[][..], |switching| switching.devices.as_slice()),
+            )?;
             (genesis, peers, Some(device), None)
         }
         DeviceRole::Active => {
             let (genesis, peers) =
                 crate::solo::prepare_home(&node_config, &config.genesis, &device)?;
+            // Refused before the consensus storage exists: term 0 is the
+            // creator's, a later term its certificate's holder's.
+            let holders = crate::term::TermHolders::new(
+                crate::solo::creator(&genesis)?,
+                crate::term::TermRecord::load(&config.data_dir)?.deciding(),
+            )
+            .map_err(|_| EmbedError::Config("the stored term names an invalid holder key"))?;
+            if *holders.current() != device.public_key() {
+                return Err(TermRefusal::NotCertified.into());
+            }
             (genesis, peers, None, Some(device))
         }
     };
@@ -325,6 +345,7 @@ fn holder_route(
     mut peers: crate::PeerSet,
     this: &crate::DeviceKey,
     active: SocketAddr,
+    devices: &[crate::Device],
 ) -> Result<crate::PeerSet, EmbedError> {
     use commonware_codec::DecodeExt as _;
     let record = crate::term::TermRecord::load(directory)?;
@@ -337,9 +358,17 @@ fn holder_route(
             .ok()
         },
     );
-    if let Some(holder) = holder
-        && holder != this.public_key()
-    {
+    // A device that held the term it knows of follows the device listening
+    // where it was told the active device is.
+    let holder = holder
+        .filter(|holder| *holder != this.public_key())
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|device| device.address == active)
+                .map(|device| device.key.clone())
+        });
+    if let Some(holder) = holder {
         peers.participants = vec![holder.clone()];
         peers.bootstrappers = vec![(holder, active)];
     }

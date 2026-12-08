@@ -33,6 +33,12 @@ const CONNECTED: Duration = Duration::from_secs(12);
 const FIRST_GAP: Duration = Duration::from_secs(10);
 const LONGEST_GAP: Duration = Duration::from_secs(60);
 
+/// How long a device whose blocks are not on this device's history stays
+/// refused before it may connect and be judged again: a device that held
+/// what a later term voids rewinds when it follows, and connects under its
+/// own key, which only this device's admission lets in.
+const AWAY_AGAIN: Duration = Duration::from_secs(10);
+
 /// A device the active device has not heard from since it announced itself.
 pub(super) struct Unreached {
     /// When it is tried next.
@@ -194,11 +200,16 @@ where
     /// one had not reached is admitted again once this device holds the
     /// block the other stood on.
     fn caught_up(&mut self, device: &PublicKey) -> bool {
-        let Some(ahead) = self.away.get(device) else {
+        let Some(&(ahead, since)) = self.away.get(device) else {
             return true;
         };
         let Some(ahead) = ahead else {
-            return false;
+            if since.elapsed() < AWAY_AGAIN {
+                return false;
+            }
+            self.away.remove(device);
+            self.devices.turn_away(device, false);
+            return true;
         };
         if self.head().height < ahead.height {
             return false;
@@ -208,7 +219,8 @@ where
             self.devices.turn_away(device, false);
             return true;
         }
-        self.away.insert(device.clone(), None);
+        self.away
+            .insert(device.clone(), (None, tokio::time::Instant::now()));
         false
     }
 
@@ -299,7 +311,8 @@ where
 
     fn turn_away(&mut self, device: &PublicKey, ahead: Option<TermCut>) {
         tracing::warn!(%device, ?ahead, "a backup holds another history; it is not admitted");
-        self.away.insert(device.clone(), ahead);
+        self.away
+            .insert(device.clone(), (ahead, tokio::time::Instant::now()));
         self.connected.remove(device);
         self.devices.turn_away(device, true);
     }

@@ -445,12 +445,15 @@ pub async fn run_node_with_options(
         (!is_backup).then(|| (local.clone(), config.data_dir.join("mldsa65-voters"))),
     );
     // A home's engine accepts votes from the holder of the newest term this
-    // node knows alone, so a deposed device cannot finalize a block of its own.
+    // node knows alone, so a deposed device cannot finalize a block of its own;
+    // a backup's, from the device it follows. The sink still refuses a block
+    // signed by another device than its term's holder, where the node knows it.
     if genesis.is_home() {
         let holders =
             crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
-        runtime.hold_term(holders.current().clone());
-        devices.hold(holders.current().clone());
+        let followed = followed(is_backup, &peers, &holders);
+        runtime.hold_term(followed.clone());
+        devices.hold(followed.clone());
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
@@ -777,13 +780,24 @@ pub async fn run_node_with_options(
         certificate_codec.clone(),
     )
     .await;
+    // A home's epoch is learned from the device holding its newest known
+    // term, which serves it; the registry names only the creator.
+    let mut probe_participants = epoch_info.participants();
+    if genesis.is_home() {
+        let holders =
+            crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
+        probe_participants.dealers = commonware_utils::ordered::Set::from_iter_dedup([followed(
+            is_backup, &peers, &holders,
+        )
+        .clone()]);
+    }
     let (probe_actor, probe_mailbox) = probe::Actor::new_with_provider(probe::Config {
         floor: plan.floor().cloned(),
         context: context.child("dkg_probe"),
         manager: manager.clone(),
         bootstrap: probe::Bootstrap {
             epoch: Epoch::zero(),
-            participants: epoch_info.participants(),
+            participants: probe_participants,
             directory: Unit,
         },
         verifier: archive_provider.clone(),
@@ -838,18 +852,60 @@ pub async fn run_node_with_options(
     let mut probe_artifact = None;
     let our_epoch = history.head_height() / blocks_per_epoch.get();
     let certified_rejoin = verified_epoch.is_some_and(|epoch| rejoin::stranded(our_epoch, epoch));
+    // A home's backup certifies the later committees from the evidence the
+    // device it follows sends first, and takes only a floor that evidence
+    // covers and that device signed as the holder of the newest term it knows.
+    let home_backup = checkpoint_capture
+        .as_ref()
+        .filter(|_| is_backup && genesis.is_home());
     if !snapshot_sync
-        && (!restarting_with_mldsa65 || certified_rejoin)
+        && (!restarting_with_mldsa65 || certified_rejoin || home_backup.is_some())
         && history.head_height() > 0
         && (peers.participants.len() > 1 || is_backup)
     {
+        let home_holders = home_backup
+            .map(|_| {
+                crate::term::TermHolders::new(
+                    crate::solo::creator(&genesis)?,
+                    term_record.deciding(),
+                )
+            })
+            .transpose()?;
+        if let Some(capture) = home_backup {
+            rejoin::await_committees(capture).await;
+        }
         // A completed state sync skips peer synchronization forever, which
         // strands a restart that fell too far behind to follow reshare
         // ceremonies forward. Ask the network for its epoch before
         // proceeding; a bounded wait keeps peerless cluster restarts on the
         // plain backfill path.
-        match ::tokio::time::timeout(Duration::from_secs(30), probe_mailbox.subscribe()).await {
-            Ok(Ok(artifact))
+        let probed = ::tokio::time::timeout(Duration::from_secs(30), probe_mailbox.subscribe())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|artifact| {
+                let (Some(capture), Some(holders)) = (home_backup, home_holders.as_ref()) else {
+                    return true;
+                };
+                let epoch = artifact.floor.proposal.round.epoch();
+                let signer = runtime.home_signer(epoch, &artifact.floor.certificate);
+                let floor = crate::home_floor::Floor {
+                    epoch: epoch.get(),
+                    signer: signer.as_ref(),
+                    next_committee_epoch: capture.next_committee_epoch(),
+                    blocks_per_epoch: blocks_per_epoch.get(),
+                };
+                let cut = term_record
+                    .deciding()
+                    .map(|held| (held.change().term, held.change().cut.height));
+                crate::home_floor::judge(&floor, holders, cut)
+                    .inspect_err(|refusal| {
+                        tracing::warn!(%refusal, "a home backup does not synchronize from the probed floor");
+                    })
+                    .is_ok()
+            });
+        match probed {
+            Some(artifact)
                 if rejoin::stranded(our_epoch, artifact.floor.proposal.round.epoch().get())
                     || (is_backup
                         && rejoin::beyond_retention(
@@ -1495,7 +1551,6 @@ pub async fn run_node_with_options(
                     transport: upgrader.clone(),
                     data_dir: data_dir.clone(),
                     cached: Default::default(),
-                    validator: peers.participants[0].clone(),
                     max_peers: max_peers_per_set,
                     rate: channel_rate,
                     timeout: crate::term::Herald::TIMEOUT,
@@ -1821,7 +1876,6 @@ pub async fn run_node_with_options(
             transport: upgrader.clone(),
             data_dir: data_dir.clone(),
             cached: Default::default(),
-            validator: peers.participants[0].clone(),
             max_peers: max_peers_per_set,
             rate: channel_rate,
             timeout: switching.answer_timeout,
@@ -2050,4 +2104,18 @@ pub(crate) fn archive_config<C>(
         value_write_buffer: IO_BUFFER_SIZE,
         replay_buffer: IO_BUFFER_SIZE,
     }
+}
+
+/// The device a home's node takes its blocks from: the one a backup was
+/// routed to, or else the holder of the newest term the node knows.
+fn followed<'a>(
+    is_backup: bool,
+    peers: &'a crate::PeerSet,
+    holders: &'a crate::term::TermHolders,
+) -> &'a vera_domain::PublicKey {
+    peers
+        .participants
+        .first()
+        .filter(|_| is_backup)
+        .unwrap_or_else(|| holders.current())
 }

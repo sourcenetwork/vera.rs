@@ -30,6 +30,11 @@ impl TermHolders {
         Ok(Self { creator, deciding })
     }
 
+    #[cfg(test)]
+    pub(crate) const fn of_parts(creator: PublicKey, deciding: Option<(u64, PublicKey)>) -> Self {
+        Self { creator, deciding }
+    }
+
     /// The device holding the newest term this node knows.
     pub(crate) fn current(&self) -> &PublicKey {
         self.deciding

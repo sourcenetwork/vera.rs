@@ -90,6 +90,24 @@ impl RuntimeSchedule {
         either::Provider::new(self.clone(), classic, self.clone())
     }
 
+    /// The device that signed `certificate`, a home epoch's: listed in the
+    /// epoch's committee and not removed. `None` for any other certificate.
+    pub(crate) fn home_signer(
+        &self,
+        epoch: Epoch,
+        certificate: &<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate,
+    ) -> Option<PublicKey> {
+        let either::Certificate::Right(either::Certificate::Right(signed)) = certificate else {
+            return None;
+        };
+        let device = self
+            .schedule
+            .borrow()
+            .as_ref()?
+            .home_voter(epoch, signed.device)?;
+        (!self.removed.contains(&device)).then_some(device)
+    }
+
     pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
         self.activation
             .is_some_and(|activation| epoch >= activation)

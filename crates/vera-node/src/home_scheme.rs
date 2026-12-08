@@ -75,7 +75,7 @@ impl RemovedDevices {
         self.0.write().insert(device);
     }
 
-    fn contains(&self, device: &PublicKey) -> bool {
+    pub(crate) fn contains(&self, device: &PublicKey) -> bool {
         self.0.read().contains(device)
     }
 }

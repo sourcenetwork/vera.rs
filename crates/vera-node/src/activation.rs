@@ -190,6 +190,17 @@ impl Activation {
             .map(|scheme| Arc::new(EpochScheme::Right(Arc::new(scheme.with_floor(floor)))))
     }
 
+    /// The device a home epoch's committee lists at `index`.
+    pub(crate) fn home_voter(&self, epoch: Epoch, index: u8) -> Option<PublicKey> {
+        let committees = self.0.committees.read();
+        committees
+            .get(&epoch)?
+            .home
+            .as_ref()?
+            .get(usize::from(index))
+            .map(|(identity, _)| identity.clone())
+    }
+
     /// Whether `epoch` is a home's: one voter, any listed device key.
     pub(crate) fn is_home(&self, epoch: Epoch) -> Option<bool> {
         self.0

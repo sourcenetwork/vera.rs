@@ -114,8 +114,9 @@ struct Actor<S, R> {
     /// Where the attempts to reach a backup report the backup's standing.
     reached: tokio::sync::mpsc::UnboundedSender<announce::Reached>,
     /// The devices this one does not announce itself to: their blocks are
-    /// not on its history. One that was ahead names the block it stood on.
-    away: HashMap<PublicKey, Option<TermCut>>,
+    /// not on its history. One that was ahead names the block it stood on;
+    /// each is kept with when it was turned away.
+    away: HashMap<PublicKey, (Option<TermCut>, tokio::time::Instant)>,
     /// When each peer last sent this device a message on the term channel.
     connected: HashMap<PublicKey, tokio::time::Instant>,
     /// The devices of the address book that have not answered this
@@ -450,7 +451,9 @@ where
                 .as_ref()
                 .and_then(Authorization::classical)
                 .cloned(),
-            waiting: self.holds_back(),
+            // A backup answers under its own key and proposes nothing: its
+            // answer must not read as a device that validates.
+            waiting: self.backup || self.holds_back(),
         }
     }
 
@@ -805,15 +808,10 @@ where
             let context = context.child("term_probe");
             async move {
                 let answer = probe
-                    .exchange(
-                        context,
-                        device.address,
-                        &question,
-                        |message| match message {
-                            Message::Status(status) => Some(status),
-                            _ => None,
-                        },
-                    )
+                    .exchange(context, &device, &question, |message| match message {
+                        Message::Status(status) => Some(status),
+                        _ => None,
+                    })
                     .await;
                 answer.map(|status| (device.key, status))
             }

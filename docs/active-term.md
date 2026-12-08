@@ -926,9 +926,10 @@ still accepts a state at), it asks every device of the account whose address
   proposal consensus abandoned. Neither then delays the question of the
   proposal that follows, which an unreachable device would otherwise hold
   back by an answer timeout each time.
-- Two devices that both run as the validator are each other's strangers on
+- Two devices that both run as the validator do not dial each other on
   the consensus network. The device therefore asks over a separate connection under its
-  transport key, which the device that replaced it admits as a backup's. It
+  transport key, which the device that replaced it admits as a backup's, and
+  expects the asked device to answer under its own listed key. It
   dials each listed address and waits up to `Switching::answer_timeout` for
   an answer, answering questions from the others meanwhile.
 - The question carries the asker's standing: its newest block and the newest
