@@ -831,8 +831,8 @@ member and writes the finality (and existing transport) directory of `E`.
 One nomination is pending at a time and membership commands wait for it.
 A term certificate cut at that block moves the role; `EmbeddedNode::succeed`
 restarts the device as `DeviceRole::Successor` (no consensus share, refuses
-other devices' key material: `TermRefusal::ForeignKeys`). A validator whose
-epoch's committee does not name it refuses to start
+other devices' key material: `TermRefusal::ForeignKeys`). A single
+validator whose epoch's committee does not name it refuses to start
 (`TermRefusal::NotInCommittee`), a cut off the boundary is
 `TermRefusal::NotAtBoundary`, and from ML-DSA activation a single-validator
 deployment deals nothing in its ceremonies, since its share is the group

@@ -49,6 +49,8 @@ struct Pair {
     b: Phone,
     operator_sequence: u64,
     relayer: BlsSigner,
+    /// The voter key of the approved nomination.
+    voter: Option<[u8; vera_crypto::mldsa65::PUBLIC_KEY_BYTES]>,
 }
 
 fn account() -> Secp256k1SigningKey {
@@ -203,6 +205,7 @@ async fn activated(
         b,
         operator_sequence: 0,
         relayer: BlsSigner::new(70u64.into(), chain_id)?,
+        voter: None,
     };
     let enrollment = ValidatorKeyEnrollment::sign(
         &genesis_id,
@@ -363,11 +366,21 @@ async fn nominate_and_reach_boundary(
     let client = VeraClient::new(url(active));
     // One epoch of margin: the approval may execute in the next epoch.
     let successor_epoch = height(&client).await? / BLOCKS_PER_EPOCH + 4;
-    let nomination = follower.nominate(&Nomination {
+    let request = Nomination {
         successor_epoch,
         operator_sequence: pair.operator_sequence,
         outgoing: active.identity().clone(),
-    })?;
+    };
+    // A nomination the account never approves, as one interrupted after
+    // its seed was stored, leaves an unused seed and no voter.
+    let abandoned = follower.nominate(&request)?;
+    let nomination = follower.nominate(&request)?;
+    assert_ne!(abandoned.binding.voter_key, nomination.binding.voter_key);
+    assert_eq!(
+        std::fs::read_dir(pair.b.config.data_dir.join("mldsa65-voters"))?.count(),
+        2
+    );
+    pair.voter = Some(nomination.binding.voter_key);
     assert_eq!(
         nomination.binding.destination_identity,
         listed(&pair.b.key),
@@ -405,6 +418,18 @@ async fn verified_epoch(pair: &Pair, node: &EmbeddedNode, at: u64) -> anyhow::Re
     let revision = client
         .read_finalized_revision_with_trust(at, &schedule)
         .await?;
+    // The committee of the epoch is the approved nomination alone.
+    let committee = schedule
+        .checkpoint_at(revision.epoch)
+        .expect("a verified epoch has a committee");
+    assert_eq!(
+        committee
+            .validators
+            .iter()
+            .map(|(identity, key)| (identity.clone(), *key))
+            .collect::<Vec<_>>(),
+        vec![(pair.b.key.public_key(), pair.voter.expect("a nomination"))]
+    );
     Ok(revision.epoch)
 }
 

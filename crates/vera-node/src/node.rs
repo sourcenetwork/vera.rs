@@ -443,8 +443,10 @@ pub async fn run_node_with_options(
                     runtime.scheme(Epoch::new(required_epoch)).is_some(),
                     "cannot start epoch {required_epoch} without its certified ML-DSA signer",
                 );
-                // A validator the committee no longer names was replaced:
-                // it votes for nothing, so it does not start as one.
+                // A lone validator the committee no longer names was replaced
+                // by another device: it votes for nothing, so it does not start
+                // as one. A validator of a larger deployment follows until its
+                // committee names it.
                 let named = schedule
                     .checkpoint_at(required_epoch)
                     .is_some_and(|committee| {
@@ -453,7 +455,7 @@ pub async fn run_node_with_options(
                             .iter()
                             .any(|(identity, _)| *identity == local)
                     });
-                if !is_backup && !named {
+                if (is_successor || (!is_backup && players.len() == 1)) && !named {
                     return Err(crate::TermRefusal::NotInCommittee {
                         epoch: required_epoch,
                     }

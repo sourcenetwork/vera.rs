@@ -406,10 +406,10 @@ committee names, with the voter seed it staged; it holds no consensus share
 and refuses another device's key material (`TermRefusal::ForeignKeys` for a
 `deployment` in its configuration, `SoloError::Mismatch` for `validator.key`
 or `secrets.json` in its directory). `EmbeddedConfig::succeeding` builds its
-configuration for a host that starts it after the switch. Any validator, the
-genesis one included, refuses to start in an epoch whose committee does not
-name its key, so two devices never vote in one epoch: the committee, not the
-term, decides who signs. A backup dials the holder of its stored term under
+configuration for a host that starts it after the switch. The validator of a
+single-validator deployment, the genesis one included, refuses to start in an
+epoch whose committee does not name its key, so two devices never vote in one
+epoch: the committee, not the term, decides who signs. A backup dials the holder of its stored term under
 the holder's device key as well as the genesis key.
 
 ### A cancelled switch
