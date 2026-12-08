@@ -12,6 +12,25 @@ pub enum DeviceRole {
     Active,
     /// A follower of the active device. See [`Backup`].
     Backup(Box<Backup>),
+    /// The validator a published committee names: the device votes under
+    /// its own device key and the ML-DSA-65 voter key it generated itself.
+    /// See [`Successor`].
+    Successor(Box<Successor>),
+}
+
+/// What a device needs to validate after a keyless switch.
+///
+/// The device holds the deployment's genesis record, its device key
+/// ([`crate::Switching::device_key`]) and the voter seed it staged when it
+/// was nominated, in `mldsa65-voters/` of its directory. It holds no key of
+/// another device and no consensus share: from ML-DSA activation the share
+/// signs no finality, and the ceremonies that would deal one stay silent.
+/// It validates the epochs whose committee names its device key and refuses
+/// to start in any other.
+#[derive(Clone, Debug)]
+pub struct Successor {
+    /// The deployment's genesis record, as [`crate::SoloDeployment::record`] returns it.
+    pub record: Vec<u8>,
 }
 
 /// What a backup needs to follow its account's deployment.
