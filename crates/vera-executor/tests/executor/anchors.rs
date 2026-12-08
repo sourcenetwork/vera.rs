@@ -89,7 +89,8 @@ fn registered_with(
         let key = deployment.key().encode();
         [
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(&key),
+                consensus_key: Some(hex::encode(&key)),
+                finality: None,
                 genesis_id: [9; 32],
                 operators: operators.unwrap_or(&policy).clone(),
                 devices: devices.to_vec(),
@@ -577,3 +578,6 @@ fn a_passkey_operator_approves_a_term_change() {
 
 #[path = "anchor_device_terms.rs"]
 mod device_terms;
+
+#[path = "anchor_mldsa.rs"]
+mod mldsa;

@@ -20,6 +20,7 @@ sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke", "dep:rand10"]
 borsh.workspace = true
 vera-crypto.workspace = true
 commonware-codec.workspace = true
+commonware-cryptography.workspace = true
 vera-domain.workspace = true
 vera-permission.workspace = true
 vera-modules.workspace = true

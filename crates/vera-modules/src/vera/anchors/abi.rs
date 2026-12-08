@@ -34,6 +34,20 @@ sol! {
             uint64 sequence
         );
 
+        /// The anchoring deployment learned a deployment's ML-DSA-65
+        /// committees up to `epoch`.
+        event CommitteeAdvanced(bytes32 indexed deployment, uint64 epoch);
+
+        /// Learn the next ML-DSA-65 committees of a registered deployment.
+        /// Each of `successors` is the JSON record evidence of one epoch's
+        /// committee record, certified by the committee before it, in epoch
+        /// order from the epoch after the latest one held; evidence of an
+        /// epoch already held is skipped. Returns the latest epoch held.
+        function advanceCommittee(
+            bytes32 deployment,
+            bytes[] successors
+        ) external returns (uint64 epoch);
+
         /// Record a term of a registered deployment. `certificate` is the
         /// JSON `TermCertificate`, approved under the deployment's registered
         /// operator policy. Returns the term record as JSON.

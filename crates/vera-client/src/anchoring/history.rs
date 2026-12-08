@@ -1,7 +1,7 @@
 //! Reading a deployment's anchors, in order, from the deployment that recorded them.
 
 use alloy_primitives::B256;
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_domain::{FinalityTrust, ModuleId};
 use vera_modules::vera::anchors::{AnchorEntry, anchor_entry_key, anchor_history_prefix};
 use vera_permission::{MAX_PAGE_RECORDS, PAGE_PROOF_BYTES, PrefixPageRequest};
 
@@ -35,7 +35,7 @@ impl VeraClient {
         from: u64,
         limit: u16,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<AnchorPage, ClientError> {
         let prefix = anchor_history_prefix(deployment);
         let request = PrefixPageRequest {
@@ -45,12 +45,7 @@ impl VeraClient {
             limit: limit.clamp(1, MAX_PAGE_RECORDS),
         };
         let (response, page) = self
-            .verified_prefix_page(
-                &request,
-                minimum_height,
-                &self.established(trusted),
-                PAGE_PROOF_BYTES,
-            )
+            .verified_prefix_page(&request, minimum_height, trusted, PAGE_PROOF_BYTES)
             .await?;
         let entries = page
             .entries

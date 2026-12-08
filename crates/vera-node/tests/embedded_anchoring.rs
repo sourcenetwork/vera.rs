@@ -181,7 +181,8 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
         &anchoring_key,
         vec![
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(owner_key.encode()),
+                consensus_key: Some(hex::encode(owner_key.encode())),
+                finality: None,
                 genesis_id: genesis_id(&d, &owner_key).await.0,
                 devices: Vec::new(),
                 operators: operators(),

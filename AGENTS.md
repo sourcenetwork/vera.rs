@@ -663,12 +663,27 @@ append-only history (`anchor/v2/<deployment>/<sequence>`), read in bounded
 pages. Each recorded anchor also takes the next `order` of one count across
 all deployments (`anchor-order/v1`), so anchors of different deployments,
 even in one block, compare in execution order; refusals take no number and
-superseding terms renumber nothing. A refused submission is charged the full 250,000 gas and counted
-against its signer's quota. `vera_getCurrentPolicySnapshot` captures a
+superseding terms renumber nothing. A refused submission is charged its full
+price and counted against its signer's quota: 250,000 gas, plus 10,000 per
+ML-DSA-65 signature of an anchor's or fork's certificate.
+A deployment that finalizes with ML-DSA-65 registers its first committee
+record (`finality`: a home's genesis record, or a BLS deployment's activation
+record); without a BLS key its identifier is SHA-256 of its genesis block
+and that record's commitment (`keyless_deployment_id`). `advanceCommittee`
+follows its later records from successor evidence, at most eight epochs and
+1 MiB per request, skipping epochs already held and storing a record only
+where the committee changed (`anchor-committee/v1/`); anchors, forks and
+terms verify under the record of their block's epoch and are refused with
+`not_found` past the latest one held. Each anchor, history entry and fork
+names how it was certified (`CertifiedBy`: threshold, committee, or home with
+the signing device); a home's anchor of a recorded term by another device is
+refused, and a home's term certificates count the devices of the cut's
+record. Snapshots of ML-DSA anchors are checked against the block the anchor
+names, under the anchoring deployment's trust alone, BLS or ML-DSA. `vera_getCurrentPolicySnapshot` captures a
 policy record and its relationship, index and object prefixes at one revision.
 `vera_client::anchoring` publishes a snapshot (capture, anchor that revision,
 read the anchor back), verifies a relayed `AnchoredSnapshot` with the
-anchoring deployment's key alone, evaluates access with the shared evaluator,
+anchoring deployment's finality alone, evaluates access with the shared evaluator,
 and reports a snapshot as stale once a newer anchor is known and as superseded
 once a term voided its anchor. No partition changed. See `docs/anchoring.md`.
 
