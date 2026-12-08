@@ -289,6 +289,33 @@ async fn an_unproven_creation_receipt_must_report_the_predicted_id() {
 }
 
 #[tokio::test]
+async fn a_policy_that_does_not_compile_is_still_submitted_for_the_nodes_refusal() {
+    let signer = BlsSigner::random(7).unwrap();
+    let refusal = Refusal::new(RefusingModule::Acp, RefusalKind::InvalidPolicy, "invalid");
+    let refused = serde_json::to_value(TransactionReceipt {
+        success: false,
+        refusal: Some(refusal.clone()),
+        ..TransactionReceipt::default()
+    })
+    .unwrap();
+    let stub = Stub::serve(vec![Reply::Admit, Reply::Result(refused)]);
+    let client = VeraClient::new(stub.url.clone());
+    assert!(matches!(
+        client
+            .native_create_policy(
+                &signer,
+                "not: [a policy",
+                PolicyMarshalingType::ShortYaml,
+                PolicyNonce([6; 32])
+            )
+            .await,
+        Err(ClientError::Refused { refusal: reported, .. }) if reported == refusal
+    ));
+    assert_eq!(signer.nonce(), 1);
+    stub.requests();
+}
+
+#[tokio::test]
 async fn the_first_finalized_height_and_its_certified_revision_are_awaited() {
     let deployment = TestDeployment::new(25);
     let block = deployment.block(4, B256::repeat_byte(1), 0, B256::repeat_byte(2));

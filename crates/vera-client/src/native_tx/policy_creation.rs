@@ -31,11 +31,12 @@ pub struct CertifiedPolicy {
     pub receipt: CertifiedReceipt,
 }
 
-/// A request creating `policy` and the id it must create.
+/// A request creating `policy` and the id it must create, when the policy
+/// compiles here: one that does not is still submitted, so the node's refusal
+/// names why.
 struct Creation {
     calldata: Vec<u8>,
-    policy_id: B256,
-    event_topic: B256,
+    expected: Option<(B256, B256)>,
 }
 
 impl Creation {
@@ -45,19 +46,17 @@ impl Creation {
         marshal_type: PolicyMarshalingType,
         nonce: PolicyNonce,
     ) -> Result<Self, ClientError> {
-        let id = predict_policy_id(policy, marshal_type, &nonce, signer.did())
-            .map_err(|error| ClientError::Signing(format!("policy does not compile: {error}")))?;
+        let expected = match predict_policy_id(policy, marshal_type, &nonce, signer.did()) {
+            Ok(id) => Some((parse_policy_id(&id)?, keccak256(id.as_bytes()))),
+            Err(_) => None,
+        };
         let calldata = IAcp::createPolicyCall {
             policy: policy.as_bytes().to_vec().into(),
             marshalType: marshal_type.code(),
             nonce: nonce.0.into(),
         }
         .abi_encode();
-        Ok(Self {
-            calldata,
-            policy_id: parse_policy_id(&id)?,
-            event_topic: keccak256(id.as_bytes()),
-        })
+        Ok(Self { calldata, expected })
     }
 
     /// The policy id, once `logs` report its creation.
@@ -65,10 +64,13 @@ impl Creation {
         &self,
         mut logs: impl Iterator<Item = (&'a alloy_primitives::Address, &'a [B256])>,
     ) -> Result<B256, ClientError> {
-        let expected = [IAcp::PolicyCreated::SIGNATURE_HASH, self.event_topic];
+        let (policy_id, event_topic) = self.expected.ok_or(ClientError::InvalidResponse(
+            "node created a policy that does not compile here",
+        ))?;
+        let expected = [IAcp::PolicyCreated::SIGNATURE_HASH, event_topic];
         logs.any(|(address, topics)| *address == ACP_ADDRESS && topics == expected)
-            .then_some(self.policy_id)
-            .ok_or(ClientError::PolicyIdMismatch(self.policy_id))
+            .then_some(policy_id)
+            .ok_or(ClientError::PolicyIdMismatch(policy_id))
     }
 }
 
@@ -77,7 +79,9 @@ impl VeraClient {
     ///
     /// The id is computed from the policy, `nonce` and the signer before the
     /// request is signed, and returned only once the receipt's
-    /// `PolicyCreated` event reports it. The receipt is the node's unproven
+    /// `PolicyCreated` event reports it. A policy that does not compile is
+    /// still submitted, so its refusal is the node's
+    /// ([`ClientError::Refused`]). The receipt is the node's unproven
     /// answer; [`Self::native_create_policy_certified`] verifies it.
     pub async fn native_create_policy(
         &self,
