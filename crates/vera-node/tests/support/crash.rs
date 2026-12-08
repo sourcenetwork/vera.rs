@@ -68,10 +68,7 @@ impl Spec {
             .collect();
         let listens = (0..count)
             .map(|_| {
-                std::net::TcpListener::bind("127.0.0.1:0")
-                    .unwrap()
-                    .local_addr()
-                    .unwrap()
+                super::support::listen_address()
             })
             .collect();
         Self {
