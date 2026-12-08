@@ -578,3 +578,6 @@ fn a_passkey_operator_approves_a_term_change() {
 
 #[path = "anchor_device_terms.rs"]
 mod device_terms;
+
+#[path = "anchor_mldsa.rs"]
+mod mldsa;

@@ -30,6 +30,11 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+vera-backend.workspace = true
+commonware-glue.workspace = true
+commonware-runtime.workspace = true
+commonware-utils.workspace = true
+futures.workspace = true
 vera-crypto = { workspace = true, features = ["testing"] }
 sha2.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }

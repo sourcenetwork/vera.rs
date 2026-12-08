@@ -1,6 +1,7 @@
 mod chain;
 mod fork;
 mod history;
+mod mldsa;
 mod order;
 mod registration;
 mod term;
