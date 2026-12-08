@@ -415,6 +415,16 @@ errors remain ordinary RPC errors, and submissions are not automatically retried
 The client's sign-and-submit helpers advance a signer's sequence only after the
 node admits the request; receipt polling rides out connection failures within
 its time budget, and its errors name the accepted submission.
+Consumers take finality trust from the genesis record with
+`vera_domain::GenesisTrust` (chain, consensus key decoded from `epoch_info`
+without Glue, epoch length; wasm-compatible), plus the activation pin for ML-DSA
+(`VeraClient::mldsa65_finality`). `vera-client` and `vera-light-client` take the
+key as a value (`from_hex` for configuration files).
+`native_create_policy` takes `PolicyMarshalingType` and returns the policy id its
+receipt's `PolicyCreated` event reports; `native_create_policy_certified`,
+`certify` and `wait_for_certified_receipt` return receipts certified under the
+caller's trust within its budget, and `wait_for_finalized_height` /
+`wait_for_finalized_revision` wait for a first finalized height.
 Receipt polls return no evidence yet when the finalization certificate is absent,
 without holding a proof slot while waiting or assembling receipt payloads.
 All Rust client RPC calls share bounded response decoding, request-ID/protocol
