@@ -328,7 +328,12 @@ fn a_device_that_wakes_asks_for_the_term_before_it_proposes() {
     std::thread::sleep(Duration::from_secs(3));
     let laptop = block_on(EmbeddedNode::start(first.active.clone())).unwrap();
     run_until(&laptop, |reached| reached > slept_at + 2);
-    stop_followed(laptop, &phone);
+    // A stop ends the device once its own blocks are final, whether or not
+    // they reached the backup. The device stops as it does for a handover,
+    // which the backup confirms at the final block, and takes it back.
+    hand_over(&laptop, &second.key.public_key());
+    block_on(laptop.stop()).unwrap();
+    EmbeddedNode::resume_stopped(&first.active).unwrap();
 
     let certificate = certify(takeover_change(&phone));
     block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
