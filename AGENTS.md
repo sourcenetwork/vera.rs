@@ -806,8 +806,16 @@ evidence, and `vera-domain` and `vera-permission` build for
 `wasm32-unknown-unknown` (checked in CI). Peers use SAKE V2 on
 `sake::Multi`: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
 (X25519 + ML-KEM-768) with a dedicated ML-DSA-65 transport key at scheme
-byte 1, chosen per peer from the certified transport directory or from
-genesis `validator_transport`; discovery records stay Ed25519-signed.
+byte 1. Every tracked peer set registers a suite per peer through
+Commonware's `track_suites`, from the certified transport directory of its
+epoch or genesis `validator_transport`; the set before a suite change is
+evicted with the next epoch's set, so a peer without the hybrid suite is
+reached over the classical one until then (one epoch, not configurable; a
+start in the epoch of a change registers the set before it too). A
+validator a directory does not name stays classical; `vera_nodeStatus`
+reports each peer's registered and connected suite under `transport`. Both
+suites run under one genesis-bound namespace; discovery records stay
+Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
 signatures, at most four approvals. See docs/post-quantum.md.

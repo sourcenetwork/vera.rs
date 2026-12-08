@@ -37,6 +37,11 @@ mod simulation_slots;
 mod state;
 pub use state::{NodeState, NodeStatus};
 
+mod transport_status;
+pub use transport_status::{
+    PeerRole, PeerTransport, TransportSource, TransportStatus, TransportSuite,
+};
+
 mod state_provider;
 pub use state_provider::{NoopStateProvider, StateProvider};
 

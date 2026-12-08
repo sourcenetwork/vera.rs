@@ -11,11 +11,8 @@
 use std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf, sync::Arc, time::Duration};
 
 use commonware_cryptography::ed25519::PrivateKey;
-use commonware_p2p::{
-    Ingress, Manager as _, Receiver as _, Recipients, Sender as _, authenticated::discovery,
-};
+use commonware_p2p::{Ingress, Receiver as _, Recipients, Sender as _, authenticated::discovery};
 use commonware_runtime::{Quota, Supervisor as _, tokio::Context};
-use commonware_utils::ordered::Set;
 use vera_config::DiscoveryConfig;
 use vera_domain::PublicKey;
 
@@ -211,7 +208,13 @@ impl Link<'_> {
             }
         }
         let (sender, receiver) = term?;
-        let _ = oracle.track(0, Set::from_iter_dedup([self.peer.clone()]));
+        let suite = self.transport.device_suite(self.peer)?;
+        let _ = oracle.track_suites(
+            0,
+            commonware_p2p::AddressableTrackedPeers::primary(
+                commonware_utils::ordered::Map::from_iter_dedup([(self.peer.clone(), suite)]),
+            ),
+        );
         Some(Session {
             network: network.start(),
             sender,

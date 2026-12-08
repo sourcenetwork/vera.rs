@@ -2,6 +2,8 @@
 
 #[path = "support/administration.rs"]
 mod administration;
+#[path = "support/epoch_share.rs"]
+mod epoch_share;
 #[path = "support/receipt.rs"]
 mod receipt;
 
@@ -2064,8 +2066,12 @@ async fn cold_validator_uses_certified_hybrid_transport() {
         .unwrap();
     let upgraded = VeraClient::new(cluster.node(0).rpc_url());
     let before = previous.block_number().await.unwrap();
+    // The classical validator is still reached during the activation epoch,
+    // through the set of the epoch before it, and cut off once the next
+    // epoch's set evicts that one.
+    let evicted = (ACTIVATION + 1) * EPOCH_LENGTH;
     tokio::time::timeout(deadline, async {
-        while upgraded.block_number().await.unwrap() < before + 8 {
+        while upgraded.block_number().await.unwrap() < before.max(evicted) + 8 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -2073,8 +2079,8 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     .unwrap();
     let stale = previous.block_number().await.unwrap();
     assert!(
-        stale < before + 8,
-        "classical validator advanced past {before} to {stale} despite hybrid retirement"
+        stale < evicted + 8,
+        "classical validator advanced past {evicted} to {stale} after its suite was evicted"
     );
     upgraded
         .read_finalized_revision(before + 8, &trusted)
@@ -2101,9 +2107,10 @@ async fn cold_validator_uses_certified_hybrid_transport() {
             .is_err()
     );
     assert_eq!(fs::read_dir(test_dir.path()).unwrap().count(), 0);
+    let unreached = upgraded.block_number().await.unwrap() / EPOCH_LENGTH + 1;
     assert!(matches!(
-        upgraded.restore_transport_from_archive(&test_store, &anchor, ACTIVATION + 1, authority.clone()).await,
-        Err(Mldsa65EvidenceError::MissingArchivedEpoch(epoch)) if epoch == ACTIVATION + 1
+        upgraded.restore_transport_from_archive(&test_store, &anchor, unreached, authority.clone()).await,
+        Err(Mldsa65EvidenceError::MissingArchivedEpoch(epoch)) if epoch == unreached
     ));
     let offline = VeraClient::new("http://127.0.0.1:0");
     assert_eq!(
@@ -2134,7 +2141,7 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     assert!(joining.join("transport-evidence/activation.json").exists());
     let status = restarted.node_status().await.unwrap();
     let imported = status.snapshot_revision.unwrap();
-    assert_eq!(imported / EPOCH_LENGTH, ACTIVATION);
+    assert!(imported / EPOCH_LENGTH >= ACTIVATION);
     restarted
         .read_finalized_revision(imported, &trusted)
         .await
@@ -2146,9 +2153,19 @@ async fn cold_validator_uses_certified_hybrid_transport() {
     })
     .await
     .unwrap();
+    // The joined validator votes only in an epoch whose share it derived.
+    // Its share of the epoch it joined in comes from the last block of the
+    // epoch before, which it may not have reached before its classical
+    // suite was evicted; then it votes from the next epoch on.
+    epoch_share::wait_for_epoch_share(
+        &joining.join("secrets.json"),
+        imported / EPOCH_LENGTH,
+        deadline,
+    )
+    .await;
     cluster.kill_node(0);
     let next = restarted.block_number().await.unwrap() + 2;
-    assert_eq!(next / EPOCH_LENGTH, ACTIVATION);
+    assert!(next / EPOCH_LENGTH >= ACTIVATION);
     tokio::time::timeout(deadline, async {
         while restarted.block_number().await.unwrap() < next {
             tokio::time::sleep(Duration::from_millis(50)).await;

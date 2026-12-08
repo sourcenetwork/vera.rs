@@ -474,8 +474,11 @@ pub async fn run_node_with_options(
         Some(url) => Some(Arc::new(vera_client::VeraClient::new(url))),
         None => None,
     };
-    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
-        .with_host_transport(transport);
+    let upgrader = crate::validator_transport::ValidatorUpgrader::new(
+        signing_key.clone(),
+        crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+    )
+    .with_host_transport(transport);
     let upgrader = if is_backup {
         // The source's current proof may be certified in an epoch past the verified schedule.
         let credential = || {
@@ -512,11 +515,12 @@ pub async fn run_node_with_options(
     let device_transport =
         (genesis_transport.is_some() || transport_archive.is_some()).then(|| upgrader.clone());
     if let Some(directory) = genesis_transport
-        && !upgrader.is_hybrid()?
+        && !upgrader.is_hybrid()
     {
-        upgrader.install_hybrid(
+        upgrader.install_directory(
             &config.data_dir,
             crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+            0,
             directory,
         )?;
     }
@@ -557,16 +561,32 @@ pub async fn run_node_with_options(
     let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
-    let manager = crate::devices::DeviceManager::new(
+    let registered = Arc::new(parking_lot::Mutex::new(None));
+    let newest = registered.clone();
+    let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
-        devices,
+        devices.clone(),
         local.clone(),
         crate::devices::Limits {
             capacity: max_peers_per_set.get(),
             retained: tracked_peer_sets.get(),
             peers: has_peers,
         },
+        crate::devices::Registry::suites(
+            oracle.clone(),
+            upgrader.clone(),
+            move |epoch,
+                  peers: &commonware_p2p::TrackedPeers<vera_domain::PublicKey>,
+                  suites: &_| {
+                *newest.lock() = Some((epoch, peers.clone(), suites.clone()));
+            },
+        ),
     );
+    upgrader.on_suites_changed(move || {
+        if let Err(error) = devices.refresh() {
+            tracing::warn!(%error, "cannot register the peer sets with their new suites");
+        }
+    });
     let vote_network = p2p.register(VOTE_CHANNEL, channel_rate);
     let certificate_network = p2p.register(CERTIFICATE_CHANNEL, channel_rate);
     let resolver_network = p2p.register(RESOLVER_CHANNEL, channel_rate);
@@ -980,6 +1000,17 @@ pub async fn run_node_with_options(
         validator_index as u32,
         peers.participants.len() as u32,
     );
+    let reporting = upgrader.clone();
+    node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
+        let (epoch, peers, suites) = registered.lock().clone()?;
+        Some(crate::transport_suites::status(
+            epoch,
+            reporting.signs_hybrid(),
+            &peers,
+            &suites,
+            &reporting.open_sessions(),
+        ))
+    }));
     // A lone validator without backups never has a peer to count, so it skips the sampling work.
     if has_peers {
         let state = node_state.clone();

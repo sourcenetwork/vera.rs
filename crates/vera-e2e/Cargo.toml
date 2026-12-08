@@ -27,6 +27,10 @@ required-features = ["post-quantum"]
 name = "hybrid_genesis"
 required-features = ["post-quantum"]
 
+[[test]]
+name = "hybrid_transport_rollout"
+required-features = ["post-quantum"]
+
 [dependencies]
 vera-genesis.workspace = true
 vera-harness.workspace = true

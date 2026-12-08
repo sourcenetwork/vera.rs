@@ -119,10 +119,56 @@ and the directory must match the ceremony roster. A missing or mismatched
 seed stops the node before discovery.
 
 Bootstrap handshakes authenticate the launch configuration before the DKG
-output exists. Validator handshakes after DKG use the genesis block ID
-under a separate domain. Omitting the field selects the existing
+output exists. Validator handshakes after DKG bind the genesis block ID,
+under either suite. Omitting the field selects the existing
 classical bootstrap path. The setting does not change the BLS DKG or the
 epoch-zero finality signature suite.
+
+### Moving a running deployment to hybrid transport
+
+1. Each validator generates its transport key with
+   `verad generate-transport-key` and keeps the seed in its data directory.
+2. Operators approve each binding with `EnrollMldsa65TransportKey`. The
+   directory of epoch `A` lists the approved keys; its digest is the
+   commitment of the pin.
+3. Each validator, one at a time, stops, receives the pin as
+   `transport-activation.json` (`activation_epoch` `A`, `commitment`; with
+   `archive_url` naming a node that holds the evidence once `A` has passed)
+   and its seed, and starts again. The other validators keep finalizing.
+4. During epoch `A - 2`, operators publish the directory with
+   `PublishMldsa65TransportCheckpoint`. Each validator holding the pin
+   captures it at the boundary.
+
+From epoch `A`, validators holding their seed and the directory reach each
+other under the hybrid suite. The upgrade does not need every validator at
+once. During epoch `A` a validator still without its seed or the directory
+is reached over the classical suite, through the peer set of the epoch
+before; a validator restarted during epoch `A` registers that set too. From
+epoch `A + 1` its peers refuse its classical connections: it is cut off until
+it installs its seed and the directory (a restart with the pin, or the
+archive refresh of a pin with an archive source). The old suite is accepted
+for exactly one epoch after a change; this is not configurable.
+
+A validator cut off before it finalized the last block of epoch `A` has no
+share of epoch `A + 1`. After it upgrades it follows the chain at once and
+votes from the first epoch whose dealing it observed, so keep enough
+validators upgraded to hold a quorum while the others rejoin.
+
+A validator the directory does not name stays classical, and its peers
+accept it classically for as long as directories leave it out. Full
+post-quantum transport needs a directory naming every validator.
+`vera_nodeStatus` reports, under `transport`, the suite each peer of the
+node's newest peer set is registered under (`suite`), the suite of the
+session open with it (`connected`), and whether the node itself signs the
+hybrid suite (`hybridSigner`). A validator listed with `suite` or
+`connected` `classical` is still classical; a device listed with no `suite`
+has no certified binding and is admitted only until the set of the epoch
+before the change is evicted.
+
+A validator whose own transport key changes in a successor directory signs
+only with its new key from that epoch. A peer that has not yet installed the
+successor directory still expects the old key and reaches the validator
+once it does.
 
 A backup on a hybrid deployment needs a certified device transport binding
 before opening its first connection. Pair the device under its Ed25519

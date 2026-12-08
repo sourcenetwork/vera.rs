@@ -27,7 +27,12 @@ pub(crate) fn config(
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {
     with_upgrader(
-        ValidatorUpgrader::new(signer),
+        ValidatorUpgrader::new(
+            signer,
+            crate::validator_transport::TransportScope::Runtime(vera_domain::BlockId(
+                alloy_primitives::B256::ZERO,
+            )),
+        ),
         listen,
         dialable,
         bootstrappers,
@@ -44,9 +49,12 @@ pub(crate) fn with_upgrader(
     max_peers_per_set: NonZeroUsize,
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {
+    let namespace = upgrader
+        .scope()
+        .namespace(&[NAMESPACE, P2P_SUFFIX].concat());
     let mut config = Config::recommended(
         upgrader,
-        &[NAMESPACE, P2P_SUFFIX].concat(),
+        &namespace,
         listen,
         dialable,
         bootstrappers,

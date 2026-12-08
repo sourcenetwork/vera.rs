@@ -14,6 +14,11 @@
 //! registers the retained epochs' sets again under further numbers. As many
 //! registrations as Commonware keeps evict every set that named a removed
 //! device, and Commonware disconnects it.
+//!
+//! A set registers a suite per peer. Once the suites change, the sets of
+//! the epoch before the change stay for one epoch, so a peer that has not
+//! moved on is still reached under its old suite, and are evicted with the
+//! next epoch's set; Commonware then closes the connections made under them.
 
 use std::{
     collections::VecDeque,
@@ -27,7 +32,63 @@ use vera_domain::PublicKey;
 
 use crate::DeviceRefusal;
 
-type Register = Box<dyn FnMut(u64, TrackedPeers<PublicKey>) -> Feedback + Send>;
+type Register = Box<dyn FnMut(u64, u64, TrackedPeers<PublicKey>) -> Feedback + Send>;
+type Fingerprint = Box<dyn Fn(u64, &TrackedPeers<PublicKey>) -> u64 + Send>;
+
+/// How a list registers an epoch's set under a number Commonware holds it by.
+pub(crate) struct Registry {
+    register: Register,
+    /// What the set of an epoch registers for its peers, to tell when it changes.
+    fingerprint: Option<Fingerprint>,
+}
+
+impl Registry {
+    /// Register each set as it is, with the suite the peer's name gives.
+    #[cfg(test)]
+    pub(crate) fn tracking<M>(mut manager: M) -> Self
+    where
+        M: Manager<PublicKey = PublicKey> + Send + 'static,
+    {
+        Self {
+            register: Box::new(move |number, _, peers| manager.track(number, peers)),
+            fingerprint: None,
+        }
+    }
+
+    /// Register each set with the suites `upgrader` gives its epoch's peers.
+    /// `report` sees every set registered; the last one is the newest.
+    pub(crate) fn suites<S>(
+        mut oracle: S,
+        upgrader: crate::validator_transport::ValidatorUpgrader,
+        report: impl Fn(u64, &TrackedPeers<PublicKey>, &crate::transport_suites::Suites)
+        + Send
+        + 'static,
+    ) -> Self
+    where
+        S: crate::transport_suites::TrackSuites + Send + 'static,
+    {
+        let fingerprint = upgrader.clone();
+        Self {
+            register: Box::new(move |number, epoch, peers| {
+                let suites = upgrader.suites(epoch, &peers);
+                report(epoch, &peers, &suites);
+                oracle.track_suites(number, suites)
+            }),
+            fingerprint: Some(Box::new(move |epoch, peers| {
+                use std::hash::{Hash as _, Hasher as _};
+                let suites = fingerprint.suites(epoch, peers);
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for map in [&suites.primary, &suites.secondary] {
+                    map.keys().iter().for_each(|peer| peer.hash(&mut hasher));
+                    map.values()
+                        .iter()
+                        .for_each(|suite| suite.hash(&mut hasher));
+                }
+                hasher.finish()
+            })),
+        }
+    }
+}
 
 /// The devices a node admits beside its committee, shared by every clone of
 /// its peer manager and by the host that replaces them.
@@ -51,7 +112,7 @@ struct Network {
     retained: usize,
     /// Whether the node's peer channels are sized for peers.
     peers: bool,
-    register: Register,
+    registry: Registry,
 }
 
 /// The limits of the network a list registers sets with.
@@ -106,6 +167,14 @@ impl DeviceList {
         admitted.devices = devices;
         admitted.register_again()
     }
+
+    /// Register the retained sets again after the suites they register
+    /// changed, evicting the sets they superseded.
+    pub(crate) fn refresh(&self) -> Result<(), DeviceRefusal> {
+        let mut admitted = self.lock();
+        admitted.evict_superseded();
+        admitted.register_again()
+    }
 }
 
 impl Admitted {
@@ -140,8 +209,8 @@ impl Admitted {
         Ok(())
     }
 
-    /// Register `peers` with the devices under the next number.
-    fn register(&mut self, peers: TrackedPeers<PublicKey>) -> Option<(u64, Feedback)> {
+    /// Register `peers` of `epoch` with the devices under the next number.
+    fn register(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Option<(u64, Feedback)> {
         let network = self.network.as_mut()?;
         let TrackedPeers { primary, secondary } = peers;
         let devices = self
@@ -154,8 +223,67 @@ impl Admitted {
         self.next += 1;
         Some((
             number,
-            (network.register)(number, TrackedPeers::new(primary, secondary)),
+            (network.registry.register)(number, epoch, TrackedPeers::new(primary, secondary)),
         ))
+    }
+
+    /// The set an epoch registers, with the devices, as [`Self::register`] would.
+    fn with_devices(&self, peers: &TrackedPeers<PublicKey>) -> TrackedPeers<PublicKey> {
+        let local = self.network.as_ref().map(|network| &network.local);
+        let devices = self
+            .devices
+            .iter()
+            .filter(|device| Some(*device) != local)
+            .cloned();
+        TrackedPeers::new(
+            peers.primary.clone(),
+            Set::from_iter_dedup(peers.secondary.iter().cloned().chain(devices)),
+        )
+    }
+
+    /// Drop the retained sets older than the newest set's predecessor that
+    /// register other suites than the newest. Whether any was dropped.
+    fn evict_superseded(&mut self) -> bool {
+        let Some(fingerprint) = self
+            .network
+            .as_ref()
+            .and_then(|network| network.registry.fingerprint.as_ref())
+        else {
+            return false;
+        };
+        let prints: Vec<u64> = self
+            .epochs
+            .iter()
+            .map(|(epoch, peers, _)| fingerprint(*epoch, &self.with_devices(peers)))
+            .collect();
+        let Some((&newest, older)) = prints.split_last() else {
+            return false;
+        };
+        let Some((_, superseded)) = older.split_last() else {
+            return false;
+        };
+        let Some(last) = superseded.iter().rposition(|print| *print != newest) else {
+            return false;
+        };
+        self.epochs.drain(..=last);
+        true
+    }
+
+    /// Whether a set of `peers` registers other suites at `epoch` than at
+    /// the epoch before.
+    fn suites_change_at(&self, epoch: u64, peers: &TrackedPeers<PublicKey>) -> bool {
+        let Some(fingerprint) = self
+            .network
+            .as_ref()
+            .and_then(|network| network.registry.fingerprint.as_ref())
+        else {
+            return false;
+        };
+        let Some(previous) = epoch.checked_sub(1) else {
+            return false;
+        };
+        let peers = self.with_devices(peers);
+        fingerprint(previous, &peers) != fingerprint(epoch, &peers)
     }
 
     fn track(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Feedback {
@@ -163,13 +291,26 @@ impl Admitted {
         if self.epochs.back().is_some_and(|(last, ..)| epoch <= *last) {
             return Feedback::Ok;
         }
-        let Some((number, feedback)) = self.register(peers.clone()) else {
+        if self.epochs.is_empty() && self.suites_change_at(epoch, &peers) {
+            // A node that starts in the epoch of a change keeps the suites
+            // of the epoch before it, as a node that ran through the
+            // boundary does, so a peer that has not moved on is reached
+            // until the next epoch evicts them.
+            let Some((number, _)) = self.register(epoch - 1, peers.clone()) else {
+                return Feedback::Closed;
+            };
+            self.epochs.push_back((epoch - 1, peers.clone(), number));
+        }
+        let Some((number, feedback)) = self.register(epoch, peers.clone()) else {
             return Feedback::Closed;
         };
         self.epochs.push_back((epoch, peers, number));
         let retained = self.network.as_ref().map_or(1, |network| network.retained);
         while self.epochs.len() > retained {
             self.epochs.pop_front();
+        }
+        if self.evict_superseded() && self.register_again().is_err() {
+            return Feedback::Closed;
         }
         feedback
     }
@@ -181,22 +322,30 @@ impl Admitted {
         let Some(network) = &self.network else {
             return Ok(());
         };
-        let Some(oldest) = self.epochs.front().map(|(_, peers, _)| peers.clone()) else {
+        let Some((oldest_epoch, oldest)) = self
+            .epochs
+            .front()
+            .map(|(epoch, peers, _)| (*epoch, peers.clone()))
+        else {
             return Ok(());
         };
         let padding = network.retained.saturating_sub(self.epochs.len());
         for _ in 0..padding {
-            self.accepted(oldest.clone())?;
+            self.accepted(oldest_epoch, oldest.clone())?;
         }
         for index in 0..self.epochs.len() {
-            let peers = self.epochs[index].1.clone();
-            self.epochs[index].2 = self.accepted(peers)?;
+            let (epoch, peers) = (self.epochs[index].0, self.epochs[index].1.clone());
+            self.epochs[index].2 = self.accepted(epoch, peers)?;
         }
         Ok(())
     }
 
-    fn accepted(&mut self, peers: TrackedPeers<PublicKey>) -> Result<u64, DeviceRefusal> {
-        match self.register(peers) {
+    fn accepted(
+        &mut self,
+        epoch: u64,
+        peers: TrackedPeers<PublicKey>,
+    ) -> Result<u64, DeviceRefusal> {
+        match self.register(epoch, peers) {
             Some((number, feedback)) if feedback.accepted() => Ok(number),
             _ => Err(DeviceRefusal::Stopped),
         }
@@ -216,14 +365,28 @@ where
     M: Manager<PublicKey = PublicKey> + Clone + Send + 'static,
 {
     /// `local` is this node's network identity, which the list never admits.
+    #[cfg(test)]
     pub(crate) fn new(manager: M, devices: DeviceList, local: PublicKey, limits: Limits) -> Self {
-        let mut register = manager.clone();
+        let registry = Registry::tracking(manager.clone());
+        Self::with_registry(manager, devices, local, limits, registry)
+    }
+}
+
+impl<M> DeviceManager<M> {
+    /// [`Self::new`], registering the sets with `registry`.
+    pub(crate) fn with_registry(
+        manager: M,
+        devices: DeviceList,
+        local: PublicKey,
+        limits: Limits,
+        registry: Registry,
+    ) -> Self {
         devices.lock().network = Some(Network {
             local,
             capacity: limits.capacity,
             retained: limits.retained,
             peers: limits.peers,
-            register: Box::new(move |number, peers| register.track(number, peers)),
+            registry,
         });
         Self { manager, devices }
     }
@@ -248,7 +411,7 @@ impl<M: Provider<PublicKey = PublicKey>> Provider for DeviceManager<M> {
     }
 }
 
-impl<M: Manager<PublicKey = PublicKey>> Manager for DeviceManager<M> {
+impl<M: Provider<PublicKey = PublicKey>> Manager for DeviceManager<M> {
     fn track<R>(&mut self, epoch: u64, peers: R) -> Feedback
     where
         R: Into<TrackedPeers<PublicKey>> + Send,

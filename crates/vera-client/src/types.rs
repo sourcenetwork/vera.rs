@@ -112,6 +112,10 @@ pub struct NodeStatus {
     /// serves, or null before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_floor: Option<u64>,
+    /// The suite each peer of the node's newest tracked set is registered
+    /// under, or absent before it tracks a set with peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<crate::TransportStatus>,
 }
 
 /// Serde helper for hex-encoded u64 fields in RPC responses.
@@ -183,6 +187,7 @@ mod tests {
             backfilling: false,
             snapshot_revision: Some(450),
             history_floor: None,
+            transport: None,
         };
         let json = serde_json::to_string(&status).unwrap();
         let parsed: NodeStatus = serde_json::from_str(&json).unwrap();
