@@ -33,7 +33,7 @@ S's operators register a deployment before anything of it is anchored, with an
 | `consensus_key` | D's consensus key, 96 bytes in lowercase hexadecimal |
 | `genesis_id` | Identifier of D's genesis block, which D's term certificates name |
 | `operators` | D's operator policy, which approves D's term certificates |
-| `devices` | Transport keys of D's devices, two of which approve a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty |
+| `devices` | Transport keys of D's devices, a majority of which approves a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty |
 
 The registration is stored as JSON at `"anchor-deployment/v2/" ||
 hex(deployment)` in S's identity (`vera`) partition, with the block time it was
@@ -216,10 +216,11 @@ it with `vera_permission::verify_term_certificate` against the registered
 genesis block and a `TermPolicy` of the registered operator policy and
 devices (`TermDevices::Registered`), and `VeraModule::record_term` records it
 when its term is above the one recorded last. A certificate is approved by
-the registered operators or by two of the registered devices for a holder
-that is one of them
-([active-term.md](active-term.md#who-signs)). Every registered device counts
-at any cut: S holds D's devices as its operators stated them, not D's device
+the registered operators or by a majority of the registered devices,
+`n / 2 + 1` of `n` and never fewer than two, for a holder that is one of
+them ([active-term.md](active-term.md#who-signs)). A certificate with fewer
+device approvals is refused with `invalid_proof` and charged in full, as any
+refusal. Every registered device counts at any cut and toward the majority: S holds D's devices as its operators stated them, not D's device
 records, so it does not judge a device against the cut. A registration
 without devices leaves only operator-approved certificates. A certificate
 that does not verify is refused with `invalid_proof`, a term that is not

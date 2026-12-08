@@ -133,7 +133,7 @@ impl AcpLightClient {
     ///
     /// A revision of a term above 0 is accepted once the certificate of its
     /// term verifies under certified state: approved by the operator policy,
-    /// or by two devices of the device list. When that
+    /// or by a majority of the devices of the device list. When that
     /// term voids the revision this client had accepted, the revision is
     /// dropped and reported by [`HeaderChain::voided`], and the client goes on
     /// from the new term's blocks, which may be at a lower height.

@@ -2,8 +2,8 @@
 //! module's store.
 //!
 //! The operator policy admits and removes devices with administrative
-//! commands. Two listed devices approve a switch of the active device; a
-//! device key carries no other weight. A removed record stays, so a term
+//! commands. A majority of the listed devices approves a switch of the
+//! active device; a device key carries no other weight. A removed record stays, so a term
 //! certificate can be judged against the list at its cut.
 
 mod commands;

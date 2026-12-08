@@ -96,6 +96,7 @@ impl Certified {
         crate::HybridTermEvidence {
             revision: self.revision(height, term),
             credentials: self.records.clone(),
+            devices: self.devices.clone(),
         }
     }
 

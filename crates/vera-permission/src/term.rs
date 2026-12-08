@@ -11,7 +11,7 @@ use vera_modules::vera::devices::DeviceSet;
 pub struct TermPolicy<'a> {
     /// The deployment's operator policy.
     pub operators: &'a OperatorPolicy,
-    /// The devices two of which approve a certificate.
+    /// The devices a majority of which approves a certificate.
     pub devices: TermDevices<'a>,
 }
 
@@ -44,11 +44,33 @@ impl TermDevices<'_> {
             Self::Registered(devices) => devices.contains(device),
         }
     }
+
+    /// How many devices count for `certificate`: a device certificate needs
+    /// [`vera_domain::term_device_quorum`] of this many approvals.
+    #[must_use]
+    pub fn counting(&self, certificate: &TermCertificate) -> usize {
+        match self {
+            Self::Listed { devices, term } => devices.counting(
+                certificate.change.cut.height,
+                certificate.change.term,
+                *term,
+            ),
+            Self::Registered(devices) => devices.len(),
+        }
+    }
+
+    /// Device approvals a device certificate for `certificate`'s change
+    /// requires: a majority of the devices that count at its cut.
+    #[must_use]
+    pub fn required(&self, certificate: &TermCertificate) -> usize {
+        vera_domain::term_device_quorum(self.counting(certificate))
+    }
 }
 
 /// Verify that `certificate` records a switch of the active device of the
 /// deployment `genesis_id`, approved under `policy`: by its operators, or by
-/// two of its devices for a holder that is one of them.
+/// a majority of the devices that count at its cut
+/// ([`vera_domain::term_device_quorum`]) for a holder that is one of them.
 ///
 /// `policy` must come from state the caller has verified: the certificate
 /// carries no key, so a policy taken from an unverified source lets its author
@@ -73,6 +95,7 @@ pub fn verify_term_certificate(
         operators.threshold,
         operators.keys.len(),
         |approval, digest| approves_term(operators, approval, digest),
+        policy.devices.counting(certificate),
         |device| policy.devices.counts(device, certificate),
     )
 }

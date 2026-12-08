@@ -20,8 +20,8 @@ struct Listed {
 impl ProofClient {
     /// Fetch the node's term certificate and verify that it starts `term`
     /// under certified state at `minimum_height` or later: approved by the
-    /// operator policy, or by two devices of the device list for a holder
-    /// the list holds.
+    /// operator policy, or by a majority of the devices the device list holds
+    /// at its cut, for a holder the list holds.
     ///
     /// The certificate names the device that proposes from `term` on and the
     /// last block of the term before. The device list is read at the

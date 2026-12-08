@@ -60,13 +60,13 @@ fn hybrid_term_authenticates_each_signer_under_its_enrolled_admission() {
     let encoded = serde_json::to_vec(&certificate).unwrap();
     let decoded: HybridTermCertificate = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(certificate, decoded);
-    assert_eq!(decoded.verify(&GENESIS, enrolled), Ok(()));
+    assert_eq!(decoded.verify(&GENESIS, 2, enrolled), Ok(()));
     assert_eq!(
-        decoded.verify(&B256::ZERO, enrolled),
+        decoded.verify(&B256::ZERO, 2, enrolled),
         Err(TermError::Deployment)
     );
     assert!(matches!(
-        decoded.verify(&GENESIS, |device| enrolled(device).map(|credential| {
+        decoded.verify(&GENESIS, 2, |device| enrolled(device).map(|credential| {
             HybridTermDevice {
                 admission: ADMISSION + 1,
                 ..credential
@@ -77,7 +77,7 @@ fn hybrid_term_authenticates_each_signer_under_its_enrolled_admission() {
     let mut changed = decoded.clone();
     changed.change.cut.height += 1;
     assert!(matches!(
-        changed.verify(&GENESIS, enrolled),
+        changed.verify(&GENESIS, 2, enrolled),
         Err(TermError::Device(_))
     ));
     for field in ["ed25519", "mldsa65"] {
@@ -88,7 +88,7 @@ fn hybrid_term_authenticates_each_signer_under_its_enrolled_admission() {
     let mut changed = decoded;
     changed.devices[0].mldsa65.0[0] ^= 1;
     assert_eq!(
-        changed.verify(&GENESIS, enrolled),
+        changed.verify(&GENESIS, 2, enrolled),
         Err(TermError::Device(changed.devices[0].device))
     );
 }
@@ -104,23 +104,47 @@ fn hybrid_term_requires_distinct_keys_and_an_enrolled_holder() {
         })
     };
     assert_eq!(
-        certificate.verify(&GENESIS, enrolled),
+        certificate.verify(&GENESIS, 2, enrolled),
         Err(TermError::Device(devices[1]))
     );
     certificate.change.holder = B256::ZERO;
     assert_eq!(
-        certificate.verify(&GENESIS, enrolled),
+        certificate.verify(&GENESIS, 2, enrolled),
         Err(TermError::Holder(B256::ZERO))
     );
     certificate.devices[1] = certificate.devices[0].clone();
     assert_eq!(
-        certificate.verify(&GENESIS, enrolled),
+        certificate.verify(&GENESIS, 2, enrolled),
         Err(TermError::Devices { required: 2 })
     );
 }
 
 #[test]
-fn the_largest_hybrid_term_fits_the_existing_message_limit() {
+fn hybrid_devices_need_a_majority_of_the_counting_devices() {
+    let (certificate, keys) = fixture([51, 52]);
+    let device_ids = [certificate.devices[0].device, certificate.devices[1].device];
+    let enrolled = |device: &B256| {
+        device_ids
+            .iter()
+            .position(|id| id == device)
+            .map(|i| HybridTermDevice {
+                admission: ADMISSION,
+                public_key: &keys[i],
+            })
+    };
+    assert_eq!(certificate.verify(&GENESIS, 3, enrolled), Ok(()));
+    assert_eq!(
+        certificate.verify(&GENESIS, 4, enrolled),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(
+        certificate.verify(&GENESIS, 5, enrolled),
+        Err(TermError::Devices { required: 3 })
+    );
+}
+
+#[test]
+fn the_largest_hybrid_term_fits_its_byte_limit() {
     let (mut certificate, _) = fixture([51, 52]);
     certificate
         .devices
@@ -130,10 +154,16 @@ fn the_largest_hybrid_term_fits_the_existing_message_limit() {
     for approval in &mut certificate.devices {
         approval.admission = u64::MAX;
     }
-    assert!(serde_json::to_vec(&certificate).unwrap().len() <= crate::MAX_TERM_CERTIFICATE_BYTES);
+    assert!(
+        serde_json::to_vec(&certificate).unwrap().len() <= crate::MAX_HYBRID_TERM_CERTIFICATE_BYTES
+    );
+    assert!(
+        crate::term_device_quorum(crate::MAX_TERM_DEVICE_APPROVALS) <= MAX_HYBRID_APPROVALS,
+        "a majority of the most devices listed fits"
+    );
     certificate.devices.push(certificate.devices[0].clone());
     assert_eq!(
-        certificate.verify(&GENESIS, |_| None),
+        certificate.verify(&GENESIS, 16, |_| None),
         Err(TermError::TooLarge)
     );
 }

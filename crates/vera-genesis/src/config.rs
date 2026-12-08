@@ -45,8 +45,8 @@ pub struct VeraGenesis {
     #[serde(default)]
     pub validators: Vec<ValidatorConfig>,
     /// Transport keys of the account's first devices: Ed25519 keys in 64
-    /// lowercase hexadecimal characters, distinct, at most 16. Two listed
-    /// devices approve a switch of the active device.
+    /// lowercase hexadecimal characters, distinct, at most 16. A majority of
+    /// the listed devices approves a switch of the active device.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
     /// Enable the sealed bulletin pilot at genesis.

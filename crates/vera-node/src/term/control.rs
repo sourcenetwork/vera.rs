@@ -39,6 +39,11 @@ pub(crate) enum Command {
         role: Accept,
         reply: Reply<()>,
     },
+    /// Device approvals a device certificate of a change needs.
+    Required {
+        change: TermChange,
+        reply: Reply<usize>,
+    },
     /// Sign a change with this device's transport key.
     Approve {
         change: TermChange,
@@ -128,6 +133,7 @@ impl std::fmt::Debug for Command {
             Self::Resume { .. } => "Resume",
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
+            Self::Required { .. } => "Required",
             Self::Approve { .. } => "Approve",
             #[cfg(feature = "post-quantum")]
             Self::ApproveHybrid { .. } => "ApproveHybrid",
@@ -266,6 +272,10 @@ impl TermControl {
             reply,
         })
         .await
+    }
+
+    pub(crate) async fn required(&self, change: TermChange) -> Result<usize, TermRefusal> {
+        self.ask(|reply| Command::Required { change, reply }).await
     }
 
     pub(crate) async fn approve(

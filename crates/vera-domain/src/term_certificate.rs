@@ -145,7 +145,8 @@ impl TryFrom<PasskeyFields> for TermPasskeyAssertion {
 }
 
 /// A term change approved in one of two ways: under the deployment's
-/// operator policy, or by [`crate::TERM_DEVICE_APPROVALS`] of its devices.
+/// operator policy, or by a majority of its devices
+/// ([`crate::term_device_quorum`]).
 ///
 /// Neither the policy nor the device list is part of the certificate. A
 /// verifier reads them from state it has verified and passes them to
@@ -188,11 +189,14 @@ pub enum TermError {
     /// The certificate carries operator approvals and device approvals.
     #[error("term certificate is approved by operators and by devices")]
     Mixed,
-    /// Too few device approvals, more than [`crate::MAX_TERM_DEVICE_APPROVALS`], or
-    /// a device listed twice or out of order.
+    /// Fewer device approvals than a majority of the devices that count at
+    /// the cut ([`crate::term_device_quorum`]), more than
+    /// [`crate::MAX_TERM_DEVICE_APPROVALS`], or a device listed twice or out
+    /// of order.
     #[error("term certificate needs {required} device approvals in ascending device order")]
     Devices {
-        /// Device approvals a certificate requires.
+        /// Device approvals the certificate requires: a majority of the
+        /// devices that count at its cut, at least two.
         required: usize,
     },
     /// A device approval is by a device that does not count for the
@@ -234,10 +238,11 @@ impl TermCertificate {
     /// and any passkey assertion, against the policy's key at the approval's
     /// signer index.
     ///
-    /// A certificate with device approvals verifies when at least
-    /// [`crate::TERM_DEVICE_APPROVALS`] devices signed
-    /// [`TermChange::device_digest`] and `device` says that each of them and
-    /// the holder count for the certificate.
+    /// A certificate with device approvals verifies when a majority of the
+    /// `counting` devices that count at its cut
+    /// ([`crate::term_device_quorum`]) signed [`TermChange::device_digest`]
+    /// and `device` says that each of them and the holder count for the
+    /// certificate.
     ///
     /// Either way every listed approval must verify, not only as many as are
     /// required.
@@ -247,6 +252,7 @@ impl TermCertificate {
         threshold: u16,
         operators: usize,
         mut approved: impl FnMut(&TermApproval, &[u8; 32]) -> bool,
+        counting: usize,
         device: impl FnMut(&B256) -> bool,
     ) -> Result<(), TermError> {
         if self.change.genesis_id != *genesis_id {
@@ -259,7 +265,7 @@ impl TermCertificate {
             if !self.approvals.is_empty() {
                 return Err(TermError::Mixed);
             }
-            return self.verify_devices(device);
+            return self.verify_devices(counting, device);
         }
         if threshold == 0
             || self.approvals.len() < usize::from(threshold)
