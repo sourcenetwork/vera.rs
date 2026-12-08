@@ -35,6 +35,13 @@ sol! {
         /// Apply a threshold-authorized fault report.
         function submitRingReport(bytes request) external returns (bytes);
 
+        /// Install or update the ZK ticket-authorization side-record for an
+        /// object the actor created.
+        function setZkTicketAuth(bytes request, string bearerToken) external returns (bytes);
+        /// Delete the ZK ticket-authorization side-record for an object the
+        /// actor created.
+        function retireZkTicketAuth(bytes request, string bearerToken) external;
+
         function getAdministration() external view returns (bytes);
 
         /// Every device record, removed ones included, as JSON.

@@ -4,8 +4,14 @@
 mod types;
 pub use types::*;
 
+mod zk_ticket_auth;
+pub use zk_ticket_auth::*;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zk_ticket_auth_tests;
 
 use super::{Result, VeraError, VeraModule, rings::RingState};
 use crate::kv_store::ModuleKvStore;

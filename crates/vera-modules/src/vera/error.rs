@@ -14,6 +14,8 @@ pub enum VeraError {
     InvalidNodeRequest { reason: String },
     #[error("invalid administrative request: {reason}")]
     InvalidAdministrativeRequest { reason: String },
+    #[error("invalid zk ticket auth: {reason}")]
+    InvalidZkTicketAuth { reason: String },
 
     #[error("JWS token not found: {token_hash}")]
     TokenNotFound { token_hash: String },

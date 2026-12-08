@@ -59,6 +59,14 @@ pub enum DelegationScope {
     /// Invalidate one token the actor issued, named by its hash.
     #[serde(rename = "vera:token:revoke")]
     RevokeToken,
+    /// Install or update the ZK ticket-authorization side-record for an
+    /// object the actor created.
+    #[serde(rename = "orbis:object:zk_ticket_auth:set")]
+    SetZkTicketAuth,
+    /// Delete the ZK ticket-authorization side-record for an object the
+    /// actor created.
+    #[serde(rename = "orbis:object:zk_ticket_auth:retire")]
+    RetireZkTicketAuth,
 }
 
 /// Verified claims extracted from a JWT bearer token.

@@ -59,6 +59,49 @@ pub(super) fn dispatch(
                 Err(error) => Ok(err_dispatch(error)),
             }
         }
+        IVera::setZkTicketAuthCall::SELECTOR => {
+            if gas_limit < WRITE_GAS {
+                return Ok(oog_dispatch());
+            }
+            let call = IVera::setZkTicketAuthCall::abi_decode(input).map_err(decode_error)?;
+            if call.request.len() > vera_modules::vera::objects::MAX_OBJECT_REQUEST_BYTES {
+                return Err(crate::dispatch::refusal::refused(
+                    vera_domain::RefusalKind::ArgumentOutOfBounds,
+                    "zk ticket auth request is too large",
+                ));
+            }
+            let request = serde_json::from_slice(&call.request).map_err(|error| {
+                crate::dispatch::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
+            })?;
+            match module.set_zk_ticket_auth(acp, block_ctx, tx_ctx, &call.bearerToken, &request) {
+                Ok(record) => Ok(ok_dispatch(
+                    WRITE_GAS,
+                    IVera::setZkTicketAuthCall::abi_encode_returns(&json_bytes(&record)),
+                    vec![],
+                )),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
+        IVera::retireZkTicketAuthCall::SELECTOR => {
+            if gas_limit < WRITE_GAS {
+                return Ok(oog_dispatch());
+            }
+            let call = IVera::retireZkTicketAuthCall::abi_decode(input).map_err(decode_error)?;
+            if call.request.len() > vera_modules::vera::objects::MAX_OBJECT_REQUEST_BYTES {
+                return Err(crate::dispatch::refusal::refused(
+                    vera_domain::RefusalKind::ArgumentOutOfBounds,
+                    "zk ticket auth request is too large",
+                ));
+            }
+            let request = serde_json::from_slice(&call.request).map_err(|error| {
+                crate::dispatch::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
+            })?;
+            match module.retire_zk_ticket_auth(acp, block_ctx, tx_ctx, &call.bearerToken, &request)
+            {
+                Ok(()) => Ok(ok_dispatch(WRITE_GAS, Vec::new(), vec![])),
+                Err(error) => Ok(err_dispatch(error)),
+            }
+        }
         IVera::applyRingCommandCall::SELECTOR => {
             if gas_limit < 500_000 {
                 return Ok(oog_dispatch());
