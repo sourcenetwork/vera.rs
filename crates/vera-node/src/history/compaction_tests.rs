@@ -265,8 +265,6 @@ fn failed_compaction_preserves_history_receipts_and_durable_reopen() {
             head: Mutex::new((0, genesis.id())),
             #[cfg(feature = "post-quantum")]
             transition: None,
-            #[cfg(feature = "post-quantum")]
-            takeover_cut: None,
             metrics: None,
         };
         let mut records = Vec::new();

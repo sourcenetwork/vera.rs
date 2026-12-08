@@ -5,10 +5,9 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use vera_config::{DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, SnapshotConfig};
 use vera_domain::PublicKey;
 
-use super::{Backup, DeviceRole, Successor, ThreadBudget, ThreadSetup};
+use super::{Backup, DeviceRole, ThreadBudget, ThreadSetup};
 use crate::{
-    HistoryMemory, NodeSizing, SoloDeployment, SoloError, SoloGenesis, SoloKeys, SoloPacing,
-    Switching, TermRefusal,
+    HistoryMemory, NodeSizing, SoloError, SoloGenesis, SoloPacing, Switching, TermRefusal,
 };
 
 /// Configuration of an embedded single-validator node.
@@ -18,12 +17,6 @@ pub struct EmbeddedConfig {
     pub data_dir: PathBuf,
     /// Deployment identity, fixed when the directory is first used.
     pub genesis: SoloGenesis,
-    /// An existing deployment whose key material the host holds.
-    ///
-    /// The node opens it instead of creating one, signs from memory and writes
-    /// neither the validator key nor the consensus share to the directory.
-    /// `None` creates the deployment on first use and keeps both in files there.
-    pub deployment: Option<SoloDeployment>,
     /// Whether this device validates the deployment or follows the device that does.
     pub role: DeviceRole,
     /// Transport keys of the account's backup devices.
@@ -141,7 +134,6 @@ impl EmbeddedConfig {
         Self {
             data_dir: data_dir.into(),
             genesis,
-            deployment: None,
             role: DeviceRole::Active,
             backups: Vec::new(),
             switching: None,
@@ -173,20 +165,6 @@ impl EmbeddedConfig {
         }
     }
 
-    /// Defaults for a node that opens `deployment`, in an empty directory or
-    /// in one that already holds it.
-    ///
-    /// The identity to check the directory against is read from the record.
-    pub fn adopt(
-        data_dir: impl Into<PathBuf>,
-        deployment: SoloDeployment,
-        p2p_listen: SocketAddr,
-    ) -> Result<Self, SoloError> {
-        let mut config = Self::new(data_dir, deployment.identity()?, p2p_listen);
-        config.deployment = Some(deployment);
-        Ok(config)
-    }
-
     /// Defaults for a backup of the deployment `record` describes, following
     /// the active device that listens at `active`.
     ///
@@ -209,19 +187,17 @@ impl EmbeddedConfig {
         Ok(config)
     }
 
-    /// This configuration for the same device as the deployment's validator,
-    /// with the key material `keys`. The device was configured as a backup,
-    /// or as the active device that renews its term.
+    /// This configuration for the same device as the deployment's validator.
     ///
-    /// [`crate::EmbeddedNode::take_over`] starts a node with it once a term
-    /// certificate names the device. A host uses it directly to start a
-    /// device that already took the deployment over.
-    pub fn activated(&self, keys: SoloKeys) -> Result<Self, TermRefusal> {
-        let record = self.record()?;
+    /// The device votes under its own voter key and holds no other device's
+    /// key material. [`crate::EmbeddedNode::take_over`] starts a node with it
+    /// once a term certificate names the device. A host uses it directly to
+    /// start a device that already took the deployment over.
+    #[must_use]
+    pub fn validating(&self) -> Self {
         let mut config = self.clone();
-        config.deployment = Some(SoloDeployment::new(record, keys));
         config.role = DeviceRole::Active;
-        Ok(config)
+        config
     }
 
     /// This configuration for the same device as a backup of the device
@@ -237,7 +213,6 @@ impl EmbeddedConfig {
             .ok_or_else(|| TermRefusal::UnknownDevice(Box::new(holder.clone())))?;
         let record = self.record()?;
         let mut config = self.clone();
-        config.deployment = None;
         config.role = DeviceRole::Backup(Box::new(Backup {
             record,
             active: device.address,
@@ -246,31 +221,16 @@ impl EmbeddedConfig {
         Ok(config)
     }
 
-    /// This configuration for the same device as the validator of the
-    /// committee that names its device key: [`DeviceRole::Successor`],
-    /// without key material.
-    ///
-    /// [`crate::EmbeddedNode::succeed`] starts a node with it once a term
-    /// certificate names the device. A host uses it directly to start a
-    /// device that already succeeded.
-    pub fn succeeding(&self) -> Result<Self, TermRefusal> {
-        if self.switching.is_none() {
-            return Err(TermRefusal::NotConfigured);
-        }
-        let record = self.record()?;
-        let mut config = self.clone();
-        config.deployment = None;
-        config.role = DeviceRole::Successor(Box::new(Successor { record }));
-        Ok(config)
-    }
-
-    /// The genesis record the role or the host-held deployment carries.
+    /// The genesis record a backup holds, or the one in the directory of
+    /// a device that validates.
     fn record(&self) -> Result<Vec<u8>, TermRefusal> {
-        match (&self.role, &self.deployment) {
-            (DeviceRole::Backup(backup), _) => Ok(backup.record.clone()),
-            (DeviceRole::Successor(successor), _) => Ok(successor.record.clone()),
-            (DeviceRole::Active, Some(deployment)) => Ok(deployment.record().to_vec()),
-            (DeviceRole::Active, None) => Err(TermRefusal::KeysInFiles),
+        match &self.role {
+            DeviceRole::Backup(backup) => Ok(backup.record.clone()),
+            DeviceRole::Active => {
+                std::fs::read(self.data_dir.join("solo-genesis.json")).map_err(|error| {
+                    TermRefusal::Policy(format!("cannot read the genesis record: {error}"))
+                })
+            }
         }
     }
 

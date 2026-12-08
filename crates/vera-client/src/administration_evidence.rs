@@ -46,6 +46,33 @@ impl Mldsa65EvidenceStore {
         self.install_activation(anchor, evidence, None).map(|_| ())
     }
 
+    /// Authenticate and durably install a home's committee of epoch 0, which
+    /// its genesis record lists, as the schedule's activation.
+    ///
+    /// `record` is the borsh-encoded committee; the anchor's commitment is
+    /// the one derived from the genesis record.
+    pub fn store_genesis_activation(
+        &self,
+        anchor: &Mldsa65ScheduleAnchor,
+        record: &[u8],
+    ) -> Result<(), Mldsa65EvidenceError> {
+        let verify = |bytes: &[u8]| {
+            vera_permission::mldsa65::verify_mldsa65_genesis_activation(
+                bytes,
+                anchor.genesis,
+                anchor.activation_commitment,
+            )
+            .map_err(ClientError::from)
+        };
+        let committee = verify(record)?;
+        self.persist(
+            &self.genesis_activation_path(),
+            record,
+            committee.checkpoint().commitment(),
+            verify,
+        )
+    }
+
     fn install_activation(
         &self,
         anchor: &Mldsa65ScheduleAnchor,
@@ -179,6 +206,18 @@ impl Mldsa65EvidenceStore {
         &self,
         anchor: &Mldsa65ScheduleAnchor,
     ) -> Result<Mldsa65EpochTrust, Mldsa65EvidenceError> {
+        match read_evidence(&self.genesis_activation_path()) {
+            Ok(record) => {
+                return Ok(vera_permission::mldsa65::verify_mldsa65_genesis_activation(
+                    &record,
+                    anchor.genesis,
+                    anchor.activation_commitment,
+                )
+                .map_err(ClientError::from)?);
+            }
+            Err(error) if error.is_missing() => {}
+            Err(error) => return Err(error),
+        }
         let initial = read_evidence(&self.activation_path())?;
         Ok(verify_mldsa65_activation(
             &initial,
@@ -209,6 +248,10 @@ impl Mldsa65EvidenceStore {
             Err(error) if error.is_missing() => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn genesis_activation_path(&self) -> PathBuf {
+        self.directory.join("genesis-committee.bin")
     }
 
     fn activation_path(&self) -> PathBuf {
@@ -473,15 +516,15 @@ impl VeraClient {
         activation_epoch: u64,
         required_through: u64,
     ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
-        if activation_epoch == 0 {
-            return Err(
-                ClientError::InvalidResponse("ML-DSA activation cannot start at genesis").into(),
-            );
-        }
         validate_epoch_height(anchor.epoch_length, required_through.max(activation_epoch))?;
         let (store, anchor) = (store.clone(), *anchor);
         let local = store.clone();
         let existing = tokio::task::spawn_blocking(move || {
+            if activation_epoch == 0 {
+                // A home's genesis committee comes from its genesis record,
+                // never from an archive.
+                return local.restore(&anchor, 0).map(Some);
+            }
             local.restore_for_startup(&anchor, activation_epoch, 0)
         })
         .await??;

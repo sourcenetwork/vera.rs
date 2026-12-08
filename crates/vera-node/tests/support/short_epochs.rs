@@ -1,25 +1,82 @@
-//! A solo deployment with epochs short enough for a test to cross several.
+//! A home with epochs short enough for a test to cross several.
+//!
+//! Every device of the home votes under its own ML-DSA-65 key, which only its
+//! own directory holds. The fixture creates each device's key and voter seed
+//! from a test seed instead of operating-system randomness, so the genesis
+//! record can list them before any directory exists; [`Home::install`] puts
+//! a device's seed into that device's directory alone.
 
 use std::path::Path;
 
 use commonware_codec::Encode as _;
-use commonware_consensus::types::Epoch;
-use commonware_cryptography::{Signer as _, ed25519::PrivateKey};
-use vera_genesis::{ValidatorConfig, VeraGenesis};
+use commonware_cryptography::{Hasher as _, Sha256};
+use vera_genesis::{HomeVoter, ValidatorConfig, VeraGenesis};
 use vera_jsonrpc::NodeStatus;
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{
-    EmbeddedConfig, EmbeddedNode, FileSecretStore, SOLO_STALL_TIMEOUT_MS, SoloDeployment, SoloKeys,
-};
+use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode, SOLO_STALL_TIMEOUT_MS, SoloGenesis};
 
 use super::support::block_on;
 
 pub(crate) const BLOCKS_PER_EPOCH: u64 = 32;
 
+/// How many devices a home's genesis lists with voter keys.
+pub(crate) const LISTED: usize = 3;
+
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
-/// A deployment dealt from `seed`, as `SoloDeployment::create` deals one but for the epoch length.
-pub(crate) fn deployment(chain_id: u64, seed: u64) -> SoloDeployment {
+/// A home's genesis record and its listed devices; device 0 created it.
+#[derive(Clone)]
+pub(crate) struct Home {
+    record: Vec<u8>,
+    devices: Vec<(DeviceKey, [u8; 32])>,
+}
+
+impl Home {
+    pub(crate) fn record(&self) -> &[u8] {
+        &self.record
+    }
+
+    pub(crate) fn genesis(&self) -> VeraGenesis {
+        serde_json::from_slice(&self.record).unwrap()
+    }
+
+    pub(crate) fn identity(&self) -> SoloGenesis {
+        SoloGenesis::of_record(&self.record).unwrap()
+    }
+
+    /// The transport key of listed device `index`.
+    pub(crate) fn device(&self, index: usize) -> &DeviceKey {
+        &self.devices[index].0
+    }
+
+    /// The device that created the home and holds term 0.
+    pub(crate) fn creator(&self) -> &DeviceKey {
+        self.device(0)
+    }
+
+    /// Give `directory` the voter key of listed device `index`, as that device
+    /// created it there, and the device's transport key.
+    pub(crate) fn install(&self, directory: &Path, index: usize) {
+        let (key, seed) = &self.devices[index];
+        let public = vera_crypto::mldsa65::SigningKey::from_seed(seed).public_key();
+        let voters = directory.join("mldsa65-voters");
+        std::fs::create_dir_all(&voters).unwrap();
+        let name = hex::encode(Sha256::hash(&[public.as_slice()]).0);
+        vera_cli::write_private(voters.join(format!("{name}.seed")), seed).unwrap();
+        vera_cli::write_private(directory.join("transport.key"), &key.encode()).unwrap();
+    }
+}
+
+fn seeded(seed: u64, index: usize, purpose: u8) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    bytes[8] = u8::try_from(index).unwrap();
+    bytes[9] = purpose;
+    Sha256::hash(&[bytes.as_slice()]).0
+}
+
+/// A home created from `seed` with [`LISTED`] devices.
+pub(crate) fn deployment(chain_id: u64, seed: u64) -> Home {
     deployment_under(
         chain_id,
         seed,
@@ -31,15 +88,29 @@ pub(crate) fn deployment(chain_id: u64, seed: u64) -> SoloDeployment {
 }
 
 /// [`deployment`], administered by `operators`.
-pub(crate) fn deployment_under(
+pub(crate) fn deployment_under(chain_id: u64, seed: u64, operators: OperatorPolicy) -> Home {
+    home(chain_id, seed, operators, LISTED, &[])
+}
+
+/// A home whose genesis lists `listed` devices with voter keys and `others`
+/// as devices without one.
+pub(crate) fn home(
     chain_id: u64,
     seed: u64,
     operators: OperatorPolicy,
-) -> SoloDeployment {
-    let key = PrivateKey::from_seed(seed);
-    let local = key.public_key();
-    let (epoch_info, shares) = vera_node::trusted_setup(seed, [local.clone()]).unwrap();
-    let share = shares.get_value(&local).unwrap();
+    listed: usize,
+    others: &[vera_domain::PublicKey],
+) -> Home {
+    let devices: Vec<_> = (0..listed)
+        .map(|index| {
+            (
+                DeviceKey::decode(&seeded(seed, index, 1)).unwrap(),
+                seeded(seed, index, 2),
+            )
+        })
+        .collect();
+    let creator = devices[0].0.public_key();
+    let (epoch_info, _) = vera_node::trusted_setup(seed, [creator.clone()]).unwrap();
     let genesis = VeraGenesis {
         chain_id,
         operators: Some(operators),
@@ -47,13 +118,27 @@ pub(crate) fn deployment_under(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs(),
-        devices: Vec::new(),
+        devices: devices
+            .iter()
+            .map(|(key, _)| key.public_key())
+            .chain(others.iter().cloned())
+            .map(|key| hex::encode(key.encode()))
+            .collect(),
         sealed_bulletin: false,
         hybrid_command_keys: Vec::new(),
         validator_transport: None,
+        home_voters: devices
+            .iter()
+            .map(|(key, seed)| HomeVoter {
+                device: hex::encode(key.public_key().encode()),
+                mldsa65_public_key: hex::encode(
+                    vera_crypto::mldsa65::SigningKey::from_seed(seed).public_key(),
+                ),
+            })
+            .collect(),
         validators: vec![ValidatorConfig {
-            address: format!("{:?}", vera_node::validator_address(&local)),
-            consensus_pubkey: hex::encode(local.encode()),
+            address: format!("{:?}", vera_node::validator_address(&creator)),
+            consensus_pubkey: hex::encode(creator.encode()),
             p2p_address: "127.0.0.1:0".into(),
         }],
         policies: Vec::new(),
@@ -67,57 +152,30 @@ pub(crate) fn deployment_under(
         },
         timestamp_step_secs: Some(u64::MAX),
     };
-    SoloDeployment::new(
-        serde_json::to_vec_pretty(&genesis).unwrap(),
-        SoloKeys::decode(&key.encode(), &share.encode()).unwrap(),
-    )
+    Home {
+        record: serde_json::to_vec_pretty(&genesis).unwrap(),
+        devices,
+    }
 }
 
-/// `deployment` with `devices` as the devices its genesis lists.
-#[allow(dead_code, reason = "not every test that crosses epochs lists devices")]
-pub(crate) fn listing(
-    deployment: &SoloDeployment,
-    devices: &[vera_domain::PublicKey],
-) -> SoloDeployment {
-    let mut genesis: VeraGenesis = serde_json::from_slice(deployment.record()).unwrap();
-    genesis.devices = devices
-        .iter()
-        .map(|device| hex::encode(device.encode()))
-        .collect();
-    SoloDeployment::new(
-        serde_json::to_vec_pretty(&genesis).unwrap(),
-        deployment.keys().clone(),
-    )
+/// The creator's settings for `home` in `directory`, at the daemon's cadence,
+/// which crosses an epoch in seconds.
+pub(crate) fn settings(directory: &Path, home: &Home) -> EmbeddedConfig {
+    device_settings(directory, home, 0)
 }
 
-/// Lay `deployment` out in `directory` as a node that keeps its keys in files does.
-pub(crate) fn store_in_files(directory: &Path, deployment: &SoloDeployment) {
-    std::fs::write(directory.join("solo-genesis.json"), deployment.record()).unwrap();
-    vera_cli::write_private(
-        directory.join("validator.key"),
-        &deployment.keys().validator_key(),
-    )
-    .unwrap();
-    let share = commonware_codec::DecodeExt::decode(commonware_codec::Copying(
-        deployment.keys().share().as_slice(),
-    ))
-    .unwrap();
-    FileSecretStore::load(directory.join("secrets.json"))
-        .unwrap()
-        .put_initial_share(Epoch::zero(), share)
-        .unwrap();
-}
-
-/// The shared test settings for `deployment`, at the daemon's cadence, which
-/// crosses an epoch in seconds. `held` keeps the key material out of the directory.
-pub(crate) fn settings(
-    directory: &Path,
-    deployment: &SoloDeployment,
-    held: bool,
-) -> EmbeddedConfig {
+/// The settings of listed device `index` of `home` in `directory`. Only the
+/// creator's directory starts with the genesis record; another device takes
+/// it as a backup before it validates.
+pub(crate) fn device_settings(directory: &Path, home: &Home, index: usize) -> EmbeddedConfig {
+    std::fs::create_dir_all(directory).unwrap();
+    home.install(directory, index);
+    let stored = directory.join("solo-genesis.json");
+    if index == 0 && !stored.exists() {
+        std::fs::write(stored, home.record()).unwrap();
+    }
     let mut config = super::support::config(directory, 0);
-    config.genesis = deployment.identity().unwrap();
-    config.deployment = held.then(|| deployment.clone());
+    config.genesis = home.identity();
     config.pacing = None;
     config
 }

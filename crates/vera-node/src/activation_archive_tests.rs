@@ -19,7 +19,6 @@ use vera_client::administration::{
     Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65ScheduleAnchor, PublishedCheckpoint,
     ValidatorKey,
 };
-use vera_client::validator_transport::{TransportAnchor, TransportEvidenceStore};
 use vera_domain::{
     Block, BlockId, ConsensusDigest, EpochMaterial, LightBlock, Mldsa65Checkpoint, ModuleId,
 };
@@ -185,75 +184,67 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: transport_keys(&transport_seeds),
     };
-    let transport_anchor = TransportAnchor {
-        genesis: anchor.genesis,
-        epoch_length: anchor.epoch_length,
-        activation_epoch: activation.get(),
-        commitment: B256::from(transport_checkpoint.transport_publication_digest().unwrap()),
-    };
-    let (root, initial_record, successor_record, transport_record, transport_successor_record) =
-        tokio::Runner::new(tokio::Config::new().with_storage_directory(state_home.path())).start(
-            |context| async move {
-                use vera_backend::native::{self, NativeStateSet};
-                let set = NativeStateSet::init(
-                    context.child("schedule"),
-                    native::state_config("schedule", CacheRef::new(NZU16!(4084), NZUsize!(64))),
-                    None,
-                )
-                .await;
-                let key = successor_checkpoint_key(successor.epoch);
-                let transport_key = successor_transport_checkpoint_key(transport_successor.epoch);
-                let changes = vec![
-                    (
-                        CHECKPOINT_KEY.to_vec(),
-                        Some(borsh::to_vec(&published(checkpoint)).unwrap()),
-                    ),
-                    (
-                        key.clone(),
-                        Some(borsh::to_vec(&published(successor)).unwrap()),
-                    ),
-                    (
-                        TRANSPORT_CHECKPOINT_KEY.to_vec(),
-                        Some(borsh::to_vec(&transport_checkpoint).unwrap()),
-                    ),
-                    (
-                        transport_key.clone(),
-                        Some(borsh::to_vec(&transport_successor).unwrap()),
-                    ),
-                ];
-                set.apply(
-                    native::prepare(set.new_batches().await, [vec![], vec![], changes, vec![]])
-                        .await
-                        .unwrap(),
-                )
-                .await;
-                let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
-                let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
-                let root = vera_modules::module_state::combine_module_roots(&roots);
-                let initial =
-                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, CHECKPOINT_KEY)
-                        .await
-                        .unwrap();
-                let successor =
-                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &key)
-                        .await
-                        .unwrap();
-                let transport = native::record_proof_at(
-                    [&a, &b, &h, &n],
-                    root,
-                    ModuleId::Vera,
-                    TRANSPORT_CHECKPOINT_KEY,
-                )
+    let (root, initial_record, successor_record, _, _) = tokio::Runner::new(
+        tokio::Config::new().with_storage_directory(state_home.path()),
+    )
+    .start(|context| async move {
+        use vera_backend::native::{self, NativeStateSet};
+        let set = NativeStateSet::init(
+            context.child("schedule"),
+            native::state_config("schedule", CacheRef::new(NZU16!(4084), NZUsize!(64))),
+            None,
+        )
+        .await;
+        let key = successor_checkpoint_key(successor.epoch);
+        let transport_key = successor_transport_checkpoint_key(transport_successor.epoch);
+        let changes = vec![
+            (
+                CHECKPOINT_KEY.to_vec(),
+                Some(borsh::to_vec(&published(checkpoint)).unwrap()),
+            ),
+            (
+                key.clone(),
+                Some(borsh::to_vec(&published(successor)).unwrap()),
+            ),
+            (
+                TRANSPORT_CHECKPOINT_KEY.to_vec(),
+                Some(borsh::to_vec(&transport_checkpoint).unwrap()),
+            ),
+            (
+                transport_key.clone(),
+                Some(borsh::to_vec(&transport_successor).unwrap()),
+            ),
+        ];
+        set.apply(
+            native::prepare(set.new_batches().await, [vec![], vec![], changes, vec![]])
+                .await
+                .unwrap(),
+        )
+        .await;
+        let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+        let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
+        let root = vera_modules::module_state::combine_module_roots(&roots);
+        let initial =
+            native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, CHECKPOINT_KEY)
                 .await
                 .unwrap();
-                let transport_successor =
-                    native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &transport_key)
-                        .await
-                        .unwrap();
-                (root, initial, successor, transport, transport_successor)
-            },
-        );
+        let successor = native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &key)
+            .await
+            .unwrap();
+        let transport = native::record_proof_at(
+            [&a, &b, &h, &n],
+            root,
+            ModuleId::Vera,
+            TRANSPORT_CHECKPOINT_KEY,
+        )
+        .await
+        .unwrap();
+        let transport_successor =
+            native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Vera, &transport_key)
+                .await
+                .unwrap();
+        (root, initial, successor, transport, transport_successor)
+    });
     let fixture = vera_domain::testing::TestDeployment::new(901);
     let block_at = |height: u64, epoch: Epoch| {
         let mut block = fixture.block(height, anchor.genesis.0, 0, root);
@@ -304,184 +295,6 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         .unwrap();
     let fresh = Mldsa65EvidenceStore::new(evidence_home.path());
     let restored = fresh.restore(&anchor, successor_epoch.get()).unwrap();
-    let transport_home = tempfile::tempdir().unwrap();
-    let transport_path = transport_home.path().join("transport-evidence");
-    let transport_store = TransportEvidenceStore::new(&transport_path);
-    let cut = vera_domain::TermCut {
-        height: after.height,
-        block: after.id().0,
-    };
-    let local = info.players.get(0).unwrap();
-    let preflight = |cut, seed| {
-        crate::validator_transport::verify_planned_promotion(
-            transport_home.path(),
-            (anchor.genesis, anchor.epoch_length),
-            cut,
-            local,
-            None,
-            seed,
-            &restored,
-        )
-    };
-    assert!(preflight(cut, None).is_ok());
-    assert!(preflight(cut, Some(&transport_seeds[0])).is_err());
-    let genesis_key = ml_dsa::PublicKey::<ml_dsa::MlDsa65>::decode(Copying(
-        &prior_transport_seeds[0].public_key(),
-    ))
-    .unwrap();
-    let genesis_preflight = |seed| {
-        crate::validator_transport::verify_planned_promotion(
-            transport_home.path(),
-            (anchor.genesis, anchor.epoch_length),
-            cut,
-            local,
-            Some(&genesis_key),
-            Some(seed),
-            &restored,
-        )
-    };
-    assert!(genesis_preflight(&prior_transport_seeds[0]).is_ok());
-    assert!(genesis_preflight(&transport_seeds[0]).is_err());
-    let transport_pin = transport_home.path().join("transport-activation.json");
-    let through = std::num::NonZeroU64::new(successor_epoch.get()).unwrap();
-    let early = block_at(after.height - 1, activation);
-    let early_finalization = sign_proposal(proposal(&early), &pq_signers);
-    let publication = serde_json::to_vec(&RecordResponse {
-        revision: LightBlock::from_parts(&early, &early_finalization.encode(), &[]),
-        record: transport_successor_record.clone(),
-    })
-    .unwrap();
-    let mut successor_response = RecordResponse {
-        revision: LightBlock::from_parts(&after, &finalization.encode(), &[]),
-        record: transport_successor_record,
-    };
-    let proofs = [
-        serde_json::to_vec(&RecordResponse {
-            revision: initial_revision,
-            record: transport_record,
-        })
-        .unwrap(),
-        serde_json::to_vec(&successor_response).unwrap(),
-    ];
-    let install = |anchor, proofs: &[Vec<u8>]| {
-        crate::validator_transport::install_pin_bundle(
-            transport_home.path(),
-            anchor,
-            through,
-            proofs,
-            &restored,
-        )
-    };
-    assert!(install(&transport_anchor, &proofs[1..]).is_err());
-    assert!(!transport_pin.exists());
-    assert!(!transport_path.exists());
-    let foreign = TransportAnchor {
-        genesis: BlockId(B256::repeat_byte(92)),
-        ..transport_anchor
-    };
-    assert!(install(&foreign, &proofs).is_err());
-    assert!(!transport_pin.exists());
-    assert!(!transport_path.exists());
-
-    successor_response.record.value = Some(alloy_primitives::Bytes::from_static(b"tampered"));
-    let tampered = [
-        proofs[0].clone(),
-        serde_json::to_vec(&successor_response).unwrap(),
-    ];
-    assert!(install(&transport_anchor, &tampered).is_err());
-    assert!(!transport_pin.exists());
-    assert!(!transport_path.exists());
-
-    let first = std::num::NonZeroU64::new(transport_anchor.activation_epoch).unwrap();
-    let install_activation = || {
-        crate::validator_transport::install_pin_bundle(
-            transport_home.path(),
-            &transport_anchor,
-            first,
-            &proofs[..1],
-            &restored,
-        )
-    };
-    install_activation().unwrap();
-    let verify_retirement = |term, evidence| {
-        crate::validator_transport::verify_retirement_successor(
-            transport_home.path(),
-            anchor.epoch_length,
-            local,
-            term,
-            through.get(),
-            evidence,
-            &restored,
-        )
-    };
-    assert!(verify_retirement(early.term, None).is_err());
-    assert!(verify_retirement(early.term, Some(proofs[1].as_slice())).is_err());
-    assert!(verify_retirement(early.term + 1, Some(publication.as_slice())).is_err());
-    verify_retirement(early.term, Some(publication.as_slice())).unwrap();
-
-    assert!(
-        transport_store
-            .restore(&transport_anchor, through.get(), &restored)
-            .is_err()
-    );
-    let pin_before_extension = std::fs::read(&transport_pin).unwrap();
-    assert!(install(&transport_anchor, &tampered[1..]).is_err());
-    assert_eq!(std::fs::read(&transport_pin).unwrap(), pin_before_extension);
-    install(&transport_anchor, &proofs[1..]).unwrap();
-    let directory = transport_store
-        .restore(&transport_anchor, through.get(), &restored)
-        .unwrap();
-    assert_eq!(directory.epoch(), through.get());
-    install(&transport_anchor, &proofs[1..]).unwrap();
-    assert!(
-        install_activation()
-            .unwrap_err()
-            .to_string()
-            .contains("cannot lower")
-    );
-    let conflicting = TransportAnchor {
-        commitment: B256::ZERO,
-        ..transport_anchor
-    };
-    assert!(
-        install(&conflicting, &proofs)
-            .unwrap_err()
-            .to_string()
-            .contains("existing transport pin differs")
-    );
-    std::fs::remove_file(transport_path.join(format!("epoch-{:020}.json", through.get()))).unwrap();
-    assert!(
-        preflight(cut, Some(&transport_seeds[0]))
-            .unwrap_err()
-            .to_string()
-            .contains("local certified transport boundary evidence")
-    );
-    install(&transport_anchor, &proofs).unwrap();
-    assert!(
-        preflight(cut, None)
-            .unwrap_err()
-            .to_string()
-            .contains("host transport seed")
-    );
-    assert!(
-        preflight(cut, Some(&prior_transport_seeds[0]))
-            .unwrap_err()
-            .to_string()
-            .contains("differs from certified key")
-    );
-    assert!(
-        preflight(
-            vera_domain::TermCut {
-                block: B256::ZERO,
-                ..cut
-            },
-            Some(&transport_seeds[0])
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("differs from the takeover cut")
-    );
-    assert!(preflight(cut, Some(&transport_seeds[0])).is_ok());
     plan.extend_verified_schedule(&restored).unwrap();
     assert!(before_rotation.scoped(successor_epoch).is_some());
     assert!(matches!(

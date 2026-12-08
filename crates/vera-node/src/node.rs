@@ -110,9 +110,9 @@ pub async fn run_node_with_options(
         history_memory,
         sizing,
         hold,
-        keys,
         backup,
-        successor,
+        home,
+        committees,
         devices,
         roster,
         switching,
@@ -207,19 +207,19 @@ pub async fn run_node_with_options(
     // its votes and its replies to the epoch probe by that key. A backup is in
     // no committee and runs under a key of its own.
     let is_backup = backup.is_some();
-    // A successor votes under its device key, which the published committee
-    // names, and holds no consensus share.
-    let is_successor = successor.is_some();
-    if is_successor && (is_backup || keys.is_some()) {
+    // A home's validator votes under its device key, which the home's
+    // committee lists, and holds no consensus share.
+    let is_home_validator = home.is_some();
+    if is_home_validator && is_backup {
         return Err(crate::TermRefusal::ForeignKeys.into());
     }
-    let signing_key = match (&backup, &successor, &keys) {
-        (Some(device), _, _) | (None, Some(device), _) => device.signer(),
-        (None, None, Some(keys)) => keys.signer(),
-        (None, None, None) => {
-            crate::solo::require_file_custody(&config.data_dir)?;
-            config.validator_key()?
-        }
+    anyhow::ensure!(
+        !genesis.is_home() || is_home_validator || is_backup,
+        "a home's validator runs under its own device key"
+    );
+    let signing_key = match (&backup, &home) {
+        (Some(device), _) | (None, Some(device)) => device.signer(),
+        (None, None) => config.validator_key()?,
     };
     let local = signing_key.public_key();
     let validator_index = match peers.participants.iter().position(|pk| *pk == local) {
@@ -293,18 +293,18 @@ pub async fn run_node_with_options(
     let provider = DynamicProvider::default();
     let sharing = epoch_info.output.public().clone();
     let verifier = || ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone());
-    let (store, held_share, epoch_zero) = if is_backup || is_successor {
-        (NodeSecretStore::observer(), None, verifier())
+    // A home holds no share: no device ever signs with its BLS sharing.
+    let (store, epoch_zero) = if is_backup || genesis.is_home() {
+        (NodeSecretStore::observer(), verifier())
     } else {
-        let (mut store, held_share) =
-            NodeSecretStore::legacy_validator(&local, keys.as_ref(), secrets_path)?;
+        let mut store = NodeSecretStore::validator(secrets_path)?;
         let epoch_zero = match store.get_share(Epoch::zero()).await {
             Some(share) => {
                 crate::provider::signer_scheme(&local, players.clone(), sharing.clone(), share)?
             }
             None => verifier(),
         };
-        (store, held_share, epoch_zero)
+        (store, epoch_zero)
     };
     provider.register(Epoch::zero(), epoch_zero);
 
@@ -337,6 +337,17 @@ pub async fn run_node_with_options(
     .with_metrics(finalization_metrics.clone());
     #[cfg(feature = "post-quantum")]
     let mut history = history;
+    // A home's first committee is in its genesis record, which pins its finality.
+    let home_genesis = crate::home_genesis::HomeGenesis::of(&genesis, genesis_block.id())?;
+    let finality_pin = match (&home_genesis, finality_pin) {
+        (Some(home), Some(pin)) if pin != home.pin() => {
+            anyhow::bail!(
+                "the host's finality pin is not the one the home's genesis record derives"
+            )
+        }
+        (Some(home), _) => Some(home.pin()),
+        (None, pin) => pin,
+    };
     let checkpoint_capture = crate::checkpoint_capture::CheckpointCapture::load(
         &config.data_dir,
         genesis_block.id(),
@@ -344,6 +355,10 @@ pub async fn run_node_with_options(
         *sharing.public(),
         finality_pin,
     )?;
+    if let (Some(home), Some(capture)) = (&home_genesis, &checkpoint_capture) {
+        capture.install_genesis_committee(&home.record)?;
+        committees.attach(capture.clone());
+    }
     #[cfg(not(feature = "post-quantum"))]
     anyhow::ensure!(
         checkpoint_capture.is_none(),
@@ -412,8 +427,17 @@ pub async fn run_node_with_options(
             .map(|capture| capture.activation_epoch()),
         (!is_backup).then(|| (local.clone(), config.data_dir.join("mldsa65-voters"))),
     );
-    if !is_backup && let Some(capture) = &checkpoint_capture {
-        capture.recover_retirement(&local, &history, &runtime)?;
+    // A home's engine accepts votes from the holder of the newest term this
+    // node knows alone, so a deposed device cannot finalize a block of its own.
+    if genesis.is_home() {
+        let holder = match term_record.deciding() {
+            Some(authorization) => commonware_codec::DecodeExt::decode(commonware_codec::Copying(
+                authorization.change().holder.as_slice(),
+            ))
+            .map_err(|_| anyhow::anyhow!("the stored term names an invalid holder key"))?,
+            None => crate::solo::creator(&genesis)?,
+        };
+        runtime.hold_term(holder);
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
@@ -427,10 +451,6 @@ pub async fn run_node_with_options(
         )
         .await??
         {
-            // An archive source may just have supplied the pending boundary.
-            if !is_backup {
-                capture.recover_retirement(&local, &history, &runtime)?;
-            }
             verified_epoch = Some(schedule.latest_epoch());
             runtime.install(&schedule)?;
             #[cfg(feature = "post-quantum")]
@@ -443,9 +463,9 @@ pub async fn run_node_with_options(
                     runtime.scheme(Epoch::new(required_epoch)).is_some(),
                     "cannot start epoch {required_epoch} without its certified ML-DSA signer",
                 );
-                // A lone validator the committee no longer names was replaced
-                // by another device: it votes for nothing, so it does not start
-                // as one. A validator of a larger deployment follows until its
+                // A home's validator votes only in an epoch whose committee
+                // lists its own voter key, and never under another device's.
+                // A validator of a larger deployment follows until its
                 // committee names it.
                 let named = schedule
                     .checkpoint_at(required_epoch)
@@ -455,26 +475,23 @@ pub async fn run_node_with_options(
                             .iter()
                             .any(|(identity, _)| *identity == local)
                     });
-                if (is_successor || (!is_backup && players.len() == 1)) && !named {
-                    return Err(crate::TermRefusal::NotInCommittee {
+                if is_home_validator && !named {
+                    return Err(crate::TermRefusal::NotListed {
                         epoch: required_epoch,
                     }
                     .into());
                 }
+                if is_home_validator
+                    && let Some(committee) = schedule.checkpoint_at(required_epoch)
+                    && crate::voter_key::holds_foreign_seed(&config.data_dir, committee, &local)?
+                {
+                    return Err(crate::TermRefusal::ForeignKeys.into());
+                }
             }
         }
     }
-    if is_successor && !restarting_with_mldsa65 {
-        return Err(crate::TermRefusal::NotInCommittee {
-            epoch: history.head_height().saturating_add(1) / blocks_per_epoch.get(),
-        }
-        .into());
-    }
-    let retirement_arming = seat
-        .as_ref()
-        .map(|seat| seat.view.retirement_arming.clone());
     let checkpoint_capture = checkpoint_capture.map(|capture| {
-        let capture = capture.with_runtime(runtime.clone(), retirement_arming);
+        let capture = capture.with_runtime(runtime.clone());
         if is_backup {
             capture.with_backup_device(&transport)
         } else {
@@ -493,12 +510,6 @@ pub async fn run_node_with_options(
         .flatten()
     {
         authorization.verify_recovered(&genesis_block.id().0, transport_verifier.as_ref())?;
-    }
-    #[cfg(feature = "post-quantum")]
-    if !is_backup
-        && let Some(crate::term::Authorization::Hybrid(authorization)) = term_record.deciding()
-    {
-        history = history.with_takeover_cut(authorization.certificate.change.cut);
     }
     let proof_source = match &transport.proof_rpc {
         Some(url) if direct_proof_rpc => Some(Arc::new(vera_client::VeraClient::new_direct(url)?)),
@@ -975,12 +986,9 @@ pub async fn run_node_with_options(
             manager: manager.clone(),
             blocker: oracle.clone(),
             participants_provider: participants_provider.clone(),
-            // A committee of one holds the group secret in its share.
-            secret_store: store
-                .silent_from((players.len() == 1).then(|| runtime.activation()).flatten()),
+            secret_store: store,
             strategy: Sequential,
             registrar: Registrar::new(provider.clone(), local.clone())
-                .with_held_share(held_share)
                 .with_runtime(runtime.clone()),
             marshal: marshal.clone(),
             state_sync: state_sync.clone(),
@@ -1780,23 +1788,6 @@ pub async fn run_node_with_options(
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
     }
 
-    // A recovered boundary may finish retiring during replay. Do not expose
-    // this active node's RPC table while that retirement is pending.
-    if runtime.retirement_cut().is_some() {
-        ::tokio::select! {
-            refusal = runtime.retired() => return Err(refusal.into()),
-            result = &mut startup_actors => {
-                anyhow::bail!("validator actor stopped while replaying retirement: {result:?}");
-            }
-            _ = ::tokio::time::sleep(timeout) => {
-                anyhow::bail!("timed out replaying the planned voter retirement boundary");
-            }
-            Some(refusal) = term_refusals.recv() => {
-                return Err(crate::term::resync_after(&data_dir, refusal));
-            }
-        }
-    }
-
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
         .with_max_connections(config.rpc.max_connections.get())
         .with_tx_submit(tx_submit)
@@ -1907,7 +1898,6 @@ pub async fn run_node_with_options(
 
     ::tokio::select! {
         result = &mut startup_actors => result,
-        refusal = runtime.retired() => return Err(refusal.into()),
         result = Handle::select(state_resolver_handles) => result,
         Some(refusal) = term_refusals.recv() => {
             return Err(crate::term::resync_after(&data_dir, refusal));

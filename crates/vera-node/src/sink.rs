@@ -263,7 +263,6 @@ impl FinalizedSink for NodeSink {
                     material.as_ref(),
                     record,
                     backup_device,
-                    self.executor.modules().clone(),
                 )
                 .await
                 .expect("save authenticated committee evidence before acknowledging its boundary");
@@ -420,10 +419,5 @@ impl FinalizedSink for NodeSink {
             .unwrap_or_default();
         recheck(&self.mempool, &self.validator, nonces).await;
         completed();
-        if let Some(capture) = &self.checkpoint_capture {
-            capture
-                .finish_retirement(block)
-                .expect("signal retirement after finalized boundary");
-        }
     }
 }

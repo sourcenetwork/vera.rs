@@ -100,7 +100,6 @@ pub(crate) enum Asked {
 #[derive(Debug, Default)]
 pub(crate) struct View {
     pub(crate) guard: TermGuard,
-    pub(crate) retirement_arming: Arc<parking_lot::Mutex<()>>,
     pub(crate) certificate: RwLock<Option<Authorization>>,
     #[cfg(feature = "post-quantum")]
     hybrid_term_queries: std::sync::OnceLock<Arc<tokio::sync::Semaphore>>,
@@ -156,11 +155,6 @@ impl TermControl {
             commands: seat.sender.clone(),
             view: seat.view.clone(),
         }
-    }
-
-    #[cfg(feature = "post-quantum")]
-    pub(crate) fn retirement_arming(&self) -> Arc<parking_lot::Mutex<()>> {
-        self.view.retirement_arming.clone()
     }
 
     pub(crate) fn new() -> (Self, TermSeat) {

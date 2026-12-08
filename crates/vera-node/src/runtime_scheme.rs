@@ -20,29 +20,28 @@ pub(crate) struct RuntimeSchedule {
     activation: Option<Epoch>,
     schedule: Arc<watch::Sender<Option<Activation>>>,
     voter: Option<(PublicKey, PathBuf)>,
-    retirement: Arc<watch::Sender<Option<Retirement>>>,
     removed: RemovedDevices,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Retirement {
-    epoch: Epoch,
-    cut: vera_domain::TermCut,
-    term: u64,
-    complete: bool,
+    /// The device that holds the newest term this node knows: the only
+    /// device whose votes a home's engine accepts.
+    holder: Arc<parking_lot::RwLock<Option<PublicKey>>>,
 }
 
 impl RuntimeSchedule {
     pub(crate) fn new(activation: Option<Epoch>, voter: Option<(PublicKey, PathBuf)>) -> Self {
         let (schedule, _) = watch::channel(None);
-        let (retirement, _) = watch::channel(None);
         Self {
             activation,
             schedule: Arc::new(schedule),
             voter,
-            retirement: Arc::new(retirement),
             removed: RemovedDevices::default(),
+            holder: Arc::default(),
         }
+    }
+
+    /// Accept a home's votes from `holder` alone in the engines started from
+    /// here on: the device that holds the newest term this node knows.
+    pub(crate) fn hold_term(&self, holder: PublicKey) {
+        *self.holder.write() = Some(holder);
     }
 
     /// Devices whose removal this node executed: no home epoch accepts their keys.
@@ -81,57 +80,9 @@ impl RuntimeSchedule {
         either::Provider::new(self.clone(), classic, self.clone())
     }
 
-    /// First epoch with ML-DSA finality, when the node holds a pin.
-    pub(crate) const fn activation(&self) -> Option<Epoch> {
-        self.activation
-    }
-
     pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
         self.activation
             .is_some_and(|activation| epoch >= activation)
-    }
-
-    pub(crate) fn voter_identity(&self) -> Option<&PublicKey> {
-        self.voter.as_ref().map(|(identity, _)| identity)
-    }
-
-    pub(crate) fn retirement_cut(&self) -> Option<(Epoch, vera_domain::TermCut)> {
-        self.retirement
-            .borrow()
-            .map(|state| (state.epoch, state.cut))
-    }
-
-    pub(crate) fn fence_retirement(&self, epoch: Epoch, cut: vera_domain::TermCut, term: u64) {
-        self.retirement.send_replace(Some(Retirement {
-            epoch,
-            cut,
-            term,
-            complete: false,
-        }));
-    }
-
-    pub(crate) fn retire_at(&self, block: &vera_domain::Block) {
-        self.retirement.send_if_modified(|value| match value {
-            Some(state) if state.cut.height == block.height && state.cut.block == block.id().0 => {
-                state.complete = true;
-                true
-            }
-            _ => false,
-        });
-    }
-
-    pub(crate) async fn retired(&self) -> crate::TermRefusal {
-        let mut receiver = self.retirement.subscribe();
-        let ready = receiver
-            .wait_for(|state| state.is_some_and(|state| state.complete))
-            .await
-            .expect("retirement sender is held by the runtime");
-        let state = ready.expect("the retirement gate is complete");
-        crate::TermRefusal::PlannedVoterRetirement {
-            term: state.term,
-            cut: state.cut,
-            epoch: state.epoch.get(),
-        }
     }
 
     pub(crate) async fn wait_for_epoch(&self, epoch: Epoch) {
@@ -143,13 +94,6 @@ impl RuntimeSchedule {
             })
             .await
             .expect("runtime schedule is held by the consensus registrar");
-        if self
-            .retirement
-            .borrow()
-            .is_some_and(|state| epoch >= state.epoch)
-        {
-            std::future::pending::<()>().await;
-        }
     }
 }
 
@@ -195,13 +139,6 @@ impl Provider for RuntimeSchedule {
     }
 
     fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
-        if self
-            .retirement
-            .borrow()
-            .is_some_and(|state| epoch >= state.epoch)
-        {
-            return None;
-        }
         let schedule = self.schedule.borrow().as_ref()?.clone();
         if let Some((identity, directory)) = &self.voter
             && let Some(key_id) = schedule.voter_key_id(epoch, identity)
@@ -214,6 +151,11 @@ impl Provider for RuntimeSchedule {
                     return None;
                 }
             }
+        }
+        if let Some(holder) = self.holder.read().as_ref()
+            && let Some(gated) = schedule.holder_verifier(epoch, holder)
+        {
+            return Some(gated);
         }
         schedule.verifier_for_engine(epoch)
     }

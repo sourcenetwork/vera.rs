@@ -39,19 +39,18 @@ pub struct NodeOptions {
     pub sizing: crate::NodeSizing,
     /// Lets the host stop the node between views.
     pub hold: Option<crate::ProposalHold>,
-    /// Key material of a lone validator held by the host. `None` reads the
-    /// validator key and the shares from files in the data directory.
-    pub keys: Option<crate::SoloKeys>,
     /// Network identity of a node that follows the deployment as a backup.
     ///
     /// Such a node is in no committee: it verifies and re-executes finalized
     /// blocks, serves reads, and neither proposes, votes nor deals. `None`
     /// runs a validator, whose network identity is its validator key.
     pub backup: Option<crate::DeviceKey>,
-    /// Validate under this device key, the identity a published ML-DSA-65
-    /// committee names, with a voter seed of the device's own and no
-    /// consensus share. Refused together with [`Self::keys`] or [`Self::backup`].
-    pub successor: Option<crate::DeviceKey>,
+    /// Validate a home under this device key, which the home's committee
+    /// lists with the device's own voter key, holding no consensus share.
+    /// Refused together with [`Self::backup`].
+    pub home: Option<crate::DeviceKey>,
+    /// Where a home's node shares the committees it verified with its host.
+    pub(crate) committees: crate::home_committees::HomeCommittees,
     /// Network identities of backups, accepted as peers of every epoch.
     /// The host may replace them while the node runs.
     pub devices: crate::devices::DeviceList,
@@ -120,9 +119,9 @@ impl NodeOptions {
             history_memory: None,
             sizing: crate::NodeSizing::DAEMON,
             hold: None,
-            keys: None,
             backup: None,
-            successor: None,
+            home: None,
+            committees: crate::home_committees::HomeCommittees::default(),
             devices: crate::devices::DeviceList::new(Vec::new()),
             roster: None,
             switching: None,

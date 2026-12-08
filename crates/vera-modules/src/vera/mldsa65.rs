@@ -435,6 +435,11 @@ impl VeraModule {
         if self.store.has(directory.initial) {
             return Err(invalid("an ML-DSA checkpoint is already published"));
         }
+        if self.is_home()? {
+            return Err(invalid(
+                "a home's committee is its device voter keys, published every epoch",
+            ));
+        }
         let roster = self
             .next_checkpoint_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA checkpoint requires the newest frozen roster"))?;

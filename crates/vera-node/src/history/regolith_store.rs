@@ -28,14 +28,6 @@ impl HistoryDb {
         Self::open(path, memory, statistics)
     }
 
-    #[cfg(feature = "post-quantum")]
-    pub(super) fn open_read_only(path: &Path) -> Result<regolith::Db> {
-        Ok(regolith::Db::open_read_only(
-            path.join("regolith"),
-            Self::options(None, None),
-        )?)
-    }
-
     /// `None` keeps Regolith's own cache and buffer sizes.
     pub(super) fn options(
         memory: Option<HistoryMemory>,

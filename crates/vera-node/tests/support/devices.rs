@@ -6,13 +6,16 @@ use vera_client::{
     Secp256k1SigningKey,
     term::{TermCertificate, TermChange, approve_term},
 };
-use vera_domain::{Block, LightBlock, verify_finalized_block};
+use vera_domain::{Block, FinalityTrust as _, LightBlock};
 use vera_node::{
-    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloDeployment, Switching,
+    Backup, Device, DeviceKey, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, Switching,
     TermRefusal,
 };
 
-use super::{short_epochs, support::block_on};
+use super::{
+    short_epochs::{self, Home},
+    support::{HomeTrust, block_on},
+};
 
 /// One device: its directory's settings as the active device and as a backup.
 pub(crate) struct Paired {
@@ -21,69 +24,54 @@ pub(crate) struct Paired {
     pub backup: EmbeddedConfig,
 }
 
-/// Settings for two devices of `deployment` that list each other. Each
-/// asks the other for the term after `freshness` without a block of its own.
-pub(crate) fn pair(
-    directories: [&Path; 2],
-    deployment: &SoloDeployment,
-    freshness: Duration,
-) -> [Paired; 2] {
-    devices(directories, deployment, freshness)
+/// Settings for the first two listed devices of `home`, which list each
+/// other. Each asks the other for the term after `freshness` without a block
+/// of its own.
+pub(crate) fn pair(directories: [&Path; 2], home: &Home, freshness: Duration) -> [Paired; 2] {
+    devices(directories, home, freshness)
 }
 
-/// Settings for the devices of `deployment`, each listing every other. As a
-/// backup the first follows the second, and every other device the first.
+/// Settings for the first `N` listed devices of `home`, each listing every
+/// other and holding its own voter key in its directory. As a backup the
+/// first follows the second, and every other device the first.
 pub(crate) fn devices<const N: usize>(
     directories: [&Path; N],
-    deployment: &SoloDeployment,
+    home: &Home,
     freshness: Duration,
 ) -> [Paired; N] {
-    let keys = [(); N].map(|()| DeviceKey::generate().unwrap());
-    let addresses =
-        directories.map(|directory| short_epochs::settings(directory, deployment, true).p2p_listen);
-    devices_with(directories, deployment, freshness, keys, addresses)
+    let addresses = directories.map(|directory| super::support::config(directory, 0).p2p_listen);
+    devices_at(directories, home, freshness, addresses)
 }
 
-/// [`devices`] under the transport `keys`, listening on `addresses`. The
-/// deployment's genesis lists every one of them.
-pub(crate) fn devices_with<const N: usize>(
+/// [`devices`], listening on `addresses`.
+pub(crate) fn devices_at<const N: usize>(
     directories: [&Path; N],
-    deployment: &SoloDeployment,
+    home: &Home,
     freshness: Duration,
-    keys: [DeviceKey; N],
     addresses: [std::net::SocketAddr; N],
 ) -> [Paired; N] {
-    let listed: Vec<_> = keys.iter().map(DeviceKey::public_key).collect();
-    devices_listing(directories, deployment, freshness, keys, addresses, &listed)
-}
-
-/// [`devices_with`] for a deployment whose genesis lists `listed` alone.
-pub(crate) fn devices_listing<const N: usize>(
-    directories: [&Path; N],
-    deployment: &SoloDeployment,
-    freshness: Duration,
-    keys: [DeviceKey; N],
-    addresses: [std::net::SocketAddr; N],
-    listed: &[vera_domain::PublicKey],
-) -> [Paired; N] {
-    let deployment = &short_epochs::listing(deployment, listed);
     std::array::from_fn(|this| {
         let others = (0..N)
             .filter(|other| *other != this)
             .map(|other| Device {
-                key: keys[other].public_key(),
+                key: home.device(other).public_key(),
                 address: addresses[other],
             })
             .collect();
-        let mut switching = Switching::new(keys[this].clone(), others);
+        let mut switching = Switching::new(home.device(this).clone(), others);
         switching.freshness = freshness;
-        let mut active = short_epochs::settings(directories[this], deployment, true);
+        let mut active = short_epochs::device_settings(directories[this], home, this);
         active.p2p_listen = addresses[this];
         active.switching = Some(switching);
         let followed = usize::from(this == 0);
-        let backup = active.following(&keys[followed].public_key()).unwrap();
+        let mut backup = active.clone();
+        backup.role = DeviceRole::Backup(Box::new(Backup {
+            record: home.record().to_vec(),
+            active: addresses[followed],
+            transport_key: Some(home.device(this).clone()),
+        }));
         Paired {
-            key: keys[this].clone(),
+            key: home.device(this).clone(),
             active,
             backup,
         }
@@ -93,14 +81,21 @@ pub(crate) fn devices_listing<const N: usize>(
 /// Have `device` reach the device known by `other` at `address`, as through a relay.
 #[allow(dead_code, reason = "not every test that switches devices relays them")]
 pub(crate) fn reach_at(device: &mut Paired, other: &DeviceKey, address: std::net::SocketAddr) {
-    let switching = device.active.switching.as_mut().unwrap();
-    for listed in &mut switching.devices {
-        if listed.key == other.public_key() {
-            listed.address = address;
+    for config in [&mut device.active, &mut device.backup] {
+        for listed in &mut config.switching.as_mut().unwrap().devices {
+            if listed.key == other.public_key() {
+                listed.address = address;
+            }
         }
     }
-    let followed = switching.devices[0].key.clone();
-    device.backup = device.active.following(&followed).unwrap();
+    let followed = device.active.switching.as_ref().unwrap().devices[0]
+        .key
+        .clone();
+    if let DeviceRole::Backup(backup) = &mut device.backup.role
+        && followed == other.public_key()
+    {
+        backup.active = address;
+    }
 }
 
 /// Approve `change` as the deployment's only operator, whose secret key is 1.
@@ -111,14 +106,20 @@ pub(crate) fn certify(change: TermChange) -> TermCertificate {
     TermCertificate::by_operators(change, vec![approve_term(&change, 0, &key).unwrap()])
 }
 
-/// The finalized block at `height`, verified against the deployment's consensus key.
+/// The finalized block at `height`, verified under the home's committees.
 pub(crate) fn block(node: &EmbeddedNode, height: u64) -> Block {
-    let proof: LightBlock = block_on(node.rpc().request(
+    HomeTrust::of(node)
+        .finalized_block(&light_block(node, height))
+        .unwrap()
+}
+
+/// The light block at `height` as `node` serves it, unverified.
+pub(crate) fn light_block(node: &EmbeddedNode, height: u64) -> LightBlock {
+    block_on(node.rpc().request(
         "vera_getLightBlock",
         vec![serde_json::json!(format!("0x{height:x}"))],
     ))
-    .unwrap();
-    verify_finalized_block(&proof, node.consensus_key()).unwrap()
+    .unwrap()
 }
 
 /// Hand over to `successor`. A loaded machine can take longer than the

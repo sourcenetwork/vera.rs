@@ -192,16 +192,32 @@ impl VeraModule {
         self.store_device_voter(&enrollment, genesis, sequence)
     }
 
-    /// Enroll the voter keys of the genesis devices, signed at sequence 0.
-    pub fn seed_device_voters(
+    /// Enroll a genesis device's voter key. The genesis author vouches for
+    /// it, so it carries no possession proof; `deployment` is the genesis
+    /// configuration's fingerprint, which the genesis block's identifier
+    /// depends on.
+    pub(in crate::vera) fn seed_device_voter(
         &mut self,
-        genesis: &[u8; 32],
-        enrollments: &[DeviceVoterEnrollment],
+        deployment: [u8; 32],
+        device: &[u8; 32],
+        public_key: &[u8; PUBLIC_KEY_BYTES],
     ) -> Result<()> {
-        for enrollment in enrollments {
-            self.store_device_voter(enrollment, genesis, 0)?;
-        }
-        Ok(())
+        let membership_key = device_key(device);
+        let admission = self
+            .store
+            .get_ref(&membership_key)
+            .map(|value| record::decode(&membership_key, value))
+            .transpose()
+            .map_err(|error| VeraError::Corrupt(error.to_string()))?
+            .filter(|(_, member)| member.removed.is_none())
+            .map(|(_, member)| member.admission)
+            .ok_or_else(|| invalid("a home voter must be a genesis device"))?;
+        let key = DeviceVoterKey {
+            genesis_id: deployment,
+            admission,
+            public_key: *public_key,
+        };
+        self.put_device_voter(device, &key)
     }
 
     fn store_device_voter(
@@ -231,17 +247,21 @@ impl VeraModule {
             return Err(invalid("the device already has a voter key"));
         }
         enrollment.verify_possession(sequence).map_err(invalid)?;
-        if self.has_command_public_key(&enrollment.key.public_key)? {
+        self.put_device_voter(&enrollment.device, &enrollment.key)
+    }
+
+    fn put_device_voter(&mut self, device: &[u8; 32], key: &DeviceVoterKey) -> Result<()> {
+        if key.public_key == [0; PUBLIC_KEY_BYTES] || self.store.has(&device_voter_key(device)) {
+            return Err(invalid("the device already has a voter key"));
+        }
+        if self.has_command_public_key(&key.public_key)? {
             return Err(invalid("a device voter must use a dedicated key"));
         }
-        let binding = enrollment.key.binding(&enrollment.device);
-        if !self.claim_mldsa65_key(&enrollment.key.public_key, &binding)? {
+        if !self.claim_mldsa65_key(&key.public_key, &key.binding(device))? {
             return Err(invalid("the voter key was enrolled before"));
         }
-        let encoded = borsh::to_vec(&enrollment.key)
-            .map_err(|error| VeraError::Corrupt(error.to_string()))?;
-        self.store
-            .put(&device_voter_key(&enrollment.device), encoded);
+        let encoded = borsh::to_vec(key).map_err(|error| VeraError::Corrupt(error.to_string()))?;
+        self.store.put(&device_voter_key(device), encoded);
         Ok(())
     }
 }

@@ -10,6 +10,7 @@ use crate::vera::{
 };
 
 const GENESIS: [u8; 32] = [0x44; 32];
+const FINGERPRINT: [u8; 32] = [0x33; 32];
 
 fn device(index: u8) -> [u8; 32] {
     ed25519_dalek::SigningKey::from_bytes(&[index; 32])
@@ -51,21 +52,19 @@ fn home(devices: &[u8]) -> VeraModule {
     module
         .seed_devices(devices.iter().map(|&index| device(index)))
         .unwrap();
-    let enrollments: Vec<_> = devices
+    let voters: Vec<_> = devices
         .iter()
-        .map(|&index| enrollment(&module, index, 0))
+        .map(|&index| (device(index), voter(index).public_key()))
         .collect();
-    module.seed_device_voters(&GENESIS, &enrollments).unwrap();
-    module.seed_home_committee(GENESIS).unwrap();
+    module.seed_home_voters(FINGERPRINT, &voters).unwrap();
     module
 }
 
 fn record(module: &VeraModule, epoch: u64) -> Vec<u8> {
-    let directory = KeyPurpose::Finality.directory();
     let key = if epoch == 0 {
-        directory.initial.to_vec()
+        super::CURRENT_KEY.to_vec()
     } else {
-        directory.successor_key(epoch)
+        KeyPurpose::Finality.directory().successor_key(epoch)
     };
     module.store.get_ref(&key).unwrap().to_vec()
 }
@@ -86,13 +85,43 @@ fn sorted(mut devices: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
 
 #[test]
 fn genesis_lists_every_device_voter_under_the_home_rule() {
-    let module = home(&[1, 2]);
+    let mut module = home(&[1, 2]);
     assert!(module.is_home().unwrap());
+    assert!(
+        !module.store.has(KeyPurpose::Finality.directory().initial),
+        "the genesis record, not state, carries the committee of epoch 0"
+    );
+    assert!(module.seed_home_voters(FINGERPRINT, &[]).is_err());
     let genesis = PublishedCheckpoint::decode(&record(&module, 0)).unwrap();
     assert_eq!(genesis.epoch, 0);
     assert_eq!(genesis.scheme, super::super::CommitteeScheme::HomeMlDsa65);
     assert_eq!(listed(&module, 0), sorted(vec![device(1), device(2)]));
     assert!(!VeraModule::new().is_home().unwrap());
+    assert!(
+        module
+            .publish_mldsa65_checkpoint(GENESIS, 1, [0; 32], KeyPurpose::Finality)
+            .is_err(),
+        "a home publishes no operator-approved committee"
+    );
+}
+
+#[test]
+fn a_genesis_voter_must_be_a_listed_device_with_a_fresh_key() {
+    let mut module = VeraModule::new();
+    module.seed_devices([device(1)]).unwrap();
+    assert!(
+        module
+            .seed_home_voters(FINGERPRINT, &[(device(2), voter(2).public_key())])
+            .is_err()
+    );
+    let mut module = VeraModule::new();
+    module.seed_devices([device(1), device(2)]).unwrap();
+    let key = voter(1).public_key();
+    assert!(
+        module
+            .seed_home_voters(FINGERPRINT, &[(device(1), key), (device(2), key)])
+            .is_err()
+    );
 }
 
 #[test]

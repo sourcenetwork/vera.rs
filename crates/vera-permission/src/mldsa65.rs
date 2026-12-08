@@ -97,6 +97,30 @@ pub fn verify_mldsa65_activation(
     Ok(trust)
 }
 
+/// Authenticate a home's committee of epoch 0 against the commitment its host
+/// derived from the genesis record.
+///
+/// `record` is the borsh-encoded committee of epoch 0 under the home rule. No
+/// block certifies it: the genesis record lists it, and a verifier that pins
+/// the record and the genesis block's identifier holds it already.
+pub fn verify_mldsa65_genesis_activation(
+    record: &[u8],
+    genesis: BlockId,
+    pinned_commitment: B256,
+) -> Result<Mldsa65EpochTrust, EvidenceError> {
+    let checkpoint = decode_mldsa65_checkpoint(record)?;
+    if checkpoint.genesis != genesis
+        || checkpoint.epoch != 0
+        || checkpoint.scheme != CommitteeScheme::HomeMlDsa65
+    {
+        return Err(EvidenceError::Invalid(
+            "a genesis committee is a home's committee of epoch 0 in this deployment",
+        ));
+    }
+    Mldsa65EpochTrust::new(pinned_commitment, checkpoint)
+        .map_err(|_| EvidenceError::Invalid("the genesis committee differs from its pin"))
+}
+
 /// Authenticate a successor directory under the immediately preceding ML-DSA committee.
 ///
 /// `evidence` is a JSON-encoded native record response captured before the successor

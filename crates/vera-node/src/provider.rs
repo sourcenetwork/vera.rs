@@ -135,7 +135,6 @@ impl Provider for ConsensusProvider {
 pub struct Registrar {
     provider: DynamicProvider,
     local: ed25519::PublicKey,
-    held: Option<Share>,
     runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
 }
 
@@ -145,26 +144,12 @@ impl Registrar {
         Self {
             provider,
             local,
-            held: None,
             runtime: None,
         }
     }
 
     pub(crate) fn with_runtime(mut self, runtime: crate::runtime_scheme::RuntimeSchedule) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    /// Sign with `share` in an epoch whose ceremony this node finished
-    /// without a share, when the epoch's public sharing confirms it.
-    ///
-    /// A lone validator's share is the same in every epoch. A device that
-    /// followed a ceremony as a backup and then became the validator has no
-    /// record of the dealing it would have received, so the ceremony ends for
-    /// it as for an observer although it holds the epoch's share.
-    #[must_use]
-    pub(crate) fn with_held_share(mut self, share: Option<Share>) -> Self {
-        self.held = share;
         self
     }
 }
@@ -194,16 +179,8 @@ impl RegistrarTrait for Registrar {
                     public_key, self.local,
                     "registered member must be the local participant"
                 );
-                self.held
-                    .clone()
-                    .and_then(|share| {
-                        signer_scheme(&self.local, participants.clone(), sharing.clone(), share)
-                            .ok()
-                    })
-                    .unwrap_or_else(|| {
-                        Scheme::member(crate::NAMESPACE, participants, sharing, &public_key)
-                            .expect("registered member must belong to the participant set")
-                    })
+                Scheme::member(crate::NAMESPACE, participants, sharing, &public_key)
+                    .expect("registered member must belong to the participant set")
             }
             SchemeInfo::Signer {
                 participants,

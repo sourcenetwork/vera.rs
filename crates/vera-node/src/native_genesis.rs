@@ -93,6 +93,11 @@ pub(super) async fn load_or_create(
     modules.vera.seed_validators(genesis.registry_members()?)?;
     modules.vera.seed_devices(genesis.device_keys()?)?;
     modules.vera.seed_command_keys(command_keys)?;
+    if genesis.is_home() {
+        modules
+            .vera
+            .seed_home_voters(fingerprint.0, &genesis.home_voter_keys()?)?;
+    }
     if let Some(directory) = genesis.validator_transport_keys()? {
         let keys = directory.into_iter().map(|(identity, key)| {
             (
