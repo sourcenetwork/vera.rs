@@ -9,7 +9,7 @@ refusals. Paths are relative to `crates/`.
 
 [Owner decisions](#owner-decisions) lists the findings that need a
 decision, with options. [Custody questions](#custody-questions-for-pr-417)
-lists what this review must revisit once keyless custody lands.
+answers the questions raised before the home voter scheme landed.
 
 ## 1. Activation of ML-DSA-65 finality
 
@@ -506,6 +506,86 @@ of any epoch (boundary 1).
   including the 2026.10 directory test
 - `cargo deny` in CI
 
+## 8. Home committees
+
+A home finalizes with one ML-DSA-65 signature by any device voter key its
+epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
+
+**Inputs and who supplies them.**
+
+- Voter enrollment: the device generates its key and signs the proof of
+  possession; the operator policy submits it.
+- Committee records: the deployment writes them at each epoch's last block.
+- Home certificates: the device that signed, relayed by any node or RPC
+  server.
+
+**Checks before use.**
+
+- Enrollment (`vera-modules/src/vera/devices/voter.rs:207`):
+  - the genesis, an active device and its current admission must match;
+  - one voter key per device admission (`:231`);
+  - the proof of possession signs domain ‖ genesis ‖ sequence ‖ device ‖
+    admission ‖ key (`:233`);
+  - a command key is refused (`:234`), and the shared ML-DSA binding map
+    refuses a key already bound to a validator, transport or voter purpose,
+    including a removed device's (`:238`).
+- Removal (`vera-modules/src/vera/devices/commands.rs:51`):
+  - removing the home's only voter is refused (`:60`);
+  - the voter key record is deleted (`:70`), and its binding stays, so the
+    key is never enrolled again.
+- Records (`vera-modules/src/vera/mldsa65/home.rs:49`):
+  - the committee of `E + 1` is the listed devices with a voter key at the
+    last block of `E`, at most `MAX_DEVICES` (16), equal to
+    `MAX_HOME_VOTERS`;
+  - the carry-forward at `:71` cannot be reached, because the last voter
+    cannot be removed.
+- Certificate (`vera-domain/src/light_block/home.rs:24`): exactly one index
+  byte and one signature (`:33`), the index looked up in the record
+  (`:40`), and the signature verified over the finalize namespace.
+- Node (`vera-node/src/home_scheme.rs:174`):
+  - the validator accepts only its own index (`:178`, built at
+    `activation.rs:215`);
+  - every other node accepts any listed index (`activation.rs:325`);
+  - every node refuses a device that its finalized state holds as removed
+    (`:179`, fed by `device_roster.rs:122`).
+- Light client: header sync refuses a revision of the held term that the
+  holder did not sign (`vera-light-client/src/term.rs:146`, called at
+  `header_sync.rs:302`). It also refuses a revision above a cut that
+  carries an earlier term (`term.rs:88`), and a later term needs its
+  certificate first. A listed non-holder device therefore cannot move
+  the light client's head.
+
+**Failure.**
+
+- Enrollment and removal refusals are administrative refusals; nothing is
+  written.
+- A certificate that fails is not accepted. Header sync logs the header
+  and skips it.
+
+**Residual risk.**
+
+- A verifier without term information accepts any listed key: `VeraClient`
+  reads, `Mldsa65TransitionTrust` and backup nodes (decision D8).
+- A removed device's key stays in its epoch's record until the next epoch.
+  Nodes refuse it from the removal; a verifier that reads only records
+  accepts it until `E + 1`.
+- The node's removed set is applied to every height, not only from the
+  removing block. It is filled from finalized state, which every
+  certificate a node verifies lies above, so no legitimate certificate
+  is refused.
+
+**Tests.**
+
+- `vera-node/src/home_scheme_tests.rs`: holder-only acceptance, removed
+  devices, `check_holder`
+- `vera-domain/src/light_block/tests/home.rs`: certificate length, index
+  and signer naming
+- `vera-light-client/src/term.rs`: `check_signer` against the held term
+- `vera-modules/src/vera/devices/tests.rs`: voter enrollment and distinct
+  validator, command and voter keys
+- `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records and the
+  last-voter refusal
+
 ## Owner decisions
 
 D1. **The account key after a hybrid term.** The node
@@ -587,19 +667,44 @@ D7. **The fork pin's base.** Upstream #5999 is closed unmerged.
 
 A release takes no git source in either case.
 
+D8. **Verifiers that hold a term certificate but accept any listed key.**
+Backup nodes keep the newest certificate in `term.json`, yet build the home
+scheme with `HomeScheme::verifier` (`vera-node/src/activation.rs:325`).
+`VeraClient` reads verify with `finalized_block` and drop the `HomeSigner`
+(`vera-client/src/administration_evidence.rs:449`). A stolen listed device
+can then finalize a fork that both accept, until the device is removed.
+
+- (a) Build a backup's home scheme with `HomeScheme::holder` for the
+  holder of the term it holds. Have `VeraClient` return the `HomeSigner`
+  with each verified revision, so callers can compare it with the holder
+  of a certificate they verified.
+- (b) Keep any-listed-key acceptance and keep the trust statement in
+  [post-quantum](post-quantum.md#home-committees).
+
+Recommendation: (a) for backups, which already hold the certificate; for
+`VeraClient`, return the signer and leave the policy to the caller.
+
 ## Custody questions for PR #417
 
-- `retired_follow.rs` and `promoted_recovery.rs` verify a hybrid
-  certificate with `verify_holder` alone. Should they also judge it under
-  the local device list, as the term actor now does (H1)?
-- "A finality signature by any listed key counts": how does a verifier
-  holding a successor schedule tell a listed device's key from a removed
-  device's? Does removing a device rotate the committee before the removal
-  takes effect?
-- Does the light client need the local list rule? A removed device that
-  still holds a voter key could finalize blocks in a term certified by
-  removed devices.
-- How do the device majority and the account key (D1) interact with one
-  home voter?
-- Can a device's voter key and transport key be the same key? Separation
-  is enforced against command keys only.
+The home voter scheme has landed. The earlier questions are answered here.
+
+- `retired_follow.rs:546` and `promoted_recovery.rs:125` verify a hybrid
+  certificate with `verify_holder` alone. Both then compare the holder
+  with an identity the device itself fixed: the destination of its own
+  retirement intent, or its protected device binding. A certificate by
+  removed devices cannot redirect them. The term actor applies the H1
+  rule when it accepts the certificate.
+- A record lists only the devices listed with a voter key at the
+  previous epoch's last block, so a removal takes effect in records at
+  `E + 1`. Nodes refuse a removed device at once; record-only verifiers
+  do not (section 8).
+- The light client refuses a revision of the held term unless the holder
+  signed it. A device that removed devices certified as holder would need
+  the light client to verify that certificate, which H1 does not cover on
+  the light client; it judges a hybrid certificate by its holder
+  evidence at the cut.
+- With one home voter the majority rule is unchanged: term changes still
+  need a majority of listed devices, and the account key is refused after
+  a hybrid term (D1).
+- A voter key and a transport key cannot be the same: both claim the
+  shared ML-DSA binding map under different tags.
