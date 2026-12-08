@@ -1412,17 +1412,15 @@ pub async fn run_node_with_options(
             if let Some(certificate) = term_record.taking_over.take() {
                 let cut = certificate.change().cut;
                 let above = crate::term::archived(marshal.clone(), cut.height + 1).await;
-                if above != crate::term::Archived::Nothing || recovered.inner().height != cut.height
+                let at_cut = marshal
+                    .get_block(Identifier::Height(Height::new(cut.height)))
+                    .await
+                    .map(|block| alloy_primitives::B256::from(block.inner().id().0.0));
+                if let Err(refusal) =
+                    crate::term::start_at_cut(recovered.inner().height, &cut, above, at_cut)
                 {
                     term_record.store(&config.data_dir)?;
-                    return Err(crate::TermRefusal::NotAtCut {
-                        head: recovered
-                            .inner()
-                            .height
-                            .max(cut.height + u64::from(above != crate::term::Archived::Nothing)),
-                        cut: cut.height,
-                    }
-                    .into());
+                    return Err(refusal.into());
                 }
                 term_record.certificate = Some(certificate);
                 term_record.handed_over = None;
@@ -1441,7 +1439,13 @@ pub async fn run_node_with_options(
                 }
                 .into());
             }
-            if recovered.inner().height > 0 {
+            // A device that lists others asks them before its first proposal
+            // after every start: one of them may have taken the deployment
+            // over while this one was down, however briefly.
+            let alone = switching
+                .as_ref()
+                .is_none_or(|switching| switching.devices.is_empty());
+            if alone && recovered.inner().height > 0 {
                 wake.seed(recovered.inner().timestamp);
             }
         }
