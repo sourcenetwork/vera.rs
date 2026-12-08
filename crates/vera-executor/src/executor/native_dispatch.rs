@@ -15,6 +15,7 @@ use crate::dispatch::{
 
 /// Gas budget for native BLS transactions dispatched to modules.
 pub(crate) const NATIVE_TX_GAS_LIMIT: u64 = 1_000_000;
+const _: () = assert!(NATIVE_TX_GAS_LIMIT == vera_modules::vera::anchors::ANCHOR_REQUEST_GAS);
 
 /// The module call a native request carries. The target is one of the
 /// module addresses, which the caller has checked.

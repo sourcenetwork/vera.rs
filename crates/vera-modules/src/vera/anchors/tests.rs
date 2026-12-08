@@ -29,13 +29,14 @@ const SUBMITTER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2do
 
 fn registration(key: &[u8]) -> DeploymentRegistration {
     DeploymentRegistration {
-        consensus_key: hex::encode(key),
+        consensus_key: Some(hex::encode(key)),
         genesis_id: [7; 32],
         operators: crate::vera::administration::OperatorPolicy {
             threshold: 1,
             keys: vec![OPERATOR.into()],
         },
         devices: Vec::new(),
+        finality: None,
     }
 }
 
@@ -56,6 +57,7 @@ fn revision(height: u64, term: u64, root: u8) -> VerifiedRevision {
         timestamp: 1_700_000_000 + height,
         module_state_root: B256::repeat_byte(root),
         ancestor: None,
+        certified_by: CertifiedBy::Threshold,
     }
 }
 

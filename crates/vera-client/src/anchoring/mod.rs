@@ -1,6 +1,7 @@
 //! Anchoring a deployment's revisions in another deployment, and policy snapshots
 //! verified against those anchors. See `docs/anchoring.md`.
 
+mod committee;
 mod error;
 mod fork;
 mod history;
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use alloy_primitives::{B256, Bytes};
 use alloy_sol_types::SolCall as _;
-use vera_domain::{AncestryProof, ConsensusPublicKey, LightBlock, ModuleId};
+use vera_domain::{AncestryProof, FinalityTrust, LightBlock, ModuleId};
 pub use vera_modules::vera::anchors::{
     AnchorEntry, AnchorRecord, AnchorSubmitterGrant, AnchorSubmitterRevocation, DeploymentRecord,
     DeploymentRegistration, ForkRecord, Lineage, SubmitterRecord, TermRecord,
@@ -25,10 +26,14 @@ use vera_permission::{
     POLICY_SNAPSHOT_RESPONSE_BYTES, PolicySnapshotResponse, RECORD_PROOF_BYTES, RecordResponse,
 };
 
+pub use committee::encode_committee_advance;
 pub use error::AnchoringError;
 pub use fork::{ForkPage, encode_fork_report};
 pub use history::AnchorPage;
-pub use key::{anchored_key, deployment_id};
+pub use key::{
+    AnchoredDeployment, DeploymentIdentity, KeylessDeployment, anchored_key, deployment_id,
+    keyless_deployment_id,
+};
 pub use snapshot::{ANCHORED_SNAPSHOT_BYTES, AnchoredSnapshot, VerifiedSnapshot};
 pub use term::{TermPage, encode_term_change};
 
@@ -43,12 +48,12 @@ pub struct AnchorRead {
     pub evidence: RecordResponse,
 }
 
-/// Encode the anchor call for `revision` of the deployment whose consensus key is `key`.
-/// `proof` shows that the deployment's latest anchor is an ancestor of the
-/// revision; the first anchor has none.
+/// Encode the anchor call for `revision` of `deployment` (its consensus key or
+/// identifier). `proof` shows that the deployment's latest anchor is an
+/// ancestor of the revision; the first anchor has none.
 pub fn encode_anchor(
     revision: &LightBlock,
-    key: &ConsensusPublicKey,
+    deployment: &impl DeploymentIdentity,
     proof: Option<&AncestryProof>,
 ) -> Result<Bytes, ClientError> {
     let artifacts = revision.artifacts()?;
@@ -56,7 +61,7 @@ pub fn encode_anchor(
         return Err(AnchoringError::TooLarge.into());
     }
     Ok(IAnchor::anchorRevisionCall {
-        deployment: deployment_id(key),
+        deployment: deployment.anchored_id(),
         block: artifacts.block.into(),
         descendants: artifacts.descendants.into_iter().map(Into::into).collect(),
         finalization: artifacts.finalization.into(),
@@ -69,12 +74,12 @@ pub fn encode_anchor(
 
 impl VeraClient {
     /// Capture `policy` and all its relationship, index and object records at
-    /// the current finalized revision, verified against this deployment's `trusted` key.
+    /// the current finalized revision, verified under this deployment's `trusted` finality.
     pub async fn capture_policy_snapshot(
         &self,
         policy: &str,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<PolicySnapshotResponse, ClientError> {
         let response: PolicySnapshotResponse = self
             .rpc_call_bounded(
@@ -83,7 +88,7 @@ impl VeraClient {
                 POLICY_SNAPSHOT_RESPONSE_BYTES,
             )
             .await?;
-        response.verify(policy, minimum_height, &self.established(trusted))?;
+        response.verify(policy, minimum_height, trusted)?;
         Ok(response)
     }
 
@@ -120,20 +125,21 @@ impl VeraClient {
         }
     }
 
-    /// Submit an anchor of `revision`, a revision of the deployment with consensus
-    /// key `key`, to this deployment. `proof` shows that the deployment's latest
-    /// anchor is an ancestor of the revision. Returns the submission identifier.
+    /// Submit an anchor of `revision`, a revision of `deployment` (its
+    /// consensus key or identifier), to this deployment. `proof` shows that
+    /// the deployment's latest anchor is an ancestor of the revision. Returns
+    /// the submission identifier.
     pub async fn submit_anchor(
         &self,
         submitter: &BlsSigner,
         revision: &LightBlock,
-        key: &ConsensusPublicKey,
+        deployment: &impl DeploymentIdentity,
         proof: Option<&AncestryProof>,
     ) -> Result<B256, ClientError> {
         self.submit_native(
             submitter,
             ANCHOR_ADDRESS,
-            encode_anchor(revision, key, proof)?,
+            encode_anchor(revision, deployment, proof)?,
         )
         .await
     }
@@ -143,14 +149,14 @@ impl VeraClient {
     pub async fn await_anchor(
         &self,
         submission: B256,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         timeout: Duration,
     ) -> Result<u64, ClientError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match self.read_receipt(submission, trusted).await {
                 Ok(Some(response)) => {
-                    let receipt = response.verify(submission, trusted)?;
+                    let receipt = response.verify_with_finality(submission, trusted)?;
                     if let Some(refusal) = &receipt.refusal {
                         return Err(AnchoringError::Refused(refusal.clone()).into());
                     }
@@ -168,15 +174,15 @@ impl VeraClient {
     }
 
     /// Read the latest anchor of `deployment` from this deployment, verified
-    /// against its `trusted` key at a revision of at least `minimum_height`.
+    /// under its `trusted` finality at a revision of at least `minimum_height`.
     pub async fn read_latest_anchor(
         &self,
         deployment: &B256,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<AnchorRead, ClientError> {
         let evidence = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Vera,
                 &anchor_key(deployment),
                 minimum_height,
@@ -198,6 +204,14 @@ impl VeraClient {
     /// the current revision, anchor that revision in `anchoring`, and return the
     /// relayable snapshot with the anchor's evidence.
     ///
+    /// `own` is this deployment as the anchoring one names it, with the
+    /// finality its revisions verify under: its consensus key, or a
+    /// [`KeylessDeployment`]. `anchoring_trust` verifies the anchoring
+    /// deployment's revisions. When this deployment finalizes with ML-DSA-65
+    /// and the anchoring deployment does not hold the committee of the
+    /// captured revision's epoch, the committees up to it are submitted first
+    /// ([`Self::advance_anchored_committee`]).
+    ///
     /// Fails with [`AnchoringError::Refused`] when another anchor at or above the
     /// revision landed first, and capturing again then anchors a newer
     /// revision; when the revision does not descend from the tip of the
@@ -208,25 +222,43 @@ impl VeraClient {
         anchoring: &Self,
         submitter: &BlsSigner,
         policy: &str,
-        own_key: &ConsensusPublicKey,
-        anchoring_key: &ConsensusPublicKey,
+        own: &impl AnchoredDeployment,
+        anchoring_trust: &(impl FinalityTrust + Sync),
         timeout: Duration,
     ) -> Result<AnchoredSnapshot, ClientError> {
-        let captured = self.capture_policy_snapshot(policy, 0, own_key).await?;
+        let deployment = own.anchored_id();
+        let captured = self.capture_policy_snapshot(policy, 0, own).await?;
+        let registered = anchoring
+            .read_registered_deployment(&deployment, 0, anchoring_trust)
+            .await?;
+        if let Some(finality) = registered.and_then(|registered| registered.finality) {
+            let epoch = captured.revision.artifacts()?.certified_epoch()?;
+            if epoch > finality.known_epoch {
+                self.advance_anchored_committee(
+                    anchoring,
+                    submitter,
+                    &deployment,
+                    epoch,
+                    anchoring_trust,
+                    timeout,
+                )
+                .await?;
+            }
+        }
         let lineage = anchoring
-            .read_anchor_lineage(&deployment_id(own_key), 0, anchoring_key)
+            .read_anchor_lineage(&deployment, 0, anchoring_trust)
             .await?;
         let proof = self
             .anchor_proof(lineage.tip(), captured.revision.height)
             .await?;
         let submission = anchoring
-            .submit_anchor(submitter, &captured.revision, own_key, proof.as_ref())
+            .submit_anchor(submitter, &captured.revision, &deployment, proof.as_ref())
             .await?;
         let recorded = anchoring
-            .await_anchor(submission, anchoring_key, timeout)
+            .await_anchor(submission, anchoring_trust, timeout)
             .await?;
         let anchor = anchoring
-            .read_latest_anchor(&deployment_id(own_key), recorded, anchoring_key)
+            .read_latest_anchor(&deployment, recorded, anchoring_trust)
             .await?;
         let snapshot = AnchoredSnapshot {
             policy: policy.to_owned(),
@@ -234,7 +266,7 @@ impl VeraClient {
             proof: captured.proof,
             anchor: anchor.evidence,
         };
-        snapshot.verify(&deployment_id(own_key), policy, anchoring_key, recorded)?;
+        snapshot.verify(&deployment, policy, anchoring_trust, recorded)?;
         Ok(snapshot)
     }
 }

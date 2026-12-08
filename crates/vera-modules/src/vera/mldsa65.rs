@@ -177,6 +177,24 @@ impl PublishedCheckpoint {
         self.digest(KeyPurpose::Transport.directory())
     }
 
+    /// Commitment to the deployment, epoch, scheme and ordered committee:
+    /// the value `vera_domain::Mldsa65Checkpoint::commitment` gives for the
+    /// same committee, which activation pins and verifiers trust.
+    #[must_use]
+    pub fn commitment(&self) -> [u8; 32] {
+        let mut hasher = alloy_primitives::Keccak256::new();
+        hasher.update(b"vera/pq-finality-checkpoint/v2");
+        hasher.update(self.genesis_id);
+        hasher.update(self.epoch.to_be_bytes());
+        hasher.update([self.scheme.byte()]);
+        hasher.update((self.validators.len() as u64).to_be_bytes());
+        for validator in &self.validators {
+            hasher.update(validator.identity);
+            hasher.update(validator.public_key);
+        }
+        hasher.finalize().0
+    }
+
     fn digest(&self, directory: Directory) -> Result<[u8; 32]> {
         self.validate()?;
         Ok(directory.digest(&borsh::to_vec(self).map_err(invalid)?))
