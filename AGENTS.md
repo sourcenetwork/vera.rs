@@ -681,12 +681,17 @@ between devices are limited to that plus 256 bytes. A hybrid certificate
 most `MAX_HYBRID_APPROVALS` (16) approvals within
 `MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB); its `HybridTermEvidence`
 proves the device list at the cut with the credentials, and the same
-majority applies. `vera-domain` holds the types and digests,
+majority applies. Once every listed device holds a transport key for its
+admission (`DeviceRecords::hybrid_only`, `TermDevices::Listed { hybrid_only }`),
+a classical device certificate is `TermError::HybridDevices { listed }`;
+after a hybrid term it is `TermError::AfterHybridTerm { term }`, and the
+operator policy (the account key) still certifies in both cases. `vera-domain` holds the types and digests,
 `vera_permission::verify_term_certificate` checks a certificate against a
 `TermPolicy` (operator policy and `TermDevices`) for the node, the executor
 and the client. `VeraClient::verify_term_certificate` and the light client
-read the operator policy at the caller's minimum and then the device list at
-the policy's revision or later: two certified reads that need not share a
+read the operator policy at the caller's minimum and then the device records
+(`device/`, memberships and transport keys at one root) at the policy's
+revision or later: two certified reads that need not share a
 revision, since a certificate is judged under exactly one of them. A
 deployment without an operator policy verifies no certificate, a
 device-approved one included. The host collects
@@ -804,7 +809,9 @@ enrolled voter keys (`verad stage-voter-key`), a BLS-certified
 `Mldsa65ActivationPin` (`mldsa65-activation.json`,
 `EmbeddedConfig::finality_pin`); later committees are published with
 `PublishMldsa65Successor` and verified one epoch at a time
-(`Mldsa65TransitionTrust`). `vera_permission::mldsa65` verifies that
+(`Mldsa65TransitionTrust`). A validator stages again only its current
+ML-DSA key per purpose: a key a rotation or its removal retired is refused.
+`vera_permission::mldsa65` verifies that
 evidence, and `vera-domain` and `vera-permission` build for
 `wasm32-unknown-unknown` (checked in CI). Peers use SAKE V2 on
 `sake::Multi`: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
@@ -848,8 +855,10 @@ index). Devices enroll their own voter key (`EnrollDeviceVoterKey`, removed
 with the device); genesis writes epoch 0's record and each epoch's last
 block the next one's. A node started as validator accepts only its own key,
 every node refuses devices its state holds as removed, and the light client
-refuses a home revision of the held term not signed by its holder
-(docs/post-quantum.md#home-committees). Embedded homes do not start in this
+refuses a home revision of the held term not signed by its holder, as do
+`VeraClient`'s certified reads for the term it holds (`hold_term`, or the
+newest certificate it verified); `VeraClient::verify_signed_revision`
+returns the `HomeSigner` (docs/post-quantum.md#home-committees). Embedded homes do not start in this
 mode yet: the boundary switch above is still the device switch.
 
 Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`

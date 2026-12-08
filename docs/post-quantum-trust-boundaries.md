@@ -8,7 +8,7 @@ what happens on failure, the residual risk and the tests that pin the
 refusals. Paths are relative to `crates/`.
 
 [Owner decisions](#owner-decisions) lists the findings that need a
-decision, with options. [Custody questions](#custody-questions-for-pr-417)
+decision, with options, and the ones fixed since. [Custody questions](#custody-questions-for-pr-417)
 answers the questions raised before the home voter scheme landed.
 
 ## 1. Activation of ML-DSA-65 finality
@@ -237,9 +237,9 @@ node that lacks a seed it needs after activation does not start.
   (`devices.rs:246`, `transport_suites.rs:174`). Glue enters epochs in order.
 - Bootstrappers: a bootstrapper is dialed under the classical suite until a
   tracked set names it (`upgrader.rs:854`). This affects dialing only.
-- Validator key re-staging: a validator may stage again a key it retired.
-  The binding `[purpose, identity]` carries no admission, and
-  `claim_mldsa65_key` accepts the same binding (decision D6).
+- Validator key re-staging: fixed (D6). A validator stages again only its
+  current key; a key a rotation or its removal retired is refused
+  (`vera-modules/src/vera/mldsa65.rs`, `refuse_retired_key`).
 
 **Tests.**
 
@@ -252,6 +252,7 @@ node that lacks a seed it needs after activation does not start.
 - `vera-node/src/devices_tests.rs`: the overlap and eviction tests
 - `vera-node/src/validator_transport/staged_tests.rs`
 - `vera-modules/src/vera/devices/tests.rs`: device enrolment binding, retired keys, distinct keys
+- `vera-modules/tests/mldsa65_checkpoint.rs` `a_validator_stages_again_only_its_current_key`
 - `vera-e2e/tests/hybrid_transport_rollout.rs`
 - `vera-node/tests/embedded_hybrid_rollout.rs`
 
@@ -384,8 +385,19 @@ stored. `open` fails with `Context`, `RecipientKeys` or `Authentication`.
 - Monotonicity:
   - take-over and follow refuse a term at or below the one held;
   - one approval per term, shared by classical and hybrid approvals;
-  - a classical certificate cannot replace a held hybrid term
-    (`devices.rs:85`, `vera-light-client/src/term.rs:166`).
+  - after a hybrid term, a certificate approved by devices with Ed25519
+    alone is refused (`TermError::AfterHybridTerm { term }`); an
+    operator-approved one is accepted, so the account key settles a
+    contest and recovers a home that lost its majority
+    (`vera-domain/src/term_certificate.rs` `check_after_hybrid`, called by
+    the node's `devices.rs` `verify` and the light client's `adopt`).
+- Hybrid-only devices: once every listed device holds a transport key
+  enrolled for its admission (`DeviceRecords::hybrid_only`), a classical
+  certificate approved by devices is refused
+  (`TermError::HybridDevices { listed }`, `vera-permission/src/term.rs`).
+  The node reads the device records of its state; the client and the light
+  client read them with one complete-prefix proof of `device/`, so the list
+  and its transport keys share a root.
 - `HybridRpcRoute`: binds term, admission, a fresh single-use challenge and
   the address (`vera-domain/src/hybrid_route.rs`,
   `vera-client/src/rpc_endpoint.rs:68`, `:104`, `:159`).
@@ -400,10 +412,14 @@ rewound.
 
 **Residual risk.**
 
-- After the first hybrid term, the account key cannot move the role
-  (decision D1).
-- Until the first hybrid term, a post-quantum deployment accepts device
-  certificates with Ed25519 approvals only (decision D5).
+- The account key's approval is classical after a hybrid term, as every
+  administrative approval on this line is (D1, fixed).
+- A device admitted without a transport key reopens classical device
+  certificates until it enrolls one, and a list with no transport keys
+  accepts them as before (D5, fixed).
+- After an operator-approved term that follows a hybrid term, the node
+  holds no hybrid authorization, so it signs no `HybridRpcRoute` until the
+  next hybrid term.
 - Anchoring:
   - the anchoring deployment records only classical term certificates;
   - its registered devices stay as registered until its operators register
@@ -416,9 +432,13 @@ rewound.
 **Tests.**
 
 - `vera-domain/src/term_device_tests.rs`
-- `vera-domain/src/term_certificate_tests.rs`
+- `vera-domain/src/term_certificate_tests.rs`, including `only_an_operator_certificate_follows_a_hybrid_term`
 - `vera-domain/src/hybrid_term_tests.rs`
-- `vera-permission/src/term_device_tests.rs`
+- `vera-permission/src/term_device_tests.rs`, including `devices_that_all_hold_transport_keys_approve_only_hybrid_certificates`
+- `vera-modules/src/vera/devices/records_tests.rs`
+- `vera-client/src/term_device_tests.rs` `devices_that_all_hold_transport_keys_approve_only_hybrid_certificates`
+- `vera-light-client/src/term.rs` `a_verified_hybrid_change_voids_the_old_head_and_admits_the_successor` (device certificate refused, operator certificate accepted after a hybrid term)
+- `vera-light-client/tests/support/device_terms.rs` `devices_that_all_hold_transport_keys_approve_no_classical_term`
 - `vera-client/src/hybrid_term_tests.rs`, including `devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_the_removal`, added by this review
 - `vera-node/tests/embedded_approve_term.rs`
 - `vera-node/tests/embedded_device_changes.rs`
@@ -564,8 +584,13 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 
 **Residual risk.**
 
-- A verifier without term information accepts any listed key: `VeraClient`
-  reads, `Mldsa65TransitionTrust` and backup nodes (decision D8).
+- A verifier without term information accepts any listed key:
+  `Mldsa65TransitionTrust` alone, a `VeraClient` that holds no term, and
+  backup nodes until the change below lands (D8). A `VeraClient` that holds
+  a term (`hold_term`, or a certificate it verified) refuses a revision of
+  that term by another device in its certified reads, and
+  `VeraClient::verify_signed_revision` names the signer
+  (`vera-client/src/held_term.rs`).
 - A removed device's key stays in its epoch's record until the next epoch.
   Nodes refuse it from the removal; a verifier that reads only records
   accepts it until `E + 1`.
@@ -581,6 +606,8 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 - `vera-domain/src/light_block/tests/home.rs`: certificate length, index
   and signer naming
 - `vera-light-client/src/term.rs`: `check_signer` against the held term
+- `vera-client/src/held_term_tests.rs`: the held term's holder, another
+  term, the signer named
 - `vera-modules/src/vera/devices/tests.rs`: voter enrollment and distinct
   validator, command and voter keys
 - `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records and the
@@ -588,7 +615,11 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 
 ## Owner decisions
 
-D1. **The account key after a hybrid term.** The node
+D1. **The account key after a hybrid term.** Fixed with option (a) in
+f2357ebffd: an operator-approved `TermCertificate` follows a hybrid term,
+and a device-approved classical one is refused with
+`TermError::AfterHybridTerm { term }`, on the node and in the light client.
+As found: the node
 (`vera-node/src/term/actor/devices.rs:85`) and the light client
 (`vera-light-client/src/term.rs:176`) refuse every classical certificate
 once a hybrid term is held. Operator-approved certificates are refused too.
@@ -645,20 +676,25 @@ D4. **Reader keys without proof of possession.**
 Recommendation: (a) if namespaces are shared across accounts; otherwise (b).
 
 D5. **Ed25519-only device certificates before the first hybrid term.**
+Fixed with option (a) in f2357ebffd: once every listed device holds a
+transport key for its admission, `verify_term_certificate` refuses a
+device-approved classical certificate with
+`TermError::HybridDevices { listed }`, on the node, in `VeraClient` and in
+the light client.
 
 - (a) Refuse device-approved classical certificates once every listed
   device has an enrolled transport key.
 - (b) Document that the hybrid term rule starts with the first hybrid term.
 
-Recommendation: (a).
-
-D6. **A validator re-staging its own retired ML-DSA key.**
+D6. **A validator re-staging its own retired ML-DSA key.** Fixed with
+option (a) in 56349466f5: each identity's current key per purpose is
+recorded (`mldsa65-validator-key-current/v1/`, written at staging and for
+genesis transport keys, cleared when the validator is removed), and a key
+bound to the identity that is not its current key is refused.
 
 - (a) Refuse a key already assigned to the same identity unless it is that
   identity's current key.
 - (b) Accept it: operators approve every stage.
-
-Recommendation: (a). This matches the device rule.
 
 D7. **The fork pin's base.** Upstream #5999 is closed unmerged.
 
@@ -684,6 +720,18 @@ can then finalize a fork that both accept, until the device is removed.
 Recommendation: (a) for backups, which already hold the certificate; for
 `VeraClient`, return the signer and leave the policy to the caller.
 
+Status: `VeraClient` is fixed in f2357ebffd. It holds the newest term
+certificate it verified (or one the caller gives it with `hold_term`), its
+certified reads refuse a revision of that term signed by another device
+(`LightBlockError::NotTermHolder { term }`), and `verify_signed_revision`
+returns the `HomeSigner`. Backups are not changed here: building their
+scheme with `HomeScheme::holder` would refuse every certificate of the
+epoch by an earlier holder, the floor a backup starts consensus on
+included. The home-switching branch refuses a finalized home block whose
+signer does not hold its term in the node's sink
+(`TermRefusal::NotTermHolder`, every home node, backups included), which
+judges each block by its own term.
+
 ## Custody questions for PR #417
 
 The home voter scheme has landed. The earlier questions are answered here.
@@ -704,7 +752,7 @@ The home voter scheme has landed. The earlier questions are answered here.
   the light client; it judges a hybrid certificate by its holder
   evidence at the cut.
 - With one home voter the majority rule is unchanged: term changes still
-  need a majority of listed devices, and the account key is refused after
-  a hybrid term (D1).
+  need a majority of listed devices, or the account key, which is
+  accepted after a hybrid term too (D1, fixed).
 - A voter key and a transport key cannot be the same: both claim the
   shared ML-DSA binding map under different tags.
