@@ -2,6 +2,9 @@
 //!
 //! Usage: `sdk_consumer <rpc-url> <ws-url> <genesis.json>`. Every read is
 //! verified under the genesis record's consensus key, never a node's word.
+//! It runs natively: `vera-client` does not build for WebAssembly.
+#![cfg_attr(target_arch = "wasm32", no_main)]
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::{sync::Arc, time::Duration};
 

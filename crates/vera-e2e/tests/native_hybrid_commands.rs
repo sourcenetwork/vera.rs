@@ -118,7 +118,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             &mut rng,
         )
         .unwrap();
-    refused(&client, &wrong, "invalid ML-DSA-65 signature").await;
+    refused(&client, &wrong, "hybrid signature: invalid signature").await;
     assert_eq!(client.get_native_nonce(signer.did()).await.unwrap(), 0);
 
     let recovered_index = VALIDATORS - 1;
@@ -503,6 +503,49 @@ async fn live_acp_consumer(
         FreshnessPolicy::default(),
     )
     .unwrap()
+}
+
+/// A consumer that keeps no files, as a browser does: it verifies the
+/// activation evidence the node serves against the pin, then follows later
+/// committees through the node in memory.
+async fn followed_acp_consumer(
+    rpc_url: &str,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+    activation_epoch: u64,
+) -> vera_light_client::AcpLightClient {
+    use std::sync::Arc;
+    use vera_light_client::{
+        AcpLightClient, AcpTransport as _, FollowedSchedule, FreshnessPolicy, HttpWsTransport,
+    };
+
+    let websocket = rpc_url.replacen("http://", "ws://", 1);
+    let transport = Arc::new(HttpWsTransport::new(rpc_url, &websocket).unwrap());
+    let evidence = transport
+        .call(
+            "vera_getMldsa65CommitteeEvidence",
+            serde_json::json!([format!("{activation_epoch:#x}")]),
+            vera_permission::RECORD_RESPONSE_BYTES + 1024,
+        )
+        .await
+        .unwrap();
+    let committee = vera_permission::mldsa65::verify_mldsa65_activation(
+        &serde_json::to_vec(&evidence).unwrap(),
+        anchor.genesis,
+        anchor.epoch_length,
+        &anchor.historical_key,
+        anchor.activation_commitment,
+    )
+    .expect("verify the activation the node serves against the pin");
+    let schedule = Arc::new(FollowedSchedule::new(
+        vera_domain::Mldsa65TransitionTrust::new(
+            anchor.historical_key,
+            committee,
+            anchor.epoch_length,
+        ),
+        transport.clone(),
+    ));
+    AcpLightClient::with_followed_schedule(transport, schedule, 1, FreshnessPolicy::default())
+        .unwrap()
 }
 
 async fn recover_mldsa65_snapshot(
@@ -1542,6 +1585,11 @@ resources:
         .wait_for_height(continued_height, deadline)
         .await
         .expect("a restarted consumer restores the rotated schedule from disk");
+    let followed = followed_acp_consumer(&rpc_url, &anchor, published.epoch).await;
+    followed
+        .wait_for_height(continued_height, deadline)
+        .await
+        .expect("a schedule kept in memory follows the rotation from the activation");
 
     let extended = Mldsa65EvidenceStore::new(&evidence_dir)
         .restore(&anchor, continued_epoch)
@@ -1729,9 +1777,8 @@ resources:
         use vera_modules::bulletin::{abi::IBulletin, keys};
 
         let namespace = "bulletin/verified-pq";
-        let device = ed25519_dalek::SigningKey::from_bytes(&[3; 32])
-            .verifying_key()
-            .to_bytes();
+        let device_key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let device = device_key.verifying_key().to_bytes();
         let key = DeviceEncryptionKey::from_seed(&[9; 32]);
         let sequence = joined
             .read_administration_with_trust(next, &recovered)
@@ -1763,18 +1810,31 @@ resources:
                     .success
             );
         };
+        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+        let (_, reader_key) = at_head(&joined, &store, &anchor, async |current, trust| {
+            joined
+                .prepare_sealed_reader_with_trust(
+                    &device_key,
+                    genesis.0,
+                    namespace,
+                    &key,
+                    current,
+                    trust,
+                )
+                .await
+        })
+        .await;
         for calldata in [
             IBulletin::registerNamespaceCall {
                 namespace: namespace.into(),
             }
             .abi_encode(),
             encode_enable_namespace(namespace),
-            encode_set_reader(namespace, device, Some(&key.public_key())),
+            encode_set_reader(namespace, device, Some(&reader_key)),
         ] {
             submit_bulletin(calldata).await;
         }
 
-        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
         let publication = || Publication {
             deployment_id: DEPLOYMENT,
             genesis_id: genesis.0,

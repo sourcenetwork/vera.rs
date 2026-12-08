@@ -5,9 +5,13 @@ use vera_crypto::{bls, mldsa65};
 
 use crate::{MAX_TX_BYTES, NativeTx, NativeTxDecodeError};
 
-const DOMAIN: &[u8] = b"vera/native-command-hybrid/v1\0";
+const DOMAIN: &[u8] = b"vera/native-command-hybrid/v2\0";
 /// Wire discriminator for a BLS request with an ML-DSA-65 co-signature.
-pub const HYBRID_NATIVE_TX_TYPE: u8 = 0x46;
+///
+/// Both halves sign [`HybridNativeTx::signing_message`], which binds the
+/// genesis. Type `0x46` was the earlier envelope whose BLS half signed the
+/// native signing data alone; it is refused as an unknown request type.
+pub const HYBRID_NATIVE_TX_TYPE: u8 = 0x47;
 
 /// One native command with two signatures and one sequence number.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,35 +45,56 @@ pub enum HybridNativeError {
     /// The inner native request did not decode.
     #[error(transparent)]
     Native(#[from] NativeTxDecodeError),
-    /// The BLS signature failed verification.
+    /// The BLS signature failed verification or could not be made.
     #[error(transparent)]
     Bls(#[from] bls::BlsError),
+    /// The BLS signer returned bytes that are not a compressed signature.
+    #[error("BLS signer returned {0} bytes instead of 96")]
+    BlsSignatureLength(usize),
     /// The post-quantum signature failed.
     #[error(transparent)]
     PostQuantum(#[from] SignatureError),
 }
 
 impl HybridNativeTx {
-    /// Add a signature that binds the exact native signing data to this genesis.
+    /// Sign both halves over [`Self::signing_message`].
+    ///
+    /// `sign_bls` signs the message with the native signer's BLS key; any
+    /// signature already in `native` is replaced. A hybrid request's BLS half
+    /// therefore does not verify as a BLS-only request in any deployment.
     pub fn sign(
-        native: NativeTx,
+        mut native: NativeTx,
         context: &HybridSigningContext,
+        sign_bls: impl FnOnce(&[u8]) -> Result<Vec<u8>, bls::BlsError>,
         key: &SigningKey,
         rng: &mut (impl TryCryptoRng + ?Sized),
     ) -> Result<Self, HybridNativeError> {
-        let signature = key.sign(
-            &message(
-                &native.signing_data(),
-                &context.genesis_id,
-                context.generation,
-            )?,
-            rng,
-        )?;
+        let message = Self::signing_message(&native, context)?;
+        let bls_signature = sign_bls(&message)?;
+        native.signature = <[u8; 96]>::try_from(bls_signature.as_slice())
+            .map_err(|_| HybridNativeError::BlsSignatureLength(bls_signature.len()))?
+            .into();
+        let signature = key.sign(&message, rng)?;
         Ok(Self {
             native,
             generation: context.generation,
             signature: Box::new(signature),
         })
+    }
+
+    /// The bytes both halves sign: the domain, the request type, the genesis
+    /// ID, the key generation (big-endian) and the native signing data
+    /// (chain ID, sequence, BLS key, target and calldata). The native
+    /// signature field is not covered.
+    pub fn signing_message(
+        native: &NativeTx,
+        context: &HybridSigningContext,
+    ) -> Result<Vec<u8>, HybridNativeError> {
+        message(
+            &native.signing_data(),
+            &context.genesis_id,
+            context.generation,
+        )
     }
 
     /// Encode the fixed signature followed by the canonical BLS envelope.
@@ -124,24 +149,27 @@ impl HybridNativeTx {
         self.native
     }
 
-    /// Verify both signatures. The caller obtains the expected signing key from
-    /// an authenticated binding for the native signer.
+    /// Verify both signatures over this deployment's signing message. The
+    /// caller obtains the expected signing key from an authenticated binding
+    /// for the native signer.
     pub fn verify(
         &self,
         genesis_id: &[u8; 32],
         public_key: &[u8; PUBLIC_KEY_BYTES],
     ) -> Result<String, HybridNativeError> {
-        let signing_data = self.native.signing_data();
+        let message = Self::signing_message(
+            &self.native,
+            &HybridSigningContext {
+                genesis_id: *genesis_id,
+                generation: self.generation,
+            },
+        )?;
         let did = bls::verify_and_identify(
             self.native.bls_pubkey.as_slice(),
-            &signing_data,
+            &message,
             self.native.signature.as_slice(),
         )?;
-        mldsa65::verify(
-            public_key,
-            &message(&signing_data, genesis_id, self.generation)?,
-            &self.signature,
-        )?;
+        mldsa65::verify(public_key, &message, &self.signature)?;
         Ok(did)
     }
 }
@@ -157,8 +185,10 @@ fn message(
     if generation == 0 {
         return Err(HybridNativeError::Generation);
     }
-    let mut bytes = Vec::with_capacity(DOMAIN.len() + genesis_id.len() + 8 + signing_data.len());
+    let mut bytes =
+        Vec::with_capacity(DOMAIN.len() + 1 + genesis_id.len() + 8 + signing_data.len());
     bytes.extend_from_slice(DOMAIN);
+    bytes.push(HYBRID_NATIVE_TX_TYPE);
     bytes.extend_from_slice(genesis_id);
     bytes.extend_from_slice(&generation.to_be_bytes());
     bytes.extend_from_slice(signing_data);

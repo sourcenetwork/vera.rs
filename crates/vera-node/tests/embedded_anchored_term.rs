@@ -88,7 +88,8 @@ impl Anchoring {
         let operator = BlsSigner::random(self.client.chain_id().await.unwrap()).unwrap();
         let commands = [
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(owner.encode()),
+                consensus_key: Some(hex::encode(owner.encode())),
+                finality: None,
                 genesis_id: genesis.0,
                 devices: Vec::new(),
                 operators: OperatorPolicy {

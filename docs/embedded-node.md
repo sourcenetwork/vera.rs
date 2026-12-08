@@ -431,11 +431,16 @@ let address = backup.active_moved(configured).await;
   stands, and announces itself only to a backup its own blocks extend: one
   that knows of no later term held by another device, and whose newest
   block the active device holds. A backup that fails this would stop on the
-  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::Diverged`),
-  so the active device stops admitting it as a peer for as long as the node
-  runs, before it closes the connection. Such a backup finds nothing at the
-  address it was pointed to, and finalizes nothing, until the device it
-  follows dials it. A backup that is ahead of the active device is admitted
+  active device's blocks (`TermRefusal::LowerTerm`, `TermRefusal::LaterTerm`,
+  `TermRefusal::Diverged`), so the active device sends it its status and
+  stops admitting it as a peer for as long as the node runs, before it closes
+  the connection. Such a backup finds nothing at the address it was pointed
+  to, and finalizes nothing, until the device it follows dials it. A backup
+  whose newest blocks the active device's term voids learns the term from
+  that status and stops with `TermRefusal::LaterTerm`, holding the
+  certificate; started again, it rewinds and follows (see
+  [Starting as a backup without the certificate](active-term.md#starting-as-a-backup-without-the-certificate)).
+  A backup that is ahead of the active device is admitted
   again once the active device holds the block the backup stood on. A later
   term the active device can verify also demotes it, as an answer to its
   wake check does.

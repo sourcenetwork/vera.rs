@@ -144,8 +144,11 @@ mod hybrid {
             .unwrap()
             .to_vec();
         assert_eq!(
-            HybridNativeTx::decode_wire(&enrolled).unwrap().native(),
-            &legacy
+            HybridNativeTx::decode_wire(&enrolled)
+                .unwrap()
+                .native()
+                .tx_id(),
+            legacy.tx_id()
         );
         assert_eq!(
             worker
@@ -170,7 +173,7 @@ mod hybrid {
             .unwrap()
             .to_vec();
         let tx = HybridNativeTx::decode_wire(&rotated).unwrap();
-        assert_eq!(tx.native(), &legacy);
+        assert_eq!(tx.native().tx_id(), legacy.tx_id());
         assert_eq!(tx.generation(), 2);
         assert!(
             worker

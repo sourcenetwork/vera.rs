@@ -1,5 +1,10 @@
 //! A deployment with a dealt threshold key that finalizes blocks in tests.
 
+#[cfg(feature = "post-quantum")]
+mod mldsa;
+#[cfg(feature = "post-quantum")]
+pub use mldsa::{MldsaTestDeployment, light};
+
 use alloy_primitives::{B256, Bytes};
 use commonware_codec::Encode as _;
 use commonware_consensus::{

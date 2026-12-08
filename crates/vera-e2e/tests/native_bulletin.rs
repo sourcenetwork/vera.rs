@@ -155,20 +155,29 @@ async fn sealed_bulletin_survives_restart_rotation_and_revocation() {
         true,
     )
     .await;
-    for (device, key) in devices.iter().zip(&keys) {
-        minimum = submit(
-            &writer,
-            &reader,
-            &owner,
-            &trusted,
-            IBulletin::setSealedReaderCall {
-                namespace: namespace.into(),
-                device: (*device).into(),
-                publicKey: key.public_key().to_vec().into(),
-            },
-            true,
-        )
-        .await;
+    let device_keys = [2u8, 3].map(|byte| SigningKey::from_bytes(&[byte; 32]));
+    let reader_call = async |device: &SigningKey, key: &DeviceEncryptionKey, minimum| {
+        let reader_key = reader
+            .prepare_sealed_reader(device, genesis, namespace, key, minimum, &trusted)
+            .await
+            .unwrap();
+        IBulletin::setSealedReaderCall {
+            namespace: namespace.into(),
+            device: device.verifying_key().to_bytes().into(),
+            publicKey: reader_key.public_key.to_vec().into(),
+            possession: reader_key.proof.to_vec().into(),
+        }
+    };
+    // The owner cannot list a reader key the device did not sign.
+    let mut unsigned = reader_call(&device_keys[0], &keys[0], minimum).await;
+    unsigned.possession = Default::default();
+    minimum = submit(&writer, &reader, &owner, &trusted, unsigned, false).await;
+    let mut foreign = reader_call(&device_keys[1], &keys[0], minimum).await;
+    foreign.device = devices[0].into();
+    minimum = submit(&writer, &reader, &owner, &trusted, foreign, false).await;
+    for (device, key) in device_keys.iter().zip(&keys) {
+        let call = reader_call(device, key, minimum).await;
+        minimum = submit(&writer, &reader, &owner, &trusted, call, true).await;
     }
     let publication = || Publication {
         deployment_id: deployment,
@@ -245,19 +254,8 @@ async fn sealed_bulletin_survives_restart_rotation_and_revocation() {
         .unwrap();
     let stale_id = keys::generate_post_id(namespace, &stale);
     let replacement = DeviceEncryptionKey::from_seed(&[6; 32]);
-    submit(
-        &writer,
-        &reader,
-        &owner,
-        &trusted,
-        IBulletin::setSealedReaderCall {
-            namespace: namespace.into(),
-            device: devices[0].into(),
-            publicKey: replacement.public_key().to_vec().into(),
-        },
-        true,
-    )
-    .await;
+    let call = reader_call(&device_keys[0], &replacement, minimum).await;
+    submit(&writer, &reader, &owner, &trusted, call, true).await;
     minimum = submit(
         &writer,
         &reader,
@@ -352,6 +350,7 @@ async fn sealed_bulletin_survives_restart_rotation_and_revocation() {
             namespace: namespace.into(),
             device: devices[0].into(),
             publicKey: Default::default(),
+            possession: Default::default(),
         },
         true,
     )

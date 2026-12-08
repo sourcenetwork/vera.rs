@@ -11,12 +11,69 @@ import subprocess
 
 
 REPRODUCTION = runpy.run_path(str(Path(__file__).with_name('reproducible-linux-release.py')))
+RELEASE_SECTIONS = ('Changes since ', 'Client crates')
+QUALIFICATION = (
+    '- Qualified with multi-validator clusters on a single host: the canonical and extended '
+    'end-to-end suites, the Linux recovery and crash-injection suites, and native authorization, '
+    'restart and revocation against this exact binary. The published client crates were exercised '
+    "against the daemon with finality trust taken from the deployment's own genesis record.\n"
+    '- Not qualified across separate hosts. Behaviour under wide-area latency and partitions '
+    'between hosts has not been measured.\n'
+    '- Not qualified together with a specific Orbis service version.\n'
+    '- A validator that state syncs past the epoch midpoint sits out that epoch\'s resharing, '
+    'reducing the available quorum.\n'
+)
 
 
 def validate_tag(tag):
     if not re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag):
         raise ValueError('release tag must be vMAJOR.MINOR.PATCH')
     return tag[1:]
+
+
+def parse_version(text):
+    return tuple(int(part) for part in text.split('.'))
+
+
+def release_record(root, version):
+    """Return the checked-in changes and client crate sections for this version."""
+    relative = f'docs/releases/{version}.md'
+    path = root / relative
+    if not path.is_file():
+        raise ValueError(f'release notes record {relative} is missing; '
+                         'add it to the tagged source before releasing')
+    record = path.read_text().strip()
+    sections = re.split(r'^## ', record, flags=re.MULTILINE)
+    if sections[0] or len(sections) != len(RELEASE_SECTIONS) + 1:
+        raise ValueError(f'{relative} must consist of the sections '
+                         '"## Changes since <previous version>" and "## Client crates"')
+    for section, expected in zip(sections[1:], RELEASE_SECTIONS):
+        heading, _, body = section.partition('\n')
+        if not heading.startswith(expected) or not body.strip():
+            raise ValueError(f'{relative} needs a nonempty "## {expected.strip()}" section')
+        if re.search(r'^#', body, flags=re.MULTILINE):
+            raise ValueError(f'{relative} section "{heading}" must not contain headings')
+    previous = sections[1].partition('\n')[0][len(RELEASE_SECTIONS[0]):]
+    if (not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', previous)
+            or parse_version(previous) >= parse_version(version)):
+        raise ValueError(f'{relative} must name an earlier version in "## Changes since"')
+    return record + '\n'
+
+
+def release_notes(tag, source, record):
+    return (
+        f'Vera {tag}\n\nSource: `{source}`\n\n'
+        'Linux x86-64 daemon with Regolith history. The archive includes the executable '
+        'and its build provenance. Verify SHA256SUMS before extracting. '
+        'release.json records the two clean-build comparison.\n\n'
+        f'{record}\n'
+        '## Formats\n\n'
+        'A release does not read data directories, genesis records or blocks '
+        'written by a release with another format version; start every '
+        'deployment from fresh state.\n\n'
+        f'## Qualification and limits\n\n{QUALIFICATION}\n'
+        f'[Scope, operating limits and recovery instructions](https://github.com/'
+        f'sourcenetwork/vera.rs/blob/{source}/docs/release-qualification.md).\n')
 
 
 def output(root, command):
@@ -32,6 +89,7 @@ def validate(root, source, tag):
         raise ValueError('checkout differs from release source')
     if output(root, ['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}']) != source:
         raise ValueError('release tag differs from release source')
+    release_record(root, version)
     metadata = json.loads(output(root, ['cargo', 'metadata', '--offline', '--no-deps',
                                         '--format-version', '1']))
     config = json.loads((root / '.github/release-packages.json').read_text())
@@ -46,6 +104,7 @@ def validate(root, source, tag):
 
 def prepare(root, source, tag, first, second, destination):
     version = validate(root, source, tag)
+    record = release_record(root, version)
     evidence = REPRODUCTION['compare'](first, second, source)
     metadata, _, _ = REPRODUCTION['bundle'](first, source)
     if metadata['source_tree'] != output(root, ['git', 'rev-parse', 'HEAD^{tree}']):
@@ -64,21 +123,7 @@ def prepare(root, source, tag, first, second, destination):
         with (destination / filename).open('rb') as stream:
             checksums.append(f"{REPRODUCTION['digest'](stream)}  {filename}\n")
     (destination / 'SHA256SUMS').write_text(''.join(checksums))
-    (destination / 'release-notes.md').write_text(
-        f'Vera {tag}\n\nSource: `{source}`\n\n'
-        'Linux x86-64 daemon with Regolith history. The archive includes the executable '
-        'and its build provenance. Verify SHA256SUMS before extracting. '
-        'release.json records the two clean-build comparison.\n\n'
-        'Client crates are published separately by the maintainer.\n\n'
-        'A release does not read data directories, genesis records or blocks '
-        'written by a release with another format version; start every '
-        'deployment from fresh state.\n\n'
-        'Four-host WAN qualification and qualification of the selected Orbis '
-        'service version remain outstanding. A validator that state syncs past '
-        'the epoch midpoint sits out that epoch\'s resharing, reducing the '
-        'available quorum.\n\n'
-        f'[Scope, operating limits and recovery instructions](https://github.com/'
-        f'sourcenetwork/vera.rs/blob/{source}/docs/release-qualification.md).\n')
+    (destination / 'release-notes.md').write_text(release_notes(tag, source, record))
 
 
 def main():

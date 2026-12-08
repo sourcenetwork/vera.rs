@@ -206,6 +206,22 @@ pub enum TermError {
     /// Devices approved a holder that is not a device that counts.
     #[error("devices approved the holder {0}, which is not a device that counts")]
     Holder(B256),
+    /// Device approvals for a term after a hybrid term: from the first
+    /// hybrid term on, devices approve with hybrid approvals only.
+    #[error("devices approve a term after hybrid term {term} only with hybrid approvals")]
+    AfterHybridTerm {
+        /// The hybrid term the verifier holds.
+        term: u64,
+    },
+    /// Device approvals while every listed device holds an enrolled
+    /// transport key: such devices approve with hybrid approvals only.
+    #[error(
+        "all {listed} listed devices hold transport keys and approve only with hybrid approvals"
+    )]
+    HybridDevices {
+        /// Devices the list holds, every one with a transport key.
+        listed: usize,
+    },
 }
 
 impl TermCertificate {
@@ -284,6 +300,18 @@ impl TermCertificate {
             }
         }
         Ok(())
+    }
+
+    /// Refuse this certificate as the successor of the hybrid term `held`
+    /// when devices approve it. An operator certificate may follow a hybrid
+    /// term: the account key settles a contest and recovers a home that lost
+    /// its device majority, as it does before the first hybrid term.
+    pub const fn check_after_hybrid(&self, held: u64) -> Result<(), TermError> {
+        if self.devices.is_empty() {
+            Ok(())
+        } else {
+            Err(TermError::AfterHybridTerm { term: held })
+        }
     }
 
     /// Whether a block at `height` may carry `term` once this certificate is

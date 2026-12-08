@@ -117,6 +117,23 @@ fn another_deployment_and_term_zero_are_refused() {
 }
 
 #[test]
+fn only_an_operator_certificate_follows_a_hybrid_term() {
+    let operators = certificate(&[0]);
+    assert_eq!(operators.check_after_hybrid(1), Ok(()));
+    let devices = TermCertificate::by_devices(
+        operators.change,
+        vec![DeviceApproval {
+            device: B256::repeat_byte(2),
+            signature: FixedBytes::repeat_byte(5),
+        }],
+    );
+    assert_eq!(
+        devices.check_after_hybrid(1),
+        Err(TermError::AfterHybridTerm { term: 1 })
+    );
+}
+
+#[test]
 fn blocks_above_the_cut_need_the_term_and_earlier_ones_are_kept() {
     let certificate = certificate(&[0]);
     assert!(certificate.admits(40, 1));

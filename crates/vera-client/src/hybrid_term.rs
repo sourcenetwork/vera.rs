@@ -30,6 +30,7 @@ impl VeraClient {
     ///
     /// The node serves this proof only while the cut is current. Retain the
     /// verified evidence with the certificate if it is needed after a switch.
+    /// A certificate that verifies is held ([`Self::hold_term`]).
     pub async fn read_hybrid_term_evidence(
         &self,
         certificate: &HybridTermCertificate,
@@ -62,6 +63,7 @@ impl VeraClient {
                 HybridTermProofError::Evidence(error) => ClientError::Permission(error),
                 HybridTermProofError::Certificate(error) => ClientError::Term(error),
             })?;
+        self.hold_term(certificate.change);
         Ok(evidence)
     }
 }

@@ -1,6 +1,6 @@
 //! Reads certified in an epoch the live schedule does not trust yet follow it there first.
 
-#![cfg(feature = "post-quantum")]
+#![cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
 
 use std::sync::{
     Arc, Mutex,

@@ -1,6 +1,7 @@
 use borsh::BorshDeserialize;
 use sha2::{Digest, Sha256};
 
+use super::reader_possession::ReaderPossessionScope;
 use super::sealed::{Recipient, RegisteredKey, SealedPost};
 use super::*;
 use crate::acp::{AcpModule, types::PolicyRecord};
@@ -91,14 +92,21 @@ impl BulletinModule {
 
     /// Replace the key of an admitted device, or revoke its reader relation.
     /// Repeating the active binding keeps its epoch so in-flight wraps remain valid.
+    ///
+    /// A key needs the device's [`ReaderPossessionScope`] proof for this
+    /// genesis, namespace, the device's current admission and the key; a
+    /// revocation carries no proof.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_sealed_reader(
         &mut self,
         acp: &mut AcpModule,
         vera: &VeraModule,
+        genesis_id: &[u8; 32],
         creator: &Did,
         namespace: &str,
         device: &[u8; 32],
         public_key: Option<[u8; 1216]>,
+        possession: &[u8],
     ) -> Result<u64> {
         let namespace = self.require_namespace_owner(creator, namespace)?;
         let policy = self.require_sealed_policy(&namespace)?;
@@ -119,6 +127,11 @@ impl BulletinModule {
             .as_ref()
             .map_or(0, |record| record.recipient.key_epoch);
         let Some(public_key) = public_key else {
+            if !possession.is_empty() {
+                return Err(BulletinError::Unauthorized {
+                    reason: "a reader revocation carries no possession proof".into(),
+                });
+            }
             let mut record =
                 previous.ok_or_else(|| unauthorized("recipient has no registered key"))?;
             record.revoked = true;
@@ -138,6 +151,8 @@ impl BulletinModule {
             .filter(|entry| entry.removed.is_none())
             .ok_or_else(|| unauthorized("recipient device is not admitted"))?
             .admission;
+        ReaderPossessionScope::new(*genesis_id, &namespace, *device, admission, &public_key)
+            .verify(possession)?;
         let same_key = previous.as_ref().is_some_and(|record| {
             !record.revoked
                 && record.recipient.admission == admission
@@ -278,6 +293,27 @@ mod tests {
     use crate::bulletin::sealed::{Header, KeyWrap};
     use ed25519_dalek::SigningKey;
 
+    fn signing_key(device: &[u8; 32]) -> SigningKey {
+        (1..=8)
+            .map(|seed| SigningKey::from_bytes(&[seed; 32]))
+            .find(|key| key.verifying_key().to_bytes() == *device)
+            .expect("a test device")
+    }
+
+    fn proof(
+        vera: &VeraModule,
+        genesis_id: &[u8; 32],
+        namespace: &str,
+        device: &[u8; 32],
+        public_key: &[u8; 1216],
+    ) -> Vec<u8> {
+        let admission = vera.devices().unwrap().get(device).unwrap().admission;
+        ReaderPossessionScope::new(*genesis_id, namespace, *device, admission, public_key)
+            .sign(&signing_key(device))
+            .unwrap()
+            .to_vec()
+    }
+
     #[test]
     fn only_bulletin_registers_objects_in_its_sealed_reader_policy() {
         use crate::acp::{error::AcpError, types::RegistrationProof};
@@ -373,10 +409,12 @@ mod tests {
                     .set_sealed_reader(
                         &mut acp,
                         &vera,
+                        &block.genesis_id,
                         &owner,
                         &namespace.id,
                         &device,
                         Some([4; 1216]),
+                        &proof(&vera, &block.genesis_id, &namespace.id, &device, &[4; 1216])
                     )
                     .unwrap(),
                 1
@@ -401,6 +439,7 @@ mod tests {
                 publisher: owner.to_string(),
                 envelope_id: [1; 32],
                 nonce: [2; 12],
+                key_commitment: [2; 32],
                 recipients,
             },
             wraps: vec![
@@ -418,10 +457,12 @@ mod tests {
                 .set_sealed_reader(
                     &mut acp,
                     &vera,
+                    &block.genesis_id,
                     &owner,
                     &namespace.id,
                     &first,
-                    Some([4; 1216])
+                    Some([4; 1216]),
+                    &proof(&vera, &block.genesis_id, &namespace.id, &first, &[4; 1216])
                 )
                 .unwrap(),
             1
@@ -455,7 +496,16 @@ mod tests {
         envelope.header.envelope_id = [3; 32];
         let stale = envelope.encode().unwrap();
         bulletin
-            .set_sealed_reader(&mut acp, &vera, &owner, &namespace.id, &first, None)
+            .set_sealed_reader(
+                &mut acp,
+                &vera,
+                &block.genesis_id,
+                &owner,
+                &namespace.id,
+                &first,
+                None,
+                &[],
+            )
             .unwrap();
         assert!(matches!(
             bulletin.publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &stale),
@@ -466,10 +516,12 @@ mod tests {
                 .set_sealed_reader(
                     &mut acp,
                     &vera,
+                    &block.genesis_id,
                     &owner,
                     &namespace.id,
                     &first,
                     Some([6; 1216]),
+                    &proof(&vera, &block.genesis_id, &namespace.id, &first, &[6; 1216])
                 )
                 .unwrap(),
             2
@@ -528,10 +580,12 @@ mod tests {
             bulletin.set_sealed_reader(
                 &mut acp,
                 &vera,
+                &block.genesis_id,
                 &other,
                 &namespace.id,
                 &device,
                 Some([4; 1216]),
+                &proof(&vera, &block.genesis_id, &namespace.id, &device, &[4; 1216])
             ),
             Err(BulletinError::Unauthorized { .. })
         ));
@@ -539,10 +593,12 @@ mod tests {
             .set_sealed_reader(
                 &mut acp,
                 &vera,
+                &block.genesis_id,
                 &owner,
                 &namespace.id,
                 &device,
                 Some([4; 1216]),
+                &proof(&vera, &block.genesis_id, &namespace.id, &device, &[4; 1216]),
             )
             .unwrap();
         let recipient = bulletin
@@ -558,6 +614,7 @@ mod tests {
                 publisher: owner.to_string(),
                 envelope_id: [1; 32],
                 nonce: [2; 12],
+                key_commitment: [2; 32],
                 recipients: vec![recipient],
             },
             wraps: vec![KeyWrap {
@@ -593,5 +650,135 @@ mod tests {
         bulletin
             .publish_sealed_post(&acp, &vera, &block, &owner, &namespace.id, &payload)
             .unwrap();
+    }
+
+    #[test]
+    fn a_reader_key_needs_the_devices_proof_for_this_genesis_namespace_admission_and_key() {
+        use crate::bulletin::reader_possession::ReaderPossessionError;
+
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let mut vera = VeraModule::new();
+        let device = SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes();
+        let other = SigningKey::from_bytes(&[3; 32]);
+        vera.seed_devices([device, other.verifying_key().to_bytes()])
+            .unwrap();
+        let owner = Did::new("did:key:owner").unwrap();
+        let block = BlockExecCtx {
+            deployment_id: 9,
+            genesis_id: [1; 32],
+            ..Default::default()
+        };
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.to_string(),
+        };
+        let namespace = bulletin
+            .register_namespace(&mut acp, &block, &tx, &owner, "team")
+            .unwrap();
+        bulletin
+            .enable_sealed_namespace(&mut acp, &owner, &namespace.id)
+            .unwrap();
+        let key = [4; 1216];
+        let admission = vera.devices().unwrap().get(&device).unwrap().admission;
+        let scope =
+            ReaderPossessionScope::new(block.genesis_id, &namespace.id, device, admission, &key);
+        let signed = |scope: &ReaderPossessionScope, signer: &SigningKey| {
+            ed25519_dalek::Signer::sign(signer, &scope.message())
+                .to_bytes()
+                .to_vec()
+        };
+        let device_key = signing_key(&device);
+        let mut refused: Vec<(Vec<u8>, ReaderPossessionError)> = vec![
+            (Vec::new(), ReaderPossessionError::Length(0)),
+            (vec![7; 63], ReaderPossessionError::Length(63)),
+            // The owner, or another device, signs in the device's place.
+            (signed(&scope, &other), ReaderPossessionError::Signature),
+        ];
+        let altered: [fn(&mut ReaderPossessionScope); 4] = [
+            |scope| scope.genesis_id = [2; 32],
+            |scope| scope.namespace = keys::namespace_id("elsewhere"),
+            |scope| scope.admission += 1,
+            |scope| scope.key_digest = Sha256::digest([5; 1216]).into(),
+        ];
+        for alter in altered {
+            let mut other_scope = scope.clone();
+            alter(&mut other_scope);
+            refused.push((
+                signed(&other_scope, &device_key),
+                ReaderPossessionError::Signature,
+            ));
+        }
+        let mut tampered = scope.sign(&device_key).unwrap();
+        tampered[10] ^= 1;
+        refused.push((tampered.to_vec(), ReaderPossessionError::Signature));
+        for (proof, expected) in refused {
+            match bulletin.set_sealed_reader(
+                &mut acp,
+                &vera,
+                &block.genesis_id,
+                &owner,
+                &namespace.id,
+                &device,
+                Some(key),
+                &proof,
+            ) {
+                Err(BulletinError::ReaderPossession(error)) => assert_eq!(error, expected),
+                other => panic!("expected a possession refusal, got {other:?}"),
+            }
+            assert!(
+                bulletin
+                    .sealed_reader(&namespace.id, &device)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // The same proof verifies under the genesis it names only.
+        assert!(matches!(
+            bulletin.set_sealed_reader(
+                &mut acp,
+                &vera,
+                &[2; 32],
+                &owner,
+                &namespace.id,
+                &device,
+                Some(key),
+                &scope.sign(&device_key).unwrap(),
+            ),
+            Err(BulletinError::ReaderPossession(
+                ReaderPossessionError::Signature
+            ))
+        ));
+        assert_eq!(
+            bulletin
+                .set_sealed_reader(
+                    &mut acp,
+                    &vera,
+                    &block.genesis_id,
+                    &owner,
+                    &namespace.id,
+                    &device,
+                    Some(key),
+                    &scope.sign(&device_key).unwrap(),
+                )
+                .unwrap(),
+            1
+        );
+        // A revocation carries no proof.
+        assert!(matches!(
+            bulletin.set_sealed_reader(
+                &mut acp,
+                &vera,
+                &block.genesis_id,
+                &owner,
+                &namespace.id,
+                &device,
+                None,
+                &scope.sign(&device_key).unwrap(),
+            ),
+            Err(BulletinError::Unauthorized { .. })
+        ));
     }
 }

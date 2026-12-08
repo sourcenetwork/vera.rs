@@ -472,6 +472,32 @@ genesis record alongside finalized history is rejected. Restore a complete compa
   so does an RPC address that cannot be bound.
   The JSON-RPC server enforces its own batch, subscription and body-size limits (see
   [permission-proofs.md](permission-proofs.md) for proof-path budgets).
+- **Browser origins** (`[rpc] allowed_origins`, default empty): pages served
+  from these origins may call the RPC listener directly, without a same-origin
+  proxy. Each entry is an origin exactly as a browser sends it in `Origin`: a
+  lowercase scheme and host and an optional port, with no path, trailing
+  slash, query or user information and without the scheme's default port
+  (`["https://app.example", "http://localhost:5173"]`). An empty entry,
+  `null` and anything else a browser never sends fail startup. `"*"` is
+  accepted only as the single entry and admits every origin; every answer of
+  the listener is public and verified by its client, and credentials are never
+  allowed, so `"*"` lets any page read what any non-browser client already can.
+
+  For a listed origin the node answers a CORS preflight (`OPTIONS` with
+  `Access-Control-Request-Method`) itself with `204`,
+  `Access-Control-Allow-Origin` echoing the origin, `Vary: Origin`,
+  `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers:
+  content-type` and `Access-Control-Max-Age: 600`, and adds
+  `Access-Control-Allow-Origin` to its other responses. It never sends
+  `Access-Control-Allow-Credentials`. With a non-empty list every response
+  carries `Vary: Origin`, an unlisted origin gets no CORS header and its
+  preflight stays refused (`405`), and a WebSocket upgrade that carries an
+  unlisted `Origin` is refused with `403`; clients that send no `Origin`
+  (non-browser clients) are unaffected. A preflight takes no connection, call
+  or proof slot, and the batch, body, subscription, connection and timeout
+  limits are unchanged. An empty list keeps the earlier behaviour: no CORS
+  headers, refused preflights and WebSocket upgrades from any origin. The
+  embedded node takes the same list as `EmbeddedConfig::rpc_allowed_origins`.
 
 ## Resident memory and measured workloads
 

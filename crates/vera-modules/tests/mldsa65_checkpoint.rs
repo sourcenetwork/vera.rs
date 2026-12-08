@@ -194,3 +194,39 @@ fn operators_publish_one_immutable_checkpoint_for_a_frozen_epoch() {
     assert_eq!(restored.administration().unwrap().unwrap().sequence, 5);
     assert!(PublishedCheckpoint::decode(&bytes[..bytes.len() - 1]).is_err());
 }
+
+#[test]
+fn a_validator_stages_again_only_its_current_key() {
+    let operator = OperatorKey::from_slice(&[3; 32]).unwrap();
+    let mut module = VeraModule::new();
+    module
+        .initialize_administration(OperatorPolicy {
+            threshold: 1,
+            keys: vec![hex::encode(operator.verifying_key().to_sec1_bytes())],
+        })
+        .unwrap();
+    let address = Address::repeat_byte(1);
+    let identity = ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+        .verifying_key()
+        .to_bytes();
+    module
+        .seed_validators([(address, identity, "127.0.0.1:30301".to_owned())])
+        .unwrap();
+    let retired = SigningKey::from_seed(&[21; 32]);
+    let current = SigningKey::from_seed(&[22; 32]);
+    let stage = |sequence, key| enrollment(address, identity, 0, sequence, key);
+
+    apply(&mut module, &operator, 0, stage(0, &retired)).unwrap();
+    apply(&mut module, &operator, 1, stage(1, &retired)).unwrap();
+    apply(&mut module, &operator, 2, stage(2, &current)).unwrap();
+    let before = module.store().serialize();
+    match apply(&mut module, &operator, 3, stage(3, &retired)) {
+        Err(VeraError::InvalidAdministrativeRequest { reason }) => assert_eq!(
+            reason,
+            "a validator ML-DSA key it retired cannot be staged again"
+        ),
+        other => panic!("expected the retired key to be refused, got {other:?}"),
+    }
+    assert_eq!(module.store().serialize(), before);
+    apply(&mut module, &operator, 3, stage(3, &current)).unwrap();
+}

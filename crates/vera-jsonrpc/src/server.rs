@@ -51,6 +51,7 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     tx_submit: Option<TxSubmitCallback>,
     state_provider: S,
     max_connections: u32,
+    allowed_origins: crate::CorsOrigins,
     subscription_headers: Option<broadcast::Sender<GossipHeader>>,
     extra_modules: Vec<jsonrpsee::RpcModule<()>>,
     vera_index: Option<Arc<BlockIndex>>,
@@ -87,6 +88,7 @@ impl RpcServer<NoopStateProvider> {
             tx_submit: None,
             state_provider: NoopStateProvider,
             max_connections: 100,
+            allowed_origins: crate::CorsOrigins::default(),
             subscription_headers: None,
             extra_modules: Vec::new(),
             vera_index: None,
@@ -114,6 +116,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             tx_submit: None,
             state_provider,
             max_connections: 100,
+            allowed_origins: crate::CorsOrigins::default(),
             subscription_headers: None,
             extra_modules: Vec::new(),
             vera_index: None,
@@ -142,6 +145,15 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
     #[must_use]
     pub const fn with_max_connections(mut self, max_connections: u32) -> Self {
         self.max_connections = max_connections;
+        self
+    }
+
+    /// Let pages from these browser origins call the network listener.
+    ///
+    /// Without it, cross-origin calls are refused as before.
+    #[must_use]
+    pub fn with_allowed_origins(mut self, origins: crate::CorsOrigins) -> Self {
+        self.allowed_origins = origins;
         self
     }
 
@@ -352,17 +364,19 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         };
         listener.set_nonblocking(true).map_err(ServerError::Bind)?;
         let max_connections = self.max_connections;
+        let cors = crate::cors::CorsLayer::new(self.allowed_origins.clone());
         let module = self.build_module(
             #[cfg(feature = "post-quantum")]
             Some(listener.local_addr().map_err(ServerError::Bind)?),
         )?;
         let local = crate::LocalRpc::new(module.clone());
-        Ok((serve(max_connections, module, listener)?, local))
+        Ok((serve(max_connections, cors, module, listener)?, local))
     }
 }
 
 fn serve(
     max_connections: u32,
+    cors: crate::cors::CorsLayer,
     module: jsonrpsee::RpcModule<()>,
     listener: TcpListener,
 ) -> Result<RpcServerHandle, ServerError> {
@@ -389,10 +403,11 @@ fn serve(
     #[cfg(not(feature = "nuclei-rpc"))]
     let server = Server::builder()
         .set_config(config)
+        .set_http_middleware(tower::ServiceBuilder::new().layer(cors))
         .build_from_tcp(listener)
         .map_err(|error| ServerError::Build(error.to_string()))?;
     #[cfg(feature = "nuclei-rpc")]
-    let server = crate::nuclei_transport::Server::bind(addr, Some(listener), config)
+    let server = crate::nuclei_transport::Server::bind(addr, Some(listener), config, cors)
         .map_err(|error| ServerError::Build(error.to_string()))?;
 
     info!(%addr, "JSON-RPC server started");
@@ -438,3 +453,7 @@ impl RpcServerHandle {
 #[cfg(test)]
 #[path = "listener_tests.rs"]
 mod listener_tests;
+
+#[cfg(test)]
+#[path = "cors_listener_tests.rs"]
+mod cors_listener_tests;

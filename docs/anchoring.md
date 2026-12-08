@@ -6,8 +6,10 @@ the device switches its operators or devices certified, and the forks its
 key produced.
 D's owner captures one of its policies at a revision, anchors that revision in
 S, and hands out the result as a snapshot. Anyone may hold and relay a
-snapshot. A reader that trusts only S's consensus key verifies it and answers
-access questions from it while D is offline.
+snapshot. A reader that trusts only S's finality (its consensus key, or its
+ML-DSA-65 committees) verifies it and answers access questions from it while
+D is offline. Either of S and D may finalize with BLS or with ML-DSA-65
+([post-quantum.md](post-quantum.md)), as a committee or as a home.
 
 A snapshot is as good as its anchor: it shows the policy at the anchored
 revision, and nothing later. A reader learns that D changed the policy only by
@@ -16,13 +18,20 @@ revision only by reading D's terms.
 
 ## Identity and registration
 
-S names a deployment by its consensus key, the BLS group key every one of its
-finalization certificates verifies against. Resharing keeps the key, so one key
-covers every epoch and S follows no epoch changes.
+S names a deployment that finalizes with BLS by its consensus key, the group
+key every one of its finalization certificates verifies against. Resharing
+keeps the key, so one key covers every epoch and S follows no epoch changes.
+A deployment that finalizes with ML-DSA-65 from genesis, such as a home, has
+no such key; S names it by its genesis block and the commitment of its first
+committee record, neither of which ever changes:
 
 ```
 deployment = SHA-256("vera/anchor/deployment/v1\0" || canonical consensus key)
+deployment = SHA-256("vera/anchor/deployment/v2\0" || genesis_id || commitment of the epoch-0 record)
 ```
+
+A BLS deployment that later activates ML-DSA-65 keeps its key-derived
+identifier.
 
 S's operators register a deployment before anything of it is anchored, with an
 [administrative request](consensus-membership.md#operator-keys) carrying
@@ -30,10 +39,11 @@ S's operators register a deployment before anything of it is anchored, with an
 
 | Field | Meaning |
 |---|---|
-| `consensus_key` | D's consensus key, 96 bytes in lowercase hexadecimal |
+| `consensus_key` | D's consensus key, 96 bytes in lowercase hexadecimal; absent for a deployment that finalizes with ML-DSA-65 from genesis |
+| `finality` | For a deployment that finalizes with ML-DSA-65: `epoch_length`, the blocks per epoch of D's genesis, and `checkpoint`, the committee record of D's first ML-DSA epoch (Borsh `PublishedCheckpoint`, lowercase hexadecimal): a home's genesis record, or the activation record D published under BLS |
 | `genesis_id` | Identifier of D's genesis block, which D's term certificates name |
 | `operators` | D's operator policy, which approves D's term certificates |
-| `devices` | Transport keys of D's devices, a majority of which approves a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty |
+| `devices` | Transport keys of D's devices, a majority of which approves a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty, and must be for a home, whose devices are its committee records' |
 
 The registration is stored as JSON at `"anchor-deployment/v2/" ||
 hex(deployment)` in S's identity (`vera`) partition, with the block time it was
@@ -43,7 +53,45 @@ the fields against each other: its operators' approval is the authority for
 them. Registering the same key again replaces the operator policy and the
 devices, which is how S learns that D rotated its operators or changed its
 devices; another genesis block for a registered key is refused, and so are
-devices that are not valid keys in ascending order.
+devices that are not valid keys in ascending order. A registration needs a key
+or a `finality`; a first record above epoch 0 needs the key that finalizes the
+epochs before it. Registering a key again may add `finality` once, when D
+activates ML-DSA-65; it may not change or drop it. The record's genesis block
+must be the registered one, and a home's record lists at most 16 keys.
+
+### Committees
+
+S verifies an anchor of an ML-DSA-65 deployment under the committee of the
+anchored block's epoch, so it follows D's committees from the registered
+record on. Each epoch's record is shown by evidence that the committee before
+it certified it, the same evidence a reader of D verifies
+(`vera_getMldsa65CommitteeEvidence`, `vera_permission::mldsa65::verify_mldsa65_successor`):
+
+```solidity
+function advanceCommittee(bytes32 deployment, bytes[] successors) external returns (uint64 epoch);
+event CommitteeAdvanced(bytes32 indexed deployment, uint64 epoch);
+```
+
+Each element of `successors` is the JSON `RecordResponse` D serves for the
+record of one epoch: the record (or the 32-byte digest of an unchanged
+committee) proven at the last block of the epoch before, certified by that
+epoch's committee. S takes them in order: evidence of an epoch S already holds
+is skipped, so two submitters advancing at once both succeed; evidence of an
+epoch past the next one is refused with `not_found`, and evidence that does
+not verify under the committee S holds with `invalid_proof`. The call returns
+the latest epoch S holds afterwards.
+
+A dedicated call, rather than successors carried by each anchor, keeps an
+anchor's size and price that of one certificate, and lets anyone with a grant
+bring S up to date once for every later anchor. A call carries 1 to 8 records
+(`MAX_COMMITTEE_STEPS`) in at most 1 MiB of calldata.
+
+S stores a committee record at `"anchor-committee/v1/" || hex(deployment) ||
+"/" || epoch` (16 hexadecimal digits) only at an epoch where the committee
+changed; an unchanged epoch moves the registration's `known_epoch` and writes
+nothing else. `VeraModule::committee_at` reads the record at or below an
+epoch. An anchor, fork report or term change whose epoch S does not hold yet
+is refused with `not_found`; advancing first and submitting again succeeds.
 
 ### Submitters
 
@@ -65,10 +113,16 @@ since the Unix epoch by S's block time) and the submissions counted on it.
   the executor counts it afterwards. A signer without a grant is refused with
   `unauthorized`, one past its quota with `work_limit_exceeded`, and a
   deployment that is not registered with `not_found`.
-- Every submission costs 250,000 gas, and so does one refused after its
-  arguments decoded, whichever check refused it: a refusal for the
-  registration, the grant or the quota comes before the artifacts are
-  verified, and costs the same so that no refusal is a cheaper probe.
+- Every submission has a price fixed by its arguments alone, and one refused
+  after its arguments decoded costs the same, whichever check refused it: a
+  refusal for the registration, the grant or the quota comes before the
+  artifacts are verified, and costs the same so that no refusal is a cheaper
+  probe. A term change, and an anchor or fork report with a BLS certificate,
+  costs 250,000 gas; an ML-DSA-65 certificate adds 10,000 per signature it
+  carries (`anchor_price`). `advanceCommittee` costs 100,000 per record plus
+  10,000 per signature of its certificate, at least 250,000. A request whose
+  price exceeds the 1,000,000 gas of a native request fails with
+  `out_of_gas` and is charged in full.
 
 ## Anchors
 
@@ -91,10 +145,12 @@ on D's certificate, not on the signer. S's executor verifies the submission
 and `VeraModule::record_anchor` records it:
 
 1. The artifacts together are at most 256 KiB (`MAX_ANCHOR_ARTIFACT_BYTES`).
-2. `vera_domain::verify_finalized_artifacts` verifies the block, any
-   descendants, and the threshold certificate against the registered key,
-   exactly as a light block is verified. Every validator of S checks the
-   pairing.
+2. The block, any descendants and the certificate verify exactly as a light
+   block is verified: a threshold certificate against the registered key
+   (`vera_domain::verify_finalized_artifacts`; every validator of S checks the
+   pairing), and an ML-DSA-65 certificate against the committee S holds for
+   the epoch the certified block states, under the same epoch check a reader
+   of D applies. Below D's activation epoch the key verifies it.
 3. The block's height is above the tip. Resubmitting the latest anchored block
    succeeds without changing anything or emitting an event.
 4. The block is in the term certified last (see [terms](#terms)): 0 until a
@@ -104,7 +160,12 @@ and `VeraModule::record_anchor` records it:
    [receipt-commitments.md](receipt-commitments.md#ancestry)). The tip is the
    latest anchor recorded in the current term, or else that term's cut. The
    first anchor of a deployment in term 0 has no tip and starts the chain.
-6. S stores the new record, numbered one above D's previous anchor
+6. For a home, if a term of D is recorded, the device key that signed the
+   certificate belongs to the holder of the block's term: the term's `holder`
+   is the device's transport key, which is its identity in the committee
+   record. A certificate by any other listed device is refused with
+   `invalid_proof`; before any term is recorded, every listed device counts.
+7. S stores the new record, numbered one above D's previous anchor
    (`sequence`) and one above the previous anchor S recorded of any
    deployment (`order`).
 
@@ -118,7 +179,8 @@ A refused anchor has a failed receipt from module `anchor` (code 5):
 
 | Kind | When |
 |---|---|
-| `invalid_proof` | The revision is not finalized under the registered key |
+| `invalid_proof` | The revision is not finalized under the registered key or the committee of its epoch, or a home's device that signed it does not hold its term |
+| `not_found` | S does not hold the committee of the revision's epoch yet |
 | `not_newer` (20) | It is not above the tip, or it is above the cut in a term below the certified one |
 | `not_descendant` (21) | It is above the tip and not shown to descend from it |
 | `unauthorized` | It is in a term above the certified one, or the signer has no grant |
@@ -133,7 +195,8 @@ hex(deployment)`:
 | Field | Meaning |
 |---|---|
 | `deployment` | The identifier above |
-| `consensus_key` | D's canonical consensus key |
+| `consensus_key` | D's canonical consensus key; absent for a deployment without one |
+| `certified_by` | How the anchored block was certified: `{"scheme": "threshold"}`, `{"scheme": "committee", "epoch", "committee"}` with the committee record's commitment, or `{"scheme": "home", "epoch", "committee", "device"}` with the transport key of the device that signed |
 | `sequence` | How many anchors D has; 1 for the first |
 | `order` | How many anchors S has recorded, of every deployment; 1 for the first |
 | `height`, `block_hash`, `term`, `timestamp` | The anchored block |
@@ -141,13 +204,14 @@ hex(deployment)`:
 | `anchored_at` | Height of S's revision that recorded it |
 
 `AnchorRecord::decode` refuses a record that does not name the deployment its
-key belongs to, whose key is not 96 bytes long, or whose `sequence` or
-`order` is 0; a reader decodes the key
+key belongs to, whose key is not 96 bytes long, whose `sequence` or `order` is
+0, or that is threshold-certified without a key; a reader decodes the key
 itself when it verifies a revision against it. `vera_getCurrentRecordProof`
 returns the record, or its absence, with S's light block, and
 `VeraClient::read_latest_anchor(deployment, minimum, s_key)` verifies it.
 
-Every anchor also stays in D's history, the same fields without the key, at
+Every anchor also stays in D's history, the same fields without the key
+(`certified_by` included, so the history says which device signed each), at
 `"anchor/v2/" || hex(deployment) || "/" || sequence` with the sequence as 16
 lowercase hexadecimal digits, so the entries of a deployment are adjacent and
 in order. `VeraClient::read_anchor_history(deployment, from, limit, minimum,
@@ -215,7 +279,11 @@ event TermChanged(bytes32 indexed deployment, uint64 term, uint64 cutHeight, byt
 it with `vera_permission::verify_term_certificate` against the registered
 genesis block and a `TermPolicy` of the registered operator policy and
 devices (`TermDevices::Registered`), and `VeraModule::record_term` records it
-when its term is above the one recorded last. A certificate is approved by
+when its term is above the one recorded last. A home's devices are not
+registered: they are the keys of the committee record of the cut's epoch, the
+one list S verifies the home's certificates with, so a device the home
+admitted counts from the epoch it took effect and S follows it by
+`advanceCommittee`. A certificate is approved by
 the registered operators or by a majority of the registered devices,
 `n / 2 + 1` of `n` and never fewer than two, for a holder that is one of
 them ([active-term.md](active-term.md#who-signs)). A certificate with fewer
@@ -286,7 +354,8 @@ function reportFork(
 event ForkReported(bytes32 indexed deployment, uint64 sequence, bytes32 anchoredBlock, uint64 height, bytes32 blockHash);
 ```
 
-The block must be finalized under the registered key and conflict with the
+The block must be finalized as an anchor is (under the registered key or the
+committee of its epoch) and conflict with the
 tip: either it is another block at the tip's height, or it lies above it and
 `ancestryProof` shows that its ancestor at that height is `ancestor`, a block
 other than the tip. A block below the tip, a block that descends from it, a
@@ -309,6 +378,7 @@ hex(blockHash)`:
 | `height`, `block_hash`, `term` | The conflicting block |
 | `ancestor` | The conflicting block's ancestor at the tip's height; the block itself at that height |
 | `reported_at` | Height of S's revision that recorded it |
+| `certified_by` | How the conflicting block was certified, as in an anchor record |
 
 `VeraClient::report_fork`, called on the device that holds the other history,
 builds the report, and `VeraClient::read_forks(deployment, from, limit,
@@ -352,7 +422,9 @@ anchor evidence to S's record-response limit, which includes S's whole block.
 
 `VeraClient::publish_policy_snapshot`, called on D with a client of S:
 
-1. captures the policy at D's current revision and verifies it against D's key;
+1. captures the policy at D's current revision and verifies it against D's
+   finality; if the revision's epoch is past the latest committee S holds of
+   D, advances S's committees to it first (`advance_anchored_committee`);
 2. reads where D's anchors stand in S and asks D's node for the proof that the
    tip is an ancestor of the captured revision;
 3. anchors that revision in S and waits for the certified receipt;
@@ -371,13 +443,18 @@ step 5 fail with `NotAnchored`, and publishing again succeeds.
 
 ## Verification
 
-`AnchoredSnapshot::verify(deployment, policy, s_key, minimum_anchor_revision)`
-needs no contact with D or S:
+`AnchoredSnapshot::verify(deployment, policy, s_trust, minimum_anchor_revision)`
+needs no contact with D or S. `s_trust` is S's consensus key or a verifier of
+S's ML-DSA-65 committees (`Mldsa65EpochTrust`, `Mldsa65TransitionTrust`):
 
 1. The anchor evidence verifies against S's key at a revision at or above the
    caller's minimum, and its record is D's latest anchor at that revision.
-2. D's light block verifies against the consensus key in the anchor record, and
-   its height, block identifier and module root are the anchored ones.
+2. D's block has the anchored height, block identifier and module root. For a
+   threshold-certified anchor, D's light block also verifies against the
+   consensus key in the anchor record. For an ML-DSA-65 anchor the reader
+   holds no committee of D: S verified the certificate under the committee of
+   its epoch, and the anchor names the block by its identifier, so the reader
+   decodes D's block and compares it.
 3. The policy record and the three complete prefixes verify against that
    module root.
 
@@ -425,6 +502,8 @@ also running elsewhere. A snapshot never reflects changes D has not anchored.
 | `read_registered_deployment`, `read_anchor_submitter` | S | Registration and grant with proof |
 | `vera_getCurrentPolicySnapshot` / `capture_policy_snapshot` | D | Policy state at the current revision |
 | `vera_getAncestryProof` / `ancestry_proof`, `anchor_proof` | D | Proof that the tip is an ancestor |
+| `vera_getMldsa65CommitteeEvidence` / `committee_evidence` | D | Evidence of an epoch's committee record |
+| `vera_sendNativeTx` to `0x0814` / `advance_anchored_committee` | S | Follow D's committees |
 | `vera_sendNativeTx` to `0x0814` / `submit_anchor`, `await_anchor` | S | Anchor a revision |
 | `vera_sendNativeTx` to `0x0814` / `submit_term_change` | S | Record a certified term |
 | `vera_sendNativeTx` to `0x0814` / `report_fork` | D and S | Record a fork |
@@ -474,4 +553,11 @@ a release that knows them.
 - The anchor evidence carries S's whole block, so a snapshot is as large as S's
   block at the revision it was read at.
 - Only one policy per snapshot, at most 4,096 records.
+- An ML-DSA-65 committee whose certificate carries more than 75 signatures
+  prices an anchor above the gas of one native request, so it cannot be
+  anchored; a committee record whose evidence exceeds 1 MiB or that gas cannot
+  be advanced.
+- A snapshot of an ML-DSA-65 anchor is as good as S's verification: the
+  reader checks D's block against the identifier S recorded, not D's
+  certificate.
 - A snapshot is not imported into the reader's own deployment.

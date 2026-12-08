@@ -483,6 +483,17 @@ The receive loop stops accepting messages at the task limit; each task retains
 its slot until its response enters the output queue. Response and ping writes
 time out after ten seconds, and socket closure after one second.
 
+`[rpc] allowed_origins` (`EmbeddedConfig::rpc_allowed_origins`) lists the
+browser origins, exact as browsers send them, that may call the listener
+across origins; `"*"` is accepted only alone. A listed origin's preflight is
+answered by the node without a connection or call slot (`204`, its origin
+echoed, `Vary: Origin`, `POST`, `content-type`, max-age 600) and its responses
+carry `Access-Control-Allow-Origin`; credentials are never allowed. An
+unlisted origin gets no CORS header, a refused preflight and, on a WebSocket
+upgrade, a `403`; requests without `Origin` are unaffected. An empty list, the
+default, keeps cross-origin calls refused. See
+docs/operating.md#configuration-knobs-operators-own.
+
 `vera-jsonrpc` serves HTTP + WebSocket JSON-RPC:
 
 | Surface | Methods | Consumer |
@@ -527,7 +538,12 @@ term certified last, and `AcpCache` keeps verified records per module root.
 `AcpLightClient::verify_access` evaluates fetched permission evidence with the
 shared evaluator. Consumers previously took it from Backbone as
 `acp-light-client`; its API is unchanged apart from the crate name. Its tests
-run mock nodes and need no `verad`. See `crates/vera-light-client/README.md`.
+run mock nodes and need no `verad`. It builds for `wasm32-unknown-unknown`:
+there `BrowserTransport` uses the host's `fetch` and `WebSocket` under the
+native limits, the header task runs on the JavaScript event loop, time comes
+from an injectable `Clock`, and `FollowedSchedule` follows ML-DSA-65 committee
+rotations in memory; `tests/memory_transport.rs` runs on both targets, under
+Node.js in CI. See `crates/vera-light-client/README.md`.
 
 ### Embedded node
 
@@ -647,12 +663,27 @@ append-only history (`anchor/v2/<deployment>/<sequence>`), read in bounded
 pages. Each recorded anchor also takes the next `order` of one count across
 all deployments (`anchor-order/v1`), so anchors of different deployments,
 even in one block, compare in execution order; refusals take no number and
-superseding terms renumber nothing. A refused submission is charged the full 250,000 gas and counted
-against its signer's quota. `vera_getCurrentPolicySnapshot` captures a
+superseding terms renumber nothing. A refused submission is charged its full
+price and counted against its signer's quota: 250,000 gas, plus 10,000 per
+ML-DSA-65 signature of an anchor's or fork's certificate.
+A deployment that finalizes with ML-DSA-65 registers its first committee
+record (`finality`: a home's genesis record, or a BLS deployment's activation
+record); without a BLS key its identifier is SHA-256 of its genesis block
+and that record's commitment (`keyless_deployment_id`). `advanceCommittee`
+follows its later records from successor evidence, at most eight epochs and
+1 MiB per request, skipping epochs already held and storing a record only
+where the committee changed (`anchor-committee/v1/`); anchors, forks and
+terms verify under the record of their block's epoch and are refused with
+`not_found` past the latest one held. Each anchor, history entry and fork
+names how it was certified (`CertifiedBy`: threshold, committee, or home with
+the signing device); a home's anchor of a recorded term by another device is
+refused, and a home's term certificates count the devices of the cut's
+record. Snapshots of ML-DSA anchors are checked against the block the anchor
+names, under the anchoring deployment's trust alone, BLS or ML-DSA. `vera_getCurrentPolicySnapshot` captures a
 policy record and its relationship, index and object prefixes at one revision.
 `vera_client::anchoring` publishes a snapshot (capture, anchor that revision,
 read the anchor back), verifies a relayed `AnchoredSnapshot` with the
-anchoring deployment's key alone, evaluates access with the shared evaluator,
+anchoring deployment's finality alone, evaluates access with the shared evaluator,
 and reports a snapshot as stale once a newer anchor is known and as superseded
 once a term voided its anchor. No partition changed. See `docs/anchoring.md`.
 
@@ -691,12 +722,17 @@ between devices are limited to that plus 256 bytes. A hybrid certificate
 most `MAX_HYBRID_APPROVALS` (16) approvals within
 `MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB); its `HybridTermEvidence`
 proves the device list at the cut with the credentials, and the same
-majority applies. `vera-domain` holds the types and digests,
+majority applies. Once every listed device holds a transport key for its
+admission (`DeviceRecords::hybrid_only`, `TermDevices::Listed { hybrid_only }`),
+a classical device certificate is `TermError::HybridDevices { listed }`;
+after a hybrid term it is `TermError::AfterHybridTerm { term }`, and the
+operator policy (the account key) still certifies in both cases. `vera-domain` holds the types and digests,
 `vera_permission::verify_term_certificate` checks a certificate against a
 `TermPolicy` (operator policy and `TermDevices`) for the node, the executor
 and the client. `VeraClient::verify_term_certificate` and the light client
-read the operator policy at the caller's minimum and then the device list at
-the policy's revision or later: two certified reads that need not share a
+read the operator policy at the caller's minimum and then the device records
+(`device/`, memberships and transport keys at one root) at the policy's
+revision or later: two certified reads that need not share a
 revision, since a certificate is judged under exactly one of them. A
 deployment without an operator policy verifies no certificate, a
 device-approved one included. The host collects
@@ -799,7 +835,11 @@ lower term reports their submissions (`EmbeddedNode::discarded`,
 `discarded-submissions.json`), drops those records from history and removes
 `commonware/`, then takes state from the holder and imports history from the
 cut. A device whose history left the holder's below the cut stops with
-`TermRefusal::Diverged`. Blocks carry no certificate, so re-execution alone accepts any term at or
+`TermRefusal::Diverged`. A device started straight as a backup over blocks a
+later term voids applies none of the holder's blocks: it learns the term's
+certificate from the holder, stores it and stops with `TermRefusal::LaterTerm`,
+and its next start rewinds (`EmbeddedNode::start` starts it again by itself).
+Blocks carry no certificate, so re-execution alone accepts any term at or
 above the parent's. See `docs/active-term.md`.
 
 ### Post-quantum (`post-quantum` feature, default in `vera-node`)
@@ -814,7 +854,9 @@ enrolled voter keys (`verad stage-voter-key`), a BLS-certified
 `Mldsa65ActivationPin` (`mldsa65-activation.json`,
 `EmbeddedConfig::finality_pin`); later committees are published with
 `PublishMldsa65Successor` and verified one epoch at a time
-(`Mldsa65TransitionTrust`). `vera_permission::mldsa65` verifies that
+(`Mldsa65TransitionTrust`). A validator stages again only its current
+ML-DSA key per purpose: a key a rotation or its removal retired is refused.
+`vera_permission::mldsa65` verifies that
 evidence, and `vera-domain` and `vera-permission` build for
 `wasm32-unknown-unknown` (checked in CI). Peers use SAKE V2 on
 `sake::Multi`: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
@@ -864,13 +906,25 @@ index). Devices enroll their own voter key (`EnrollDeviceVoterKey`, removed
 with the device); genesis writes epoch 0's record and each epoch's last
 block the next one's. A node started as validator accepts only its own key,
 every node refuses devices its state holds as removed, and the light client
-refuses a home revision of the held term not signed by its holder
-(docs/post-quantum.md#home-committees). Embedded homes do not start in this
+refuses a home revision of the held term not signed by its holder, as do
+`VeraClient`'s certified reads for the term it holds (`hold_term`, or the
+newest certificate it verified); `VeraClient::verify_signed_revision`
+returns the `HomeSigner` (docs/post-quantum.md#home-committees). Embedded homes do not start in this
 mode yet: the boundary switch above is still the device switch.
+Enrolled native signers send hybrid commands (type `0x47`): the BLS and the
+ML-DSA-65 signature both cover `HybridNativeTx::signing_message` (domain,
+type, genesis ID, key generation, native signing data), so a stripped BLS
+half is no BLS-only request in any deployment; type `0x46` is refused
+(docs/hybrid-native-commands.md). Sealed bulletin envelopes are `VSB2`: the
+header commits to the content key and `open` refuses a wrapped key that
+does not match (`SealedPostError::KeyCommitment`); `setSealedReader` needs
+the device's Ed25519 `ReaderPossessionScope` signature over genesis,
+namespace, admission and key digest, refused as `InvalidProof` otherwise
+(docs/sealed-bulletin.md).
 
-Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
+Commonware is pinned by revision to the temporary fork branch `vera/pq-glue-v2`
 of `iverc/commonware-upstream` (the post-quantum stack, head of
-commonwarexyz/monorepo#5999, plus seven Glue commits: per-epoch engine,
+commonwarexyz/monorepo#6041, plus four Glue commits: per-epoch engine,
 per-epoch probe verification, plan certificate codecs, boundary from
 marshal). `deny.toml` allows only that git source. Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every

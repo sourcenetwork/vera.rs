@@ -8,7 +8,8 @@ what happens on failure, the residual risk and the tests that pin the
 refusals. Paths are relative to `crates/`.
 
 [Owner decisions](#owner-decisions) lists the findings that need a
-decision, with options. [Custody questions](#custody-questions-for-pr-417)
+decision, with options, some fixed since and marked so; [fixed decisions](#fixed-decisions)
+lists the others decided and fixed. [Custody questions](#custody-questions-for-pr-417)
 answers the questions raised before the home voter scheme landed.
 
 ## 1. Activation of ML-DSA-65 finality
@@ -114,11 +115,13 @@ one epoch at a time. Nothing else.
 
 **Checks.**
 
-- The hybrid signature covers a domain string, the genesis ID, the key
-  generation and the exact native signing data: chain ID, sequence, BLS key,
-  target and calldata (`vera-domain/src/hybrid_native.rs:149`). A zero
-  genesis or a zero generation is refused. Decoding is bounded by
-  `MAX_TX_BYTES` (`:91`).
+- Both signatures of a hybrid command (type `0x47`) cover one message: a
+  domain string, the request type, the genesis ID, the key generation and
+  the exact native signing data: chain ID, sequence, BLS key, target and
+  calldata (`vera-domain/src/hybrid_native.rs:89`, `:177`). A zero genesis
+  or a zero generation is refused. Decoding is bounded by `MAX_TX_BYTES`
+  (`:117`). Type `0x46`, whose BLS half signed the native signing data
+  alone, is refused as an unknown request type.
 - `authenticate_native_tx` (`vera-executor/src/executor/native_authentication.rs:62`)
   looks up the signer's record in parent state and applies these rules:
   - a BLS-only request from an enrolled signer is refused;
@@ -150,7 +153,9 @@ receipt.
 
 **Replay.**
 
-- Across deployments: the ML-DSA half binds the genesis.
+- Across deployments: both halves bind the genesis. A BLS half stripped
+  from a hybrid command does not verify as a BLS-only request anywhere,
+  including in a deployment that shares the chain ID.
 - Across signers: each signer's own enrolled key verifies its command.
 - Across sequences: both halves cover the sequence, and the sequence check
   runs after authentication.
@@ -159,10 +164,10 @@ receipt.
 
 **Residual risk.**
 
-- The BLS half is bound to the chain ID, not the genesis. A stripped hybrid
-  command can be replayed as a BLS-only request in another deployment
-  that shares the chain ID, if the signer is not enrolled there and its
-  sequence matches (decision D3).
+- BLS-only requests of unenrolled signers stay bound to the chain ID, as
+  on the classical line: another deployment that shares the chain ID
+  accepts such a request from the same BLS key at a matching sequence.
+  Hybrid commands are not affected.
 - Operators can enrol a key for any BLS signer without the signer's consent.
   This locks the signer out of BLS-only requests. It cannot forge a command,
   because the BLS half is still required.
@@ -171,7 +176,12 @@ receipt.
 
 **Tests.**
 
-- `vera-domain/src/hybrid_native_tests.rs`
+- `vera-domain/src/hybrid_native_tests.rs`: `the_signing_message_is_fixed`
+  (vector), `the_bls_half_is_bound_to_the_genesis` (stripped half, another
+  genesis's BLS half, a BLS half over the plain signing data),
+  `rejects_malformed_envelopes_and_the_earlier_type`
+- `vera-executor/src/executor/native_authentication_tests.rs`
+  `a_stripped_bls_half_is_no_request_in_a_deployment_that_shares_the_chain_id`
 - `vera-modules/src/vera/command_keys_tests.rs`
 - `vera-executor/src/mempool/tests.rs` `cached_bls_admission_is_invalid_after_certified_enrollment`
 - `vera-executor/src/executor/native_authentication_tests.rs`, added by this review: stripped half, another genesis, another key, old generation, another sequence, unenrolled signer, another signer's key
@@ -237,9 +247,9 @@ node that lacks a seed it needs after activation does not start.
   (`devices.rs:246`, `transport_suites.rs:174`). Glue enters epochs in order.
 - Bootstrappers: a bootstrapper is dialed under the classical suite until a
   tracked set names it (`upgrader.rs:854`). This affects dialing only.
-- Validator key re-staging: a validator may stage again a key it retired.
-  The binding `[purpose, identity]` carries no admission, and
-  `claim_mldsa65_key` accepts the same binding (decision D6).
+- Validator key re-staging: fixed (D6). A validator stages again only its
+  current key; a key a rotation or its removal retired is refused
+  (`vera-modules/src/vera/mldsa65.rs`, `refuse_retired_key`).
 
 **Tests.**
 
@@ -252,6 +262,7 @@ node that lacks a seed it needs after activation does not start.
 - `vera-node/src/devices_tests.rs`: the overlap and eviction tests
 - `vera-node/src/validator_transport/staged_tests.rs`
 - `vera-modules/src/vera/devices/tests.rs`: device enrolment binding, retired keys, distinct keys
+- `vera-modules/tests/mldsa65_checkpoint.rs` `a_validator_stages_again_only_its_current_key`
 - `vera-e2e/tests/hybrid_transport_rollout.rs`
 - `vera-node/tests/embedded_hybrid_rollout.rs`
 
@@ -262,45 +273,58 @@ node that lacks a seed it needs after activation does not start.
 | Input | Supplied by | Trusted? |
 | --- | --- | --- |
 | Recipient devices | The publisher | Yes, for its own post |
+| Reader key and its possession proof | The device, through the namespace owner | Only once the device's signature verifies |
 | Reader key records, device records, ACP reader relations | Certified state, served by any RPC node | Only once verified |
 | Envelope | The publisher | Checked at execution, opened by recipients |
 
 **Checks.**
 
-- Recipient selection (`vera-client/src/bulletin/sealed.rs:110`):
+- Recipient selection (`vera-client/src/bulletin/sealed.rs:113`):
   - every record is read with a state proof under the caller's
     `FinalityTrust`;
-  - all records must share one root (`:270`);
-  - each key must match its device and digest (`:265`);
-  - revoked records are left out (`:167`), and the admission must be the
+  - all records must share one root (`:163`, `:182`, `:203`);
+  - each key must match its device and digest (`:319`);
+  - revoked records are left out (`:170`), and the admission must be the
     live one;
   - the reader must hold `receive_encrypted_post`.
 
-  Sealing refuses a revoked key or a binding mismatch (`:438`).
-- Encryption:
+  Sealing refuses a revoked key or a binding mismatch (`:567`).
+- Encryption (envelope `VSB2`):
   - the body AEAD's associated data is the header: deployment, genesis,
-    namespace, publisher, a random envelope ID, the nonce, and the sorted
-    recipients with their admission, key epoch and digest;
+    namespace, publisher, a random envelope ID, the nonce, the commitment to
+    the content key, and the sorted recipients with their admission, key
+    epoch and digest;
   - each wrap's associated data is the header, the ciphertext digest and the
-    wrap's index (`sealed.rs:511`).
+    wrap's index (`sealed.rs:635`);
+  - `open` refuses a content key whose domain-separated SHA-256 differs from
+    the header's commitment (`sealed.rs:530`,
+    `vera-modules/src/bulletin/sealed.rs` `key_commitment`).
 
   Wraps cannot be swapped between posts, reordered, dropped or duplicated
-  without failing.
+  without failing, and every recipient that opens a post opens it under the
+  committed key. An envelope of another version is refused
+  (`EnvelopeError::UnsupportedVersion`).
 - Execution:
   - the namespace, the publisher (as the canonical signer), the deployment
     and the genesis must match the request;
   - every recipient must be admitted under the stated admission and hold the
     current, unrevoked key record;
   - every recipient must hold the ACP reader permission
-    (`vera-modules/src/bulletin/sealed_commands.rs:172`).
+    (`vera-modules/src/bulletin/sealed_commands.rs:233`).
 
   The marker `sealed/post/...` is written only for an accepted publication
-  (`:228`). A sealed payload sent as an ordinary post is refused.
+  (`:243`). A sealed payload sent as an ordinary post is refused.
 - Reader keys:
   - only the namespace owner sets them;
   - the device must be admitted;
+  - the call carries the device's Ed25519 signature over the genesis, the
+    namespace, the device's current admission and the key digest
+    (`sealed_commands.rs:155`, `vera-modules/src/bulletin/reader_possession.rs:92`);
+    without one that verifies, the call is refused
+    (`BulletinError::ReaderPossession`, refusal kind `InvalidProof`);
   - a new key, a new admission or a re-grant raises the key epoch;
-  - revocation removes the ACP relation (`sealed_commands.rs:94`).
+  - revocation removes the ACP relation (`sealed_commands.rs:140`) and
+    carries no proof.
 
 **What the node learns.**
 
@@ -313,17 +337,15 @@ node that lacks a seed it needs after activation does not start.
 It does not learn the body or the content key.
 
 **Failure.** The publication is refused (`Unauthorized`) and nothing is
-stored. `open` fails with `Context`, `RecipientKeys` or `Authentication`.
+stored. A reader key without a valid proof is refused (`ReaderPossession`)
+and nothing is stored. `open` fails with `Context`, `RecipientKeys`,
+`Authentication` or `KeyCommitment`.
 
 **Residual risk.**
 
-- No key commitment: ChaCha20-Poly1305 does not commit to its key. A
-  publisher can wrap different content keys for different recipients over
-  one ciphertext that authenticates under both. Two recipients of one
-  certified post can then read different bodies (decision D2).
-- Reader keys are the owner's word: the device never proves possession of
-  its reader key. In a namespace shared with other publishers, the owner
-  can bind a device to a key the owner holds (decision D4).
+- The reader proof shows that the device accepted the key, not that it
+  holds the X-Wing private key: a KEM key cannot sign. A device that signs
+  for a key it does not hold only denies itself the posts.
 - Revocation: a revoked reader keeps every wrap issued to it before the
   revocation. Revocation stops new wraps only.
 - Load: `prepare` reads up to 49 records at the node's head and needs them
@@ -337,10 +359,24 @@ stored. `open` fails with `Context`, `RecipientKeys` or `Authentication`.
   - `sealed_publication_checks_recipient_state_and_marks_only_accepted_posts`
   - `only_bulletin_registers_objects_in_its_sealed_reader_policy`
   - `a_publication_for_another_context_or_admission_is_refused`, added by this review: another publisher, deployment, genesis, namespace or admission; another signer; a non-owner setting a reader
+  - `a_reader_key_needs_the_devices_proof_for_this_genesis_namespace_admission_and_key`:
+    no proof, a short proof, another key's signature, another genesis,
+    namespace, admission or key, a tampered signature, a proof checked
+    under another genesis, a revocation with a proof
 - `vera-executor/src/dispatch/bulletin.rs` `sealed_calls_fault_on_unreadable_device_state`
-- `vera-client/src/bulletin/sealed/tests.rs`
+- `vera-modules/src/bulletin/sealed_tests.rs`: fixed key commitment and
+  header encoding, a missing commitment, envelopes of versions 1 and 3
+- `vera-modules/src/bulletin/reader_possession_tests.rs`: fixed signed message,
+  signing by another key, another device
+- `vera-executor/src/dispatch/bulletin.rs`
+  `a_reader_key_without_the_devices_proof_is_refused_as_an_invalid_proof`
+- `vera-client/src/bulletin/sealed/tests.rs`:
+  `sealing_commits_to_the_content_key`,
+  `a_content_key_other_than_the_committed_one_is_refused`
 - `vera-client/src/bulletin/sealed/tests/eligibility.rs`
-- `vera-e2e/tests/native_bulletin.rs` `sealed_bulletin_survives_restart_rotation_and_revocation`
+- `vera-e2e/tests/native_bulletin.rs` `sealed_bulletin_survives_restart_rotation_and_revocation`,
+  including a reader key without the device's proof and one signed by
+  another device
 
 ## 5. Term certificates
 
@@ -384,8 +420,19 @@ stored. `open` fails with `Context`, `RecipientKeys` or `Authentication`.
 - Monotonicity:
   - take-over and follow refuse a term at or below the one held;
   - one approval per term, shared by classical and hybrid approvals;
-  - a classical certificate cannot replace a held hybrid term
-    (`devices.rs:85`, `vera-light-client/src/term.rs:166`).
+  - after a hybrid term, a certificate approved by devices with Ed25519
+    alone is refused (`TermError::AfterHybridTerm { term }`); an
+    operator-approved one is accepted, so the account key settles a
+    contest and recovers a home that lost its majority
+    (`vera-domain/src/term_certificate.rs` `check_after_hybrid`, called by
+    the node's `devices.rs` `verify` and the light client's `adopt`).
+- Hybrid-only devices: once every listed device holds a transport key
+  enrolled for its admission (`DeviceRecords::hybrid_only`), a classical
+  certificate approved by devices is refused
+  (`TermError::HybridDevices { listed }`, `vera-permission/src/term.rs`).
+  The node reads the device records of its state; the client and the light
+  client read them with one complete-prefix proof of `device/`, so the list
+  and its transport keys share a root.
 - `HybridRpcRoute`: binds term, admission, a fresh single-use challenge and
   the address (`vera-domain/src/hybrid_route.rs`,
   `vera-client/src/rpc_endpoint.rs:68`, `:104`, `:159`).
@@ -400,10 +447,14 @@ rewound.
 
 **Residual risk.**
 
-- After the first hybrid term, the account key cannot move the role
-  (decision D1).
-- Until the first hybrid term, a post-quantum deployment accepts device
-  certificates with Ed25519 approvals only (decision D5).
+- The account key's approval is classical after a hybrid term, as every
+  administrative approval on this line is (D1, fixed).
+- A device admitted without a transport key reopens classical device
+  certificates until it enrolls one, and a list with no transport keys
+  accepts them as before (D5, fixed).
+- After an operator-approved term that follows a hybrid term, the node
+  holds no hybrid authorization, so it signs no `HybridRpcRoute` until the
+  next hybrid term.
 - Anchoring:
   - the anchoring deployment records only classical term certificates;
   - its registered devices stay as registered until its operators register
@@ -416,9 +467,13 @@ rewound.
 **Tests.**
 
 - `vera-domain/src/term_device_tests.rs`
-- `vera-domain/src/term_certificate_tests.rs`
+- `vera-domain/src/term_certificate_tests.rs`, including `only_an_operator_certificate_follows_a_hybrid_term`
 - `vera-domain/src/hybrid_term_tests.rs`
-- `vera-permission/src/term_device_tests.rs`
+- `vera-permission/src/term_device_tests.rs`, including `devices_that_all_hold_transport_keys_approve_only_hybrid_certificates`
+- `vera-modules/src/vera/devices/records_tests.rs`
+- `vera-client/src/term_device_tests.rs` `devices_that_all_hold_transport_keys_approve_only_hybrid_certificates`
+- `vera-light-client/src/term.rs` `a_verified_hybrid_change_voids_the_old_head_and_admits_the_successor` (device certificate refused, operator certificate accepted after a hybrid term)
+- `vera-light-client/tests/support/device_terms.rs` `devices_that_all_hold_transport_keys_approve_no_classical_term`
 - `vera-client/src/hybrid_term_tests.rs`, including `devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_the_removal`, added by this review
 - `vera-node/tests/embedded_approve_term.rs`
 - `vera-node/tests/embedded_device_changes.rs`
@@ -564,8 +619,13 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 
 **Residual risk.**
 
-- A verifier without term information accepts any listed key: `VeraClient`
-  reads, `Mldsa65TransitionTrust` and backup nodes (decision D8).
+- A verifier without term information accepts any listed key:
+  `Mldsa65TransitionTrust` alone, a `VeraClient` that holds no term, and
+  backup nodes until the change below lands (D8). A `VeraClient` that holds
+  a term (`hold_term`, or a certificate it verified) refuses a revision of
+  that term by another device in its certified reads, and
+  `VeraClient::verify_signed_revision` names the signer
+  (`vera-client/src/held_term.rs`).
 - A removed device's key stays in its epoch's record until the next epoch.
   Nodes refuse it from the removal; a verifier that reads only records
   accepts it until `E + 1`.
@@ -581,14 +641,53 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 - `vera-domain/src/light_block/tests/home.rs`: certificate length, index
   and signer naming
 - `vera-light-client/src/term.rs`: `check_signer` against the held term
+- `vera-client/src/held_term_tests.rs`: the held term's holder, another
+  term, the signer named
 - `vera-modules/src/vera/devices/tests.rs`: voter enrollment and distinct
   validator, command and voter keys
 - `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records and the
   last-voter refusal
 
+## Fixed decisions
+
+The owner chose option (a) for these on the 0.3.0 line.
+
+D2. **Key commitment for sealed posts.** Fixed in b68eb0d6e3. The header carries
+`SHA-256("vera/bulletin/sealed/v2/key-commitment\0" || content key)`
+(32 bytes, never zero), authenticated as part of the body's and every
+wrap's associated data. `open` refuses a wrapped key that does not match
+(`SealedPostError::KeyCommitment`). The envelope prefix moved from `VSB1`
+to `VSB2`; another version is refused with
+`EnvelopeError::UnsupportedVersion` and cannot be stored as an ordinary
+post in an enabled namespace. Callers that build `Header` themselves, such
+as DefraDB's provider, add `key_commitment: [0; 32]`; `seal` sets it.
+
+D3. **The BLS half is bound to the genesis.** Fixed in e2988d0154. Both halves
+of a hybrid command sign `"vera/native-command-hybrid/v2\0" || 0x47 ||
+genesis ID || generation || native signing data`; the request type moved
+from `0x46` to `0x47`, and `0x46` is refused. A BLS half stripped from a
+hybrid command is no valid BLS-only request in any deployment.
+`HybridNativeTx::sign` takes a closure that makes the BLS half. BLS-only
+requests are unchanged: they stay bound to the chain ID, as before the
+post-quantum line.
+
+D4. **Reader keys carry the device's proof.** Fixed in 486373e153.
+`setSealedReader(string,bytes32,bytes,bytes)` carries the device's 64-byte
+Ed25519 signature over `"vera/bulletin/sealed/v2/reader-possession\0" ||
+Borsh(genesis ID, namespace, device, admission, key digest)`
+(`ReaderPossessionScope`). Execution refuses a key without a proof that
+verifies under the listed device key for the deployment's genesis and the
+device's current admission (`BulletinError::ReaderPossession`, refusal
+kind `InvalidProof`). The client makes the proof with
+`ReaderPossession::sign` or `VeraClient::prepare_sealed_reader`.
+
 ## Owner decisions
 
-D1. **The account key after a hybrid term.** The node
+D1. **The account key after a hybrid term.** Fixed with option (a) in
+f2357ebffd: an operator-approved `TermCertificate` follows a hybrid term,
+and a device-approved classical one is refused with
+`TermError::AfterHybridTerm { term }`, on the node and in the light client.
+As found: the node
 (`vera-node/src/term/actor/devices.rs:85`) and the light client
 (`vera-light-client/src/term.rs:176`) refuse every classical certificate
 once a hybrid term is held. Operator-approved certificates are refused too.
@@ -615,50 +714,26 @@ no way to settle it.
 Recommendation: (a). Operator authority is classical everywhere else on
 this line, and (c) turns a lost majority into a permanent outage.
 
-D2. **Key commitment for sealed posts.**
-
-- (a) Add a commitment to the content key, a domain-separated hash, in the
-  header, and check it in `open`. All recipients then read the same body or
-  fail. `Header` is a struct literal in DefraDB's provider
-  (`crates/engine/vera/src/vera_rs/provider/sealed_bulletin.rs:223`), so its
-  pin moves with the change.
-- (b) Document that the publisher alone decides what each recipient reads.
-
-Recommendation: (a).
-
-D3. **The BLS half is bound to the chain ID, not the genesis.**
-
-- (a) Bind the native signing data to the genesis ID. This is a protocol
-  change for every SDK consumer.
-- (b) Require chain IDs to be unique per deployment, and say so for
-  embedded homes, which choose their own.
-- (c) Document the replay.
-
-Recommendation: (a) on this line, where formats are free.
-
-D4. **Reader keys without proof of possession.**
-
-- (a) Require the device's Ed25519 signature over genesis, namespace,
-  admission and key digest in `setSealedReader`.
-- (b) Document that a reader key is the namespace owner's assertion.
-
-Recommendation: (a) if namespaces are shared across accounts; otherwise (b).
-
 D5. **Ed25519-only device certificates before the first hybrid term.**
+Fixed with option (a) in f2357ebffd: once every listed device holds a
+transport key for its admission, `verify_term_certificate` refuses a
+device-approved classical certificate with
+`TermError::HybridDevices { listed }`, on the node, in `VeraClient` and in
+the light client.
 
 - (a) Refuse device-approved classical certificates once every listed
   device has an enrolled transport key.
 - (b) Document that the hybrid term rule starts with the first hybrid term.
 
-Recommendation: (a).
-
-D6. **A validator re-staging its own retired ML-DSA key.**
+D6. **A validator re-staging its own retired ML-DSA key.** Fixed with
+option (a) in 56349466f5: each identity's current key per purpose is
+recorded (`mldsa65-validator-key-current/v1/`, written at staging and for
+genesis transport keys, cleared when the validator is removed), and a key
+bound to the identity that is not its current key is refused.
 
 - (a) Refuse a key already assigned to the same identity unless it is that
   identity's current key.
 - (b) Accept it: operators approve every stage.
-
-Recommendation: (a). This matches the device rule.
 
 D7. **The fork pin's base.** Upstream #5999 is closed unmerged.
 
@@ -684,6 +759,18 @@ can then finalize a fork that both accept, until the device is removed.
 Recommendation: (a) for backups, which already hold the certificate; for
 `VeraClient`, return the signer and leave the policy to the caller.
 
+Status: `VeraClient` is fixed in f2357ebffd. It holds the newest term
+certificate it verified (or one the caller gives it with `hold_term`), its
+certified reads refuse a revision of that term signed by another device
+(`LightBlockError::NotTermHolder { term }`), and `verify_signed_revision`
+returns the `HomeSigner`. Backups are not changed here: building their
+scheme with `HomeScheme::holder` would refuse every certificate of the
+epoch by an earlier holder, the floor a backup starts consensus on
+included. The home-switching branch refuses a finalized home block whose
+signer does not hold its term in the node's sink
+(`TermRefusal::NotTermHolder`, every home node, backups included), which
+judges each block by its own term.
+
 ## Custody questions for PR #417
 
 The home voter scheme has landed. The earlier questions are answered here.
@@ -704,7 +791,7 @@ The home voter scheme has landed. The earlier questions are answered here.
   the light client; it judges a hybrid certificate by its holder
   evidence at the cut.
 - With one home voter the majority rule is unchanged: term changes still
-  need a majority of listed devices, and the account key is refused after
-  a hybrid term (D1).
+  need a majority of listed devices, or the account key, which is
+  accepted after a hybrid term too (D1, fixed).
 - A voter key and a transport key cannot be the same: both claim the
   shared ML-DSA binding map under different tags.
