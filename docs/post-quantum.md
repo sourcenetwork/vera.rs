@@ -181,13 +181,68 @@ See [active term](active-term.md#hybrid-term-certificates).
 
 ## Validator custody
 
-This line carries the custody steps of the preview: migrating a stopped solo
-home's plaintext key files into host custody, staging a successor's voting key
-on the destination (`StageSoloSuccessor`), planned retirement of the
-incumbent, a retired incumbent following its certified successor, recovery of
-a promoted home after a cold restart, and installing a transport pin on a
-stopped home. A replacement validator starts on its own keys; the keyless
-handoff is not complete (see [limits](#limits)).
+Every device's private keys stay on the device that made them. A device
+that replaces the validator generates its own ML-DSA-65 voter key and
+validator transport key, keeps its Ed25519 device key as its consensus and
+network identity, and never receives or loads the outgoing validator's
+Ed25519 key or consensus share. Historical keys, certificates and
+checkpoints stay public verification material.
+
+### The switch
+
+1. The device that takes over nominates itself
+   (`EmbeddedNode::nominate`, `vera_modules::vera::solo_successor`): it
+   stores a new voter seed in `mldsa65-voters/` of its directory and signs a
+   `SoloSuccessor` with its device key (the new identity, which must equal
+   the nominated device), the voter key, the validator transport key and its
+   certified device transport key. The nomination names the outgoing
+   identity, the holder term, the device's admission and the first epoch it
+   votes in.
+2. The operator policy (the account key) approves `StageSoloSuccessor`.
+   The deployment refuses it unless the epoch is at least
+   `SOLO_SUCCESSOR_LEAD` (3) after the one executing it, the registry's only
+   active member is the outgoing identity, no other nomination is pending
+   and the keys were never enrolled; it reserves both keys for the device.
+   Membership commands wait while a nomination is pending.
+3. The deployment publishes the nomination itself
+   (`VeraModule::close_membership_epoch`): the rosters of epochs `E` and
+   `E + 1` (frozen at the last blocks of `E - 3` and `E - 2`) name the
+   device; at the last block of `E - 1` the registry replaces its only member
+   with the device under a new admission, and the finality directory of `E`
+   (and the transport directory, when the deployment has one) names the
+   device's keys. The outgoing committee certifies that block, so every
+   verifier learns the new committee as it learns any successor.
+4. A term certificate whose cut is that boundary block moves the active
+   role ([active term](active-term.md#a-keyless-switch)): the outgoing device
+   hands over and follows, the device calls `EmbeddedNode::succeed` and
+   restarts as `DeviceRole::Successor`. From `E` the outgoing identity and
+   voter key are in no committee: its votes verify nowhere and it refuses to
+   start as validator (`TermRefusal::NotInCommittee`).
+
+From ML-DSA activation a single-validator deployment deals nothing in its
+resharing ceremonies (`NodeSecretStore::silent_from`): a committee of one
+holds the group secret in its share, and a ceremony dealing to another device
+would hand that device the secret. Every later ceremony fails and carries the
+public output forward. A device that validates by committee runs the
+observer store, which panics rather than keep a share. Deployments of several
+validators deal and reshare as before.
+
+A keyless switch needs ML-DSA-65 finality: before activation the only way to
+validate is the genesis share, which does not move. The host-held
+`SoloDeployment` (genesis validator key and share in the host's keystore)
+stays for the device that created the deployment.
+
+### Liveness
+
+The outgoing validator is the only voter of every epoch before `E`: it must
+finalize the block executing the nomination and every block up to the
+boundary, at least three epochs (768 blocks at 256 blocks per epoch). If it
+stops after the boundary block reached the successor, the account key
+certifies the term change (a two-device home needs both devices for a
+device-approved change) and the successor takes over. If it stops earlier,
+no block finalizes and nothing in this release moves the vote: recovering a
+lost solo voter needs an authority over finality that no device holds alone,
+which is an open decision.
 
 ## Commonware pin
 
@@ -226,5 +281,8 @@ revision together, on fresh state.
   follows at once and votes from the next epoch whose dealing it observed.
 - Falcon-512 is not selectable: records and pins carry the scheme byte, but
   enrollment, staging and verification exist for ML-DSA-65 only.
-- The keyless handoff (nomination to live committee publication, start on
-  local keys) is not complete.
+- A keyless switch moves the vote only at an epoch boundary the outgoing
+  validator finalizes; a validator lost before it is not replaced.
+- A deployment without a transport directory keeps its successor on the
+  classical suite: the nominated transport key is reserved but published
+  only into an existing directory.

@@ -139,6 +139,19 @@ the 32-byte secret in the validator's key file and the record's admission and
 sequence, which `getValidator` returns. An inactive member may still
 update its address.
 
+### A solo validator's successor
+
+A single-validator deployment replaces its only member by another device of
+the account at an epoch boundary, under keys the device made itself
+(`StageSoloSuccessor`, see [post-quantum](post-quantum.md#validator-custody)).
+While the nomination waits for its epoch `E`, `addValidator`,
+`removeValidator` and `setValidatorStatus` are refused. The rosters of `E`
+and `E + 1` name the device; at the last block of `E - 1` the registry
+deletes the outgoing member and records the device (address: the last 20
+bytes of the Keccak-256 of its key, `consensus_address`) under the next
+admission with the outgoing member's network address, so later rosters
+follow the registry.
+
 ### Device records
 
 The devices of an account are listed in state, in the vera module's

@@ -373,6 +373,45 @@ node's method table, and clones taken before end with `LocalRpcError::Stopped`.
 `EmbeddedConfig::activated` and `EmbeddedConfig::following` build the same
 configurations for a host that starts a device after it already switched.
 
+### A keyless switch
+
+With ML-DSA-65 finality a device takes over under keys it made itself
+instead of the genesis validator's
+([custody](post-quantum.md#validator-custody)). The switch is one term
+change whose cut is an epoch boundary:
+
+1. On the device that takes over (a backup), the host calls
+   `EmbeddedNode::nominate(&Nomination { successor_epoch, operator_sequence,
+   outgoing })`, with `outgoing` the active device's `identity()` and
+   `successor_epoch` at least three epochs ahead, and has the account key
+   approve `StageSoloSuccessor(nomination.encode())`.
+2. The active device finalizes up to the last block of the epoch before
+   `successor_epoch`. The deployment publishes the device's keys as the
+   committee of `successor_epoch` there, and the active device votes in no
+   later epoch: its height stays at that block.
+3. The active device hands over (`hand_over`): the change's cut is that
+   block. A majority of the listed devices approves it, both devices in a
+   two-device home, or the account key does. On the successor,
+   `EmbeddedNode::succeed(certificate)` refuses a cut that is not the last
+   block of an epoch (`TermRefusal::NotAtBoundary`) and restarts the node as
+   `DeviceRole::Successor`; the outgoing device calls `follow`.
+4. If the active device stopped after the boundary block reached the
+   successor, the successor offers the change itself (`takeover_change`) and
+   the account key certifies it. The returning device refuses to start as
+   validator (`TermRefusal::NotInCommittee`) and starts as a backup of the
+   successor (`EmbeddedConfig::following`), then follows the certificate.
+
+A device in the successor role votes under its device key, the identity the
+committee names, with the voter seed it staged; it holds no consensus share
+and refuses another device's key material (`TermRefusal::ForeignKeys` for a
+`deployment` in its configuration, `SoloError::Mismatch` for `validator.key`
+or `secrets.json` in its directory). `EmbeddedConfig::succeeding` builds its
+configuration for a host that starts it after the switch. Any validator, the
+genesis one included, refuses to start in an epoch whose committee does not
+name its key, so two devices never vote in one epoch: the committee, not the
+term, decides who signs. A backup dials the holder of its stored term under
+the holder's device key as well as the genesis key.
+
 ### A cancelled switch
 
 A host may drop `take_over` or `follow` before it returns, as when it shuts

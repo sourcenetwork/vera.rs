@@ -140,16 +140,37 @@ fn listed(key: &DeviceKey) -> [u8; 32] {
 /// activate ML-DSA-65 finality under its genesis key, enroll `b`'s device
 /// transport key and start `b` as its backup.
 async fn activated_pair(chain_id: u64) -> anyhow::Result<(Pair, EmbeddedNode, EmbeddedNode)> {
+    let (pair, active, follower, _) = activated(chain_id, false).await?;
+    Ok((pair, active, follower))
+}
+
+/// A third device, listed at genesis, that follows without nominating itself.
+type Third = Option<(Phone, EmbeddedNode)>;
+
+/// [`activated_pair`], with a third listed device started as a backup when `third`.
+async fn activated(
+    chain_id: u64,
+    third: bool,
+) -> anyhow::Result<(Pair, EmbeddedNode, EmbeddedNode, Third)> {
     let a_key = DeviceKey::generate()?;
     let b_key = DeviceKey::generate()?;
-    let dealt = listing(
-        &deployment(chain_id, chain_id),
-        &[a_key.public_key(), b_key.public_key()],
-    );
+    let c_key = DeviceKey::generate()?;
+    let mut keys = vec![a_key.public_key(), b_key.public_key()];
+    if third {
+        keys.push(c_key.public_key());
+    }
+    let dealt = listing(&deployment(chain_id, chain_id), &keys);
     let mut a = phone(tempfile::tempdir()?, &dealt, a_key)?;
     let b = phone(tempfile::tempdir()?, &dealt, b_key)?;
+    let c = if third {
+        Some(phone(tempfile::tempdir()?, &dealt, c_key)?)
+    } else {
+        None
+    };
     a.config.deployment = Some(dealt.clone());
-    a.config.switching = Some(Switching::new(a.key.clone(), vec![device(&b)]));
+    let mut book = vec![device(&b)];
+    book.extend(c.as_ref().map(device));
+    a.config.switching = Some(Switching::new(a.key.clone(), book));
     // The incumbent's device transport key is never enrolled: it follows
     // after the switch without a device credential to refresh.
     a.config.transport = HostTransport {
@@ -220,24 +241,26 @@ async fn activated_pair(chain_id: u64) -> anyhow::Result<(Pair, EmbeddedNode, Em
         )
         .await?
     );
-    let admission = active
-        .devices()?
-        .get(&listed(&pair.b.key))
-        .expect("b is listed at genesis")
-        .admission;
-    let device_enrollment = pair.b.seed.device_enrollment(
-        &genesis_id.0,
-        pair.operator_sequence,
-        listed(&pair.b.key),
-        admission,
-    )?;
-    assert!(
-        pair.administer(
-            &active,
-            AdministrativeCommand::EnrollDeviceTransportKey(device_enrollment.encode()),
-        )
-        .await?
-    );
+    // Every listed device that runs holds a certified device transport key.
+    let enrollees: Vec<_> = std::iter::once(&pair.b)
+        .chain(c.as_ref())
+        .map(|phone| (listed(&phone.key), phone.seed.clone()))
+        .collect();
+    for (key, seed) in enrollees {
+        let admission = active
+            .devices()?
+            .get(&key)
+            .expect("listed at genesis")
+            .admission;
+        let enrollment =
+            seed.device_enrollment(&genesis_id.0, pair.operator_sequence, key, admission)?;
+        let request = AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode());
+        let sequence = pair.operator_sequence;
+        assert!(
+            pair.administer(&active, request).await?,
+            "enrollment {sequence}"
+        );
+    }
     let commitment = Mldsa65Checkpoint {
         epoch: activation,
         ..commitment
@@ -282,7 +305,9 @@ async fn activated_pair(chain_id: u64) -> anyhow::Result<(Pair, EmbeddedNode, Em
     config.verification_threads = pair.b.config.verification_threads;
     config.pacing = None;
     config.catch_up_timeout = Duration::from_secs(25);
-    config.switching = Some(Switching::new(pair.b.key.clone(), vec![device(&pair.a)]));
+    let mut book = vec![device(&pair.a)];
+    book.extend(c.as_ref().map(device));
+    config.switching = Some(Switching::new(pair.b.key.clone(), book));
     config.transport = HostTransport {
         device: Some(pair.b.seed.clone()),
         validator: Some(TransportSeed::generate()?),
@@ -298,7 +323,34 @@ async fn activated_pair(chain_id: u64) -> anyhow::Result<(Pair, EmbeddedNode, Em
     });
     pair.b.config = config;
     let follower = EmbeddedNode::start(pair.b.config.clone()).await?;
-    Ok((pair, active, follower))
+    let third = match c {
+        Some(mut c) => {
+            let mut config = EmbeddedConfig::backup(
+                &c.config.data_dir,
+                dealt.record(),
+                c.config.p2p_listen,
+                pair.a.config.p2p_listen,
+            )?;
+            config.rpc_listen = c.config.rpc_listen;
+            config.transport = HostTransport {
+                device: Some(c.seed.clone()),
+                proof_rpc: pair.b.config.transport.proof_rpc.clone(),
+                ..Default::default()
+            };
+            config.pacing = None;
+            config.catch_up_timeout = Duration::from_secs(25);
+            config.finality_pin.clone_from(&pair.b.config.finality_pin);
+            config.switching = Some(Switching::new(
+                c.key.clone(),
+                vec![device(&pair.a), device(&pair.b)],
+            ));
+            c.config = config;
+            let node = EmbeddedNode::start(c.config.clone()).await?;
+            Some((c, node))
+        }
+        None => None,
+    };
+    Ok((pair, active, follower, third))
 }
 
 /// Nominate `b` for the first epoch the deployment can still name, have the
@@ -510,6 +562,46 @@ fn the_account_key_completes_a_switch_whose_incumbent_stopped_at_the_boundary() 
         wait_for_height(&VeraClient::new(url(&returned)), reached).await?;
         returned.stop().await?;
         follower.stop().await?;
+        Ok(())
+    })
+}
+
+#[test]
+fn two_of_three_devices_move_the_vote_and_the_third_follows() -> anyhow::Result<()> {
+    on_large_stack(|| async {
+        let (mut pair, mut active, mut follower, third) = activated(9_614, true).await?;
+        let (c, mut bystander) = third.expect("a third device");
+        let successor_epoch = nominate_and_reach_boundary(&mut pair, &active, &follower).await?;
+        let boundary = successor_epoch * BLOCKS_PER_EPOCH - 1;
+        wait_for_height(&VeraClient::new(url(&bystander)), boundary).await?;
+
+        let change = active.hand_over(&pair.b.key.public_key()).await?;
+        assert_eq!(change.cut.height, boundary);
+        assert_eq!(active.term_approvals_required(&change).await?, 2);
+        let certificate = TermCertificate::by_devices(
+            change,
+            vec![
+                active.approve_term(&change).await?,
+                follower.approve_term(&change).await?,
+            ],
+        );
+        follower.succeed(certificate.clone()).await?;
+        active.follow(certificate.clone()).await?;
+        bystander.follow(certificate).await?;
+        let reached = wait_for_height(&VeraClient::new(url(&follower)), boundary + 3).await?;
+        assert_eq!(
+            verified_epoch(&pair, &follower, reached).await?,
+            successor_epoch
+        );
+        for backup in [&active, &bystander] {
+            wait_for_height(&VeraClient::new(url(backup)), reached).await?;
+        }
+        bystander.stop().await?;
+        let bystander = EmbeddedNode::start(c.config.following(&pair.b.key.public_key())?).await?;
+        wait_for_height(&VeraClient::new(url(&bystander)), reached + 1).await?;
+        for node in [bystander, active, follower] {
+            node.stop().await?;
+        }
         Ok(())
     })
 }
