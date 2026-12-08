@@ -518,7 +518,7 @@ pub(super) async fn connect_current(
         .unwrap();
         while ws.next().await.is_some() {}
     });
-    let client = AcpLightClient::new(&server.url, &ws_url, &trusted, 10)
+    let client = AcpLightClient::new_with_freshness(&server.url, &ws_url, &trusted, 10, UNHURRIED)
         .await
         .unwrap();
     client
@@ -741,9 +741,7 @@ async fn assignment_read_during_revision_change(change_state: bool) {
         started: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
     });
-    let client =
-        AcpLightClient::with_transport(transport.clone(), &trust, 10, FreshnessPolicy::default())
-            .unwrap();
+    let client = AcpLightClient::with_transport(transport.clone(), &trust, 10, UNHURRIED).unwrap();
     let header = |light: &LightBlock| GossipHeader {
         chain_id: 9001,
         height: light.height,
