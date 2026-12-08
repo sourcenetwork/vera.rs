@@ -9,8 +9,25 @@ use std::path::Path;
 /// the effective user, with no group or other access.
 /// The opened descriptor is checked before reading; permissions are not repaired.
 /// Parent directories must be protected by the operator.
+///
+/// A file that a writer atomically replaced between the open and the check
+/// has no link left, and the path names its replacement, so it is opened again.
 pub fn open_private(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    const REOPENS: usize = 32;
     let path = path.as_ref();
+    for _ in 0..REOPENS {
+        if let Some(file) = open_linked(path)? {
+            return Ok(file);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Interrupted,
+        "private material was replaced on every open",
+    ))
+}
+
+/// [`open_private`] once: `None` when the opened file no longer has a link.
+fn open_linked(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     #[cfg(not(unix))]
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(std::io::Error::new(
@@ -37,6 +54,9 @@ pub fn open_private(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if metadata.nlink() == 0 {
+            return Ok(None);
+        }
         // SAFETY: geteuid has no preconditions and returns the process identity.
         let effective_user = unsafe { libc::geteuid() };
         if !private_metadata_allowed(
@@ -52,7 +72,7 @@ pub fn open_private(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
         }
     }
     validate_private_acl(&file)?;
-    Ok(file)
+    Ok(Some(file))
 }
 
 #[cfg(unix)]
@@ -347,6 +367,36 @@ mod tests {
         );
         assert_eq!(std::fs::read(original).unwrap(), [3; 32]);
         assert_eq!(std::fs::read(path).unwrap(), [3; 32]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_racing_an_atomic_replacement_open_the_current_file() {
+        use std::io::Read as _;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("secrets.json");
+        write_private(&path, &[0; 32]).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for value in 1..=100u16 {
+                    let mut next = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+                    next.write_all(&[value.to_le_bytes()[0]; 32]).unwrap();
+                    // As a secret store does: each replacement is durable first.
+                    next.as_file().sync_all().unwrap();
+                    next.persist(&path).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Release);
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let mut contents = Vec::new();
+                open_private(&path)
+                    .unwrap()
+                    .read_to_end(&mut contents)
+                    .unwrap();
+                assert_eq!(contents.len(), 32);
+            }
+        });
     }
 
     #[test]

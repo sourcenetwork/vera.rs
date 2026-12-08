@@ -518,9 +518,15 @@ pub(super) async fn connect_current(
         .unwrap();
         while ws.next().await.is_some() {}
     });
-    let client = AcpLightClient::from_hex(&server.url, &ws_url, &trusted, 10)
-        .await
-        .unwrap();
+    let client = AcpLightClient::new_with_freshness(
+        &server.url,
+        &ws_url,
+        vera_light_client::decode_consensus_key(&trusted).unwrap(),
+        10,
+        UNHURRIED,
+    )
+    .await
+    .unwrap();
     client
         .wait_for_height(height, Duration::from_secs(3))
         .await
@@ -745,7 +751,7 @@ async fn assignment_read_during_revision_change(change_state: bool) {
         transport.clone(),
         vera_light_client::decode_consensus_key(&trust).unwrap(),
         10,
-        FreshnessPolicy::default(),
+        UNHURRIED,
     )
     .unwrap();
     let header = |light: &LightBlock| GossipHeader {
