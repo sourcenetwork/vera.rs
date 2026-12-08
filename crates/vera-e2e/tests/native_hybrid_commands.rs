@@ -118,7 +118,7 @@ async fn enrolled_signer_requires_both_signatures_after_restart() {
             &mut rng,
         )
         .unwrap();
-    refused(&client, &wrong, "invalid ML-DSA-65 signature").await;
+    refused(&client, &wrong, "hybrid signature: invalid signature").await;
     assert_eq!(client.get_native_nonce(signer.did()).await.unwrap(), 0);
 
     let recovered_index = VALIDATORS - 1;
