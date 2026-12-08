@@ -37,13 +37,16 @@ fn follow_from_start(config: &EmbeddedConfig, target: u64) -> EmbeddedNode {
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut restarted = false;
     loop {
-        if height(&node) >= target {
+        // A node that stopped answers no request; its failure says why.
+        let reached: Option<vera_jsonrpc::NodeStatus> =
+            block_on(node.rpc().call_empty("vera_nodeStatus")).ok();
+        let reached = reached.and_then(|status| status.finalized_height);
+        if reached.is_some_and(|reached| reached >= target) {
             return node;
         }
         assert!(
             Instant::now() < deadline,
-            "the backup stayed at {}",
-            height(&node)
+            "the backup stayed at {reached:?}"
         );
         let failure = {
             let mut failed = std::pin::pin!(node.failed());
