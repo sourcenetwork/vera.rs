@@ -22,6 +22,7 @@ pub(crate) struct RuntimeSchedule {
     voter: Option<(PublicKey, PathBuf)>,
     retirement: Arc<watch::Sender<Option<Retirement>>>,
     removed: RemovedDevices,
+    engine: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +43,7 @@ impl RuntimeSchedule {
             voter,
             retirement: Arc::new(retirement),
             removed: RemovedDevices::default(),
+            engine: false,
         }
     }
 
@@ -78,7 +80,21 @@ impl RuntimeSchedule {
         &self,
         classic: ConsensusProvider,
     ) -> either::Provider<ConsensusProvider, Self> {
-        either::Provider::new(self.clone(), classic, self.clone())
+        either::Provider::new(self.clone(), classic, self.for_engine())
+    }
+
+    /// The schedule as the orchestrator reads it when it starts an epoch's engine.
+    ///
+    /// The orchestrator enters an epoch once registration has opened its gate and
+    /// panics without a scheme. A retirement fenced at the boundary can land after
+    /// the gate opened, so past the retirement the engine gets the committee's
+    /// verifier: the retiring voter never signs there, and marshal, which reads
+    /// the schedule through [`Self::archive`], still verifies nothing past the cut.
+    fn for_engine(&self) -> Self {
+        Self {
+            engine: true,
+            ..self.clone()
+        }
     }
 
     /// First epoch with ML-DSA finality, when the node holds a pin.
@@ -195,14 +211,17 @@ impl Provider for RuntimeSchedule {
     }
 
     fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
-        if self
+        let retired = self
             .retirement
             .borrow()
-            .is_some_and(|state| epoch >= state.epoch)
-        {
+            .is_some_and(|state| epoch >= state.epoch);
+        if retired && !self.engine {
             return None;
         }
         let schedule = self.schedule.borrow().as_ref()?.clone();
+        if retired {
+            return schedule.verifier_for_engine(epoch);
+        }
         if let Some((identity, directory)) = &self.voter
             && let Some(key_id) = schedule.voter_key_id(epoch, identity)
         {
@@ -218,3 +237,7 @@ impl Provider for RuntimeSchedule {
         schedule.verifier_for_engine(epoch)
     }
 }
+
+#[cfg(test)]
+#[path = "runtime_scheme_tests.rs"]
+mod tests;
