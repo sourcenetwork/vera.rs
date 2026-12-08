@@ -511,6 +511,7 @@ fn verify_bls_certificate(
 struct CertificationTarget {
     proposal: Proposal<ConsensusDigest>,
     epoch_end: bool,
+    #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
     term: u64,
 }
 

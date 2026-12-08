@@ -540,16 +540,6 @@ impl Mldsa65TransitionTrust {
         Ok((block, hash, signer))
     }
 
-    /// Verify a light block and name the home device that finalized it.
-    pub fn finalized_block_signed(
-        &self,
-        light: &LightBlock,
-    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
-        let (block, hash, artifacts) = decode_light_block(light)?;
-        let signer = self.verify_certified(&block, hash, &artifacts)?;
-        Ok((block, signer))
-    }
-
     /// Verify an epoch transition record under its immediate ML-DSA predecessor.
     ///
     /// The block containing the record may be older than its certifying block.
@@ -620,9 +610,16 @@ pub fn verify_before_mldsa65_activation(
 
 impl FinalityTrust for Mldsa65TransitionTrust {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finalized_block_signed(light).map(|(block, _)| block)
+    }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
         let (block, hash, artifacts) = decode_light_block(light)?;
-        self.verify_certified(&block, hash, &artifacts)?;
-        Ok(block)
+        let signer = self.verify_certified(&block, hash, &artifacts)?;
+        Ok((block, signer))
     }
 }
 
