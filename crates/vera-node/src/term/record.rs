@@ -106,6 +106,24 @@ impl TermRecord {
         self.taking_over.as_ref().or(self.certificate.as_ref())
     }
 
+    /// This record holding `certificate` of another device's term: a
+    /// handover, a takeover and the shared block of an earlier term are
+    /// dropped, and so is an approval below the term.
+    pub(crate) fn under(&self, certificate: Authorization) -> Self {
+        Self {
+            approved: self.approved_above(certificate.change().term),
+            certificate: Some(certificate),
+            handed_over: None,
+            taking_over: None,
+            ran: self.ran,
+            seating: self.seating,
+            resync: self.resync,
+            followed: self.followed,
+            common: None,
+            followers: self.followers.clone(),
+        }
+    }
+
     /// Whether `device` followed this device while it was active in `term`.
     pub(crate) fn followed(&self, term: u64, device: &alloy_primitives::B256) -> bool {
         self.followers.term == term && self.followers.devices.contains(device)

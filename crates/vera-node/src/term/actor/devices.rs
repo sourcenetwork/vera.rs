@@ -93,37 +93,12 @@ where
         {
             certificate.check_after_hybrid(held.change().term)?;
         }
-        let (operators, records) = {
-            let modules = self
-                .modules
-                .read()
-                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?;
-            let operators = modules
-                .vera
-                .administration()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?
-                .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
-                .policy;
-            let records = modules
-                .vera
-                .device_records()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
-            (operators, records)
-        };
-        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
-        vera_permission::verify_term_certificate(
-            certificate,
+        super::super::verify(
+            &self.modules,
             &self.genesis_id,
-            &vera_permission::TermPolicy {
-                operators: &operators,
-                devices: vera_permission::TermDevices::Listed {
-                    devices: &records.devices,
-                    term,
-                    hybrid_only: records.hybrid_only(),
-                },
-            },
-        )?;
-        Ok(())
+            &self.view.guard,
+            certificate,
+        )
     }
 
     /// Judge the devices of a hybrid certificate, whose evidence proved them

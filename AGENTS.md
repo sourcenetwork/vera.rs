@@ -835,7 +835,11 @@ lower term reports their submissions (`EmbeddedNode::discarded`,
 `discarded-submissions.json`), drops those records from history and removes
 `commonware/`, then takes state from the holder and imports history from the
 cut. A device whose history left the holder's below the cut stops with
-`TermRefusal::Diverged`. Blocks carry no certificate, so re-execution alone accepts any term at or
+`TermRefusal::Diverged`. A device started straight as a backup over blocks a
+later term voids applies none of the holder's blocks: it learns the term's
+certificate from the holder, stores it and stops with `TermRefusal::LaterTerm`,
+and its next start rewinds (`EmbeddedNode::start` starts it again by itself).
+Blocks carry no certificate, so re-execution alone accepts any term at or
 above the parent's. See `docs/active-term.md`.
 
 ### Post-quantum (`post-quantum` feature, default in `vera-node`)
