@@ -890,11 +890,21 @@ pub async fn run_node_with_options(
                 };
                 let epoch = artifact.floor.proposal.round.epoch();
                 let signer = runtime.home_signer(epoch, &artifact.floor.certificate);
+                let cut_block_term = crate::home_floor::cut_block_term(
+                    &history,
+                    &artifact.floor.proposal.payload,
+                    term_record.deciding().map(|held| held.change()),
+                )
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "cannot read the block a term certificate cuts at");
+                    None
+                });
                 let floor = crate::home_floor::Floor {
                     epoch: epoch.get(),
                     signer: signer.as_ref(),
                     next_committee_epoch: capture.next_committee_epoch(),
                     blocks_per_epoch: blocks_per_epoch.get(),
+                    cut_block_term,
                 };
                 let cut = term_record
                     .deciding()
@@ -998,8 +1008,42 @@ pub async fn run_node_with_options(
     } else {
         None
     };
-    if let Some(seat) = &consensus_floor {
-        runtime.admit_floor(commonware_codec::Encode::encode(&seat.floor.proposal));
+    // Simplex refuses to start on a floor its scheme does not verify, and a
+    // home's scheme takes only the term holder's votes. The floor may be a
+    // block an earlier holder finalized, so it is judged against the holder
+    // of its own term here, and refused as a typed error instead.
+    let start_floor = consensus_floor
+        .as_ref()
+        .map(|seat| &seat.floor)
+        .or_else(|| plan.floor().filter(|_| snapshot_sync));
+    if let Some(floor) = start_floor {
+        if genesis.is_home() {
+            let holders = crate::term::TermHolders::new(
+                crate::solo::creator(&genesis)?,
+                term_record.deciding(),
+            )?;
+            let epoch = floor.proposal.round.epoch();
+            let signer = runtime.home_signer(epoch, &floor.certificate);
+            let deciding = term_record.deciding().map(|held| held.change());
+            let judged = crate::home_floor::Floor {
+                epoch: epoch.get(),
+                signer: signer.as_ref(),
+                next_committee_epoch: checkpoint_capture
+                    .as_ref()
+                    .map_or(u64::MAX, |capture| capture.next_committee_epoch()),
+                blocks_per_epoch: blocks_per_epoch.get(),
+                cut_block_term: crate::home_floor::cut_block_term(
+                    &history,
+                    &floor.proposal.payload,
+                    deciding,
+                )?,
+            };
+            let cut = deciding.map(|change| (change.term, change.cut.height));
+            crate::home_floor::judge(&judged, &holders, cut).map_err(|refusal| {
+                anyhow::Error::new(refusal).context("a home does not start consensus on its floor")
+            })?;
+        }
+        runtime.admit_floor(commonware_codec::Encode::encode(&floor.proposal));
     }
     let (marshal_actor, marshal, floor) = MarshalActor::init(
         context.child("marshal"),
