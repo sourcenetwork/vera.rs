@@ -75,10 +75,34 @@ bytes per signature plus the signer bitmap).
 `verify_before_mldsa65_activation` keeps BLS verification for earlier
 revisions. `vera_permission::mldsa65` verifies the activation record and each
 successor from record evidence; the client and light client
-(`ProofClient::with_transition`, `with_live_finality`) use it. `vera-domain`
-and `vera-permission` build for `wasm32-unknown-unknown` with the feature, so
-a browser verifies both schemes; CI checks that build. The browser
-application enables `getrandom`'s `wasm_js` feature itself.
+(`ProofClient::with_transition`, `with_live_finality`,
+`with_followed_schedule`) use it.
+
+`vera-domain`, `vera-permission` and `vera-light-client` build for
+`wasm32-unknown-unknown` with the feature, and the light client runs there
+with its own networking: `BrowserTransport` calls the node with the host's
+`fetch` and follows `vera_subscribeHeaders` over its `WebSocket`, under the
+native response limits, envelope checks and ten-second deadlines. A browser
+client verifies BLS and ML-DSA-65 finality with the same code as a native one,
+under a fixed schedule (`with_transition`) or a `FollowedSchedule`, which
+fetches each missing successor committee from the node, verifies it under the
+committee before it and keeps it in memory. `Mldsa65LiveFinality` and
+`with_live_finality` stay native: they keep evidence in files and fetch through
+`vera-client`, which does not build for WebAssembly, so a browser does not sign
+or submit requests. The node's RPC sends no CORS headers, so a page reaches it
+from the same origin, for instance through a reverse proxy; the WebSocket is not
+subject to CORS. Commonware enables `getrandom`'s JavaScript backend on
+`wasm32`, so the application needs no `getrandom` feature of its own.
+
+CI builds the three crates for `wasm32-unknown-unknown`, runs strict Clippy on
+the light client there, and runs `vera-light-client`'s
+`tests/memory_transport.rs` under Node.js 22 with `wasm-bindgen-test`: header
+following, freshness under a supplied clock, response limits, record and
+absence reads, BLS and ML-DSA-65 finality across the activation, and a
+followed schedule across a committee rotation, against an in-memory node whose
+record proofs come from native QMDB storage. See
+[the light client's README](../crates/vera-light-client/README.md#in-a-browser)
+for what works in a browser and what does not.
 
 ## Validator transport
 

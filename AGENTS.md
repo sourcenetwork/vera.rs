@@ -517,7 +517,12 @@ term certified last, and `AcpCache` keeps verified records per module root.
 `AcpLightClient::verify_access` evaluates fetched permission evidence with the
 shared evaluator. Consumers previously took it from Backbone as
 `acp-light-client`; its API is unchanged apart from the crate name. Its tests
-run mock nodes and need no `verad`. See `crates/vera-light-client/README.md`.
+run mock nodes and need no `verad`. It builds for `wasm32-unknown-unknown`:
+there `BrowserTransport` uses the host's `fetch` and `WebSocket` under the
+native limits, the header task runs on the JavaScript event loop, time comes
+from an injectable `Clock`, and `FollowedSchedule` follows ML-DSA-65 committee
+rotations in memory; `tests/memory_transport.rs` runs on both targets, under
+Node.js in CI. See `crates/vera-light-client/README.md`.
 
 ### Embedded node
 
