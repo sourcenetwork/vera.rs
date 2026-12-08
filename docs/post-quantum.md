@@ -109,6 +109,9 @@ by any device the epoch's record lists. A stolen listed device can finalize
 a fork that such a verifier accepts until a term change moves the holder
 and the device is removed; each such signature names the device's key.
 
+Measured certificate and command sizes, dissemination load and the
+batching comparison are in [post-quantum measurements](post-quantum-measurements.md).
+
 ## Verification
 
 `vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and
