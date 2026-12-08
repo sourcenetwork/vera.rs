@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::{BlsSigner, ClientError};
 use alloy_primitives::{Address, Bytes};
 use serde::{Deserialize, Serialize};
-use vera_domain::{ExecutionReceipt, FinalityTrust, NativeRequest, ReceiptResponse};
+use vera_domain::{ExecutionReceipt, FinalityTrust, NativeRequest, NativeTx, ReceiptResponse};
 use zeroize::Zeroizing;
 
 const MAX_WIRE_BYTES: usize = vera_domain::MAX_TX_BYTES;
@@ -280,21 +280,36 @@ impl Journal {
         }
         let request = NativeRequest::decode_wire(wire).map_err(failure)?;
         let native = request.native();
-        let expected = signer
-            .sign_native_tx_with_sequence(
-                native.target,
-                native.calldata.clone(),
-                self.next_sequence,
-            )
-            .map_err(failure)?;
-        if native.encode_wire() != expected {
+        let expected = NativeTx::decode_wire(
+            &signer
+                .sign_native_tx_with_sequence(
+                    native.target,
+                    native.calldata.clone(),
+                    self.next_sequence,
+                )
+                .map_err(failure)?,
+        )
+        .map_err(failure)?;
+        if native.signing_data() != expected.signing_data() {
             return Err(failure("pending request does not match the worker state"));
         }
+        // A hybrid request's BLS half signs the hybrid message, so its
+        // signature is checked with the binding instead.
         #[cfg(feature = "post-quantum")]
         match (request, &self.hybrid) {
-            (NativeRequest::Bls(_), None) => {}
+            (NativeRequest::Bls(native), None) if native == expected => {}
+            (NativeRequest::Bls(_), None) => {
+                return Err(failure("pending request does not match the worker state"));
+            }
             (NativeRequest::Hybrid(hybrid), Some(binding)) => binding.verify(&hybrid)?,
             _ => return Err(failure("pending request and hybrid binding do not match")),
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        {
+            let NativeRequest::Bls(native) = request;
+            if native != expected {
+                return Err(failure("pending request does not match the worker state"));
+            }
         }
         Ok(())
     }
