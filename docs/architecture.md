@@ -218,7 +218,7 @@ and expiry semantics. See [permission proofs](permission-proofs.md) and
 A deployment can anchor a finalized revision in another deployment, which
 verifies its certificate and keeps the latest anchor per deployment in order.
 A policy captured at that revision then travels as a self-contained snapshot
-that a reader verifies with the anchoring deployment's key alone. See
+that a reader verifies with the anchoring deployment's finality alone. See
 [anchored policy snapshots](anchoring.md).
 
 ## Pipelined term handoffs
@@ -284,7 +284,15 @@ classical (X25519, Ed25519) or hybrid (X-Wing, ML-DSA-65) suite that each
 tracked peer set registers per peer from the certified transport directory
 of its epoch, so the suites change one epoch at a time; devices use their own enrolled
 ML-DSA-65 transport keys. Node status reports the suite of every peer, so an
-operator sees which validators are still classical. The line runs on a temporary Commonware fork pin
+operator sees which validators are still classical. An embedded
+single-validator deployment finalizes from genesis with one ML-DSA-65
+signature by a device voter key its epoch's committee record lists; each
+device keeps its own keys, and a term certificate names the device that
+votes. Enrolled native signers send hybrid commands, signed with BLS and
+ML-DSA-65 over one genesis-bound message
+([hybrid native commands](hybrid-native-commands.md)), and bulletin posts
+can be sealed to the reader keys of listed devices
+([sealed bulletin](sealed-bulletin.md)). The line runs on a temporary Commonware fork pin
 whose storage formats differ from Commonware 2026.10. See
 [post-quantum](post-quantum.md).
 

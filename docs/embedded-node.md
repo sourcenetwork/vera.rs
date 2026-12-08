@@ -4,8 +4,8 @@
 same node `verad` runs: the same consensus, execution, storage and recovery.
 The host calls its JSON-RPC methods in-process instead of over a socket.
 
-This first version hosts a single-validator deployment. Adding validators to an
-embedded deployment and changing its membership are not implemented yet. Other
+It hosts a single-validator deployment. Adding validators to an
+embedded deployment and changing its membership are not implemented. Other
 devices of the account can follow the deployment as
 [backups](#backup-devices), which validate nothing.
 
@@ -134,8 +134,8 @@ a directory copied outside it.
 A backup is a second device of the account that keeps the deployment's state
 current without validating it. It connects to the active device, the one that
 runs as validator, catches up from an empty directory, then receives every
-finalized block, verifies its certificate against the deployment's consensus
-key, re-executes it and serves reads and proofs from the result. It builds no
+finalized block, verifies its certificate under the committee record of its
+epoch ([post-quantum](post-quantum.md#home-committees)), re-executes it and serves reads and proofs from the result. It builds no
 block, casts no vote and takes no part in resharing.
 
 ```rust
@@ -236,9 +236,10 @@ that cut the two apart with a relay observed. An active device whose host
 gives it a backup's address (`Switching::devices`) reaches that backup when
 the backup does not find it; see
 [An active device that moved](#an-active-device-that-moved). Backups do not
-connect to each other, and a backup admits no device. A backup that follows an active device keeps
-receiving its blocks after state removes that device: blocks are delivered
-from the device it follows as validator, whatever the device list says.
+connect to each other, and a backup admits no device. Every node refuses the finality
+signatures of a device its state holds as removed, the active device's
+included: a home whose term holder is removed finalizes nothing until a
+term certificate names another device.
 
 A device joins an account in this order:
 
@@ -469,7 +470,9 @@ restarts would take a network that the host can give a peer's current
 address while it runs, such as Commonware's lookup network, which takes every
 peer's address from the application instead of from the peer.
 
-A listed backup is a secondary peer of every epoch. It receives what the
+A listed backup is a secondary peer of every epoch, and the holder of the
+newest term a node knows (for a backup, the device it follows) is the only
+primary peer, so a node dials no device that only follows. A backup receives what the
 active device sends to all connected peers (votes, certificates, new blocks
 and gossiped requests, the last of which it drops) and the answers to its own
 requests for blocks, state ranges, history chunks and the epoch probe. Each

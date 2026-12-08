@@ -239,12 +239,12 @@ signs the block identifier, so it binds the version as well.
 
 State layout 3 is four ordered current-QMDB partitions, `acp`, `bulletin`,
 `vera` and `nonces`, sealed into each block in that order, in the storage
-format of the pinned Commonware post-quantum stack. Layout 2 was the same
-partitions under Commonware 2026.10, whose QMDB operations used another tag
-table and whose authenticated journal stored Merkle digests; a directory of
+format of the pinned Commonware post-quantum stack. Layout 2 is the same
+partitions under Commonware 2026.10, whose QMDB operations use another tag
+table and whose authenticated journal stores Merkle digests; a directory of
 that layout is refused by its marker instead of failing inside Commonware's
 decoding. Finalized history keeps its markers: its records hold Vera's block
-encoding and the certificates' own encodings, which the stack did not change,
+encoding and the certificates' own encodings, which are the same under both,
 and its genesis binding already differs because the fingerprint hashes the
 layout version. The `vera`
 partition holds the
@@ -260,16 +260,15 @@ The request type fixes a native request's signing scheme and field layout. The
 type byte leads both the wire encoding and the signed bytes, so a signature
 under one type does not verify under another.
 
-The hybrid request raised its type from `0x46` to `0x47` when its BLS half
-moved from the native signing data to the hybrid message, which binds the
-genesis: a signing scheme that changes takes its own type byte, so a
-request of the earlier scheme is refused by its type instead of failing
-signature verification. The sealed envelope raised its version from 1 to 2
-when the header gained the content-key commitment. `setSealedReader` gained
-the device's possession proof, which changes its selector. None of these
-changes a block field, a record's placement, a receipt field or the genesis
+The hybrid request's type is `0x47`: both halves sign the hybrid message,
+which binds the genesis. A signing scheme that changes takes its own type
+byte, so type `0x46`, whose BLS half signs the native signing data alone,
+is refused by its type instead of failing signature verification. Sealed
+envelope version 2 carries the content-key commitment in its header, and
+`setSealedReader`'s selector covers the device's possession proof. None of
+these is a block field, a record's placement, a receipt field or the genesis
 configuration, so `BLOCK_FORMAT_VERSION`, `STATE_LAYOUT_VERSION`, the
-receipt commitment domain and the genesis fingerprint are unchanged: blocks
+receipt commitment domain and the genesis fingerprint do not depend on them: blocks
 carry requests and post payloads as opaque bytes, the sealed reader record
 keeps its layout, and the possession refusal uses the existing
 `InvalidProof` kind. BLS-only requests keep type `0x45` and their signing
