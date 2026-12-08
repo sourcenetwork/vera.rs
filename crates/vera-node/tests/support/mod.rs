@@ -27,6 +27,31 @@ resources:
         expr: reader
 ";
 
+/// A loopback address no listener holds, below the ephemeral ranges of Linux
+/// (from 32,768) and macOS (from 49,152). A port the system hands out for
+/// `:0` can be taken by another node's outgoing connection before the device
+/// that was given it binds, so the ports come from a range the system does
+/// not assign; each process starts at its own offset in it.
+pub(crate) fn listen_address() -> std::net::SocketAddr {
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    const FIRST: u16 = 20_000;
+    const SPAN: u16 = 12_000;
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = u16::try_from(std::process::id() % u32::from(SPAN)).unwrap();
+    loop {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            step < SPAN,
+            "no free loopback port below the ephemeral range"
+        );
+        let port = FIRST + (start + step) % SPAN;
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return listener.local_addr().unwrap();
+        }
+    }
+}
+
 /// Drives a future on the calling thread without any async runtime.
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
@@ -61,11 +86,7 @@ pub(crate) fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
             .unwrap()
             .as_secs(),
     };
-    let listen = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut config = EmbeddedConfig::new(directory, genesis, listen);
+    let mut config = EmbeddedConfig::new(directory, genesis, listen_address());
     config.worker_threads = Some(1);
     config.max_blocking_threads = Some(16);
     config.verification_threads = 2;
