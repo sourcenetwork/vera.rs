@@ -254,7 +254,16 @@ where
             return;
         }
         match self.history_of(status) {
-            History::Other => self.turn_away(device, None),
+            // A backup whose blocks a later term voids learns the term
+            // from this device's status before it is turned away.
+            History::Other => {
+                let _ = self.sender.send(
+                    Recipients::One(device.clone()),
+                    Message::Status(self.standing()).encode(),
+                    true,
+                );
+                self.turn_away(device, None);
+            }
             History::Extended => self.note_follower(device, status),
             History::Ahead(_) => {}
         }

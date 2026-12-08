@@ -687,6 +687,9 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
   in a lower term: such a block comes from a device that was replaced. The
   node stops with `TermRefusal::LowerTerm` before the block reaches
   execution. The block stays in its consensus archive.
+- A backup refuses a finalized block of a term it does not hold that does
+  not extend its newest block, and stops with `TermRefusal::LaterTerm`; see
+  [Starting as a backup without the certificate](#starting-as-a-backup-without-the-certificate).
 - A client sees blocks of both sides of a fork verify: each carries a valid
   finalization under the deployment's consensus key, and neither
   `verify_finalized_block` nor the current-evidence checks compare them with
@@ -959,6 +962,37 @@ start, until the directory is replaced. Only a backup is left there by a
 switch: an active device that is told to follow asks the holder.
 
 A rewind also drops an import of history that was interrupted above the cut.
+
+### Starting as a backup without the certificate
+
+A device that was replaced while it was down may be started straight as a
+backup (`EmbeddedConfig::following` or `EmbeddedConfig::backup`) before it
+holds the certificate of the term that replaced it. Its newest blocks are in
+a lower term than the holder's, and the holder's blocks do not extend them.
+The device learns the term instead of applying those blocks:
+
+- A finalized block of a term the device does not hold that does not extend
+  its newest block reaches neither execution nor resharing. The node asks
+  the account's other devices for the term's certificate, under its
+  transport key after it has closed its own network, and stops with
+  `TermRefusal::LaterTerm`.
+- The active device tells a backup whose blocks it does not hold its status,
+  with its certificate, before it turns the backup away. A backup that finds
+  there a certificate of a later term naming another device, which verifies
+  and whose cut is below a block of a lower term the backup holds, or is not
+  the backup's block at that height, stops with `TermRefusal::LaterTerm`
+  as well.
+
+Either way a certificate that verified against the device's state is stored
+in `term.json` and carried in the refusal. The next start as a backup then
+rewinds the directory to the cut as above, and `EmbeddedNode::start` starts
+the node a second time by itself when the refusal comes while it starts. A
+host that sees the refusal from `EmbeddedNode::failed` starts the backup
+again. A refusal without a certificate leaves the directory as it was: no
+device holding the term answered, and the device takes the term through
+`follow` once it has the certificate. A device whose history left the
+holder's below the cut is rewound to nothing by the certificate alone: its
+next start fails with `TermRefusal::Diverged`, as described above.
 
 
 A rewind applies only to a certificate naming another device. While the

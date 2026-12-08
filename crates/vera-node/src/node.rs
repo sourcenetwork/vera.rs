@@ -358,7 +358,23 @@ pub async fn run_node_with_options(
         state_channel!(3, NativeDb),
         (),
     );
-    let p2p_handle = p2p.start();
+    // A backup that refuses a block of a later term closes this network
+    // before it asks the other devices for the term under the same key.
+    let (close_p2p, p2p_closed) = ::tokio::sync::oneshot::channel::<()>();
+    let p2p_handle = {
+        let network = p2p.start();
+        context.child("p2p_close").spawn(move |_| async move {
+            ::tokio::pin!(network, p2p_closed);
+            ::tokio::select! {
+                result = &mut network => {
+                    if let Err(error) = result {
+                        tracing::error!(?error, "p2p network stopped");
+                    }
+                }
+                Ok(()) = &mut p2p_closed => network.abort(),
+            }
+        })
+    };
 
     // Epoch-0 certificate scheme.
     let provider = DynamicProvider::default();
@@ -868,6 +884,7 @@ pub async fn run_node_with_options(
     let sync_handing_off = handing_off.clone();
     let (term_refused, mut term_refusals) = ::tokio::sync::mpsc::unbounded_channel();
     let sync_refused = term_refused.clone();
+    let actor_refused = term_refused.clone();
     let applied = crate::term::Applied::default();
     let sync_applied = applied.clone();
     let (stateful_actor, stateful_mailbox) = Stateful::new(
@@ -1053,17 +1070,50 @@ pub async fn run_node_with_options(
     let orchestrator_handle =
         orchestrator_actor.start(vote_network, certificate_network, resolver_network);
 
-    let term_reporter = crate::term::TermReporter::new(
-        crate::finalization_diagnostics::Reporter::new(stateful_mailbox.clone()),
+    // A refused block reaches none of them: the reshare actor, like the
+    // stateful one, panics on a block that does not extend its tip.
+    let reporters = crate::term::TermReporter::new(
+        Reporters::from((
+            crate::finalization_diagnostics::Reporter::new(stateful_mailbox.clone()),
+            Reporters::from((orchestrator_mailbox, reshare_mailbox)),
+        )),
         term.clone(),
         applied.clone(),
         term_refused,
     );
-    let reporters = Reporters::from((
-        term_reporter,
-        Reporters::from((orchestrator_mailbox, reshare_mailbox)),
-    ));
+    // Marshal delivers blocks as soon as it starts, before the recovered
+    // block is read from it below: until then the reporter judges them
+    // against the newest block in finalized history.
+    if !snapshot_sync
+        && let Some(newest) = history
+            .stored_block(history.head_height())?
+            .filter(|block| block.height > 0)
+    {
+        applied.seed(newest.height, newest.digest());
+    }
     let marshal_handle = marshal_actor.start(reporters, buffer, resolver);
+    // A backup that refuses a block of a term it does not hold asks the
+    // other devices for that term's certificate before it stops.
+    let mut inquiry =
+        switching
+            .as_ref()
+            .filter(|_| is_backup)
+            .map(|switching| crate::term::Inquiry {
+                context: context.child("term_inquiry"),
+                close_network: close_p2p,
+                probe: crate::term::Probe {
+                    signer: switching.device_key.signer(),
+                    validator: peers.participants[0].clone(),
+                    max_peers: max_peers_per_set,
+                    rate: channel_rate,
+                    timeout: crate::term::Herald::TIMEOUT,
+                },
+                devices: switching.devices.clone(),
+                this: crate::term::device_id(&switching.device_key.public_key()),
+                modules: modules.clone(),
+                genesis_id: genesis_block.id().0,
+                guard: term.clone(),
+            });
     probe_mailbox.attach(marshal.clone());
     if !snapshot_sync {
         let processed_height = marshal
@@ -1222,7 +1272,7 @@ pub async fn run_node_with_options(
                 }
                 databases = &mut subscribe_databases => break databases,
                 Some(refusal) = term_refusals.recv() => {
-                    return Err(crate::term::resync_after(&data_dir, refusal));
+                    return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
                 }
                 _ = stalled => {}
                 _ = ::tokio::time::sleep_until(deadline) => {
@@ -1240,7 +1290,7 @@ pub async fn run_node_with_options(
             }
             databases = &mut subscribe_databases => databases,
             Some(refusal) = term_refusals.recv() => {
-                return Err(crate::term::resync_after(&data_dir, refusal));
+                return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
             }
         }
     };
@@ -1398,6 +1448,7 @@ pub async fn run_node_with_options(
             probe,
             herald,
             gate: wake.clone(),
+            refused: actor_refused,
         };
         state_resolver_handles.push(
             context
@@ -1413,7 +1464,7 @@ pub async fn run_node_with_options(
             anyhow::bail!("validator actor stopped during startup: {result:?}");
         }
         Some(refusal) = term_refusals.recv() => {
-            return Err(crate::term::resync_after(&data_dir, refusal));
+            return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
         }
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
     }
@@ -1483,7 +1534,7 @@ pub async fn run_node_with_options(
         result = &mut startup_actors => result,
         result = Handle::select(state_resolver_handles) => result,
         Some(refusal) = term_refusals.recv() => {
-            return Err(crate::term::resync_after(&data_dir, refusal));
+            return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
         }
     }
     .map_err(|e| anyhow::anyhow!("validator actor failed: {e:?}"))

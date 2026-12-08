@@ -70,35 +70,11 @@ where
     /// Verify `certificate` against the operator policy and the device list
     /// of this node's finalized state, read in the term of its newest block.
     pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
-        let (operators, devices) = {
-            let modules = self
-                .modules
-                .read()
-                .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?;
-            let operators = modules
-                .vera
-                .administration()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?
-                .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
-                .policy;
-            let devices = modules
-                .vera
-                .devices()
-                .map_err(|error| TermRefusal::Policy(error.to_string()))?;
-            (operators, devices)
-        };
-        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
-        vera_permission::verify_term_certificate(
-            certificate,
+        super::super::verify(
+            &self.modules,
             &self.genesis_id,
-            &vera_permission::TermPolicy {
-                operators: &operators,
-                devices: vera_permission::TermDevices::Listed {
-                    devices: &devices,
-                    term,
-                },
-            },
-        )?;
-        Ok(())
+            &self.view.guard,
+            certificate,
+        )
     }
 }
