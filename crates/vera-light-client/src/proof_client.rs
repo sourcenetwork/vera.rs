@@ -14,7 +14,7 @@ use vera_permission::ObjectRegistration;
 
 use crate::header_sync::SyncState;
 use crate::rpc;
-use crate::transport::{AcpTransport, HttpWsTransport};
+use crate::transport::{AcpTransport, DefaultTransport};
 use crate::types::{ConsensusPublicKey, LightBlock, ModuleId, VerifiedReceipt, VerifiedRecord};
 use crate::verify;
 
@@ -39,7 +39,7 @@ impl ProofClient {
     pub fn new(rpc_url: &str, trusted_key_hex: &str) -> eyre::Result<Self> {
         let trusted_key = decode_trusted_key(trusted_key_hex)?;
         Ok(Self {
-            transport: Arc::new(HttpWsTransport::calls_only(rpc_url)?),
+            transport: Arc::new(DefaultTransport::calls_only(rpc_url)?),
             finality: ConfiguredFinality::Legacy(Arc::new(trusted_key)),
             genesis: None,
         })
@@ -73,7 +73,9 @@ impl ProofClient {
     }
 
     /// Verify through a shared schedule that can follow certified successor epochs.
-    #[cfg(feature = "post-quantum")]
+    ///
+    /// Not available in WebAssembly: the schedule keeps its evidence in files.
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
     pub fn with_live_finality(
         transport: Arc<dyn AcpTransport>,
         trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
@@ -168,9 +170,12 @@ impl ProofClient {
 
     /// Fetch the committees a live schedule lacks for `light`'s epoch, within
     /// 15 seconds. Returns whether it fetched any.
-    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
+    #[cfg_attr(
+        not(all(feature = "post-quantum", not(target_arch = "wasm32"))),
+        allow(clippy::unused_async)
+    )]
     async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
-        #[cfg(feature = "post-quantum")]
+        #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
         if let ConfiguredFinality::Live(trust) = &self.finality
             && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
                 trust.finalized_block(light)
@@ -183,7 +188,7 @@ impl ProofClient {
             .wrap_err("recovering the finality schedule timed out")??;
             return Ok(true);
         }
-        #[cfg(not(feature = "post-quantum"))]
+        #[cfg(not(all(feature = "post-quantum", not(target_arch = "wasm32"))))]
         let _ = light;
         Ok(false)
     }
@@ -363,7 +368,7 @@ enum ConfiguredFinality {
     Legacy(Arc<ConsensusPublicKey>),
     #[cfg(feature = "post-quantum")]
     Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
-    #[cfg(feature = "post-quantum")]
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
     Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
 }
 
@@ -373,7 +378,7 @@ impl FinalityTrust for ConfiguredFinality {
             Self::Legacy(key) => key.finalized_block(light),
             #[cfg(feature = "post-quantum")]
             Self::Transition(trust) => trust.finalized_block(light),
-            #[cfg(feature = "post-quantum")]
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
             Self::Live(trust) => trust.finalized_block(light),
         }
     }

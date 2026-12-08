@@ -13,6 +13,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use vera_domain::{TermCertificate, TermChange};
 
+use crate::clock::Clock;
 use crate::freshness::{FreshnessPolicy, ObservedState};
 use crate::{ProofClient, SyncState};
 
@@ -102,10 +103,11 @@ pub(crate) fn observe_revision(
     state: &RwLock<Tracked>,
     notify: &tokio::sync::Notify,
     freshness: FreshnessPolicy,
+    clock: &dyn Clock,
     revision: SyncState,
 ) -> eyre::Result<SyncState> {
-    let observed = ObservedState::new(revision)?;
-    observed.check(freshness)?;
+    let observed = ObservedState::new(revision, clock)?;
+    observed.check(freshness, clock)?;
     let mut tracked = state.write();
     if let Some(previous) = tracked.head.as_ref() {
         if observed.revision.height <= previous.revision.height {
@@ -116,7 +118,7 @@ pub(crate) fn observe_revision(
                 );
             }
             // Repeated certificates cannot reset the monotonic age of a cached revision.
-            previous.check(freshness)?;
+            previous.check(freshness, clock)?;
             return Ok(previous.revision.clone());
         }
         eyre::ensure!(
@@ -241,6 +243,7 @@ mod tests {
             state,
             &tokio::sync::Notify::new(),
             FreshnessPolicy::default(),
+            &crate::SystemClock::default(),
             revision,
         )
     }
