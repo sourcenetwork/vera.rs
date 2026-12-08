@@ -39,12 +39,12 @@ mod finalization_metrics;
 mod embedded;
 pub use embedded::{
     Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
-    RetirementWatch, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
+    RetirementWatch, Successor, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
     migrate_legacy_solo_custody,
 };
 #[cfg(feature = "post-quantum")]
 pub use embedded::{
-    export_retired_solo_transport_proof, install_solo_transport_pin,
+    Nomination, export_retired_solo_transport_proof, install_solo_transport_pin,
     migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
 };
 

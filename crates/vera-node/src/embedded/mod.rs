@@ -22,6 +22,8 @@ mod retired_follow;
 mod retirement;
 mod role;
 mod rpc_socket;
+#[cfg(feature = "post-quantum")]
+mod succession;
 mod thread;
 mod thread_budget;
 mod thread_setup;
@@ -44,8 +46,10 @@ pub use custody::migrate_legacy_mldsa65_solo_custody;
 pub use custody::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
 pub use error::EmbedError;
 pub use retirement::{PlannedVoterRetirement, RetirementWatch};
-pub use role::{Backup, DeviceRole};
+pub use role::{Backup, DeviceRole, Successor};
 use rpc_socket::RpcSocket;
+#[cfg(feature = "post-quantum")]
+pub use succession::Nomination;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
 #[cfg(feature = "post-quantum")]
@@ -890,7 +894,10 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
     if matches!(config.role, DeviceRole::Backup(_)) {
         return Ok(());
     }
-    if config.switching.is_some() && config.deployment.is_none() {
+    if config.switching.is_some()
+        && config.deployment.is_none()
+        && matches!(config.role, DeviceRole::Active)
+    {
         return Err(TermRefusal::KeysInFiles.into());
     }
     if let Some(switching) = &config.switching

@@ -50,7 +50,7 @@ impl NodeSecretStore {
     /// signs no finality, so a lone validator stops dealing: every later
     /// ceremony fails and carries the public output forward, and a device
     /// that replaces it never holds the secret.
-    pub(crate) fn silent_from(mut self, epoch: Option<Epoch>) -> Self {
+    pub(crate) const fn silent_from(mut self, epoch: Option<Epoch>) -> Self {
         self.silent_from = epoch;
         self
     }

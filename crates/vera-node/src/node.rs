@@ -112,6 +112,7 @@ pub async fn run_node_with_options(
         hold,
         keys,
         backup,
+        successor,
         devices,
         roster,
         switching,
@@ -206,10 +207,16 @@ pub async fn run_node_with_options(
     // its votes and its replies to the epoch probe by that key. A backup is in
     // no committee and runs under a key of its own.
     let is_backup = backup.is_some();
-    let signing_key = match (&backup, &keys) {
-        (Some(device), _) => device.signer(),
-        (None, Some(keys)) => keys.signer(),
-        (None, None) => {
+    // A successor votes under its device key, which the published committee
+    // names, and holds no consensus share.
+    let is_successor = successor.is_some();
+    if is_successor && (is_backup || keys.is_some()) {
+        return Err(crate::TermRefusal::ForeignKeys.into());
+    }
+    let signing_key = match (&backup, &successor, &keys) {
+        (Some(device), _, _) | (None, Some(device), _) => device.signer(),
+        (None, None, Some(keys)) => keys.signer(),
+        (None, None, None) => {
             crate::solo::require_file_custody(&config.data_dir)?;
             config.validator_key()?
         }
@@ -286,7 +293,7 @@ pub async fn run_node_with_options(
     let provider = DynamicProvider::default();
     let sharing = epoch_info.output.public().clone();
     let verifier = || ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone());
-    let (store, held_share, epoch_zero) = if is_backup {
+    let (store, held_share, epoch_zero) = if is_backup || is_successor {
         (NodeSecretStore::observer(), None, verifier())
     } else {
         let (mut store, held_share) =
@@ -436,8 +443,30 @@ pub async fn run_node_with_options(
                     runtime.scheme(Epoch::new(required_epoch)).is_some(),
                     "cannot start epoch {required_epoch} without its certified ML-DSA signer",
                 );
+                // A validator the committee no longer names was replaced:
+                // it votes for nothing, so it does not start as one.
+                let named = schedule
+                    .checkpoint_at(required_epoch)
+                    .is_some_and(|committee| {
+                        committee
+                            .validators
+                            .iter()
+                            .any(|(identity, _)| *identity == local)
+                    });
+                if !is_backup && !named {
+                    return Err(crate::TermRefusal::NotInCommittee {
+                        epoch: required_epoch,
+                    }
+                    .into());
+                }
             }
         }
+    }
+    if is_successor && !restarting_with_mldsa65 {
+        return Err(crate::TermRefusal::NotInCommittee {
+            epoch: history.head_height().saturating_add(1) / blocks_per_epoch.get(),
+        }
+        .into());
     }
     let retirement_arming = seat
         .as_ref()

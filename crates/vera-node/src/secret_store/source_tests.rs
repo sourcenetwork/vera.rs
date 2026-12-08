@@ -19,7 +19,10 @@ async fn a_lone_validator_deals_nothing_from_its_silent_epoch() {
     let mut store = store.silent_from(Some(Epoch::new(4)));
 
     for epoch in [0, 3] {
-        assert_eq!(store.get_share(Epoch::new(epoch)).await, Some(share.clone()));
+        assert_eq!(
+            store.get_share(Epoch::new(epoch)).await,
+            Some(share.clone())
+        );
     }
     for epoch in [4, 5, 1_000] {
         assert_eq!(store.get_share(Epoch::new(epoch)).await, None);

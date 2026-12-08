@@ -23,6 +23,9 @@ pub enum EmbedError {
     /// The validator cannot safely reopen after migration.
     #[error("solo validator custody preflight: {0}")]
     CustodyPreflight(#[source] anyhow::Error),
+    /// The voter key of a nomination could not be generated or stored.
+    #[error(transparent)]
+    VoterKey(#[from] crate::VoterKeyError),
     /// A running node refused a new set of devices.
     #[error(transparent)]
     Devices(#[from] crate::DeviceRefusal),
