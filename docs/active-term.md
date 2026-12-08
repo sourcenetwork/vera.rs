@@ -373,6 +373,45 @@ node's method table, and clones taken before end with `LocalRpcError::Stopped`.
 `EmbeddedConfig::activated` and `EmbeddedConfig::following` build the same
 configurations for a host that starts a device after it already switched.
 
+### A keyless switch
+
+With ML-DSA-65 finality a device takes over under keys it made itself
+instead of the genesis validator's
+([custody](post-quantum.md#validator-custody)). The switch is one term
+change whose cut is an epoch boundary:
+
+1. On the device that takes over (a backup), the host calls
+   `EmbeddedNode::nominate(&Nomination { successor_epoch, operator_sequence,
+   outgoing })`, with `outgoing` the active device's `identity()` and
+   `successor_epoch` at least three epochs ahead, and has the account key
+   approve `StageSoloSuccessor(nomination.encode())`.
+2. The active device finalizes up to the last block of the epoch before
+   `successor_epoch`. The deployment publishes the device's keys as the
+   committee of `successor_epoch` there, and the active device votes in no
+   later epoch: its height stays at that block.
+3. The active device hands over (`hand_over`): the change's cut is that
+   block. A majority of the listed devices approves it, both devices in a
+   two-device home, or the account key does. On the successor,
+   `EmbeddedNode::succeed(certificate)` refuses a cut that is not the last
+   block of an epoch (`TermRefusal::NotAtBoundary`) and restarts the node as
+   `DeviceRole::Successor`; the outgoing device calls `follow`.
+4. If the active device stopped after the boundary block reached the
+   successor, the successor offers the change itself (`takeover_change`) and
+   the account key certifies it. The returning device refuses to start as
+   validator (`TermRefusal::NotInCommittee`) and starts as a backup of the
+   successor (`EmbeddedConfig::following`), then follows the certificate.
+
+A device in the successor role votes under its device key, the identity the
+committee names, with the voter seed it staged; it holds no consensus share
+and refuses another device's key material (`TermRefusal::ForeignKeys` for a
+`deployment` in its configuration, `SoloError::Mismatch` for `validator.key`
+or `secrets.json` in its directory). `EmbeddedConfig::succeeding` builds its
+configuration for a host that starts it after the switch. The validator of a
+single-validator deployment, the genesis one included, refuses to start in an
+epoch whose committee does not name its key, so two devices never vote in one
+epoch: the committee, not the term, decides who signs. A backup dials the holder of its stored term under
+the holder's device key as well as the genesis key.
+
 ### A cancelled switch
 
 A host may drop `take_over` or `follow` before it returns, as when it shuts
@@ -600,7 +639,11 @@ that arrived after its archive was cleared. One can arrive from an active
 device that was still running while the cut was chosen. In that case the
 takeover is abandoned with `TermRefusal::NotAtCut`, the certificate is
 dropped, and the device starts as a backup again with
-`EmbeddedConfig::following`; a new takeover names the later block.
+`EmbeddedConfig::following`; a new takeover names the later block. A device
+stopped after its history recorded the cut and before marshal recorded the
+cut as processed recovers marshal one block or more below the cut; its
+archive holds the cut's block, which marshal delivers again before
+consensus proposes, so that start is on the cut.
 
 ### What a device stores
 
@@ -805,14 +848,23 @@ certificate, which rewinds it.
 
 An active device that slept, or was stopped, cannot tell whether another
 device took the deployment over meanwhile. Nothing expires in this design:
-the active device never stops on its own. So before it proposes after a gap in
-its own blocks longer than `Switching::freshness` (30 seconds by default, the
-age a verifying client still accepts a state at), it asks every device of
-the account whose address `Switching::devices` gives where it stands, and it
-asks again every `Switching::freshness` while it proposes.
+the active device never stops on its own. So before its first proposal after
+every start, and before it proposes after a gap in its own blocks longer than
+`Switching::freshness` (30 seconds by default, the age a verifying client
+still accepts a state at), it asks every device of the account whose address
+`Switching::devices` gives where it stands, and it asks again every
+`Switching::freshness` while it proposes.
 
-- The gap is measured on the wall clock, from the timestamp of the device's
-  newest block at start and from each block it proposes afterwards. The wall
+- A start always asks, whatever the age of the newest block: a device killed
+  and restarted within the window may have been replaced while it was down,
+  and the device that took over holds a later certificate. `start` returns
+  as before; the first proposal waits for the answers, up to
+  `Switching::answer_timeout`, so a device whose other devices are all
+  unreachable proposes that much later. A device whose `Switching::devices`
+  is empty does not ask at start.
+- The gap is measured on the wall clock, from each block the device proposes
+  and from each check that nobody answered as the validator (for a device
+  that lists no other, from its newest block at start). The wall
   clock keeps running while a machine sleeps. A device with no block of its
   own, a newest block dated after the local clock, or a clock set back
   cannot show it is fresh, and asks.
@@ -824,8 +876,9 @@ asks again every `Switching::freshness` while it proposes.
   that validated while they could not reach each other, after a partition or
   a takeover the awake device missed, therefore notice each other within one
   window and the answer timeout of the first connection that succeeds.
-  A device whose newest block is outside the window skips the background
-  check, since its next proposal asks, and it drops the question of a
+  A device that has yet to ask since it started, or whose newest block is
+  outside the window, skips the background check, since its next proposal
+  asks, and it drops the question of a
   proposal consensus abandoned. Neither then delays the question of the
   proposal that follows, which an unreachable device would otherwise hold
   back by an answer timeout each time.
@@ -845,8 +898,8 @@ asks again every `Switching::freshness` while it proposes.
   comes from a device it replaced, which learns of the term from the
   question; the device goes on. And an answer
   from a device that holds a proposal back for its own question, was
-  answered and holds back, or has no block inside the window and has yet to
-  ask, comes from a device that does not propose. It
+  answered and holds back, or has yet to ask since it started or since its
+  newest block left the window, comes from a device that does not propose. It
   does not stop a device that proposes: the background check of an awake
   device holds nothing back, so a device opened beside it is answered and
   the awake device goes on. When the asker holds back too, the one with the
@@ -896,7 +949,8 @@ asks again every `Switching::freshness` while it proposes.
 - With no answer the device proposes. An idle deployment's heartbeat keeps
   its newest block inside the window, so the check before a proposal runs
   only once after a device starts or wakes; the background check runs every
-  window.
+  window. A device restarted with every other device out of reach therefore
+  proposes after one answer timeout.
 
 ```rust
 let mut node = EmbeddedNode::start(active_config).await?;
@@ -906,13 +960,12 @@ tokio::select! {
 }
 ```
 
-This bounds a fork; it does not prevent one. A device that wakes while no
-other device is reachable goes on as the active device, and so does one that
-restarts inside the window. While two devices that both validate cannot
-reach each other, both finalize blocks, and each verifies against the
-deployment's consensus key: two certified blocks exist at one height. The
-fork stops growing once they reach each other, and its blocks are dropped
-from the device that follows. Preventing it takes a lease and an always-on
+This bounds a fork; it does not prevent one. A device that wakes or
+restarts while no other device is reachable goes on as the active device.
+While two devices that both validate cannot reach each other, both finalize
+blocks, and each verifies against the deployment's consensus key: two
+certified blocks exist at one height. The fork stops growing once they reach
+each other, and its blocks are dropped from the device that follows. Preventing it takes a lease and an always-on
 voter, which this version does not have.
 
 ### Settling a contest

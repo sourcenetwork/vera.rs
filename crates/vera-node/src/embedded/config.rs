@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use vera_config::{DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, SnapshotConfig};
 use vera_domain::PublicKey;
 
-use super::{Backup, DeviceRole, ThreadBudget, ThreadSetup};
+use super::{Backup, DeviceRole, Successor, ThreadBudget, ThreadSetup};
 use crate::{
     HistoryMemory, NodeSizing, SoloDeployment, SoloError, SoloGenesis, SoloKeys, SoloPacing,
     Switching, TermRefusal,
@@ -217,11 +217,7 @@ impl EmbeddedConfig {
     /// certificate names the device. A host uses it directly to start a
     /// device that already took the deployment over.
     pub fn activated(&self, keys: SoloKeys) -> Result<Self, TermRefusal> {
-        let record = match (&self.role, &self.deployment) {
-            (DeviceRole::Backup(backup), _) => backup.record.clone(),
-            (DeviceRole::Active, Some(deployment)) => deployment.record().to_vec(),
-            (DeviceRole::Active, None) => return Err(TermRefusal::KeysInFiles),
-        };
+        let record = self.record()?;
         let mut config = self.clone();
         config.deployment = Some(SoloDeployment::new(record, keys));
         config.role = DeviceRole::Active;
@@ -239,11 +235,7 @@ impl EmbeddedConfig {
         let device = switching
             .device(holder)
             .ok_or_else(|| TermRefusal::UnknownDevice(Box::new(holder.clone())))?;
-        let record = match (&self.role, &self.deployment) {
-            (DeviceRole::Backup(backup), _) => backup.record.clone(),
-            (DeviceRole::Active, Some(deployment)) => deployment.record().to_vec(),
-            (DeviceRole::Active, None) => return Err(TermRefusal::KeysInFiles),
-        };
+        let record = self.record()?;
         let mut config = self.clone();
         config.deployment = None;
         config.role = DeviceRole::Backup(Box::new(Backup {
@@ -252,6 +244,34 @@ impl EmbeddedConfig {
             transport_key: Some(switching.device_key.clone()),
         }));
         Ok(config)
+    }
+
+    /// This configuration for the same device as the validator of the
+    /// committee that names its device key: [`DeviceRole::Successor`],
+    /// without key material.
+    ///
+    /// [`crate::EmbeddedNode::succeed`] starts a node with it once a term
+    /// certificate names the device. A host uses it directly to start a
+    /// device that already succeeded.
+    pub fn succeeding(&self) -> Result<Self, TermRefusal> {
+        if self.switching.is_none() {
+            return Err(TermRefusal::NotConfigured);
+        }
+        let record = self.record()?;
+        let mut config = self.clone();
+        config.deployment = None;
+        config.role = DeviceRole::Successor(Box::new(Successor { record }));
+        Ok(config)
+    }
+
+    /// The genesis record the role or the host-held deployment carries.
+    fn record(&self) -> Result<Vec<u8>, TermRefusal> {
+        match (&self.role, &self.deployment) {
+            (DeviceRole::Backup(backup), _) => Ok(backup.record.clone()),
+            (DeviceRole::Successor(successor), _) => Ok(successor.record.clone()),
+            (DeviceRole::Active, Some(deployment)) => Ok(deployment.record().to_vec()),
+            (DeviceRole::Active, None) => Err(TermRefusal::KeysInFiles),
+        }
     }
 
     /// The daemon configuration of this node. Its listener may sit on
