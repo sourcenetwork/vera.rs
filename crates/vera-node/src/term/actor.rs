@@ -114,9 +114,8 @@ struct Actor<S, R> {
     /// Where the attempts to reach a backup report the backup's standing.
     reached: tokio::sync::mpsc::UnboundedSender<announce::Reached>,
     /// The devices this one does not announce itself to: their blocks are
-    /// not on its history. One that was ahead names the block it stood on;
-    /// each is kept with when it was turned away.
-    away: HashMap<PublicKey, (Option<TermCut>, tokio::time::Instant)>,
+    /// not on its history. One that was ahead names the block it stood on.
+    away: HashMap<PublicKey, Option<TermCut>>,
     /// When each peer last sent this device a message on the term channel.
     connected: HashMap<PublicKey, tokio::time::Instant>,
     /// The devices of the address book that have not answered this

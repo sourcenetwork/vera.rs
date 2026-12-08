@@ -48,6 +48,10 @@ pub(crate) struct Probe {
     pub transport: ValidatorUpgrader,
     pub data_dir: PathBuf,
     pub cached: Arc<parking_lot::Mutex<Option<ValidatorUpgrader>>>,
+    /// Where the node's own listener is reached. A probe's greeting
+    /// announces it: the probe runs under the key the node's network runs
+    /// under, and a peer keeps one address per key.
+    pub dialable: SocketAddr,
     pub max_peers: NonZeroUsize,
     pub rate: Quota,
     pub timeout: Duration,
@@ -96,6 +100,7 @@ pub(crate) struct Session {
 #[derive(Clone)]
 pub(crate) struct PreparedProbe {
     transport: ValidatorUpgrader,
+    dialable: SocketAddr,
     max_peers: NonZeroUsize,
     rate: Quota,
     timeout: Duration,
@@ -119,6 +124,7 @@ impl Probe {
         };
         Ok(PreparedProbe {
             transport,
+            dialable: self.dialable,
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,
@@ -142,7 +148,7 @@ impl PreparedProbe {
     ) -> Option<T> {
         let link = Link {
             transport: self.transport.clone(),
-            dialable: None,
+            dialable: Some(self.dialable),
             peer: &device.key,
             address: device.address,
             max_peers: self.max_peers,
