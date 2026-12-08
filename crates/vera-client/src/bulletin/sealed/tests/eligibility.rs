@@ -123,15 +123,31 @@ fn eligible_state(device: &[u8; 32]) -> (ModuleState, String) {
         .bulletin
         .enable_sealed_namespace(&mut state.acp, &owner, NAMESPACE)
         .unwrap();
+    let signing = (1..=8)
+        .map(|seed| ed25519_dalek::SigningKey::from_bytes(&fixture::seed(seed)))
+        .find(|key| key.verifying_key().to_bytes() == *device)
+        .unwrap();
+    let admission = state.vera.devices().unwrap().get(device).unwrap().admission;
+    let genesis = BlockExecCtx::default().genesis_id;
+    let reader = ReaderPossession::sign(
+        &signing,
+        genesis,
+        NAMESPACE,
+        admission,
+        &DeviceEncryptionKey::from_seed(&[4; 32]),
+    )
+    .unwrap();
     state
         .bulletin
         .set_sealed_reader(
             &mut state.acp,
             &state.vera,
+            &genesis,
             &owner,
             NAMESPACE,
             device,
-            Some(DeviceEncryptionKey::from_seed(&[4; 32]).public_key()),
+            Some(reader.public_key),
+            &reader.proof,
         )
         .unwrap();
     (state, policy)

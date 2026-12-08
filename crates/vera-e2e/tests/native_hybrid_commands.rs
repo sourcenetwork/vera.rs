@@ -1729,9 +1729,8 @@ resources:
         use vera_modules::bulletin::{abi::IBulletin, keys};
 
         let namespace = "bulletin/verified-pq";
-        let device = ed25519_dalek::SigningKey::from_bytes(&[3; 32])
-            .verifying_key()
-            .to_bytes();
+        let device_key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let device = device_key.verifying_key().to_bytes();
         let key = DeviceEncryptionKey::from_seed(&[9; 32]);
         let sequence = joined
             .read_administration_with_trust(next, &recovered)
@@ -1763,18 +1762,31 @@ resources:
                     .success
             );
         };
+        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+        let (_, reader_key) = at_head(&joined, &store, &anchor, async |current, trust| {
+            joined
+                .prepare_sealed_reader_with_trust(
+                    &device_key,
+                    genesis.0,
+                    namespace,
+                    &key,
+                    current,
+                    trust,
+                )
+                .await
+        })
+        .await;
         for calldata in [
             IBulletin::registerNamespaceCall {
                 namespace: namespace.into(),
             }
             .abi_encode(),
             encode_enable_namespace(namespace),
-            encode_set_reader(namespace, device, Some(&key.public_key())),
+            encode_set_reader(namespace, device, Some(&reader_key)),
         ] {
             submit_bulletin(calldata).await;
         }
 
-        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
         let publication = || Publication {
             deployment_id: DEPLOYMENT,
             genesis_id: genesis.0,

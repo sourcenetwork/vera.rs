@@ -79,7 +79,7 @@ fn a_header_without_a_key_commitment_is_invalid() {
 fn an_envelope_of_another_version_is_refused_by_its_version() {
     let encoded = post().encode().unwrap();
     assert_eq!(SealedPost::decode(&encoded).unwrap(), post());
-    for version in [b'1', b'3'] {
+    for version in *b"13" {
         let mut other = encoded.clone();
         other[3] = version;
         assert!(has_format_prefix(&other));

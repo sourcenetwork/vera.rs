@@ -72,10 +72,12 @@ pub(super) fn dispatch(
             match module.set_sealed_reader(
                 acp,
                 vera,
+                &block_ctx.genesis_id,
                 &creator,
                 &call.namespace,
                 &call.device.0,
                 public_key,
+                &call.possession,
             ) {
                 Ok(epoch) => Ok(ok_dispatch(
                     WRITE_GAS,
@@ -445,6 +447,7 @@ mod tests {
                 namespace: namespace.id.clone(),
                 device: device.into(),
                 publicKey: vec![7; 1216].into(),
+                possession: vec![8; 64].into(),
             }
             .abi_encode(),
             IBulletin::publishSealedPostCall {
@@ -457,6 +460,56 @@ mod tests {
                 dispatch(&mut bulletin, &mut acp, &vera, &block, &tx, &input, WRITE_GAS),
                 Err(super::super::ModuleError::Fault(reason)) if reason.contains("device state is unreadable")
             ));
+        }
+    }
+
+    #[test]
+    fn a_reader_key_without_the_devices_proof_is_refused_as_an_invalid_proof() {
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let mut acp = AcpModule::new();
+        let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+        let creator = did_from_signer(owner).unwrap();
+        let block = BlockExecCtx {
+            deployment_id: 9,
+            genesis_id: [1; 32],
+            ..Default::default()
+        };
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: owner.into(),
+        };
+        let namespace = bulletin
+            .register_namespace(&mut acp, &block, &tx, &creator, "sealed")
+            .unwrap();
+        bulletin
+            .enable_sealed_namespace(&mut acp, &creator, &namespace.id)
+            .unwrap();
+        let device = ed25519_dalek::SigningKey::from_bytes(&[2; 32])
+            .verifying_key()
+            .to_bytes();
+        let mut vera = VeraModule::new();
+        vera.seed_devices([device]).unwrap();
+        for possession in [Vec::new(), vec![8; 64]] {
+            let input = IBulletin::setSealedReaderCall {
+                namespace: namespace.id.clone(),
+                device: device.into(),
+                publicKey: vec![7; 1216].into(),
+                possession: possession.into(),
+            }
+            .abi_encode();
+            let result = dispatch(
+                &mut bulletin,
+                &mut acp,
+                &vera,
+                &block,
+                &tx,
+                &input,
+                WRITE_GAS,
+            )
+            .unwrap();
+            assert_eq!(result.refusal, Some(vera_domain::RefusalKind::InvalidProof));
         }
     }
 

@@ -14,6 +14,9 @@ use rand10::SeedableRng;
 use sha2::{Digest, Sha256};
 use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
+pub use vera_modules::bulletin::reader_possession::{
+    READER_POSSESSION_BYTES, ReaderPossessionError, ReaderPossessionScope,
+};
 pub use vera_modules::bulletin::sealed::RegisteredKey;
 use vera_modules::bulletin::sealed::{EnvelopeError, KeyWrap, MAX_RECIPIENTS, key_commitment};
 pub use vera_modules::bulletin::sealed::{Header, Recipient, SealedPost};
@@ -216,6 +219,56 @@ impl crate::VeraClient {
         seal(header, &recipients, plaintext)
     }
 
+    /// Make this device's reader proof under the deployment's consensus key.
+    /// See [`Self::prepare_sealed_reader_with_trust`].
+    pub async fn prepare_sealed_reader(
+        &self,
+        device: &ed25519_dalek::SigningKey,
+        genesis_id: [u8; 32],
+        namespace: &str,
+        key: &DeviceEncryptionKey,
+        minimum: u64,
+        trusted: &ConsensusPublicKey,
+    ) -> Result<ReaderPossession, SealedPostError> {
+        self.prepare_sealed_reader_with_trust(
+            device,
+            genesis_id,
+            namespace,
+            key,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Make this device's reader proof for `key` in `namespace`, under the
+    /// device's admission in certified state at `minimum` or later.
+    ///
+    /// The device keeps `key` and its own device key; the namespace owner
+    /// submits the result with [`encode_set_reader`]. The proof stops
+    /// verifying once the device is removed and admitted again.
+    pub async fn prepare_sealed_reader_with_trust(
+        &self,
+        device: &ed25519_dalek::SigningKey,
+        genesis_id: [u8; 32],
+        namespace: &str,
+        key: &DeviceEncryptionKey,
+        minimum: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<ReaderPossession, SealedPostError> {
+        let admission = self
+            .read_devices_with_trust(minimum, trusted)
+            .await?
+            .devices
+            .get(&device.verifying_key().to_bytes())
+            .filter(|entry| entry.removed.is_none())
+            .ok_or(SealedPostError::RecipientKeys)?
+            .admission;
+        Ok(ReaderPossession::sign(
+            device, genesis_id, namespace, admission, key,
+        )?)
+    }
+
     /// Read a post and verify that it passed the sealed publication operation.
     pub async fn read_sealed_bulletin_post(
         &self,
@@ -302,18 +355,61 @@ pub fn encode_enable_namespace(namespace: &str) -> Vec<u8> {
 }
 
 /// Native bulletin calldata for registering or rotating a device key.
-/// Pass no key to withdraw the device's encrypted reader permission.
+///
+/// A key travels with the device's [`ReaderPossession`] proof. Pass no key to
+/// withdraw the device's encrypted reader permission.
 pub fn encode_set_reader(
     namespace: &str,
     device: [u8; 32],
-    public_key: Option<&[u8; 1216]>,
+    reader: Option<&ReaderPossession>,
 ) -> Vec<u8> {
     IBulletin::setSealedReaderCall {
         namespace: namespace.into(),
         device: device.into(),
-        publicKey: public_key.map_or_else(Vec::new, |key| key.to_vec()).into(),
+        publicKey: reader
+            .map_or_else(Vec::new, |reader| reader.public_key.to_vec())
+            .into(),
+        possession: reader
+            .map_or_else(Vec::new, |reader| reader.proof.to_vec())
+            .into(),
     }
     .abi_encode()
+}
+
+/// A device's reader key and its proof that the device accepts it.
+///
+/// The device makes it with its own Ed25519 device key and hands it to the
+/// namespace owner, who submits it with [`encode_set_reader`]. The proof
+/// names the genesis, the namespace and the device's current admission, so a
+/// device removed and admitted again signs anew.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderPossession {
+    /// The device's X-Wing reader public key.
+    pub public_key: [u8; 1216],
+    /// The device's Ed25519 signature over the [`ReaderPossessionScope`].
+    pub proof: [u8; READER_POSSESSION_BYTES],
+}
+
+impl ReaderPossession {
+    /// Sign `key`'s public half for `namespace` with the device's key.
+    pub fn sign(
+        device: &ed25519_dalek::SigningKey,
+        genesis_id: [u8; 32],
+        namespace: &str,
+        admission: u64,
+        key: &DeviceEncryptionKey,
+    ) -> Result<Self, ReaderPossessionError> {
+        let public_key = key.public_key();
+        let proof = ReaderPossessionScope::new(
+            genesis_id,
+            namespace,
+            device.verifying_key().to_bytes(),
+            admission,
+            &public_key,
+        )
+        .sign(device)?;
+        Ok(Self { public_key, proof })
+    }
 }
 
 /// Native bulletin calldata for publishing the authenticated ciphertext.
@@ -364,6 +460,9 @@ pub enum SealedPostError {
     /// header commits to, so other recipients may read another body.
     #[error("encrypted bulletin content key does not match its commitment")]
     KeyCommitment,
+    /// A reader proof could not be made.
+    #[error(transparent)]
+    Possession(#[from] ReaderPossessionError),
     /// The caller expected a different publication context.
     #[error("encrypted bulletin deployment, namespace, or publisher differs")]
     Context,
