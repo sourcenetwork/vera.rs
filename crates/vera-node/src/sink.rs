@@ -42,7 +42,7 @@ pub type FinalizationLookup = Arc<
 
 /// Async lookup for a finalized block above a height that marshal holds
 /// together with its finalization: it certifies every block below it.
-pub type CertifierLookup = Arc<
+pub(crate) type CertifierLookup = Arc<
     dyn Fn(u64) -> Pin<Box<dyn Future<Output = Option<(Block, FinalizationArtifacts)>> + Send>>
         + Send
         + Sync,

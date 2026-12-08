@@ -111,7 +111,11 @@ Which devices count, and so how many make a majority, is decided by the
 deployment's device list at the cut; see
 [The device list that judges a certificate](#the-device-list-that-judges-a-certificate).
 A device removed at or below the cut neither approves nor counts toward the
-majority.
+majority. The device that holds the term is not removed while it holds it:
+`RemoveDevice` naming the device that proposed the block is refused
+(`DeviceError::TermHolder`), so a home is never left with a holder whose
+voter key its next committee drops. The term moves first, by a majority of
+the devices or by the account key, and the former holder is removed then.
 
 A device signs with its transport key because it has exactly one, and the
 device's record in state is then the key alone. A separate approval key would

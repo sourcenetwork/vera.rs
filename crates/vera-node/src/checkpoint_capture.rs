@@ -424,7 +424,7 @@ impl CheckpointCapture {
             return Err(CaptureError::Uncertified { epoch });
         };
         let value = record.value.as_deref().ok_or(CaptureError::Boundary)?;
-        let stated = vera_permission::successor_checkpoint(value, previous, epoch)
+        let stated = vera_permission::mldsa65::successor_checkpoint(value, previous, epoch)
             .map_err(vera_client::ClientError::from)?;
         if stated.commitment() == held.commitment() {
             return Ok(());

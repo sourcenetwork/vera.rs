@@ -95,7 +95,7 @@ pub(crate) fn judge(
             .cut_block_term
             .and_then(|term| holders.of(term).map(|holder| (term, holder)))
         {
-            Some((term, holder)) if holder != signer => Err(FloorRefusal::NotHolder { term }),
+            Some((term, holder)) if holder != *signer => Err(FloorRefusal::NotHolder { term }),
             _ => Ok(()),
         };
     }

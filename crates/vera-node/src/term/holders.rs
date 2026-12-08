@@ -22,7 +22,6 @@ const MAX_KEPT: usize = 1024;
 /// held is not.
 #[derive(Clone, Debug)]
 pub(crate) struct TermHolders {
-    creator: PublicKey,
     current: PublicKey,
     terms: vera_domain::HomeTerms,
 }
@@ -71,12 +70,8 @@ impl TermHolders {
             holder_key(&change.holder)?;
             terms.hold(change);
         }
-        let current = terms.current().unwrap_or_else(|| creator.clone());
-        Ok(Self {
-            creator,
-            current,
-            terms,
-        })
+        let current = terms.current().unwrap_or(creator);
+        Ok(Self { current, terms })
     }
 
     #[cfg(test)]
@@ -94,11 +89,6 @@ impl TermHolders {
             }),
         )
         .expect("test holders decode")
-    }
-
-    /// The home's creator, which holds term 0.
-    pub(crate) const fn creator(&self) -> &PublicKey {
-        &self.creator
     }
 
     /// The device holding the newest term this node knows.

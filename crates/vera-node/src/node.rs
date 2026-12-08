@@ -1299,9 +1299,10 @@ pub async fn run_node_with_options(
             // Marshal may hold its highest finalization without the block.
             let mut found = None;
             if let Some(block) = marshal.get_block(Identifier::Latest).await
-                && block.height > above
-                && let Some(finalization) =
-                    marshal.get_finalization(Height::new(block.height)).await
+                && block.inner().height > above
+                && let Some(finalization) = marshal
+                    .get_finalization(Height::new(block.inner().height))
+                    .await
                 && block.digest() == finalization.proposal.payload
             {
                 found = Some((block, finalization));
@@ -1327,7 +1328,7 @@ pub async fn run_node_with_options(
                     certificate: finalization.certificate.encode().to_vec(),
                     finalization: finalization.encode().to_vec(),
                 };
-                (block, artifacts)
+                (block.inner().clone(), artifacts)
             })
         })
     });

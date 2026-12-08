@@ -558,8 +558,13 @@ of any epoch (boundary 1).
 
 ## 8. Home committees
 
-A home finalizes with one ML-DSA-65 signature by any device voter key its
-epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
+A home finalizes with one ML-DSA-65 signature by a device voter key its
+epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`). Only the
+device holding the term of a block, by the term certificates a verifier
+holds, signs that block or certifies the next committee. What a peer serves
+is verified before it is kept or applied on every path: votes, blocks
+fetched from peers, snapshot floors, committee evidence and a node's own
+files.
 
 **Inputs and who supplies them.**
 
@@ -579,35 +584,85 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
   - a command key is refused (`:234`), and the shared ML-DSA binding map
     refuses a key already bound to a validator, transport or voter purpose,
     including a removed device's (`:238`).
-- Removal (`vera-modules/src/vera/devices/commands.rs:51`):
-  - removing the home's only voter is refused (`:60`);
-  - the voter key record is deleted (`:70`), and its binding stays, so the
-    key is never enrolled again.
+- Removal (`vera-modules/src/vera/devices/commands.rs`, `remove_device`):
+  - removing the home's only voter is refused (`DeviceError::LastVoter`);
+  - removing the device that proposed the executing block, the holder of
+    its term, is refused (`DeviceError::TermHolder`): its voter key would
+    leave the next committee and the home would finalize nothing until a
+    term change, so the owner changes the term first. The executor passes
+    the block's leader to the module (`BlockContext::proposer`);
+  - the voter key record is deleted, and its binding stays, so the key is
+    never enrolled again.
 - Records (`vera-modules/src/vera/mldsa65/home.rs:49`):
   - the committee of `E + 1` is the listed devices with a voter key at the
     last block of `E`, at most `MAX_DEVICES` (16), equal to
     `MAX_HOME_VOTERS`;
   - the carry-forward at `:71` cannot be reached, because the last voter
-    cannot be removed.
+    cannot be removed;
+  - no operator command writes a home's finality committee:
+    `PublishMldsa65Checkpoint`, `PublishMldsa65Successor` and validator key
+    enrollment for finality are refused in a home
+    (`VeraModule::refuse_home_finality`, `vera-modules/src/vera/mldsa65.rs`).
+- Successor committees (`vera_permission::verify_mldsa65_successor`, over
+  `vera_domain::HomeTerms`: the creator and the term changes the verifier
+  holds), for every verifier:
+  - the record is proven in a block the committee before it finalized, and
+    the successor keeps the scheme (`LightBlockError::SchemeChange`);
+  - the certifying block lies where the terms held place a block of its
+    term: not in a term above the newest certificate
+    (`TermNotCertified`), not at or below its own term's cut
+    (`TermBelowCut`), not above a later term's cut (`VoidedTerm`);
+  - a committee that differs from the one before is certified by the known
+    holder of the block's term (`NotTermHolder`, `TermHolderUnknown`);
+  - an unchanged committee, which the verifier holds already, is taken
+    from any listed key.
+  `Mldsa65EvidenceStore`, `Mldsa65LiveFinality` and the light client's
+  `FollowedSchedule` hold the terms (`with_home_terms`, `hold_term`).
+  `advanceCommittee` builds them from the creator the registration names
+  (`FinalityRegistration::creator`) and the terms the anchoring deployment
+  recorded (`vera-executor/src/dispatch/anchor/committee.rs`).
 - Certificate (`vera-domain/src/light_block/home.rs:24`): exactly one index
   byte and one signature (`:33`), the index looked up in the record
   (`:40`), and the signature verified over the finalize namespace.
-- Node (`vera-node/src/home_scheme.rs:183`):
-  - the consensus engine of every node accepts votes only from the holder
-    of the newest term the node knows (`:191`, built at
-    `activation.rs:188`), and the validator signs under its own index
-    (`activation.rs:243`);
-  - marshal accepts any listed index (`activation.rs:353`), and the engine
-    accepts one for the finalization of the block it starts on;
+- Node:
+  - the consensus engine accepts votes only from the holder of the newest
+    term the node knows (`vera-node/src/home_scheme.rs`, `Accepts::Holder`),
+    and the validator signs under its own index;
+  - marshal takes a finalization from a peer under the same holder
+    (`RuntimeSchedule::scoped`, `vera-node/src/runtime_scheme.rs`). Only in
+    the epochs through the cut's, while the node's newest block is below
+    the cut, any listed key verifies there, because earlier holders signed
+    those blocks; a holder the committee does not list verifies nothing
+    (`HomeScheme::closed`); the block consensus starts on is the one
+    exception, and it is judged as a floor;
   - every node refuses a device that its finalized state holds as removed
-    (`:188`, fed by `device_roster.rs:113`);
-  - before a finalized block is acknowledged, every node refuses one whose
-    signer does not hold the block's term, when it knows that holder
-    (`TermRefusal::NotTermHolder`, `vera-node/src/term/holders.rs:91`);
+    (fed by `device_roster.rs`);
+  - the node keeps the change of every certificate it accepted
+    (`term-holders.json`, `vera-node/src/term/holders.rs`), so the holder of
+    a replaced term stays known;
+  - before a finalized block is acknowledged, the sink requires the holder
+    of the block's term to have certified it (`NodeSink::unheld`,
+    `vera-node/src/sink.rs`): the block's own finalization is signed by that
+    holder, or, for a block marshal took as an ancestor, the finalization
+    that certifies it is, and the block lies where the terms held place one
+    of its term. A signer that cannot be named refuses the block;
+  - an epoch's last block without a finalization of its own must publish
+    the committee the node verified already
+    (`CheckpointCapture::agree`); nothing is installed from it;
+  - committee evidence on channel 15 is verified only from the device the
+    node follows, one message at a time against the committee held in
+    memory, never queued, and not again before the next ask after one that
+    failed (`vera-node/src/committee_peer.rs`);
+  - committee evidence a later term voided is removed at start
+    (`CheckpointCapture::drop_void_evidence`), and evidence kept for an
+    epoch that conflicts with the node's own finalized block is removed
+    when that block is finalized;
   - the finalization a node starts consensus on or synchronizes from is
-    judged against its epoch's certified committee and the term holders
-    the node knows (`vera-node/src/home_floor.rs:46`), and a start on a
-    refused floor fails.
+    judged against its epoch's certified committee and the terms the node
+    holds (`vera-node/src/home_floor.rs`): by the block's term and height
+    when the node holds the block, by its epoch otherwise, and again by
+    term, height and signer once synchronization fetched the block. A start
+    on a refused floor fails.
 - Peers: a node tracks the holder of the newest term it knows, a backup
   the device it follows, as the only primary peer of every epoch
   (`vera-node/src/devices.rs:150`); other devices are accepted and not
@@ -617,7 +672,9 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
   `header_sync.rs:302`). It also refuses a revision above a cut that
   carries an earlier term (`term.rs:88`), and a later term needs its
   certificate first. A listed non-holder device therefore cannot move
-  the light client's head.
+  the light client's head. Every certificate it verifies is given to its
+  followed schedule, which admits a changed committee only from the holder
+  of the certifying block's term.
 
 **Failure.**
 
@@ -625,16 +682,38 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
   written.
 - A certificate that fails is not accepted. Header sync logs the header
   and skips it.
+- A finalization a peer serves to marshal that the holder did not sign is
+  invalid: it is not stored and the node goes on.
+- A block the sink refuses is not acknowledged and the node stops with a
+  `TermRefusal`: `NotTermHolder`, `LaterTerm`, `HolderUnknown`, `Unheld`,
+  `Uncertified`, `CommitteeRefused` or `CommitteeConflict`. `LaterTerm` asks
+  the other devices for the certificate; `CommitteeConflict` leaves the
+  stores, since the conflicting evidence is removed; the others mark the
+  stores to be taken again from the holder.
+- Committee evidence that does not verify is dropped; nothing is written.
 
 **Residual risk.**
 
-- A verifier without term information accepts any listed key:
-  `Mldsa65TransitionTrust` alone and a `VeraClient` that holds no term.
+- A verifier without term information accepts a revision by any listed
+  key: `Mldsa65TransitionTrust` alone and a `VeraClient` that holds no term.
   A `VeraClient` that holds
   a term (`hold_term`, or a certificate it verified) refuses a revision of
   that term by another device in its certified reads, and
   `VeraClient::verify_signed_revision` names the signer
-  (`vera-client/src/held_term.rs`).
+  (`vera-client/src/held_term.rs`). Such a verifier still follows no
+  changed committee: without the creator and the term's certificate it
+  extends a home's schedule only by unchanged committees of term 0.
+- A node holds only the certificates it accepted. A block of an earlier
+  term whose certificate it never held is refused (`HolderUnknown`) and the
+  node takes its stores again from the holder; committee evidence certified
+  in such a term is taken from the followed device and the node's own
+  files only (`HomeTerms::from_followed_device`).
+- A device that holds a term can still certify a committee it chose, since
+  it writes the blocks. The account key bounds this: device changes need
+  the operator policy, and a term change replaces the holder.
+- An anchoring deployment keeps a committee once it is recorded. A home
+  whose recorded committee was certified in a term that a later certificate
+  voids is not corrected there.
 - A removed device's key stays in its epoch's record until the next epoch.
   Nodes refuse it from the removal; a verifier that reads only records
   accepts it until `E + 1`.
@@ -646,9 +725,20 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
 **Tests.**
 
 - `vera-node/src/home_scheme_tests.rs`: holder-only acceptance, removed
-  devices, `check_holder`, a floor by an earlier holder or an unlisted key
-- `vera-node/src/home_floor_tests.rs`: the floor's committee, signer, cut
-  and term holder
+  devices, `check_holder`, a floor by an earlier holder or an unlisted key,
+  and `marshal_takes_a_finalization_from_the_holder_alone_past_the_cut`
+- `vera-node/src/home_floor_tests.rs`: the floor's committee, signer, cut,
+  epoch and term holder, and a floor whose block the node holds
+- `vera-node/src/term/holders.rs`: the kept certificates and the refusal of
+  every signer but the known holder of a block's term
+- `vera-node/src/committee_peer.rs`
+  `only_the_followed_device_is_heard_and_a_refused_answer_waits`
+- `vera-node/src/checkpoint_capture.rs`
+  `a_boundary_without_a_finalization_installs_no_committee`
+- `vera-domain/src/light_block/tests/home_terms.rs`: placement, holders and
+  the certifier of a changed and an unchanged committee
+- `vera-executor/tests/executor/anchor_mldsa.rs`
+  `a_changed_committee_is_admitted_only_when_the_holder_of_its_term_certified_it`
 - `vera-node/src/devices_tests.rs`
   `a_known_holder_is_the_only_primary_peer_and_the_participants_stay_accepted`
 - `vera-domain/src/light_block/tests/home.rs`: certificate length, index
@@ -658,8 +748,11 @@ epoch's committee record lists (`CommitteeScheme::HomeMlDsa65`).
   term, the signer named
 - `vera-modules/src/vera/devices/tests.rs`: voter enrollment and distinct
   validator, command and voter keys
-- `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records and the
-  last-voter refusal
+- `vera-modules/src/vera/mldsa65/home_tests.rs`: committee records, the
+  last-voter refusal and
+  `no_operator_command_changes_a_homes_finality_committee`
+- `vera-modules/src/vera/devices/tests.rs`
+  `the_device_that_holds_the_term_is_not_removed`
 
 ## Decisions
 
@@ -713,12 +806,26 @@ its boundary is.
   certificate it verified (or one the caller gives it with `hold_term`), its
   certified reads refuse a revision of that term signed by another device
   (`LightBlockError::NotTermHolder { term }`), and `verify_signed_revision`
-  returns the `HomeSigner`. A node's engine accepts votes only from the
-  holder of the newest term it knows, and every home node, backups
-  included, refuses a finalized home block whose signer does not hold the
-  block's term, when it knows that holder (`TermRefusal::NotTermHolder`).
-  Marshal still decodes and accepts a certificate by any listed key, since
-  an earlier holder signed the blocks of earlier terms.
+  returns the `HomeSigner`. A node's engine and its marshal accept votes
+  and finalizations only from the holder of the newest term it knows, and
+  every home node, backups included, refuses a finalized home block that
+  the holder of the block's term did not certify. A block whose holder the
+  node cannot name is refused, not applied.
+- **A home's next committee.** A changed committee is admitted only when
+  the known holder of the certifying block's term certified it, on the
+  node, in `VeraClient`'s stores, in the light client and in
+  `advanceCommittee`; a successor never changes the scheme. An unchanged
+  committee is admitted from any listed key. A verifier therefore holds the
+  home's creator and the certificates of the terms it crosses.
+- **Committee evidence between devices.** A backup verifies evidence only
+  from the device it follows, one message per ask after a failure, and
+  keeps no file a peer sent that its own finalized block contradicts.
+- **Operator commands and a home's committee.** No operator command writes
+  a home's finality committee, and `RemoveDevice` does not remove the
+  device holding the term: the owner changes the term first.
+- **A home's anchor registration names its creator.**
+  `FinalityRegistration::creator` is required for a home and must be a
+  device its first committee lists; anchors of term 0 are the creator's.
 
 ## Home custody
 

@@ -237,9 +237,12 @@ gives it a backup's address (`Switching::devices`) reaches that backup when
 the backup does not find it; see
 [An active device that moved](#an-active-device-that-moved). Backups do not
 connect to each other, and a backup admits no device. Every node refuses the finality
-signatures of a device its state holds as removed, the active device's
-included: a home whose term holder is removed finalizes nothing until a
-term certificate names another device.
+signatures of a device its state holds as removed. The device that holds the
+term is not removed: `RemoveDevice` naming the device that proposed the
+block is refused (`DeviceError::TermHolder`), since its voter key would leave
+the next committee and the home would finalize nothing until a term change.
+The host moves the term to another device first, with the account key when
+the holder is lost, and removes the device then.
 
 A device joins an account in this order:
 
