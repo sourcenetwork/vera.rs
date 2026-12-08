@@ -85,13 +85,15 @@ by any listed key finalizes. The signature is the key's index in the record
 bytes, so every signature names the device that made it.
 
 - Records: genesis writes the committee of epoch 0 from the genesis
-  devices' voter keys (`VeraModule::seed_home_committee`) under the
+  devices' voter keys (`VeraModule::seed_home_voters`) under the
   finality checkpoint key. At the last block of each epoch `E` the
   deployment writes the committee of `E + 1` from the devices listed with a
   voter key at that block, under the successor key of `E + 1`: the full
   record when it changed, its 32-byte digest when it did not. A device
   enrolled during `E` counts from `E + 1`; a removed device is dropped from
-  the record of `E + 1`.
+  the record of `E + 1`. A home refuses `PublishMldsa65Checkpoint` for
+  finality, since its committees are these records, and takes the transport
+  checkpoint like any deployment.
 - Node: `home_scheme.rs` implements Commonware's certificate scheme for a
   home: one participant, quorum one, `is_attributable` true. Each
   post-quantum epoch's scheme is `either<ML-DSA committee, home>`, chosen by
@@ -101,7 +103,9 @@ bytes, so every signature names the device that made it.
   consensus engine of every node accepts votes only from the holder of the
   newest term the node knows: the creator, the registry's only member, in
   term 0, and later the holder its newest stored certificate names, and
-  tracks that holder as a primary peer of every epoch. A backup tracks the
+  tracks that holder as the only primary peer of every epoch; the epoch's
+  participants and the devices are secondary peers, accepted and not
+  dialed, so a node dials no device that only follows. A backup tracks the
   device it follows instead: that holder, or, when the holder is the backup
   itself, the listed device at the address it was told; it also learns the
   current epoch from that device. Devices asking each other about the term
@@ -135,15 +139,24 @@ bytes, so every signature names the device that made it.
   backup asks its peers there for each committee after the newest it
   verified, so one that starts behind the deployment verifies its later
   epochs without an RPC source.
+- Floor: a node starts consensus on the finalization of a block, its own
+  newest or one a peer reported, and judges it first (`home_floor.rs`),
+  since Simplex refuses a floor its scheme does not verify and snapshot
+  synchronization skips the term checks that run block by block. The
+  certified committees must cover the floor's epoch (`Uncovered`) and list
+  its signer (`NotListed`), and the signer must hold the newest term the
+  node knows. The block the newest certificate cuts at was finalized in an
+  earlier term: it stands unless the node knows that term's holder (term 0,
+  the stored certificate's term, or the term a staged takeover replaces)
+  and another device signed it (`NotHolder`). Any other floor by an earlier
+  holder is refused, as `AboveCut` when its epoch begins above the cut. A
+  start on a refused floor fails before consensus opens.
 - Restart behind retention: a home's backup restarted behind the active
   device's retention first certifies the later committees from that
-  evidence, then asks the device it follows for its newest finalization and
-  synchronizes by snapshot from it only when the certified committees cover
-  its epoch, its signer is listed there and not removed, and its signer
-  holds the newest term the backup knows; a finalization above the cut of
-  the backup's newest certificate by an earlier holder is refused. Snapshot
-  synchronization skips the term checks that run block by block, so a
-  refused floor leaves the backup following block by block.
+  evidence, waiting for its peers to send them, then asks the device it
+  follows for its newest finalization and synchronizes by snapshot from it
+  only when the floor passes that judgement. A refused floor leaves the
+  backup following block by block.
 - Verifiers: `Mldsa65TransitionTrust` accepts a home certificate by any
   listed key; `finalized_artifacts_signed` and
   `FinalityTrust::finalized_block_signed` return the device and the term of
@@ -175,7 +188,8 @@ evidence a verifier reads, submitted with `advanceCommittee`, at most eight
 epochs per request. An anchor, fork report or term change verifies under the
 record of its block's epoch. A deployment registered without a BLS key is
 named by its genesis block and the commitment of its first record. For a
-home, the anchor records which device key signed it, an anchor of a recorded
+home (`HomeTrustRoot::anchor_registration` builds its registration and
+identifier), the anchor records which device key signed it, an anchor of a recorded
 term by any other device is refused, and its term certificates are approved
 by a majority of the devices of the cut's record. A reader of a snapshot of
 such a deployment trusts only the anchoring deployment's finality, which may
