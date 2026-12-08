@@ -296,7 +296,7 @@ impl Deployment {
     fn client(&self) -> AcpLightClient {
         AcpLightClient::for_deployment(
             self.transport.clone(),
-            &self.key,
+            vera_light_client::decode_consensus_key(&self.key).unwrap(),
             GENESIS,
             10,
             FreshnessPolicy::default(),
@@ -421,7 +421,7 @@ async fn a_client_without_the_deployment_identifier_follows_no_later_term() {
     let deployment = Deployment::new();
     let client = AcpLightClient::with_transport(
         deployment.transport.clone(),
-        &deployment.key,
+        vera_light_client::decode_consensus_key(&deployment.key).unwrap(),
         10,
         FreshnessPolicy::default(),
     )

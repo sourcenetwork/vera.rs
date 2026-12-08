@@ -58,6 +58,32 @@ pub enum ClientError {
         receipt: Option<Box<TransactionReceipt>>,
     },
 
+    /// A module refused a native request, as its certified receipt shows.
+    #[error("{refusal} (certified at revision {})", receipt.height)]
+    RefusedCertified {
+        /// The module and kind, with the module's message.
+        refusal: vera_domain::Refusal,
+        /// The certified receipt of the refused request.
+        receipt: Box<crate::CertifiedReceipt>,
+    },
+
+    /// The node reported no finalized height of at least `minimum` within the
+    /// caller's budget, or the revision's certificate stayed pending.
+    #[error(
+        "no finalized revision at or above {minimum} within the budget (last seen: {observed:?})"
+    )]
+    FinalizedHeightTimeout {
+        /// The height waited for.
+        minimum: u64,
+        /// The last finalized height the node reported, if any.
+        observed: Option<u64>,
+    },
+
+    /// A policy was created but its receipt names no `PolicyCreated` event
+    /// for the expected policy id.
+    #[error("policy creation receipt does not report policy {0}")]
+    PolicyIdMismatch(B256),
+
     /// Receipt polling exhausted without finding the receipt.
     /// The submission was accepted and may still execute.
     #[error("receipt for {tx_hash} not available after {attempts} attempts")]

@@ -415,6 +415,16 @@ errors remain ordinary RPC errors, and submissions are not automatically retried
 The client's sign-and-submit helpers advance a signer's sequence only after the
 node admits the request; receipt polling rides out connection failures within
 its time budget, and its errors name the accepted submission.
+Consumers take finality trust from the genesis record with
+`vera_domain::GenesisTrust` (chain, consensus key decoded from `epoch_info`
+without Glue, epoch length; wasm-compatible), plus the activation pin for ML-DSA
+(`VeraClient::mldsa65_finality`). `vera-client` and `vera-light-client` take the
+key as a value (`from_hex` for configuration files).
+`native_create_policy` takes `PolicyMarshalingType` and returns the policy id its
+receipt's `PolicyCreated` event reports; `native_create_policy_certified`,
+`certify` and `wait_for_certified_receipt` return receipts certified under the
+caller's trust within its budget, and `wait_for_finalized_height` /
+`wait_for_finalized_revision` wait for a first finalized height.
 Receipt polls return no evidence yet when the finalization certificate is absent,
 without holding a proof slot while waiting or assembling receipt payloads.
 All Rust client RPC calls share bounded response decoding, request-ID/protocol
@@ -821,9 +831,15 @@ Commonware's `track_suites`, from the certified transport directory of its
 epoch or genesis `validator_transport`; the set before a suite change is
 evicted with the next epoch's set, so a peer without the hybrid suite is
 reached over the classical one until then (one epoch, not configurable; a
-start in the epoch of a change registers the set before it too). A
+start in, skip to, or late directory for the epoch of a change registers
+the set before it too; only that epoch's set keeps old suites). A
 validator a directory does not name stays classical; `vera_nodeStatus`
-reports each peer's registered and connected suite under `transport`. Both
+reports each peer's registered and connected suite under `transport`, and
+during the epoch of a change `cutOffAt` for a peer the next epoch cuts off
+(a device without a binding, a peer still connected only classically),
+also through `EmbeddedNode::transport_cut_offs` and a logged warning.
+`prepare_solo_transport_pin` stages the pin on a stopped solo home, classical
+or hybrid from genesis. Both
 suites run under one genesis-bound namespace; discovery records stay
 Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission

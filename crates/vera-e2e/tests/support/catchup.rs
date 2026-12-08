@@ -36,7 +36,7 @@ fn deadline() -> Duration {
     Duration::from_secs(90 * scale as u64)
 }
 const READER: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
-const POLICY: &[u8] = b"name: replayed
+const POLICY: &str = "name: replayed
 resources:
   - name: file
     relations:
@@ -279,9 +279,15 @@ async fn recover_replica_from(
     let signer = BlsSigner::new(7u64.into(), deployment).unwrap();
     let mut receipts = vec![
         origin
-            .native_create_policy(&signer, POLICY, 1, Default::default())
+            .native_create_policy(
+                &signer,
+                POLICY,
+                vera_client::PolicyMarshalingType::ShortYaml,
+                Default::default(),
+            )
             .await
-            .unwrap(),
+            .unwrap()
+            .receipt,
     ];
     let policies = origin.get_policy_ids().await.unwrap();
     assert_eq!(policies.len(), 1);
@@ -538,12 +544,13 @@ async fn recover_replica_from(
     let subsequent = replica
         .native_create_policy(
             &signer,
-            b"name: after-replay\nresources:\n  - name: file\n",
-            1,
+            "name: after-replay\nresources:\n  - name: file\n",
+            vera_client::PolicyMarshalingType::ShortYaml,
             Default::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .receipt;
     assert!(subsequent.success);
     origin
         .wait_for_receipt(subsequent.transaction_hash, POLL, 900)

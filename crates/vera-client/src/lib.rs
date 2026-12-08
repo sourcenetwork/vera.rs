@@ -25,6 +25,8 @@ pub mod anchoring;
 pub mod assignments;
 mod bearer;
 mod bls_signer;
+mod certified_receipt;
+pub use certified_receipt::CertifiedReceipt;
 /// Certified bulletin records and bounded listings.
 pub mod bulletin;
 mod client;
@@ -35,6 +37,7 @@ pub mod devices;
 mod error;
 mod held_term;
 mod native_tx;
+pub use native_tx::{CertifiedPolicy, CreatedPolicy};
 /// Signed threshold-service node commands and certified records.
 pub mod nodes;
 /// Certified live, archived or absent registration of one object.
@@ -79,10 +82,16 @@ pub mod tokens;
 #[cfg(feature = "post-quantum")]
 pub mod validator_transport;
 pub use vera_domain::{
+    ConsensusPublicKey, FinalityTrust, GenesisTrust, GenesisTrustError, decode_consensus_key,
+    encode_consensus_key,
+};
+pub use vera_domain::{
     ExecutionReceipt, MAX_REFUSAL_MESSAGE_BYTES, NativeCallRequest, NativeCallSimulation,
     ReceiptResponse, ReceiptResponseError, Refusal, RefusalKind, RefusingModule, SimulatedLog,
     ViewCallResult,
 };
+#[cfg(feature = "post-quantum")]
+pub use vera_domain::{Mldsa65ActivationPin, Mldsa65PinError, Mldsa65TransitionTrust};
 pub use vera_permission::{
     AccessRequest, Actor, AssignmentSelector, ModuleId, Object, ObjectRegistration, Operation,
     PERMISSION_LIMITS, PermissionLimits, PermissionProof, PermissionRead, PermissionResponse,
