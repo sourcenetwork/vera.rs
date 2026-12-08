@@ -9,7 +9,10 @@
 //! millisecond, `poll200` every 200 ms, and `headers` polls once per
 //! finalized header. Stage timings are reported for one writer only.
 
-#[expect(dead_code, reason = "these tests take only a listen address from the shared helpers")]
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
 mod support;
 
 use std::{

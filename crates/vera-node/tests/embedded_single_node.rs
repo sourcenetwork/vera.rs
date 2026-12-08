@@ -1,6 +1,9 @@
 //! A single-validator node hosted in the test process.
 
-#[expect(dead_code, reason = "these tests take only a listen address from the shared helpers")]
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
 mod support;
 
 use std::{net::SocketAddr, path::Path, time::Duration};

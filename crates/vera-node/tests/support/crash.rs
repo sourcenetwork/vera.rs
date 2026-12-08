@@ -67,9 +67,7 @@ impl Spec {
             })
             .collect();
         let listens = (0..count)
-            .map(|_| {
-                super::support::listen_address()
-            })
+            .map(|_| super::support::listen_address())
             .collect();
         Self {
             directories,

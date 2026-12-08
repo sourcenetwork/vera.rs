@@ -1,7 +1,10 @@
 //! Measures a backup following an embedded single-validator node. Run explicitly:
 //! `cargo test --release -p vera-node --test embedded_backup_profile -- --ignored --nocapture`
 
-#[expect(dead_code, reason = "these tests take only a listen address from the shared helpers")]
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
 mod support;
 
 use std::{

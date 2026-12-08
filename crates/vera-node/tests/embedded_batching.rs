@@ -1,6 +1,9 @@
 //! A lone validator batches requests only while a block is in flight.
 
-#[expect(dead_code, reason = "these tests take only a listen address from the shared helpers")]
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
 mod support;
 
 use std::{

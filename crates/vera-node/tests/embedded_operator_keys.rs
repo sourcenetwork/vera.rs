@@ -1,6 +1,9 @@
 //! A solo deployment administered by an account key and a device key of other key types.
 
-#[expect(dead_code, reason = "these tests take only a listen address from the shared helpers")]
+#[expect(
+    dead_code,
+    reason = "these tests take only a listen address from the shared helpers"
+)]
 mod support;
 
 use std::{net::SocketAddr, time::Duration};
