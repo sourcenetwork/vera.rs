@@ -501,6 +501,40 @@ impl VeraClient {
         Ok(policy)
     }
 
+    /// Establish ML-DSA-65 finality from a deployment's genesis record and
+    /// its activation pin, fetching committee evidence from this node.
+    ///
+    /// The node supplies evidence only: the activation committee must match
+    /// the pin's commitment and be certified under the genesis key, and each
+    /// later committee through `through_epoch` under the committee before it.
+    /// The result verifies revisions up to the end of `through_epoch`; a
+    /// verifier that follows the deployment past it uses
+    /// [`Mldsa65LiveFinality`]. Nothing is written to disk.
+    ///
+    /// A node that has not finalized the activation record yet answers
+    /// [`Mldsa65EvidenceError::MissingArchivedEpoch`] for the pin's epoch.
+    pub async fn mldsa65_finality(
+        &self,
+        genesis: &vera_domain::GenesisTrust,
+        pin: &vera_domain::Mldsa65ActivationPin,
+        through_epoch: u64,
+    ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
+        validate_epoch_height(genesis.epoch_length, through_epoch.max(pin.epoch.get()))?;
+        let evidence = self.archived_mldsa65_proof(pin.epoch.get()).await?;
+        let mut policy = vera_permission::mldsa65::verify_mldsa65_activation_from_genesis(
+            &evidence, genesis, pin,
+        )
+        .map_err(ClientError::from)?;
+        for epoch in pin.epoch.get() + 1..=through_epoch {
+            let evidence = self.archived_mldsa65_proof(epoch).await?;
+            let successor =
+                vera_permission::mldsa65::verify_mldsa65_successor(&evidence, &policy, epoch)
+                    .map_err(ClientError::from)?;
+            policy.insert_successor(successor)?;
+        }
+        Ok(policy)
+    }
+
     async fn archived_mldsa65_proof(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {
         let response: Option<RecordResponse> = self
             .rpc_call_bounded(

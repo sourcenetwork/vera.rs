@@ -487,7 +487,6 @@ mod tests {
 
     /// A client of a node nothing answers for, under a well-formed consensus key.
     fn proof_client() -> ProofClient {
-        use commonware_codec::Encode as _;
         use commonware_cryptography::{
             Signer as _,
             bls12381::{
@@ -501,8 +500,7 @@ mod tests {
         let players = Set::from_iter_dedup([ed25519::PrivateKey::from_seed(1).public_key()]);
         let (output, _) =
             deal::<MinSig, _, N3f1>(TestRng::new(1), Mode::NonZeroCounter, players).unwrap();
-        let key = hex::encode(output.public().public().encode());
-        ProofClient::new("http://127.0.0.1:1", &key).unwrap()
+        ProofClient::new("http://127.0.0.1:1", *output.public().public()).unwrap()
     }
 
     fn chain() -> HeaderChain {
