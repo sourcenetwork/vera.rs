@@ -806,6 +806,22 @@ device that becomes the validator in any epoch votes under its own voter
 key once that epoch's committee lists it. No dealing or key is copied
 between devices.
 
+A device that caught up by snapshot in the second half of an epoch entered
+that epoch without the blocks of its first half. Commonware's reshare actor
+then follows the epoch without taking part, because the blocks it skipped
+may carry dealer logs, and the reshare application proposes no block at the
+epoch's last height: among several validators another leader builds it. A
+home has one validator, so a device that took the term over in that epoch
+would stop one block short of its end, with every view abandoned at the
+leader timeout. No dealer log exists in a home, so its ceremonies always
+fail and the last block of an epoch carries the epoch's own sharing forward
+with the next epoch's players. A home's validator whose reshare actor
+cannot supply that record derives it from the record the epoch started
+from (genesis, or the last block of the epoch before, read from finalized
+history) and the participants provider the actor uses, and builds the block
+(`home_boundary`). The actor applies the finalized block as a follower
+does, and takes part again from the next epoch.
+
 ### What other devices and clients see
 
 - `EmbeddedNode::term()` is the term the device holds, and

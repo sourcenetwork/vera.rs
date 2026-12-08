@@ -787,7 +787,11 @@ decision is stored in `term.json` first and an interrupted clearing is
 finished by the next start. Every start that does not synchronize by snapshot
 hands Simplex the finalization of the node's newest block as its floor, so a
 voter with an empty journal starts on that block. See
-docs/active-term.md#consensus-storage-across-a-switch. An active device
+docs/active-term.md#consensus-storage-across-a-switch. A home's validator
+that entered an epoch by snapshot past its midpoint builds the epoch's last
+block itself, carrying the epoch's sharing forward, because Commonware's
+reshare actor follows such an epoch and proposes none
+(docs/active-term.md#the-epoch-a-device-activates-in). An active device
 announces its listener's address on channel 14 every five seconds, signed
 with its transport key, and keeps the backups that answer as followers of
 its term in `term.json` (in a certified term, those holding its certificate
