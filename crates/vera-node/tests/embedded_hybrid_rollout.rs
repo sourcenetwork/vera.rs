@@ -168,7 +168,7 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
     )
     .unwrap();
     active_settings.transport.validator = Some(TransportSeed::new(Zeroizing::new(VALIDATOR_SEED)));
-    let active = block_on(EmbeddedNode::start(active_settings.clone())).unwrap();
+    let active = block_on(EmbeddedNode::start(active_settings)).unwrap();
 
     block_on(upgraded_backup.stop()).unwrap();
     std::fs::write(
