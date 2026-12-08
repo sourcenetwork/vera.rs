@@ -152,8 +152,8 @@ fn a_validator_that_is_also_a_secondary_peer_is_named_once_as_a_validator() {
             devices.push((name(1), suites.primary.get_value(&name(1)).unwrap().clone()));
             (
                 epoch,
-                TrackedPeers::new(peers.primary.clone(), secondary),
-                Suites::new(suites.primary.clone(), Map::from_iter_dedup(devices)),
+                TrackedPeers::new(peers.primary, secondary),
+                Suites::new(suites.primary, Map::from_iter_dedup(devices)),
             )
         })
         .collect();
