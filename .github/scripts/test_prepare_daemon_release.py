@@ -17,6 +17,8 @@ def load(filename):
 
 release = load('prepare-daemon-release.py')
 package = load('package-linux-release.py')
+REPOSITORY = Path(__file__).resolve().parents[2]
+RECORD = '## Changes since 0.0.9\n\n- First change.\n\n## Client crates\n\nPublished at 0.1.0: `vera-client`.\n'
 ELF = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(44)
 
 
@@ -29,6 +31,8 @@ class TaggedDaemonRelease(unittest.TestCase):
         (self.root / '.github/release-packages.json').write_text(json.dumps({'packages': ['vera-client']}))
         (self.root / 'Cargo.lock').write_text('fixture lockfile\n')
         (self.root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.98.0"\n')
+        (self.root / 'docs/releases').mkdir(parents=True)
+        (self.root / 'docs/releases/0.1.0.md').write_text(RECORD)
         self.git('init', '--quiet')
         self.git('add', '.')
         self.git('-c', 'user.name=Release test', '-c', 'user.email=release@example.com',
@@ -85,7 +89,45 @@ class TaggedDaemonRelease(unittest.TestCase):
             self.assertEqual(hashlib.sha256((destination / filename).read_bytes()).hexdigest(), digest)
         self.assertEqual((destination / release.REPRODUCTION['ARCHIVE']).read_bytes(),
                          (first / release.REPRODUCTION['ARCHIVE']).read_bytes())
-        self.assertIn(self.source, (destination / 'release-notes.md').read_text())
+        notes = (destination / 'release-notes.md').read_text()
+        self.assertIn(self.source, notes)
+        self.assertIn(RECORD, notes)
+        headings = [line for line in notes.splitlines() if line.startswith('## ')]
+        self.assertEqual(headings, ['## Changes since 0.0.9', '## Client crates', '## Formats',
+                                    '## Qualification and limits'])
+
+    def test_published_v0_2_0_notes_match_the_checked_in_record(self):
+        record = release.release_record(REPOSITORY, '0.2.0')
+        source = '966394b4ff600722df6c001427aa9af7d9d196c3'
+        expected = (REPOSITORY / '.github/scripts/testdata/v0.2.0-release-notes.md').read_text()
+        self.assertEqual(release.release_notes('v0.2.0', source, record), expected)
+
+    def test_missing_release_record_fails_validation_naming_the_file(self):
+        self.git('rm', '--quiet', 'docs/releases/0.1.0.md')
+        self.git('-c', 'user.name=Release test', '-c', 'user.email=release@example.com',
+                 '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'No record')
+        source = self.git('rev-parse', 'HEAD')
+        self.git('tag', '--force', 'v0.1.0')
+        with self.assertRaisesRegex(ValueError, r'docs/releases/0\.1\.0\.md is missing'):
+            release.validate(self.root, source, 'v0.1.0')
+
+    def test_malformed_release_records_are_refused(self):
+        changes = '## Changes since 0.0.9\n\n- Change.\n'
+        crates = '## Client crates\n\nCrates.\n'
+        for record, message in (
+                (changes, 'must consist'),
+                (crates + '\n' + changes, 'Changes since'),
+                ('Intro.\n\n' + changes + '\n' + crates, 'must consist'),
+                (changes + '\n' + crates + '\n## Formats\n\nText.\n', 'must consist'),
+                ('## Changes since 0.0.9\n\n' + crates, 'Changes since'),
+                (changes + '\n## Client crates\n', 'Client crates'),
+                (changes + '\n' + crates + '\n### Detail\n', 'must not contain headings'),
+                ('## Changes since 0.1.0\n\n- Change.\n\n' + crates, 'earlier version'),
+                ('## Changes since the last one\n\n- Change.\n\n' + crates, 'earlier version')):
+            with self.subTest(record=record):
+                (self.root / 'docs/releases/0.1.0.md').write_text(record)
+                with self.assertRaisesRegex(ValueError, message):
+                    release.release_record(self.root, '0.1.0')
 
     def test_annotated_tags_resolve_to_the_source_commit(self):
         self.git('tag', '--delete', 'v0.1.0')
