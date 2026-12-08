@@ -918,9 +918,9 @@ the device's Ed25519 `ReaderPossessionScope` signature over genesis,
 namespace, admission and key digest, refused as `InvalidProof` otherwise
 (docs/sealed-bulletin.md).
 
-Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
+Commonware is pinned by revision to the temporary fork branch `vera/pq-glue-v2`
 of `iverc/commonware-upstream` (the post-quantum stack, head of
-commonwarexyz/monorepo#5999, plus seven Glue commits: per-epoch engine,
+commonwarexyz/monorepo#6041, plus four Glue commits: per-epoch engine,
 per-epoch probe verification, plan certificate codecs, boundary from
 marshal). `deny.toml` allows only that git source. Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every

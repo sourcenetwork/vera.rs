@@ -365,10 +365,10 @@ which is an open decision.
 ## Commonware pin
 
 Every `commonware-*` crate pins `https://github.com/iverc/commonware-upstream`
-branch `vera/pq-glue` by revision `1b679f7cbf`. That is Commonware's
-post-quantum stack (`commonwarexyz/monorepo` #5914 to #5999, head
-`27b5591cfd`, package version 2026.11.0) plus seven Glue commits Vera needs
-and upstream does not carry yet:
+branch `vera/pq-glue-v2` by revision `d3966e7189`. That is Commonware's
+post-quantum stack (`commonwarexyz/monorepo` #6026 to #6041 with #6048 to
+#6050, head `df32e88326`, package version 2026.11.0) plus four Glue commits
+Vera needs and upstream does not carry yet:
 
 | Upstream stack | Fork commits (Glue only) |
 | --- | --- |

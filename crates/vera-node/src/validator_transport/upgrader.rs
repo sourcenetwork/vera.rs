@@ -854,6 +854,11 @@ impl discovery::Upgrader for ValidatorUpgrader {
     fn named(&self, name: &PublicKey) -> Option<PeerSuite> {
         self.suite(u64::MAX, name, false)
     }
+
+    /// Every suite gives a peer the Ed25519 key its name is, as records are signed by it.
+    fn keyed(&self, _: &PublicKey, _: &PeerSuite) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
