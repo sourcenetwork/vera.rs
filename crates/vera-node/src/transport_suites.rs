@@ -77,7 +77,8 @@ impl PeerSuite {
 pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
 
 /// What `vera_nodeStatus` reports of the newest of the retained `sets`:
-/// the suite it registers for each peer, none for a device it does not
+/// each peer once, a validator that is also a secondary peer as a
+/// validator, with the suite the set registers for it, none for a device it does not
 /// admit, the suite of the session open with it, validators first, and the
 /// epoch the next eviction cuts it off at; and whether this node signs the
 /// hybrid suite.
@@ -100,6 +101,7 @@ pub(crate) fn status(
                   registered: &commonware_utils::ordered::Map<PublicKey, PeerSuite>,
                   role| {
         set.iter()
+            .filter(|peer| role == PeerRole::Validator || peers.primary.position(peer).is_none())
             .map(|peer| PeerTransport {
                 peer: hex::encode(peer.as_ref()),
                 role,

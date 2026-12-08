@@ -137,3 +137,39 @@ async fn the_watcher_reports_a_cut_off_seen_in_two_samples_in_a_row() {
     assert!(report.current().is_empty());
     watcher.abort();
 }
+
+#[test]
+fn a_validator_that_is_also_a_secondary_peer_is_named_once_as_a_validator() {
+    let sets: RetainedSuites = sets()
+        .into_iter()
+        .map(|(epoch, peers, suites)| {
+            let secondary = Set::from_iter_dedup(peers.secondary.iter().cloned().chain([name(1)]));
+            let mut devices: Vec<_> = suites
+                .secondary
+                .iter_pairs()
+                .map(|(peer, suite)| (peer.clone(), suite.clone()))
+                .collect();
+            devices.push((name(1), suites.primary.get_value(&name(1)).unwrap().clone()));
+            (
+                epoch,
+                TrackedPeers::new(peers.primary.clone(), secondary),
+                Suites::new(suites.primary.clone(), Map::from_iter_dedup(devices)),
+            )
+        })
+        .collect();
+    let open = BTreeMap::from([(name(1), PeerSuite::Classical)]);
+    let named: Vec<_> = cut_offs(&sets, &open)
+        .into_iter()
+        .map(|cut| (cut.peer, cut.role))
+        .collect();
+    assert_eq!(
+        named,
+        [(name(1), PeerRole::Validator), (name(2), PeerRole::Device)]
+    );
+    let status = crate::transport_suites::status(&sets, true, &open).unwrap();
+    let listed: Vec<_> = status.peers.iter().map(|peer| peer.role).collect();
+    assert_eq!(
+        listed,
+        [PeerRole::Validator, PeerRole::Device, PeerRole::Device]
+    );
+}

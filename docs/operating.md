@@ -174,7 +174,9 @@ During the epoch of a change the node also names, in `cutOffAt`, the epoch
 from which it stops admitting a peer: a device without a certified binding
 (listed with no `suite`), and a validator or device registered hybrid whose
 only session is still classical, which has not moved to the hybrid suite.
-`TransportStatus::cut_off` lists them. The node logs a warning for each
+`TransportStatus::cut_off` lists them. Each peer is listed once; a validator
+that is also a secondary peer of the set (a player of the next epoch) is
+listed as a validator. The node logs a warning for each
 once two samples a second apart find it (`device has no certified transport
 binding and is cut off from epoch N`, or `peer is connected only over the
 classical transport suite and is cut off from epoch N`), naming the peer.

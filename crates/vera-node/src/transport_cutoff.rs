@@ -88,7 +88,12 @@ pub(crate) fn cut_offs(
     ];
     let mut found = Vec::new();
     for (role, listed, registered) in roles {
-        for peer in listed.iter() {
+        // A validator of the set may also be a secondary peer of it, as a
+        // player of the next epoch is; it is named once, as a validator.
+        let named = listed
+            .iter()
+            .filter(|peer| role == PeerRole::Validator || peers.primary.position(peer).is_none());
+        for peer in named {
             let before = before(peer);
             let reason = match registered.get_value(peer) {
                 None if !before.is_empty() => Some(CutOffReason::Unbound),
