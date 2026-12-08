@@ -35,7 +35,7 @@ impl VeraClient {
         if revision.height != height {
             return Err(ClientError::InvalidResponse("finality revision mismatch"));
         }
-        trust.finalized_block(&revision)?;
+        self.holder_checked(trust).finalized_block(&revision)?;
         Ok(revision)
     }
 
@@ -79,7 +79,13 @@ impl VeraClient {
                     .saturating_add(1024),
             )
             .await?;
-        let allowed = response.verify(policy, request, minimum_height, trusted, limits)?;
+        let allowed = response.verify(
+            policy,
+            request,
+            minimum_height,
+            &self.holder_checked(trusted),
+            limits,
+        )?;
         Ok((response.revision, allowed))
     }
 

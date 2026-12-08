@@ -72,6 +72,7 @@ fn two_devices_listed_at_the_cut_approve_a_term() {
     let term = TermDevices::Listed {
         devices: &devices,
         term: 0,
+        hybrid_only: false,
     };
     let certificate = by_devices(&[2, 3]);
     assert_eq!(verify(&certificate, term), Ok(()));
@@ -97,6 +98,7 @@ fn the_list_at_the_cut_judges_approvers_and_the_holder() {
             TermDevices::Listed {
                 devices: &listed(records),
                 term,
+                hybrid_only: false,
             },
         )
     };
@@ -193,6 +195,7 @@ fn a_majority_of_the_devices_listed_at_the_cut_approves() {
     let term = TermDevices::Listed {
         devices: &devices,
         term: 0,
+        hybrid_only: false,
     };
     assert_eq!(term.required(&by_devices(&[2, 3])), 3);
     assert_eq!(
@@ -219,6 +222,7 @@ fn a_device_removed_at_or_below_the_cut_neither_approves_nor_counts() {
         let term = TermDevices::Listed {
             devices: &devices,
             term: 3,
+            hybrid_only: false,
         };
         assert_eq!(term.counting(&by_devices(&[2])), 3);
         assert_eq!(
@@ -245,5 +249,41 @@ fn a_majority_of_the_registered_devices_approves() {
     assert_eq!(
         verify(&by_devices(&[1]), TermDevices::Registered(&registered[..1])),
         Err(TermError::Devices { required: 2 })
+    );
+}
+
+#[test]
+fn devices_that_all_hold_transport_keys_approve_only_hybrid_certificates() {
+    let devices = listed(&[(1, 0, None), (2, 0, None), (3, 0, Some(10))]);
+    let term = TermDevices::Listed {
+        devices: &devices,
+        term: 0,
+        hybrid_only: true,
+    };
+    assert_eq!(
+        verify(&by_devices(&[1, 2]), term),
+        Err(TermError::HybridDevices { listed: 2 })
+    );
+    let (_, signature) =
+        vera_crypto::actor::ed25519_sign_digest(&seed(9), &handover().signing_digest());
+    let by_operator = TermCertificate::by_operators(
+        handover(),
+        vec![TermApproval {
+            signer: 0,
+            signature: signature.into(),
+            webauthn: None,
+        }],
+    );
+    assert_eq!(verify(&by_operator, term), Ok(()));
+    assert_eq!(
+        verify(
+            &by_devices(&[1, 2]),
+            TermDevices::Listed {
+                devices: &devices,
+                term: 0,
+                hybrid_only: false,
+            }
+        ),
+        Ok(())
     );
 }

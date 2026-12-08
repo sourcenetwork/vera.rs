@@ -43,7 +43,7 @@ impl VeraClient {
             .rpc_call_bounded("vera_getReceiptProof", params, RECEIPT_RESPONSE_BYTES)
             .await?;
         if let Some(response) = &response {
-            response.verify_with_finality(submission, trusted)?;
+            response.verify_with_finality(submission, &self.holder_checked(trusted))?;
         }
         Ok(response)
     }

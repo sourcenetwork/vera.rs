@@ -26,7 +26,7 @@ async fn the_list_is_read_with_the_term_of_the_block_it_was_read_at() {
     assert_eq!(requests[0]["method"], "vera_getCurrentPrefixProof");
     assert_eq!(
         requests[0]["params"][1],
-        format!("0x{}", hex::encode(DEVICE_PREFIX))
+        format!("0x{}", hex::encode(DEVICE_RECORDS_PREFIX))
     );
     assert_eq!(minimum(&requests[0]), 10);
 }

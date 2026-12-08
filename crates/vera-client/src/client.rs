@@ -59,6 +59,7 @@ pub struct VeraClient {
     requests: tokio::sync::Semaphore,
     request_queue: Option<admission::RequestQueue>,
     revisions: RevisionCache,
+    pub(crate) held_term: crate::held_term::HeldTerm,
 }
 
 impl VeraClient {
@@ -73,6 +74,7 @@ impl VeraClient {
             requests: tokio::sync::Semaphore::new(64),
             request_queue: None,
             revisions: RevisionCache::new(DEFAULT_VERIFIED_REVISIONS),
+            held_term: crate::held_term::HeldTerm::default(),
         }
     }
 

@@ -11,9 +11,9 @@ use crate::rpc;
 use crate::term::CertifiedTerm;
 use crate::types::ModuleId;
 
-/// The device list at a certified revision, with the term of its block.
+/// The device records at a certified revision, with the term of its block.
 struct Listed {
-    devices: devices::DeviceSet,
+    records: devices::DeviceRecords,
     term: u64,
 }
 
@@ -21,7 +21,8 @@ impl ProofClient {
     /// Fetch the node's term certificate and verify that it starts `term`
     /// under certified state at `minimum_height` or later: approved by the
     /// operator policy, or by a majority of the devices the device list holds
-    /// at its cut, for a holder the list holds.
+    /// at its cut, for a holder the list holds. Once every listed device
+    /// holds a transport key, devices approve only hybrid certificates.
     ///
     /// The certificate names the device that proposes from `term` on and the
     /// last block of the term before. The device list is read at the
@@ -122,8 +123,9 @@ impl ProofClient {
             &TermPolicy {
                 operators: &state.policy,
                 devices: TermDevices::Listed {
-                    devices: &listed.devices,
+                    devices: &listed.records.devices,
                     term: listed.term,
+                    hybrid_only: listed.records.hybrid_only(),
                 },
             },
         )?;
@@ -136,12 +138,13 @@ impl ProofClient {
         })
     }
 
-    /// Read every device record at a certified revision of at least `minimum_height`.
+    /// Read every device record and the devices' transport keys at a
+    /// certified revision of at least `minimum_height`.
     async fn listed_devices(&self, minimum_height: u64) -> eyre::Result<Listed> {
         let response = rpc::prefix_proof(
             self.transport.as_ref(),
             ModuleId::Vera,
-            devices::DEVICE_PREFIX,
+            devices::DEVICE_RECORDS_PREFIX,
             minimum_height,
         )
         .await?;
@@ -149,14 +152,14 @@ impl ProofClient {
             .following(&response.revision, |finality| {
                 response.verify(
                     ModuleId::Vera,
-                    devices::DEVICE_PREFIX,
+                    devices::DEVICE_RECORDS_PREFIX,
                     minimum_height,
                     finality,
                     RECORD_PROOF_BYTES,
                 )
             })
             .await??;
-        let devices = devices::DeviceSet::decode_records(
+        let records = devices::DeviceRecords::decode_records(
             evidence
                 .entries
                 .iter()
@@ -164,7 +167,7 @@ impl ProofClient {
         )
         .map_err(|error| eyre::eyre!("invalid device record: {error}"))?;
         Ok(Listed {
-            devices,
+            records,
             term: revision_state(&response.revision)?.term,
         })
     }

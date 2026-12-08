@@ -33,6 +33,7 @@ pub mod decisions;
 /// The deployment's device list in certified state.
 pub mod devices;
 mod error;
+mod held_term;
 mod native_tx;
 /// Signed threshold-service node commands and certified records.
 pub mod nodes;
