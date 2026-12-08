@@ -353,6 +353,18 @@ struct ApprovedAuthority {
 }
 
 impl VeraModule {
+    /// A home's finality committee is its devices' voter keys, published by
+    /// the home itself at every epoch boundary: no operator command stages,
+    /// publishes or extends it.
+    fn refuse_home_finality(&self, purpose: KeyPurpose) -> Result<()> {
+        if matches!(purpose, KeyPurpose::Finality) && self.is_home()? {
+            return Err(invalid(
+                "a home's committee is its device voter keys, published every epoch",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn enroll_mldsa65_validator_key(
         &mut self,
         enrollment: &ValidatorKeyEnrollment,
@@ -360,6 +372,7 @@ impl VeraModule {
         operator_sequence: u64,
         purpose: KeyPurpose,
     ) -> Result<()> {
+        self.refuse_home_finality(purpose)?;
         let address = Address::from(enrollment.address);
         let member = self.registry_member(address).map_err(registry_error)?;
         if !member.is_some_and(|member| {
@@ -501,11 +514,7 @@ impl VeraModule {
         if self.store.has(directory.initial) {
             return Err(invalid("an ML-DSA checkpoint is already published"));
         }
-        if matches!(purpose, KeyPurpose::Finality) && self.is_home()? {
-            return Err(invalid(
-                "a home's committee is its device voter keys, published every epoch",
-            ));
-        }
+        self.refuse_home_finality(purpose)?;
         let roster = self
             .next_checkpoint_roster(epoch)
             .ok_or_else(|| invalid("ML-DSA checkpoint requires the newest frozen roster"))?;
@@ -523,6 +532,7 @@ impl VeraModule {
         checkpoint_digest: [u8; 32],
         purpose: KeyPurpose,
     ) -> Result<()> {
+        self.refuse_home_finality(purpose)?;
         let directory = purpose.directory();
         let head = self
             .checkpoint_head(directory)?

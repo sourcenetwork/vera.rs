@@ -88,6 +88,12 @@ impl FollowedSchedule {
         }
     }
 
+    /// Hold `change`, the change of a term certificate the caller verified:
+    /// a home's later committees are judged against it.
+    pub fn hold_term(&self, change: vera_domain::TermChange) {
+        self.schedule.write().hold_term(change);
+    }
+
     /// Identity of the deployment the schedule's pin names.
     pub fn genesis(&self) -> BlockId {
         self.schedule.read().genesis()

@@ -16,6 +16,7 @@ fn floor(epoch: u64, signer: Option<&PublicKey>) -> Floor<'_> {
         blocks_per_epoch: EPOCH,
         at_cut: false,
         cut_block_term: None,
+        block: None,
     }
 }
 
@@ -24,7 +25,7 @@ fn a_floor_the_holder_signed_in_a_certified_epoch_is_taken() {
     let (creator, phone) = (key(1), key(2));
     let first = TermHolders::of_parts(creator.clone(), None);
     assert_eq!(judge(&floor(8, Some(&creator)), &first, None), Ok(()));
-    let moved = TermHolders::of_parts(creator, Some((1, phone.clone())));
+    let moved = TermHolders::of_parts(creator, Some((1, phone.clone(), 40)));
     assert_eq!(
         judge(&floor(8, Some(&phone)), &moved, Some((1, 40))),
         Ok(())
@@ -49,7 +50,7 @@ fn a_floor_signed_by_a_listed_device_not_holding_the_term_is_refused() {
         judge(&floor(8, Some(&phone)), &first, None),
         Err(FloorRefusal::NotHolder { term: 0 })
     );
-    let moved = TermHolders::of_parts(creator, Some((1, phone)));
+    let moved = TermHolders::of_parts(creator, Some((1, phone, 40)));
     assert_eq!(
         judge(&floor(3, Some(&tablet)), &moved, Some((1, 40))),
         Err(FloorRefusal::NotHolder { term: 1 })
@@ -59,7 +60,7 @@ fn a_floor_signed_by_a_listed_device_not_holding_the_term_is_refused() {
 #[test]
 fn a_floor_from_history_above_a_known_cut_is_refused() {
     let (creator, phone) = (key(1), key(2));
-    let moved = TermHolders::of_parts(creator.clone(), Some((1, phone)));
+    let moved = TermHolders::of_parts(creator.clone(), Some((1, phone, 40)));
     // The creator went on finalizing alone after the term moved at 40.
     assert_eq!(
         judge(&floor(8, Some(&creator)), &moved, Some((1, 40))),
@@ -84,7 +85,7 @@ fn a_floor_signed_by_a_device_its_committee_no_longer_lists_is_refused() {
 #[test]
 fn the_cut_block_is_taken_from_the_device_that_held_its_term() {
     let (creator, phone) = (key(1), key(2));
-    let moved = TermHolders::of_parts(creator.clone(), Some((1, phone.clone())));
+    let moved = TermHolders::of_parts(creator.clone(), Some((1, phone.clone(), 40)));
     let cut = Floor {
         at_cut: true,
         cut_block_term: Some(0),
@@ -106,7 +107,7 @@ fn the_cut_block_is_taken_from_the_device_that_held_its_term() {
 #[test]
 fn the_cut_block_signed_by_a_device_that_did_not_hold_its_term_is_refused() {
     let (creator, phone, tablet) = (key(1), key(2), key(3));
-    let moved = TermHolders::of_parts(creator, Some((2, phone)));
+    let moved = TermHolders::of_parts(creator, Some((2, phone, 40)));
     let by_tablet = Floor {
         at_cut: true,
         cut_block_term: Some(0),
@@ -131,7 +132,7 @@ fn the_cut_block_signed_by_a_device_that_did_not_hold_its_term_is_refused() {
 #[test]
 fn the_cut_block_of_a_term_whose_holder_is_not_kept_stands_on_the_certificate() {
     let (creator, phone, tablet) = (key(1), key(2), key(3));
-    let moved = TermHolders::of_parts(creator, Some((2, phone)));
+    let moved = TermHolders::of_parts(creator, Some((2, phone, 40)));
     let unknown = Floor {
         at_cut: true,
         cut_block_term: Some(1),
@@ -146,4 +147,63 @@ fn the_cut_block_of_a_term_whose_holder_is_not_kept_stands_on_the_certificate() 
         judge(&unlisted, &moved, Some((2, 40))),
         Err(FloorRefusal::NotListed { epoch: 4 })
     );
+}
+
+#[test]
+fn the_holder_signs_no_floor_below_the_cut_of_its_term() {
+    let (creator, phone) = (key(1), key(2));
+    // The phone held an earlier term too; what it finalized then is not a
+    // floor of the term it holds now.
+    let moved = TermHolders::of_parts(creator, Some((2, phone.clone(), 40)));
+    assert_eq!(
+        judge(&floor(3, Some(&phone)), &moved, Some((2, 40))),
+        Err(FloorRefusal::BelowCut {
+            epoch: 3,
+            cut: 40,
+            term: 2
+        })
+    );
+    assert_eq!(judge(&floor(4, Some(&phone)), &moved, Some((2, 40))), Ok(()));
+}
+
+#[test]
+fn a_proposal_for_the_cut_block_in_another_epoch_is_refused() {
+    let (creator, phone, tablet) = (key(1), key(2), key(3));
+    let moved = TermHolders::of_parts(creator, Some((2, phone, 40)));
+    let elsewhere = Floor {
+        at_cut: true,
+        cut_block_term: Some(1),
+        ..floor(7, Some(&tablet))
+    };
+    assert_eq!(
+        judge(&elsewhere, &moved, Some((2, 40))),
+        Err(FloorRefusal::CutEpoch { epoch: 7, cut: 40 })
+    );
+}
+
+#[test]
+fn a_floor_whose_block_the_node_holds_is_judged_by_its_term_and_height() {
+    let (creator, phone) = (key(1), key(2));
+    let moved = TermHolders::of_parts(creator.clone(), Some((1, phone.clone(), 40)));
+    let held = |signer, term, height| Floor {
+        block: Some((term, height)),
+        ..floor(height / EPOCH, Some(signer))
+    };
+    // Below the cut the creator's block of term 0 stands, the phone's does not.
+    assert_eq!(judge(&held(&creator, 0, 35), &moved, Some((1, 40))), Ok(()));
+    assert!(matches!(
+        judge(&held(&phone, 0, 35), &moved, Some((1, 40))),
+        Err(FloorRefusal::Unheld { .. })
+    ));
+    // Above the cut a block of term 0 is void whoever signed it, and the
+    // holder's block must carry its term.
+    assert!(matches!(
+        judge(&held(&creator, 0, 45), &moved, Some((1, 40))),
+        Err(FloorRefusal::Unheld { .. })
+    ));
+    assert_eq!(judge(&held(&phone, 1, 45), &moved, Some((1, 40))), Ok(()));
+    assert!(matches!(
+        judge(&held(&phone, 1, 40), &moved, Some((1, 40))),
+        Err(FloorRefusal::Unheld { .. })
+    ));
 }

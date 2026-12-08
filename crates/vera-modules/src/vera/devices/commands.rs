@@ -49,12 +49,20 @@ impl VeraModule {
     }
 
     /// Remove the listed `device` in the block at `height`, keeping its record.
+    ///
+    /// The device that proposed the block holds its term: removing it would
+    /// take its voter key out of the next committee and leave the home
+    /// without finality until a term change. The owner moves the term to
+    /// another device first.
     pub(in crate::vera) fn remove_device(&mut self, device: &[u8; 32], height: u64) -> Result<()> {
         let devices = self.devices()?;
         let entry = devices
             .get(device)
             .filter(|entry| entry.removed.is_none())
             .ok_or(DeviceError::NotListed)?;
+        if self.block_proposer() == Some(*device) {
+            return Err(DeviceError::TermHolder);
+        }
         let voters = self.device_voters()?;
         if voters.len() == 1 && voters[0].0 == *device {
             return Err(DeviceError::LastVoter);

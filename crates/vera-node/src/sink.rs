@@ -40,6 +40,24 @@ pub type FinalizationLookup = Arc<
         + Sync,
 >;
 
+/// Async lookup for a finalized block above a height that marshal holds
+/// together with its finalization: it certifies every block below it.
+pub type CertifierLookup = Arc<
+    dyn Fn(u64) -> Pin<Box<dyn Future<Output = Option<(Block, FinalizationArtifacts)>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What a home's sink checks every finalized block against.
+#[derive(Clone)]
+struct HeldTerms {
+    holders: crate::term::TermHolders,
+    certifier: CertifierLookup,
+    /// Height through which a finalization by its term's holder certifies
+    /// the blocks this sink was handed.
+    vouched: Arc<std::sync::atomic::AtomicU64>,
+}
+
 /// Everything the node does with a finalized block once its state is readable.
 #[derive(Clone)]
 pub struct NodeSink {
@@ -61,10 +79,8 @@ pub struct NodeSink {
     checkpoint_capture: Option<CheckpointCapture>,
     transport_archive: Option<crate::validator_transport::TransportArchive>,
     device_transport: Option<crate::validator_transport::ValidatorUpgrader>,
-    term_holders: Option<(
-        crate::term::TermHolders,
-        tokio::sync::mpsc::UnboundedSender<crate::TermRefusal>,
-    )>,
+    term_holders: Option<HeldTerms>,
+    refused: Option<tokio::sync::mpsc::UnboundedSender<crate::TermRefusal>>,
     #[cfg(feature = "fault-injection")]
     crash_directory: Option<std::path::PathBuf>,
 }
@@ -163,31 +179,90 @@ impl NodeSink {
         self
     }
 
-    /// Refuse a home's finalized block that a device not holding its term
-    /// signed, sending the refusal to `refused`, whose receiver ends the node.
+    /// Refuse a home's finalized block unless the device holding its term
+    /// certified it, sending the refusal to `refused`, whose receiver ends
+    /// the node. `certifier` names the finalization that certifies a block
+    /// without one of its own.
     pub(crate) fn with_term_holders(
         mut self,
         holders: Option<crate::term::TermHolders>,
         refused: tokio::sync::mpsc::UnboundedSender<crate::TermRefusal>,
+        certifier: CertifierLookup,
     ) -> Self {
-        self.term_holders = holders.map(|holders| (holders, refused));
+        self.refused = Some(refused);
+        self.term_holders = holders.map(|holders| HeldTerms {
+            holders,
+            certifier,
+            vouched: Arc::default(),
+        });
         self
     }
 
-    /// The refusal of a home block whose finalization a device that does
-    /// not hold the block's term signed.
+    /// End the node with `refusal`, leaving the block unacknowledged.
+    async fn refuse(&self, refusal: crate::TermRefusal) {
+        tracing::error!(%refusal, "refusing a finalized block");
+        let refused = self
+            .refused
+            .as_ref()
+            .expect("a sink that refuses blocks reports the refusal");
+        let _ = refused.send(refusal);
+        std::future::pending::<()>().await;
+    }
+
+    /// The refusal of a home block that the holder of its term did not
+    /// certify.
+    ///
+    /// A block with a finalization of its own needs the holder's signature
+    /// on it. A block that marshal took as an ancestor has none: the
+    /// finalization that certifies it is the highest marshal holds, and the
+    /// holder of that block's term must have signed it. Nothing is applied
+    /// on a signature that cannot be named.
     #[cfg(feature = "post-quantum")]
-    fn unheld_signature(
+    async fn unheld(
         &self,
         block: &Block,
         artifacts: Option<&FinalizationArtifacts>,
     ) -> Option<crate::TermRefusal> {
-        let (holders, _) = self.term_holders.as_ref()?;
-        let signer = self
-            .checkpoint_capture
-            .as_ref()?
-            .home_signer(block, &artifacts?.finalization)?;
-        holders.refusal(block.height, &signer)
+        use std::sync::atomic::Ordering;
+
+        let held = self.term_holders.as_ref()?;
+        let capture = self.checkpoint_capture.as_ref()?;
+        let name = |block: &Block, artifacts: &FinalizationArtifacts| {
+            capture
+                .home_signer(block, &artifacts.finalization)
+                .map_err(|reason| crate::TermRefusal::Unheld {
+                    height: block.height,
+                    reason,
+                })
+        };
+        if let Some(artifacts) = artifacts {
+            return match name(block, artifacts) {
+                Ok(signer) => held.holders.refusal(&signer),
+                Err(refusal) => Some(refusal),
+            };
+        }
+        if let Some(refusal) = held.holders.misplaced(block.term, block.height) {
+            return Some(refusal);
+        }
+        if block.height <= held.vouched.load(Ordering::Acquire) {
+            return None;
+        }
+        let uncertified = crate::TermRefusal::Uncertified {
+            height: block.height,
+        };
+        let Some((certifier, artifacts)) = (held.certifier)(block.height).await else {
+            return Some(uncertified);
+        };
+        if certifier.height <= block.height {
+            return Some(uncertified);
+        }
+        match name(&certifier, &artifacts) {
+            Ok(signer) => held.holders.refusal(&signer).or_else(|| {
+                held.vouched.store(certifier.height, Ordering::Release);
+                None
+            }),
+            Err(refusal) => Some(refusal),
+        }
     }
 
     /// Build the sink from its parts.
@@ -212,9 +287,33 @@ impl NodeSink {
             transport_archive: None,
             device_transport: None,
             term_holders: None,
+            refused: None,
             #[cfg(feature = "fault-injection")]
             crash_directory: None,
         }
+    }
+}
+
+/// The refusal a node ends with when the committee a boundary block
+/// publishes cannot be kept. A failure of the node's own storage is no
+/// refusal: finalization stops before the block is acknowledged.
+fn committee_refusal(
+    block: &Block,
+    error: crate::checkpoint_capture::CaptureError,
+) -> crate::TermRefusal {
+    use crate::checkpoint_capture::CaptureError;
+
+    let height = block.height;
+    match error {
+        CaptureError::KeptConflict { epoch } => crate::TermRefusal::CommitteeConflict { epoch, height },
+        CaptureError::Uncertified { .. } => crate::TermRefusal::Uncertified { height },
+        error if error.is_local() => {
+            panic!("save authenticated committee evidence before acknowledging its boundary: {error}")
+        }
+        error => crate::TermRefusal::CommitteeRefused {
+            height,
+            reason: error.to_string(),
+        },
     }
 }
 
@@ -273,13 +372,8 @@ impl FinalizedSink for NodeSink {
         // Marshal serves lookups independently of the stateful callback.
         let artifacts = (self.finalization_lookup)(block.height).await;
         #[cfg(feature = "post-quantum")]
-        if let Some(refusal) = self.unheld_signature(block, artifacts.as_ref()) {
-            tracing::error!(%refusal, "refusing a finalized block");
-            if let Some((_, refused)) = &self.term_holders {
-                let _ = refused.send(refusal);
-            }
-            // The block stays unacknowledged while the node stops.
-            std::future::pending::<()>().await;
+        if let Some(refusal) = self.unheld(block, artifacts.as_ref()).await {
+            self.refuse(refusal).await;
         }
         let mut records = records.into_iter();
         if let Some(capture) = &self.checkpoint_capture
@@ -293,20 +387,27 @@ impl FinalizedSink for NodeSink {
                     .next()
                     .expect("successor boundary has a captured backup device record")
             });
-            let artifacts = artifacts
-                .as_ref()
-                .expect("checkpoint boundary must have a direct finalization");
-            let material = self.light_index.get_epoch_material(artifacts.epoch);
-            capture
-                .persist(
-                    block,
-                    &artifacts.finalization,
-                    material.as_ref(),
-                    record,
-                    backup_device,
-                )
-                .await
-                .expect("save authenticated committee evidence before acknowledging its boundary");
+            // A boundary that marshal took as an ancestor has no
+            // finalization of its own: the committee it publishes must be
+            // the one a later finalization already certified.
+            let outcome = match artifacts.as_ref() {
+                Some(artifacts) => {
+                    let material = self.light_index.get_epoch_material(artifacts.epoch);
+                    capture
+                        .persist(
+                            block,
+                            &artifacts.finalization,
+                            material.as_ref(),
+                            record,
+                            backup_device,
+                        )
+                        .await
+                }
+                None => capture.agree(block, &record),
+            };
+            if let Err(error) = outcome {
+                self.refuse(committee_refusal(block, error)).await;
+            }
         }
         if let (Some(archive), Some(record)) = (&self.transport_archive, records.next()) {
             if let Some(artifacts) = &artifacts {

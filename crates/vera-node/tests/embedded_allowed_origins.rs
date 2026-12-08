@@ -75,3 +75,61 @@ async fn without_origins_the_listener_refuses_every_preflight() {
     assert!(!response.contains("access-control-"));
     node.stop().await.unwrap();
 }
+
+async fn upgrade(address: SocketAddr, origin: Option<&str>) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let origin = origin.map_or_else(String::new, |origin| format!("Origin: {origin}\r\n"));
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\n{origin}Connection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = vec![0; 256];
+        let read = stream.read(&mut response).await.unwrap();
+        String::from_utf8_lossy(&response[..read]).to_ascii_lowercase()
+    })
+    .await
+    .unwrap()
+}
+
+async fn post(address: SocketAddr, origin: Option<&str>) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let origin = origin.map_or_else(String::new, |origin| format!("Origin: {origin}\r\n"));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"vera_nodeStatus","params":[]}"#;
+        let request = format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\n{origin}Content-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        String::from_utf8_lossy(&response).to_ascii_lowercase()
+    })
+    .await
+    .unwrap()
+}
+
+/// With no origin configured a browser page reads nothing on either
+/// transport, and a client that sends no `Origin` is served on both.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_origins_a_page_reads_nothing_over_http_or_websocket() {
+    let directory = tempfile::tempdir().unwrap();
+    let node = EmbeddedNode::start(config(directory.path())).await.unwrap();
+    let address = node.rpc_addr().unwrap();
+
+    let page = upgrade(address, Some("https://other.example")).await;
+    assert!(page.starts_with("http/1.1 403"), "{page}");
+    let client = upgrade(address, None).await;
+    assert!(client.starts_with("http/1.1 101"), "{client}");
+
+    let page = post(address, Some("https://other.example")).await;
+    assert!(page.starts_with("http/1.1 200"), "{page}");
+    assert!(!page.contains("access-control-"), "{page}");
+    let client = post(address, None).await;
+    assert!(client.starts_with("http/1.1 200"), "{client}");
+    node.stop().await.unwrap();
+}

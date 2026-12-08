@@ -7,7 +7,8 @@
 //! against the one key it names and is attributable to that device.
 //!
 //! A scheme built for a node that knows the term's holder accepts only the
-//! holder's key; every scheme refuses a device whose removal the node has
+//! holder's key, and none when the epoch's committee does not list the
+//! holder; every scheme refuses a device whose removal the node has
 //! executed.
 
 use std::{collections::BTreeSet, sync::Arc};
@@ -90,13 +91,24 @@ pub(crate) enum HomeSchemeError {
     WrongKey,
 }
 
+/// Whose signatures a home epoch's scheme accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accepts {
+    /// Any listed device: the node knows no holder for the epoch's blocks.
+    Listed,
+    /// The device at this index alone: the holder of the term.
+    Holder(u8),
+    /// No device: the term's holder is not listed in the epoch's committee.
+    Nobody,
+}
+
 /// A home epoch's scheme on one node.
 #[derive(Clone, Debug)]
 pub(crate) struct HomeScheme {
     namespace: Namespace,
     voters: Arc<[(PublicKey, VoterKey)]>,
     participants: Set<PublicKey>,
-    holder: Option<u8>,
+    accepts: Accepts,
     signer: Option<(u8, VoterSigningKey)>,
     removed: RemovedDevices,
     floor: Option<bytes::Bytes>,
@@ -121,7 +133,7 @@ impl HomeScheme {
             namespace: Namespace::new(namespace),
             voters,
             participants: Set::from_iter_dedup([leader]),
-            holder: None,
+            accepts: Accepts::Listed,
             signer: None,
             removed,
             floor: None,
@@ -136,7 +148,20 @@ impl HomeScheme {
         removed: RemovedDevices,
     ) -> Result<Self, HomeSchemeError> {
         let mut scheme = Self::verifier(namespace, voters, Some(holder), removed)?;
-        scheme.holder = Some(scheme.index_of(holder)?);
+        scheme.accepts = Accepts::Holder(scheme.index_of(holder)?);
+        Ok(scheme)
+    }
+
+    /// Accept no device's key: the node knows the term's holder, and the
+    /// epoch's committee does not list it. Only the finalization of the
+    /// floor the node starts on verifies ([`Self::with_floor`]).
+    pub(crate) fn closed(
+        namespace: &[u8],
+        voters: Arc<[(PublicKey, VoterKey)]>,
+        removed: RemovedDevices,
+    ) -> Result<Self, HomeSchemeError> {
+        let mut scheme = Self::verifier(namespace, voters, None, removed)?;
+        scheme.accepts = Accepts::Nobody;
         Ok(scheme)
     }
 
@@ -149,7 +174,7 @@ impl HomeScheme {
         removed: RemovedDevices,
     ) -> Result<Self, HomeSchemeError> {
         let mut scheme = Self::holder(namespace, voters, identity, removed)?;
-        let index = scheme.holder.expect("a holder scheme names its holder");
+        let index = scheme.index_of(identity)?;
         if scheme.voters[usize::from(index)].1 != key.public_key() {
             return Err(HomeSchemeError::WrongKey);
         }
@@ -188,7 +213,12 @@ impl HomeScheme {
         if self.removed.contains(identity) {
             return false;
         }
-        if self.holder.is_some_and(|holder| holder != signed.device)
+        let unheld = match self.accepts {
+            Accepts::Listed => false,
+            Accepts::Holder(holder) => holder != signed.device,
+            Accepts::Nobody => true,
+        };
+        if unheld
             && !(matches!(subject, Subject::Finalize { .. })
                 && self
                     .floor

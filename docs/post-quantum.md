@@ -205,8 +205,9 @@ committee before it and keeps it in memory. `Mldsa65LiveFinality` and
 or submit requests. A page on another origin reaches the node's RPC when the
 node lists that origin in `[rpc] allowed_origins` (see
 [operating.md](operating.md#configuration-knobs-operators-own)); without it the
-node sends no CORS headers and a page needs the same origin, for instance
-through a reverse proxy. Commonware enables `getrandom`'s JavaScript backend on
+node sends no CORS headers and refuses a WebSocket upgrade that carries an
+`Origin`, so a page needs the same origin for HTTP, for instance through a
+reverse proxy, and its origin listed for a WebSocket. Commonware enables `getrandom`'s JavaScript backend on
 `wasm32`, so the application needs no `getrandom` feature of its own.
 
 CI builds the three crates for `wasm32-unknown-unknown`, runs strict Clippy on

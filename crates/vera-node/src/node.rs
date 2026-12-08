@@ -450,10 +450,27 @@ pub async fn run_node_with_options(
     // signed by another device than its term's holder, where the node knows it.
     if genesis.is_home() {
         let holders =
-            crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
+            crate::term::TermHolders::kept(
+            crate::solo::creator(&genesis)?,
+            &term_record,
+            &config.data_dir,
+        )?;
         let followed = followed(is_backup, &peers, &holders);
-        runtime.hold_term(followed.clone());
+        // Blocks at or below the cut are earlier holders': a node that has
+        // not reached it still fetches them.
+        let earlier_through = term_record
+            .deciding()
+            .map(|held| held.change().cut.height)
+            .filter(|cut| history.head_height() < *cut)
+            .map(|cut| Epoch::new(cut / blocks_per_epoch.get()));
+        runtime.hold_term(followed.clone(), earlier_through);
         devices.hold(followed.clone());
+        if let Some(capture) = &checkpoint_capture {
+            // Evidence reaches this node from its own storage and from the
+            // device it follows; what a later term voided goes first.
+            capture.hold_home_terms(holders.terms().clone().from_followed_device());
+            capture.drop_void_evidence(&history, holders.terms())?;
+        }
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
@@ -720,9 +737,20 @@ pub async fn run_node_with_options(
         (Some(capture), true) => {
             let capture = capture.clone();
             let (sender, receiver) = committee_network;
+            // A backup takes committees from the device it follows alone.
+            let source = if is_backup {
+                let holders = crate::term::TermHolders::kept(
+                    crate::solo::creator(&genesis)?,
+                    &term_record,
+                    &config.data_dir,
+                )?;
+                Some(followed(is_backup, &peers, &holders).clone())
+            } else {
+                None
+            };
             state_resolver_handles.push(
                 context.child("committee_peer").spawn(move |_| {
-                    crate::committee_peer::run(sender, receiver, capture, is_backup)
+                    crate::committee_peer::run(sender, receiver, capture, source)
                 }),
             );
         }
@@ -785,7 +813,11 @@ pub async fn run_node_with_options(
     let mut probe_participants = epoch_info.participants();
     if genesis.is_home() {
         let holders =
-            crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
+            crate::term::TermHolders::kept(
+            crate::solo::creator(&genesis)?,
+            &term_record,
+            &config.data_dir,
+        )?;
         probe_participants.dealers = commonware_utils::ordered::Set::from_iter_dedup([followed(
             is_backup, &peers, &holders,
         )
@@ -866,7 +898,11 @@ pub async fn run_node_with_options(
     {
         let home_holders = home_backup
             .map(|_| {
-                crate::term::TermHolders::of_record(crate::solo::creator(&genesis)?, &term_record)
+                crate::term::TermHolders::kept(
+                    crate::solo::creator(&genesis)?,
+                    &term_record,
+                    &config.data_dir,
+                )
             })
             .transpose()?;
         if let Some(capture) = home_backup {
@@ -903,6 +939,7 @@ pub async fn run_node_with_options(
                     blocks_per_epoch: blocks_per_epoch.get(),
                     at_cut,
                     cut_block_term,
+                    block: None,
                 };
                 let cut = term_record
                     .deciding()
@@ -1017,7 +1054,11 @@ pub async fn run_node_with_options(
     if let Some(floor) = start_floor {
         if genesis.is_home() {
             let holders =
-                crate::term::TermHolders::of_record(crate::solo::creator(&genesis)?, &term_record)?;
+                crate::term::TermHolders::kept(
+                    crate::solo::creator(&genesis)?,
+                    &term_record,
+                    &config.data_dir,
+                )?;
             let epoch = floor.proposal.round.epoch();
             let signer = runtime.home_signer(epoch, &floor.certificate);
             let deciding = term_record.deciding().map(|held| held.change());
@@ -1032,6 +1073,7 @@ pub async fn run_node_with_options(
                 blocks_per_epoch: blocks_per_epoch.get(),
                 at_cut,
                 cut_block_term,
+                block: crate::home_floor::held_block(&history, &floor.proposal.payload)?,
             };
             let cut = deciding.map(|change| (change.term, change.cut.height));
             crate::home_floor::judge(&judged, &holders, cut).map_err(|refusal| {
@@ -1250,11 +1292,51 @@ pub async fn run_node_with_options(
             })
         })
     });
+    let certifier_marshal = marshal.clone();
+    let certifier_lookup: crate::sink::CertifierLookup = Arc::new(move |above| {
+        let marshal = certifier_marshal.clone();
+        Box::pin(async move {
+            // Marshal may hold its highest finalization without the block.
+            let mut found = None;
+            if let Some(block) = marshal.get_block(Identifier::Latest).await
+                && block.height > above
+                && let Some(finalization) =
+                    marshal.get_finalization(Height::new(block.height)).await
+                && block.digest() == finalization.proposal.payload
+            {
+                found = Some((block, finalization));
+            }
+            if found.is_none() {
+                for height in (above + 1..).take(CERTIFIER_SCAN) {
+                    let Some(finalization) =
+                        marshal.get_finalization(Height::new(height)).await
+                    else {
+                        continue;
+                    };
+                    let block = marshal
+                        .get_block(Identifier::Height(Height::new(height)))
+                        .await?;
+                    found = Some((block, finalization));
+                    break;
+                }
+            }
+            let (block, finalization) = found?;
+            (block.digest() == finalization.proposal.payload).then(|| {
+                let artifacts = FinalizationArtifacts {
+                    epoch: finalization.proposal.round.epoch().get(),
+                    certificate: finalization.certificate.encode().to_vec(),
+                    finalization: finalization.encode().to_vec(),
+                };
+                (block, artifacts)
+            })
+        })
+    });
     let (term_refused, mut term_refusals) = ::tokio::sync::mpsc::unbounded_channel();
     let term_holders = if genesis.is_home() {
-        Some(crate::term::TermHolders::new(
+        Some(crate::term::TermHolders::kept(
             crate::solo::creator(&genesis)?,
-            term_record.deciding(),
+            &term_record,
+            &config.data_dir,
         )?)
     } else {
         None
@@ -1279,7 +1361,7 @@ pub async fn run_node_with_options(
     .with_device_transport(device_transport.clone())
     .with_history_retention(history_retention)
     .with_devices(roster.clone())
-    .with_term_holders(term_holders, term_refused.clone());
+    .with_term_holders(term_holders.clone(), term_refused.clone(), certifier_lookup);
     #[cfg(feature = "fault-injection")]
     let sink = sink.with_crash_directory(config.data_dir.clone());
     hold.attach({
@@ -1362,6 +1444,8 @@ pub async fn run_node_with_options(
     let sync_history_peer = history_peer.clone();
     let sync_status = node_state.clone();
     let sync_term = term.clone();
+    #[cfg(feature = "post-quantum")]
+    let sync_home = term_holders.clone().zip(checkpoint_capture.clone());
     let handing_off = crate::snapshot_refresh::HandingOff::default();
     let sync_handing_off = handing_off.clone();
     let sync_refused = term_refused.clone();
@@ -1394,6 +1478,33 @@ pub async fn run_node_with_options(
                     let selected = selected.inner();
                     // A snapshot does not pass through execution, so the term of
                     // the block it is taken at is checked here.
+                    // Nor through the sink: the holder of its term signed it,
+                    // or a certificate this device holds cuts at it.
+                    #[cfg(feature = "post-quantum")]
+                    if let Some((holders, capture)) = &sync_home {
+                        let height = selected.height;
+                        let refusal = match sync_marshal.get_finalization(anchor.height).await {
+                            Some(finalization) => {
+                                match capture.home_signer(selected, &finalization.encode()) {
+                                    Ok(signer) => holders.refusal(&signer),
+                                    Err(reason) => {
+                                        Some(crate::TermRefusal::Unheld { height, reason })
+                                    }
+                                }
+                            }
+                            None => Some(crate::TermRefusal::Uncertified { height }),
+                        };
+                        let at_cut = holders
+                            .terms()
+                            .changes()
+                            .any(|change| change.cut.block == selected.id().0);
+                        if let Some(refusal) = refusal.filter(|refusal| {
+                            !(at_cut && matches!(refusal, crate::TermRefusal::HolderUnknown { .. }))
+                        }) {
+                            let _ = sync_refused.send(refusal);
+                            return std::future::pending().await;
+                        }
+                    }
                     if !sync_term.admits(selected.height, selected.term) {
                         let _ = sync_refused.send(crate::TermRefusal::LowerTerm {
                             height: selected.height,
@@ -2116,6 +2227,9 @@ pub(crate) const fn block_cfg() -> vera_domain::BlockCfg {
         },
     }
 }
+
+/// Heights above a block that are searched for the finalization certifying it.
+const CERTIFIER_SCAN: usize = 4096;
 
 const fn sync_config() -> SyncEngineConfig {
     SyncEngineConfig {

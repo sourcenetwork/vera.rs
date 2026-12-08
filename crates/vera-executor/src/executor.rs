@@ -245,6 +245,7 @@ impl VeraExecutor {
         parent: ModuleSnapshot,
     ) -> Result<(ExecutionOutcome, ModuleSnapshot), ExecutionError> {
         let ModuleSnapshot { mut modules } = parent;
+        modules.vera.set_block_proposer(context.proposer);
 
         let block_ctx = BlockExecCtx {
             genesis_id: self.config.genesis_id,

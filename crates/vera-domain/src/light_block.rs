@@ -34,6 +34,10 @@ mod home;
 #[cfg(feature = "post-quantum")]
 pub use home::{HOME_SIGNATURE_BYTES, MAX_HOME_VOTERS};
 #[cfg(feature = "post-quantum")]
+mod home_terms;
+#[cfg(feature = "post-quantum")]
+pub use home_terms::{HomeStanding, HomeTerms};
+#[cfg(feature = "post-quantum")]
 mod mldsa;
 #[cfg(feature = "post-quantum")]
 pub use mldsa::{
@@ -311,6 +315,45 @@ pub enum LightBlockError {
         /// Term of the certified block.
         term: u64,
     },
+    /// A home's block is in a term above the newest whose certificate the verifier holds.
+    #[error("block of term {term} has no verified certificate; term {certified} is certified")]
+    TermNotCertified {
+        /// Term of the certified block.
+        term: u64,
+        /// The newest term the verifier holds.
+        certified: u64,
+    },
+    /// A home's block carries a term at or below the cut that term starts above.
+    #[error("block {height} of term {term} is not above the term's cut at {cut}")]
+    TermBelowCut {
+        /// Term of the certified block.
+        term: u64,
+        /// Height of the certified block.
+        height: u64,
+        /// Height of the term's cut.
+        cut: u64,
+    },
+    /// A home's block lies above the cut of a later term, which voids it.
+    #[error("block {height} of term {term} is above the cut at {cut} of term {voided_by}")]
+    VoidedTerm {
+        /// Term of the certified block.
+        term: u64,
+        /// Height of the certified block.
+        height: u64,
+        /// The later term whose cut the block lies above.
+        voided_by: u64,
+        /// Height of that term's cut.
+        cut: u64,
+    },
+    /// A home's changed committee is certified in a term whose holder the verifier does not know.
+    #[error("the holder of term {term}, which certifies a changed committee, is not known")]
+    TermHolderUnknown {
+        /// Term of the certifying block.
+        term: u64,
+    },
+    /// A successor committee names another signature scheme than its predecessor.
+    #[error("a successor committee does not change the signature scheme")]
+    SchemeChange,
     /// There is no trusted committee for the epoch of the certified block.
     #[error("no trusted finality committee for epoch {0}")]
     UntrustedFinalityEpoch(u64),
@@ -521,6 +564,8 @@ struct CertificationTarget {
     epoch_end: bool,
     #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
     term: u64,
+    #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
+    height: u64,
 }
 
 impl CertificationTarget {
@@ -567,6 +612,7 @@ impl CertificationTarget {
             proposal,
             epoch_end: certified_epoch_end,
             term: certified_term,
+            height: certified_height,
         })
     }
 

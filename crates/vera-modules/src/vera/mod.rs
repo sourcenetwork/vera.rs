@@ -69,12 +69,26 @@ type Result<T> = std::result::Result<T, VeraError>;
 #[derive(Clone, Debug, Default)]
 pub struct VeraModule {
     pub(crate) store: InMemoryKvStore,
+    /// Consensus identity that proposed the block being executed: in a home,
+    /// the device holding the block's term. Not state; the executor sets it
+    /// for each block and a dry run leaves it unset.
+    proposer: Option<[u8; 32]>,
 }
 
 impl VeraModule {
     /// Create a new Vera module instance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Name the consensus identity that proposed the block about to execute.
+    pub const fn set_block_proposer(&mut self, proposer: Option<[u8; 32]>) {
+        self.proposer = proposer;
+    }
+
+    /// The consensus identity that proposed the block being executed.
+    pub(crate) const fn block_proposer(&self) -> Option<[u8; 32]> {
+        self.proposer
     }
 
     /// Read access to the underlying KV store (for serialization).
@@ -84,7 +98,10 @@ impl VeraModule {
 
     /// Reconstruct from a deserialized store.
     pub const fn from_store(store: InMemoryKvStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            proposer: None,
+        }
     }
 
     // ── Msg handlers ────────────────────────────────────────────────────

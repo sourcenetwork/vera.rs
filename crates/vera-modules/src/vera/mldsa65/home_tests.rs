@@ -212,3 +212,73 @@ fn the_last_voter_of_a_home_is_not_removed() {
     );
     module.remove_device(&device(2), 302).unwrap();
 }
+
+/// The validator of a home with an ML-DSA key of `purpose` signed for `sequence`.
+fn validator_enrollment(
+    module: &VeraModule,
+    key: &SigningKey,
+    purpose: KeyPurpose,
+) -> super::super::ValidatorKeyEnrollment {
+    let identity = device(1);
+    let address = consensus_address(&identity);
+    let admission = module
+        .registry_member(address)
+        .unwrap()
+        .unwrap()
+        .admission;
+    let mut rng = StdRng::seed_from_u64(9);
+    match purpose {
+        KeyPurpose::Finality => super::super::ValidatorKeyEnrollment::sign(
+            &GENESIS,
+            1,
+            address.into(),
+            identity,
+            admission,
+            key,
+            &mut rng,
+        ),
+        KeyPurpose::Transport => super::super::ValidatorKeyEnrollment::sign_transport(
+            &GENESIS,
+            1,
+            address.into(),
+            identity,
+            admission,
+            key,
+            &mut rng,
+        ),
+    }
+    .unwrap()
+}
+
+#[test]
+fn no_operator_command_changes_a_homes_finality_committee() {
+    let mut module = home(&[1, 2]);
+    let key = SigningKey::from_seed(&[0x77; 32]);
+    let refused = |result: std::result::Result<(), crate::vera::VeraError>| {
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("a home's committee is its device voter keys"),
+            "{error}"
+        );
+    };
+    let enrollment = validator_enrollment(&module, &key, KeyPurpose::Finality);
+    refused(module.enroll_mldsa65_validator_key(&enrollment, &GENESIS, 1, KeyPurpose::Finality));
+    module.record_consensus_roster(1, &[device(1)]).unwrap();
+    let forged = PublishedCheckpoint {
+        genesis_id: GENESIS,
+        epoch: 1,
+        scheme: super::super::CommitteeScheme::MlDsa65,
+        validators: vec![super::super::ValidatorKey {
+            identity: device(1),
+            public_key: key.public_key(),
+        }],
+    };
+    refused(module.publish_mldsa65_successor(
+        GENESIS,
+        1,
+        forged.publication_digest().unwrap(),
+        KeyPurpose::Finality,
+    ));
+    // The home publishes its own committee at the boundary, undisturbed.
+    module.publish_home_committee(0, GENESIS).unwrap();
+}

@@ -60,6 +60,8 @@ fn finality(first: &Mldsa65Checkpoint) -> FinalityRegistration {
     FinalityRegistration {
         epoch_length: EPOCH,
         checkpoint: hex::encode(borsh::to_vec(&published(first)).unwrap()),
+        creator: (first.scheme == vera_domain::CommitteeScheme::HomeMlDsa65)
+            .then(|| first.validators[0].0.as_ref().try_into().unwrap()),
     }
 }
 
@@ -403,6 +405,31 @@ fn a_committee_not_certified_by_its_predecessor_is_refused() {
     assert_success(&receipts[4]);
     let registered = modules.registered_deployment(&deployment).unwrap();
     assert_eq!(registered.finality.unwrap().known_epoch, 1);
+}
+
+#[test]
+fn a_changed_committee_is_admitted_only_when_the_holder_of_its_term_certified_it() {
+    let (before, _, root, proofs) = admitting_third_device();
+    let first = before.checkpoint(0);
+    let deployment = keyless_id(&first);
+    // An unchanged committee is the one already held, whichever listed
+    // device certified it.
+    let epoch_one = evidence(&before, 1, 1, root, proofs[0].clone());
+    // The listed device at index 1 holds no term. It certifies a committee
+    // with a key added, which would let it finalize alone from epoch 2 on.
+    let by_listed = evidence(&before, 1, 2, root, proofs[1].clone());
+    let by_holder = evidence(&before, 0, 2, root, proofs[1].clone());
+    let (receipts, modules) = run(
+        administered(vec![home_registration(&first)]),
+        vec![
+            advance(deployment, &[epoch_one.clone(), by_listed]),
+            advance(deployment, &[epoch_one, by_holder]),
+        ],
+    );
+    assert_refused(&receipts[0], RefusalKind::InvalidProof, ANCHOR_GAS);
+    assert_success(&receipts[1]);
+    let registered = modules.registered_deployment(&deployment).unwrap();
+    assert_eq!(registered.finality.unwrap().known_epoch, 2);
 }
 
 #[test]

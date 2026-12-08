@@ -94,9 +94,21 @@ pub struct HomeTrustRoot {
     /// The borsh-encoded committee of epoch 0, for
     /// [`vera_client::administration::Mldsa65EvidenceStore::store_genesis_activation`].
     pub committee: Vec<u8>,
+    /// The home's creator: the device its genesis registry names, which
+    /// holds term 0.
+    pub creator: PublicKey,
 }
 
 impl HomeTrustRoot {
+    /// What the genesis record says of the home's terms: its creator holds
+    /// term 0. A client adds the change of every term certificate it
+    /// verifies, and gives the terms to its evidence store
+    /// ([`vera_client::administration::Mldsa65EvidenceStore::with_home_terms`]).
+    #[must_use]
+    pub fn terms(&self) -> vera_domain::HomeTerms {
+        vera_domain::HomeTerms::new(self.creator.clone())
+    }
+
     /// How another deployment's operators register this home to anchor its
     /// revisions, administered by `operators`: by its genesis block and the
     /// committee of epoch 0, with no consensus key. The identifier is the
@@ -115,6 +127,7 @@ impl HomeTrustRoot {
             finality: Some(vera_modules::vera::anchors::FinalityRegistration {
                 epoch_length: self.anchor.epoch_length.get(),
                 checkpoint: hex::encode(&self.committee),
+                creator: self.creator.as_ref().try_into().ok(),
             }),
         };
         let deployment = vera_modules::vera::anchors::keyless_deployment_id(
@@ -152,5 +165,6 @@ pub fn home_trust_root(record: &[u8], genesis_id: B256) -> anyhow::Result<Option
             activation_commitment: home.checkpoint.commitment(),
         },
         committee: home.record,
+        creator: crate::solo::creator(&genesis)?,
     }))
 }

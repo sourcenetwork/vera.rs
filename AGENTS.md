@@ -492,7 +492,8 @@ echoed, `Vary: Origin`, `POST`, `content-type`, max-age 600) and its responses
 carry `Access-Control-Allow-Origin`; credentials are never allowed. An
 unlisted origin gets no CORS header, a refused preflight and, on a WebSocket
 upgrade, a `403`; requests without `Origin` are unaffected. An empty list, the
-default, keeps cross-origin calls refused. See
+default, treats every origin as unlisted, so a WebSocket upgrade that carries
+an `Origin` is refused on it too. See
 docs/operating.md#configuration-knobs-operators-own.
 
 `vera-jsonrpc` serves HTTP + WebSocket JSON-RPC:

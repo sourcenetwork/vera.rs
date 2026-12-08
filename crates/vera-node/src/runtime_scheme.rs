@@ -22,11 +22,22 @@ pub(crate) struct RuntimeSchedule {
     voter: Option<(PublicKey, PathBuf)>,
     removed: RemovedDevices,
     /// The device that holds the newest term this node knows: the only
-    /// device whose votes a home's engine accepts.
-    holder: Arc<parking_lot::RwLock<Option<PublicKey>>>,
+    /// device whose votes and finalizations a home's node accepts.
+    holder: Arc<parking_lot::RwLock<Option<Held>>>,
     /// The encoded proposal of the finalized block consensus starts on,
     /// whose finalization any listed device may have signed.
     floor: Arc<parking_lot::RwLock<Option<bytes::Bytes>>>,
+}
+
+/// The holder of the newest term a home's node knows, and where the term
+/// starts.
+#[derive(Clone, Debug)]
+struct Held {
+    holder: PublicKey,
+    /// The last epoch that may hold a block the node still needs from an
+    /// earlier term: the epoch of the term's cut while the node's newest
+    /// block is below the cut. `None` once the node is at the cut or above.
+    earlier_through: Option<Epoch>,
 }
 
 impl RuntimeSchedule {
@@ -44,8 +55,17 @@ impl RuntimeSchedule {
 
     /// Accept a home's votes from `holder` alone in the engines started from
     /// here on: the device that holds the newest term this node knows.
-    pub(crate) fn hold_term(&self, holder: PublicKey) {
-        *self.holder.write() = Some(holder);
+    ///
+    /// Finalizations marshal takes from peers are held to the same rule
+    /// ([`Provider::scoped`]), except in the epochs through `earlier_through`:
+    /// a node whose newest block is below the term's cut still fetches blocks
+    /// that earlier holders finalized there, and its sink checks their
+    /// signers against each block's term.
+    pub(crate) fn hold_term(&self, holder: PublicKey, earlier_through: Option<Epoch>) {
+        *self.holder.write() = Some(Held {
+            holder,
+            earlier_through,
+        });
     }
 
     /// Accept the finalization of `proposal`, the block consensus starts
@@ -163,7 +183,15 @@ impl Provider for RuntimeSchedule {
     }
 
     fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Scheme>> {
-        self.schedule.borrow().as_ref()?.scoped(epoch)
+        let schedule = self.schedule.borrow().as_ref()?.clone();
+        if let Some(held) = self.holder.read().as_ref()
+            && held.earlier_through.is_none_or(|earlier| epoch > earlier)
+            && let Some(gated) =
+                schedule.holder_verifier(epoch, &held.holder, self.floor.read().clone())
+        {
+            return Some(Scoped::verifier(gated));
+        }
+        schedule.scoped(epoch)
     }
 
     fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
@@ -186,8 +214,9 @@ impl Provider for RuntimeSchedule {
                 }
             }
         }
-        if let Some(holder) = self.holder.read().as_ref()
-            && let Some(gated) = schedule.holder_verifier(epoch, holder, self.floor.read().clone())
+        if let Some(held) = self.holder.read().as_ref()
+            && let Some(gated) =
+                schedule.holder_verifier(epoch, &held.holder, self.floor.read().clone())
         {
             return Some(gated);
         }

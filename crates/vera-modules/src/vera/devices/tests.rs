@@ -452,3 +452,23 @@ fn validator_and_command_keys_require_distinct_keys() {
     );
     assert!(module.mldsa65_key_binding(&transport).is_none());
 }
+
+#[test]
+fn the_device_that_holds_the_term_is_not_removed() {
+    let mut module = VeraModule::new();
+    for device in 0..2 {
+        module.add_device(&key(device), 1).unwrap();
+    }
+    module.set_block_proposer(Some(key(0)));
+    assert_eq!(
+        module.remove_device(&key(0), 2),
+        Err(DeviceError::TermHolder)
+    );
+    assert_eq!(record(&module, 0).unwrap().removed, None);
+    module.remove_device(&key(1), 2).unwrap();
+
+    // Once the term moved, the block's proposer is the other device.
+    module.add_device(&key(1), 3).unwrap();
+    module.set_block_proposer(Some(key(1)));
+    module.remove_device(&key(0), 4).unwrap();
+}

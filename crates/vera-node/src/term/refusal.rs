@@ -137,6 +137,56 @@ pub enum TermRefusal {
         /// The device whose voter key signed the block's finalization.
         signer: Box<PublicKey>,
     },
+    /// A home's finalized block is in an earlier term than the newest this
+    /// device holds, and the device never held that term's certificate: it
+    /// cannot check who signed. It takes its stores again from the holder
+    /// instead of applying the block.
+    #[error("block {height} is in term {term}, whose holder this device does not know")]
+    HolderUnknown {
+        /// Height of the refused block.
+        height: u64,
+        /// The block's term.
+        term: u64,
+    },
+    /// A home's finalized block is not one the holder of its term signed:
+    /// the terms this device holds place no block of that term at its
+    /// height, its finalization does not verify, or no finalization
+    /// certifies it.
+    #[error("block {height} is not certified by the holder of its term: {reason}")]
+    Unheld {
+        /// Height of the refused block.
+        height: u64,
+        /// What the certification lacks.
+        #[source]
+        reason: vera_domain::LightBlockError,
+    },
+    /// The committee a finalized boundary block publishes does not verify
+    /// against the committees and terms this device holds.
+    #[error("block {height} publishes a committee that does not verify: {reason}")]
+    CommitteeRefused {
+        /// Height of the publishing block.
+        height: u64,
+        /// Why the committee was refused.
+        reason: String,
+    },
+    /// A home's finalized block has no finalization of its own, and marshal
+    /// holds none above it that certifies it.
+    #[error("block {height} has no finalization that certifies it")]
+    Uncertified {
+        /// Height of the refused block.
+        height: u64,
+    },
+    /// The committee evidence this device kept for an epoch names another
+    /// committee than the one its own finalized block publishes. The kept
+    /// evidence was removed; the next start certifies the committee from
+    /// the block.
+    #[error("the committee kept for epoch {epoch} is not the one block {height} publishes")]
+    CommitteeConflict {
+        /// The epoch whose committee the block publishes.
+        epoch: u64,
+        /// Height of the publishing block.
+        height: u64,
+    },
     /// A finalized block of a later term than this device holds does not
     /// extend the device's newest block: the device was replaced, and the
     /// term voids its blocks above the cut. It follows the term's holder

@@ -22,7 +22,7 @@ use super::{
 use crate::{Block, BlockId, CommitteeScheme, ConsensusDigest, ConsensusPublicKey, PublicKey};
 
 /// One ML-DSA-65 committee, scoped to an epoch of a specific deployment.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Mldsa65Checkpoint {
     /// Genesis identifier of the deployment the committee may finalize.
     pub genesis: BlockId,
@@ -71,17 +71,21 @@ impl Mldsa65Checkpoint {
     }
 }
 
-/// The device whose key finalized a home's block, and the term of the block it signed.
+/// The device whose key finalized a home's block, and the term and height
+/// of the block it signed.
 ///
-/// A home finalizes with one signature by any device key its committee lists.
-/// A verifier that knows which device holds `term` compares it with `device`
-/// ([`HomeSigner::check_holder`]); one that does not accepts any listed device.
+/// A home finalizes with one signature by a device key its committee lists,
+/// and only the holder of a block's term may sign it. A verifier judges the
+/// signer against the terms it holds ([`super::HomeTerms::judge`]), or
+/// compares it with a holder it knows ([`HomeSigner::check_holder`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HomeSigner {
     /// Identity of the device whose voter key signed.
     pub device: PublicKey,
     /// Term of the certified block: the requested block or its certifying descendant.
     pub term: u64,
+    /// Height of the certified block.
+    pub height: u64,
 }
 
 impl HomeSigner {
@@ -136,7 +140,7 @@ pub enum Mldsa65CheckpointError {
 }
 
 /// Verify finality against a checkpoint that matches an independently trusted commitment.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Mldsa65EpochTrust {
     checkpoint: Mldsa65Checkpoint,
     namespace: Namespace,
@@ -256,6 +260,7 @@ impl Mldsa65EpochTrust {
                 Ok(Some(HomeSigner {
                     device: validators[index].0.clone(),
                     term: target.term,
+                    height: target.height,
                 }))
             }
         }
@@ -306,12 +311,13 @@ impl FinalityTrust for Mldsa65EpochTrust {
 ///
 /// An optional legacy key authorizes historical signatures before activation.
 /// The committees each authorize one epoch. Unknown post-activation epochs fail closed.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Mldsa65TransitionTrust {
     historical_key: Option<ConsensusPublicKey>,
     activation: Mldsa65EpochTrust,
     successors: BTreeMap<u64, Mldsa65EpochTrust>,
     epoch_length: NonZeroU64,
+    home: super::HomeTerms,
 }
 
 impl Mldsa65TransitionTrust {
@@ -350,7 +356,34 @@ impl Mldsa65TransitionTrust {
             activation,
             successors: BTreeMap::new(),
             epoch_length,
+            home: super::HomeTerms::unknown(),
         }
+    }
+
+    /// Judge the certifier of a home's next committee against `terms`: the
+    /// creator and the term certificates the caller verified.
+    ///
+    /// Without them a home's schedule extends only by an unchanged committee.
+    #[must_use]
+    pub fn with_home_terms(mut self, terms: super::HomeTerms) -> Self {
+        self.home = terms;
+        self
+    }
+
+    /// Replace the terms a home's successors are judged against.
+    pub fn set_home_terms(&mut self, terms: super::HomeTerms) {
+        self.home = terms;
+    }
+
+    /// Hold `change`, the change of a term certificate the caller verified.
+    pub fn hold_term(&mut self, change: crate::TermChange) {
+        self.home.hold(change);
+    }
+
+    /// The terms of the home a successor's certifier is judged against.
+    #[must_use]
+    pub const fn home_terms(&self) -> &super::HomeTerms {
+        &self.home
     }
 
     /// Add a later committee whose commitment was authenticated independently.
@@ -544,20 +577,23 @@ impl Mldsa65TransitionTrust {
     ///
     /// The block containing the record may be older than its certifying block.
     /// The certifying epoch must be exactly one before `successor_epoch`.
+    /// In a home's epoch the device that signed is returned: the caller
+    /// judges it against the home's terms before it trusts the record.
     pub fn finalized_for_successor(
         &self,
         light: &LightBlock,
         successor_epoch: u64,
-    ) -> Result<Block, LightBlockError> {
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
         let (block, hash, artifacts) = decode_light_block(light)?;
         let target = checked_epoch_target(&block, hash, &artifacts, self.epoch_length)?;
         let epoch = target.proposal.round.epoch().get();
         if epoch.checked_add(1) != Some(successor_epoch) || epoch < self.activation_epoch() {
             return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
         }
-        self.committee(epoch)?
+        let signer = self
+            .committee(epoch)?
             .verify_certificate(&target, &artifacts)?;
-        Ok(block)
+        Ok((block, signer))
     }
 
     fn committee(&self, epoch: u64) -> Result<&Mldsa65EpochTrust, LightBlockError> {

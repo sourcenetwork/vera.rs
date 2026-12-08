@@ -11,7 +11,7 @@ use std::{
 use alloy_primitives::B256;
 use parking_lot::RwLock;
 use vera_domain::{
-    Block, BlockId, FinalityTrust, LightBlock, LightBlockError, Mldsa65EpochTrust,
+    Block, BlockId, FinalityTrust, HomeTerms, LightBlock, LightBlockError, Mldsa65EpochTrust,
     Mldsa65TransitionTrust,
 };
 use vera_permission::{RECORD_RESPONSE_BYTES, RecordResponse};
@@ -22,19 +22,85 @@ use crate::{
 };
 
 /// One deployment's immutable activation and successor proofs.
+///
+/// For a home the store also holds what its owner knows of the home's terms:
+/// a successor committee that differs from its predecessor is accepted only
+/// when the device that holds the certifying block's term signed it.
 #[derive(Clone, Debug)]
 pub struct Mldsa65EvidenceStore {
     directory: PathBuf,
+    home: Arc<RwLock<HomeTerms>>,
 }
 
 impl Mldsa65EvidenceStore {
     /// Use a directory whose parent is controlled by the deployment operator.
     /// The first verified proof creates the directory if it is missing.
+    ///
+    /// The store knows no term of a home until [`Self::with_home_terms`] or
+    /// [`Self::hold_term`] gives it one, so a home's schedule extends only
+    /// by unchanged committees.
     #[must_use]
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            home: Arc::default(),
         }
+    }
+
+    /// Judge the certifier of a home's next committee against `terms`: the
+    /// home's creator, from its genesis record, and the changes of the term
+    /// certificates the caller verified.
+    #[must_use]
+    pub fn with_home_terms(self, terms: HomeTerms) -> Self {
+        *self.home.write() = terms;
+        self
+    }
+
+    /// Hold `change`, the change of a term certificate the caller verified.
+    /// Every clone of the store judges later evidence against it.
+    pub fn hold_term(&self, change: vera_domain::TermChange) {
+        self.home.write().hold(change);
+    }
+
+    /// The terms of the home this store judges a successor's certifier against.
+    #[must_use]
+    pub fn home_terms(&self) -> HomeTerms {
+        self.home.read().clone()
+    }
+
+    /// Delete the successor evidence of `epoch` and of every later epoch.
+    ///
+    /// For an owner that established that this evidence certifies blocks its
+    /// own finalized history does not hold: a later term voided them. Returns
+    /// how many records were deleted.
+    pub fn remove_successors_from(&self, epoch: u64) -> Result<usize, Mldsa65EvidenceError> {
+        let write_error = |source| Mldsa65EvidenceError::Write {
+            path: self.directory.clone(),
+            source,
+        };
+        let mut removed = 0;
+        for next in epoch.. {
+            match fs::remove_file(self.successor_path(next)) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(write_error(error)),
+            }
+        }
+        if removed > 0 {
+            File::open(&self.directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(write_error)?;
+        }
+        Ok(removed)
+    }
+
+    fn policy(
+        &self,
+        anchor: &Mldsa65ScheduleAnchor,
+        activation: Mldsa65EpochTrust,
+    ) -> Mldsa65TransitionTrust {
+        Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length)
+            .with_home_terms(self.home_terms())
     }
 
     /// Authenticate and durably install the initial activation evidence.
@@ -119,10 +185,13 @@ impl Mldsa65EvidenceStore {
             .ok_or(vera_domain::LightBlockError::UntrustedFinalityEpoch(epoch))
             .map_err(ClientError::from)?;
         let policy = self.restore(anchor, predecessor)?;
-        self.install_successor(&policy, epoch, evidence).map(|_| ())
+        self.store_successor_under(&policy, epoch, evidence).map(|_| ())
     }
 
-    fn install_successor(
+    /// Authenticate a successor under `policy`, which already holds its
+    /// predecessor, and durably install it. The caller extends `policy` with
+    /// the committee returned, so one verification admits the evidence.
+    pub fn store_successor_under(
         &self,
         policy: &Mldsa65TransitionTrust,
         epoch: u64,
@@ -150,8 +219,7 @@ impl Mldsa65EvidenceStore {
     ) -> Result<Mldsa65TransitionTrust, Mldsa65EvidenceError> {
         let activation = self.read_activation(anchor)?;
         let starting_epoch = activation.checkpoint().epoch;
-        let mut policy =
-            Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length);
+        let mut policy = self.policy(anchor, activation);
         for epoch in (starting_epoch..required_through).map(|previous| previous + 1) {
             let evidence = read_evidence(&self.successor_path(epoch))?;
             let successor = verify_mldsa65_successor(&evidence, &policy, epoch)?;
@@ -186,8 +254,7 @@ impl Mldsa65EvidenceStore {
                 certified,
             });
         }
-        let mut policy =
-            Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length);
+        let mut policy = self.policy(anchor, activation);
         let mut next = activation_epoch.checked_add(1);
         while let Some(epoch) = next {
             let bytes = match read_evidence(&self.successor_path(epoch)) {
@@ -398,6 +465,15 @@ impl Mldsa65LiveFinality {
         self.policy.read().genesis()
     }
 
+    /// Hold `change`, the change of a term certificate the caller verified:
+    /// a home's later committees are judged against it.
+    pub fn hold_term(&self, change: vera_domain::TermChange) {
+        self.store.hold_term(change);
+        if let LiveSchedule::Certified(policy) = &mut *self.policy.write() {
+            policy.hold_term(change);
+        }
+    }
+
     /// Fetch and verify a bounded sequence of committees through the target epoch.
     ///
     /// Returns whether the target is covered. Each admitted proof is durable,
@@ -448,18 +524,18 @@ impl Mldsa65LiveFinality {
             };
             if let Some(anchor) = activation {
                 let committee = store.install_activation(&anchor, &proof, Some(next))?;
-                *policy.write() = LiveSchedule::Certified(Mldsa65TransitionTrust::new(
-                    anchor.historical_key,
-                    committee,
-                    anchor.epoch_length,
-                ));
+                *policy.write() = LiveSchedule::Certified(store.policy(&anchor, committee));
             } else {
+                let terms = store.home_terms();
                 let committee = {
-                    let policy = policy.read();
-                    let LiveSchedule::Certified(schedule) = &*policy else {
+                    let mut policy = policy.write();
+                    let LiveSchedule::Certified(schedule) = &mut *policy else {
                         unreachable!("the refresh guard prevents an activation change");
                     };
-                    store.install_successor(schedule, next, &proof)?
+                    if terms != HomeTerms::unknown() {
+                        schedule.set_home_terms(terms);
+                    }
+                    store.store_successor_under(schedule, next, &proof)?
                 };
                 let mut policy = policy.write();
                 let LiveSchedule::Certified(schedule) = &mut *policy else {
@@ -537,7 +613,7 @@ impl VeraClient {
                     local.install_activation(&anchor, &bytes, Some(activation_epoch))
                 })
                 .await??;
-                Mldsa65TransitionTrust::new(anchor.historical_key, activation, anchor.epoch_length)
+                store.policy(&anchor, activation)
             }
         };
         let restored = policy.latest_epoch();
@@ -546,7 +622,7 @@ impl VeraClient {
             let bytes = self.archived_mldsa65_proof(epoch).await?;
             let local = store.clone();
             policy = tokio::task::spawn_blocking(move || {
-                let successor = local.install_successor(&policy, epoch, &bytes)?;
+                let successor = local.store_successor_under(&policy, epoch, &bytes)?;
                 Ok::<_, Mldsa65EvidenceError>(policy.with_successor(successor)?)
             })
             .await??;

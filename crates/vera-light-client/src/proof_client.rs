@@ -114,6 +114,21 @@ impl ProofClient {
         }
     }
 
+    /// Give the followed schedule the change of a certificate this client
+    /// verified, so a home's committees certified in its term are admitted.
+    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_self))]
+    pub(crate) fn hold_term(&self, change: vera_domain::TermChange) {
+        match &self.finality {
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+            ConfiguredFinality::Live(trust) => trust.hold_term(change),
+            #[cfg(feature = "post-quantum")]
+            ConfiguredFinality::Followed(schedule) => schedule.hold_term(change),
+            _ => {
+                let _ = change;
+            }
+        }
+    }
+
     /// Name the deployment whose term certificates a legacy client accepts.
     ///
     /// `genesis_id` is the identifier of the deployment's genesis block and,

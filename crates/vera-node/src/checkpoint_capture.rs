@@ -346,22 +346,91 @@ impl CheckpointCapture {
             })
     }
 
-    /// Verify `evidence` of the committee of `epoch` against the committees
-    /// before it, keep it and install it.
+    /// Judge the certifier of a home's next committee against `terms`.
+    pub(crate) fn hold_home_terms(&self, terms: vera_domain::HomeTerms) {
+        let _ = self.store.clone().with_home_terms(terms);
+    }
+
+    /// Verify `evidence` of the committee of `epoch`, the one after the
+    /// newest this capture verified, against that committee and the terms
+    /// held; keep it and install it. One verification admits it.
     pub(crate) async fn install_committee_evidence(
         &self,
         epoch: u64,
         evidence: &[u8],
     ) -> Result<(), CaptureError> {
+        let Some(verified) = self.verified.read().clone() else {
+            return Err(CaptureError::NoSource { epoch });
+        };
+        if verified.latest_epoch().checked_add(1) != Some(epoch) {
+            return Err(CaptureError::NotNext { epoch });
+        }
         let store = self.store.clone();
-        let anchor = self.anchor;
         let evidence = evidence.to_vec();
         let schedule = tokio::task::spawn_blocking(move || {
-            store.store_successor(&anchor, epoch, &evidence)?;
-            store.restore(&anchor, epoch)
+            let mut policy = Mldsa65TransitionTrust::clone(&verified);
+            policy.set_home_terms(store.home_terms());
+            let committee = store.store_successor_under(&policy, epoch, &evidence)?;
+            Ok::<_, CaptureError>(policy.with_successor(committee)?)
         })
         .await??;
         self.install_verified(schedule).map(|_| ())
+    }
+
+    /// Remove the committee evidence a later term voided: evidence whose
+    /// certifying block is not the block finalized history holds at its
+    /// height, or lies where `terms` place no block of its term. Evidence of
+    /// later epochs goes with it. Returns the first epoch removed.
+    pub(crate) fn drop_void_evidence(
+        &self,
+        history: &crate::FinalizedHistory,
+        terms: &vera_domain::HomeTerms,
+    ) -> anyhow::Result<Option<u64>> {
+        for epoch in self.activation_epoch.saturating_add(1).. {
+            let Some(evidence) = self.archived_evidence(epoch)? else {
+                break;
+            };
+            let void = match vera_domain::decode_light_block_unverified(&evidence.revision) {
+                Ok(certifying) => {
+                    terms.place(certifying.term, certifying.height).is_err()
+                        || history
+                            .stored_block(certifying.height)?
+                            .is_some_and(|held| held.id() != certifying.id())
+                }
+                Err(_) => true,
+            };
+            if void {
+                let removed = self.store.remove_successors_from(epoch)?;
+                tracing::warn!(epoch, removed, "removed committee evidence a term voided");
+                return Ok(Some(epoch));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Check the committee record of `block`, a boundary without a
+    /// finalization of its own, against the committee this capture verified
+    /// for the epoch it starts.
+    pub(crate) fn agree(&self, block: &Block, record: &RecordProof) -> Result<(), CaptureError> {
+        let epoch = self.successor_epoch(block).ok_or(CaptureError::Boundary)?;
+        let verified = self.verified.read().clone();
+        let committees = verified.as_ref().and_then(|trust| {
+            Some((
+                trust.checkpoint_at(epoch.checked_sub(1)?)?,
+                trust.checkpoint_at(epoch)?,
+            ))
+        });
+        let Some((previous, held)) = committees else {
+            return Err(CaptureError::Uncertified { epoch });
+        };
+        let value = record.value.as_deref().ok_or(CaptureError::Boundary)?;
+        let stated = vera_permission::successor_checkpoint(value, previous, epoch)
+            .map_err(vera_client::ClientError::from)?;
+        if stated.commitment() == held.commitment() {
+            return Ok(());
+        }
+        self.store.remove_successors_from(epoch)?;
+        Err(CaptureError::KeptConflict { epoch })
     }
 
     pub(crate) fn archived_evidence(
@@ -491,10 +560,20 @@ impl CheckpointCapture {
                 record,
             });
             let proof = serde_json::to_vec(&RecordResponse { revision, record })?;
+            let mut replaced = false;
             if activation {
                 store.store_activation(&anchor, &proof)?;
             } else {
-                store.store_successor(&anchor, epoch, &proof)?;
+                match store.store_successor(&anchor, epoch, &proof) {
+                    // Evidence a peer sent ahead names another committee
+                    // than this device's own finalized block publishes.
+                    Err(Mldsa65EvidenceError::Conflict(_)) => {
+                        store.remove_successors_from(epoch)?;
+                        store.store_successor(&anchor, epoch, &proof)?;
+                        replaced = true;
+                    }
+                    stored => stored?,
+                }
             }
             if capture.runtime.is_some() {
                 let schedule = store
@@ -505,7 +584,15 @@ impl CheckpointCapture {
                         .persist_backup_device(proof, block.id(), &schedule)
                         .map_err(CaptureError::BackupDevice)?;
                 }
-                capture.install_verified(schedule)?;
+                match capture.install_verified(schedule) {
+                    Err(CaptureError::Schedule(
+                        crate::activation::ActivationError::ScheduleConflict,
+                    )) => return Err(CaptureError::KeptConflict { epoch }),
+                    installed => installed?,
+                };
+            }
+            if replaced {
+                return Err(CaptureError::KeptConflict { epoch });
             }
             Ok(())
         })
@@ -514,23 +601,23 @@ impl CheckpointCapture {
 }
 
 impl CheckpointCapture {
-    /// The device whose voter key signed `finalization` of `block`, when its
-    /// epoch is a home's that the verified schedule covers.
+    /// The device whose voter key signed `finalization` of `block` in a
+    /// home. Nothing but a home's verified committee names one.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn home_signer(
         &self,
         block: &Block,
         finalization: &[u8],
-    ) -> Option<vera_domain::HomeSigner> {
-        let trust = self.verified.read().clone()?;
+    ) -> Result<vera_domain::HomeSigner, LightBlockError> {
+        let epoch = block.context.round.epoch().get();
+        let trust = self
+            .verified
+            .read()
+            .clone()
+            .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?;
         let revision = LightBlock::from_parts(block, finalization, &[]);
-        match trust.finalized_block_signed(&revision) {
-            Ok((_, signer)) => signer,
-            Err(error) => {
-                tracing::debug!(%error, height = block.height, "cannot name a finalization's signer");
-                None
-            }
-        }
+        let (_, signer) = trust.finalized_block_signed(&revision)?;
+        signer.ok_or(LightBlockError::SchemeChange)
     }
 }
 
@@ -622,6 +709,20 @@ fn untrusted_epoch(error: &anyhow::Error) -> Option<u64> {
 }
 
 impl CaptureError {
+    /// Whether the node's own storage or runtime failed, rather than the
+    /// evidence.
+    pub(crate) const fn is_local(&self) -> bool {
+        matches!(
+            self,
+            Self::Io(_)
+                | Self::Json(_)
+                | Self::Worker(_)
+                | Self::Evidence(
+                    Mldsa65EvidenceError::Write { .. } | Mldsa65EvidenceError::Worker(_)
+                )
+        )
+    }
+
     /// Whether the source lacked the evidence or could not be reached, rather than
     /// serving evidence that does not verify.
     const fn is_unavailable(&self) -> bool {
@@ -663,6 +764,19 @@ pub(crate) enum CaptureError {
     PinSize,
     #[error("the ML-DSA checkpoint differs from the required boundary")]
     Boundary,
+    /// Evidence names an epoch other than the one after the newest verified.
+    #[error("committee evidence of epoch {epoch} does not extend the verified schedule")]
+    NotNext { epoch: u64 },
+    /// A boundary without a finalization of its own starts an epoch whose
+    /// committee this capture has not verified.
+    #[error("no finalization certifies the committee of epoch {epoch}")]
+    Uncertified { epoch: u64 },
+    /// The evidence kept for an epoch names another committee than this
+    /// device's own finalized block publishes; it was removed.
+    #[error("the committee evidence kept for epoch {epoch} conflicts with the finalized block")]
+    KeptConflict { epoch: u64 },
+    #[error(transparent)]
+    Checkpoint(#[from] vera_domain::Mldsa65CheckpointError),
     /// No archive serves the committee; a home's peers may still send it on
     /// the committee channel.
     #[error("no source has served the ML-DSA committee of epoch {epoch} yet")]
@@ -721,6 +835,89 @@ mod tests {
             matches!(fetched, Err(CaptureError::Evidence(_))),
             "the fallback source must be asked: {fetched:?}"
         );
+        Ok(())
+    }
+
+    /// Marshal hands the sink a block it took as an ancestor without a
+    /// finalization of its own. At an epoch's last block the committee the
+    /// block publishes then has no certificate: the capture answers with an
+    /// error the sink turns into a refusal, and installs nothing.
+    #[tokio::test]
+    async fn a_boundary_without_a_finalization_installs_no_committee() -> anyhow::Result<()> {
+        use commonware_cryptography::{Signer as _, ed25519::PrivateKey};
+        use vera_client::administration::{PublishedCheckpoint, ValidatorKey};
+
+        const EPOCH: u64 = 16;
+        let directory = tempfile::tempdir()?;
+        let genesis = B256::repeat_byte(0x31);
+        let members: Vec<([u8; 32], [u8; 32])> = (1..=2u8)
+            .map(|seed| {
+                let identity = PrivateKey::from_seed(u64::from(seed)).public_key();
+                (identity.as_ref().try_into().unwrap(), [seed + 100; 32])
+            })
+            .collect();
+        let home = vera_domain::testing::MldsaTestDeployment::new(
+            genesis,
+            vera_domain::CommitteeScheme::HomeMlDsa65,
+            EPOCH,
+            &members,
+        );
+        let published = |epoch| {
+            let checkpoint = home.checkpoint(epoch);
+            PublishedCheckpoint {
+                genesis_id: genesis.0,
+                epoch,
+                scheme: checkpoint.scheme,
+                validators: checkpoint
+                    .validators
+                    .iter()
+                    .map(|(identity, public_key)| ValidatorKey {
+                        identity: identity.as_ref().try_into().unwrap(),
+                        public_key: *public_key,
+                    })
+                    .collect(),
+            }
+        };
+        let capture = CheckpointCapture::load(
+            directory.path(),
+            BlockId(genesis),
+            NonZeroU64::new(EPOCH).unwrap(),
+            vera_domain::testing::TestDeployment::new(48).key(),
+            Some(Mldsa65ActivationPin {
+                epoch: 0,
+                scheme: vera_domain::CommitteeScheme::HomeMlDsa65,
+                commitment: home.checkpoint(0).commitment(),
+                archive: None,
+            }),
+        )?
+        .unwrap();
+        capture.install_genesis_committee(&borsh::to_vec(&published(0))?)?;
+        capture.restore_for_startup(0).await?;
+
+        let boundary = home.block(EPOCH - 1, B256::repeat_byte(3), 0, B256::repeat_byte(4));
+        let record = RecordProof {
+            module: vera_domain::ModuleId::Vera,
+            key: capture.record_key(&boundary).unwrap().into(),
+            value: Some(published(1).publication_digest()?.to_vec().into()),
+            roots: [B256::ZERO; 4],
+            proof: Vec::new().into(),
+        };
+        assert!(matches!(
+            capture.agree(&boundary, &record),
+            Err(CaptureError::Uncertified { epoch: 1 })
+        ));
+        assert_eq!(capture.next_committee_epoch(), 1);
+        assert!(capture.archived_evidence(1)?.is_none());
+        // Evidence that does not extend the verified schedule is not read.
+        assert!(matches!(
+            capture.install_committee_evidence(3, b"{}").await,
+            Err(CaptureError::NotNext { epoch: 3 })
+        ));
+        assert!(matches!(
+            capture.install_committee_evidence(1, b"{}").await,
+            Err(CaptureError::Evidence(_))
+        ));
+        assert_eq!(capture.next_committee_epoch(), 1);
         Ok(())
     }
 

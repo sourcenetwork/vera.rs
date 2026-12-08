@@ -21,6 +21,7 @@ impl FinalityTrust for SignedBy {
         let signer = self.0.clone().map(|device| HomeSigner {
             device,
             term: block.term,
+            height: block.height,
         });
         Ok((block, signer))
     }
@@ -85,7 +86,8 @@ fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
         signer.unwrap(),
         HomeSigner {
             device: other,
-            term: 2
+            term: 2,
+            height: 1,
         }
     );
     assert!(

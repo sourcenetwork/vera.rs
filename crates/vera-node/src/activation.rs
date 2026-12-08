@@ -174,9 +174,9 @@ impl Activation {
             .map(|committee| committee.verifier.clone())
     }
 
-    /// A home epoch's engine scheme on a node that knows the term's holder:
-    /// it accepts `holder`'s key alone. `None` for a committee's epoch, or
-    /// when the epoch's committee does not list the holder.
+    /// A home epoch's scheme on a node that knows the term's holder: it
+    /// accepts `holder`'s key alone, and no key when the epoch's committee
+    /// does not list the holder. `None` for a committee's epoch.
     pub(crate) fn holder_verifier(
         &self,
         epoch: Epoch,
@@ -185,7 +185,9 @@ impl Activation {
     ) -> Option<Arc<EpochScheme>> {
         let committees = self.0.committees.read();
         let voters = committees.get(&epoch)?.home.clone()?;
-        HomeScheme::holder(&self.0.namespace, voters, holder, self.0.removed.clone())
+        let (namespace, removed) = (&self.0.namespace, self.0.removed.clone());
+        HomeScheme::holder(namespace, voters.clone(), holder, removed.clone())
+            .or_else(|_| HomeScheme::closed(namespace, voters, removed))
             .ok()
             .map(|scheme| Arc::new(EpochScheme::Right(Arc::new(scheme.with_floor(floor)))))
     }

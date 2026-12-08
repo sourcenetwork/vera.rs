@@ -2,8 +2,10 @@
 //!
 //! Every answer the listener gives is public and verified by the client, so
 //! the policy only decides which pages may read it. Credentials are never
-//! allowed, and an origin that is not listed sees today's behaviour: no CORS
-//! headers, a refused preflight and, for a WebSocket upgrade, a refusal.
+//! allowed, and an origin that is not listed gets no CORS headers, a refused
+//! preflight and, for a WebSocket upgrade, a refusal. With no origin
+//! configured every origin is unlisted. A client that sends no `Origin`
+//! header is not a browser page and is served on both transports.
 
 use std::{
     future::Future,
@@ -114,7 +116,14 @@ where
     }
 
     fn call(&mut self, request: HttpRequest<B>) -> Self::Future {
+        let has_origin = request.headers().contains_key(ORIGIN);
         if self.origins.is_closed() {
+            // A browser reads an HTTP answer only with CORS headers, which a
+            // closed policy never sends. A WebSocket has no such check, so
+            // the upgrade a page asks for is refused here.
+            if has_origin && jsonrpsee_server::ws::is_upgrade_request(&request) {
+                return Box::pin(std::future::ready(Ok(refused_upgrade())));
+            }
             return Box::pin(self.inner.call(request));
         }
         let allowed = request
@@ -122,7 +131,6 @@ where
             .get(ORIGIN)
             .filter(|origin| self.origins.admits(origin))
             .cloned();
-        let has_origin = request.headers().contains_key(ORIGIN);
         if let Some(origin) = &allowed
             && is_preflight(&request)
         {

@@ -36,6 +36,8 @@ fn keyless(first: &PublishedCheckpoint) -> DeploymentRegistration {
         finality: Some(FinalityRegistration {
             epoch_length: 4,
             checkpoint: hex::encode(borsh::to_vec(first).unwrap()),
+            creator: (first.scheme == CommitteeScheme::HomeMlDsa65)
+                .then(|| first.validators[0].identity),
         }),
         ..registration(&key(1))
     }
@@ -73,6 +75,7 @@ fn a_home_is_registered_by_its_genesis_block_and_first_committee() {
             scheme: CommitteeScheme::HomeMlDsa65,
             root: B256::from(first.commitment()),
             known_epoch: 0,
+            creator: Some(B256::from(first.validators[0].identity)),
         })
     );
     assert_eq!(module.committee_at(&record, 0), Ok(first.clone()));

@@ -33,6 +33,10 @@ pub struct FinalityRegistration {
     /// `PublishedCheckpoint`) in lowercase hexadecimal: a home's genesis
     /// record, or the activation record a deployment published under BLS.
     pub checkpoint: String,
+    /// A home's creator: the device key that holds term 0, which the home's
+    /// genesis registry names and its first committee lists. Absent for a
+    /// deployment of validators.
+    pub creator: Option<[u8; 32]>,
 }
 
 /// Where the ML-DSA-65 committees of a registered deployment stand.
@@ -51,6 +55,8 @@ pub struct RegisteredFinality {
     pub root: B256,
     /// The latest epoch whose committee this deployment holds.
     pub known_epoch: u64,
+    /// A home's creator, the device that holds term 0; `None` otherwise.
+    pub creator: Option<B256>,
 }
 
 impl RegisteredFinality {
@@ -109,6 +115,14 @@ impl FinalityRegistration {
             || checkpoint.epoch.checked_mul(self.epoch_length).is_none()
             || (checkpoint.scheme == CommitteeScheme::HomeMlDsa65
                 && checkpoint.validators.len() > MAX_DEVICES)
+            || match (checkpoint.scheme, &self.creator) {
+                (CommitteeScheme::HomeMlDsa65, Some(creator)) => !checkpoint
+                    .validators
+                    .iter()
+                    .any(|device| device.identity == *creator),
+                (CommitteeScheme::HomeMlDsa65, None) => true,
+                (CommitteeScheme::MlDsa65, creator) => creator.is_some(),
+            }
         {
             return Err(AnchorError::InvalidRegistration);
         }

@@ -190,7 +190,10 @@ pub(crate) async fn certify(
         }
         _ => None,
     };
-    adopt(state, certificate, departed.as_ref())
+    adopt(state, certificate, departed.as_ref())?;
+    // A home's next committee is certified in a term this client holds.
+    client.hold_term(change);
+    Ok(())
 }
 
 /// Hold `certificate` unless one of its term or a later one is held.
@@ -420,6 +423,7 @@ mod tests {
         let signed = |device: &vera_domain::PublicKey, term| vera_domain::HomeSigner {
             device: device.clone(),
             term,
+            height: 0,
         };
         assert!(check_signer(&state, Some(&signed(&holder, 3))).is_ok());
         assert!(check_signer(&state, Some(&signed(&other, 3))).is_err());

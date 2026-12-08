@@ -4,15 +4,15 @@
 //! backup that starts behind the deployment cannot verify a finalization of
 //! an epoch whose committee it lacks. Every node answers on
 //! [`crate::COMMITTEE_CHANNEL`] with the committee evidence it archived for
-//! an epoch, and a backup asks its peers for the committee after the newest
-//! one it verified until they have none. Evidence is verified against the
-//! genesis record's committee whatever peer sent it.
+//! an epoch, and a backup asks the device it follows for the committee
+//! after the newest one it verified until that device has none. It verifies
+//! evidence from that device alone, against the committee before it and the
+//! terms it holds, and keeps nothing a peer sent unverified.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use commonware_p2p::Recipients;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use vera_domain::PublicKey;
 
 use crate::checkpoint_capture::CheckpointCapture;
@@ -48,43 +48,63 @@ impl Message {
     }
 }
 
-/// Answer peers from `capture`'s archive and, when `learning`, ask them
-/// for the committees after the newest one `capture` verified.
+/// What a backup asks for and whose answer it verifies.
+///
+/// It verifies an answer only from the device it follows, only for the epoch
+/// it asked about, and after an answer that did not verify not before it
+/// asks again: no answer is queued, and a peer cannot make it verify more
+/// than one message per [`ASK_AGAIN`].
+struct Learner {
+    source: PublicKey,
+    asked: u64,
+    refused_until: Option<Instant>,
+}
+
+impl Learner {
+    /// Whether to verify the evidence `peer` sent for `epoch` at `now`.
+    fn takes(&self, peer: &PublicKey, epoch: u64, now: Instant) -> bool {
+        *peer == self.source
+            && epoch == self.asked
+            && self.refused_until.is_none_or(|until| now >= until)
+    }
+
+    /// The followed device's evidence did not verify at `now`.
+    fn refused(&mut self, now: Instant) {
+        self.refused_until = Some(now + ASK_AGAIN);
+    }
+
+    /// The committee before `next` is verified.
+    const fn advance(&mut self, next: u64) {
+        self.asked = next;
+        self.refused_until = None;
+    }
+}
+
+/// Answer peers from `capture`'s archive and, with a `source`, ask it for
+/// the committees after the newest one `capture` verified.
 pub(crate) async fn run<S, R>(
     mut sender: S,
     mut receiver: R,
     capture: CheckpointCapture,
-    learning: bool,
+    source: Option<PublicKey>,
 ) where
     S: commonware_p2p::Sender<PublicKey = PublicKey>,
     R: commonware_p2p::Receiver<PublicKey = PublicKey>,
 {
-    let (heard, mut answers) = mpsc::unbounded_channel::<(u64, Vec<u8>)>();
-    let mut asked = learning.then(|| capture.next_committee_epoch());
+    let mut learner = source.map(|source| Learner {
+        source,
+        asked: capture.next_committee_epoch(),
+        refused_until: None,
+    });
     let mut ask_again = tokio::time::interval(ASK_AGAIN);
     loop {
         tokio::select! {
-            _ = ask_again.tick(), if asked.is_some() => {
-                if let Some(epoch) = asked {
-                    let _ = sender
-                        .send(Recipients::All, Message::Ask { epoch }.encode(), false);
-                }
-            }
-            Some((epoch, evidence)) = answers.recv() => {
-                if asked != Some(epoch) {
-                    continue;
-                }
-                match capture.install_committee_evidence(epoch, &evidence).await {
-                    Ok(()) => {
-                        tracing::debug!(epoch, "verified a home committee a peer sent");
-                        let next = capture.next_committee_epoch();
-                        asked = Some(next);
-                        let _ = sender
-                            .send(Recipients::All, Message::Ask { epoch: next }.encode(), false);
-                    }
-                    Err(error) => {
-                        tracing::debug!(epoch, %error, "committee evidence from a peer does not verify");
-                    }
+            _ = ask_again.tick(), if learner.is_some() => {
+                if let Some(learner) = &mut learner {
+                    // Committees also arrive with the blocks that publish them.
+                    learner.asked = learner.asked.max(capture.next_committee_epoch());
+                    let ask = Message::Ask { epoch: learner.asked }.encode();
+                    let _ = sender.send(Recipients::One(learner.source.clone()), ask, false);
                 }
             }
             message = receiver.recv() => {
@@ -107,8 +127,26 @@ pub(crate) async fn run<S, R>(
                                 false,
                             );
                     }
-                    Some(Message::Evidence { epoch, evidence: Some(evidence) }) if learning => {
-                        let _ = heard.send((epoch, serde_json::to_vec(&evidence).unwrap_or_default()));
+                    Some(Message::Evidence { epoch, evidence: Some(evidence) }) => {
+                        let Some(learner) = learner
+                            .as_mut()
+                            .filter(|learner| learner.takes(&peer, epoch, Instant::now()))
+                        else {
+                            continue;
+                        };
+                        let evidence = serde_json::to_vec(&evidence).unwrap_or_default();
+                        match capture.install_committee_evidence(epoch, &evidence).await {
+                            Ok(()) => {
+                                tracing::debug!(epoch, "verified a home committee the followed device sent");
+                                learner.advance(capture.next_committee_epoch());
+                                let ask = Message::Ask { epoch: learner.asked }.encode();
+                                let _ = sender.send(Recipients::One(peer), ask, false);
+                            }
+                            Err(error) => {
+                                tracing::debug!(epoch, %error, "committee evidence does not verify");
+                                learner.refused(Instant::now());
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -141,5 +179,36 @@ mod tests {
         ));
         assert!(Message::decode(br#"{"kind":"other"}"#).is_none());
         assert!(Message::decode(&vec![b' '; MAX_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn only_the_followed_device_is_heard_and_a_refused_answer_waits() {
+        use commonware_cryptography::{Signer as _, ed25519};
+
+        let key = |seed| ed25519::PrivateKey::from_seed(seed).public_key();
+        let (followed, listed) = (key(1), key(2));
+        let mut learner = Learner {
+            source: followed.clone(),
+            asked: 5,
+            refused_until: None,
+        };
+        let now = Instant::now();
+        // A listed device that is not followed is not verified at all.
+        assert!(!learner.takes(&listed, 5, now));
+        // Nor is evidence of an epoch the backup did not ask about.
+        assert!(!learner.takes(&followed, 6, now));
+        assert!(learner.takes(&followed, 5, now));
+
+        // One answer that does not verify stops verification until the
+        // next ask, whatever arrives meanwhile.
+        learner.refused(now);
+        assert!(!learner.takes(&followed, 5, now));
+        assert!(!learner.takes(&followed, 5, now + ASK_AGAIN / 2));
+        assert!(learner.takes(&followed, 5, now + ASK_AGAIN));
+
+        learner.refused(now);
+        learner.advance(6);
+        assert!(learner.takes(&followed, 6, now));
+        assert!(!learner.takes(&followed, 5, now));
     }
 }
