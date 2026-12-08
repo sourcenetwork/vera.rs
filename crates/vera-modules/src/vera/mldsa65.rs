@@ -501,7 +501,7 @@ impl VeraModule {
         if self.store.has(directory.initial) {
             return Err(invalid("an ML-DSA checkpoint is already published"));
         }
-        if self.is_home()? {
+        if matches!(purpose, KeyPurpose::Finality) && self.is_home()? {
             return Err(invalid(
                 "a home's committee is its device voter keys, published every epoch",
             ));
