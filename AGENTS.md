@@ -483,6 +483,17 @@ The receive loop stops accepting messages at the task limit; each task retains
 its slot until its response enters the output queue. Response and ping writes
 time out after ten seconds, and socket closure after one second.
 
+`[rpc] allowed_origins` (`EmbeddedConfig::rpc_allowed_origins`) lists the
+browser origins, exact as browsers send them, that may call the listener
+across origins; `"*"` is accepted only alone. A listed origin's preflight is
+answered by the node without a connection or call slot (`204`, its origin
+echoed, `Vary: Origin`, `POST`, `content-type`, max-age 600) and its responses
+carry `Access-Control-Allow-Origin`; credentials are never allowed. An
+unlisted origin gets no CORS header, a refused preflight and, on a WebSocket
+upgrade, a `403`; requests without `Origin` are unaffected. An empty list, the
+default, keeps cross-origin calls refused. See
+docs/operating.md#configuration-knobs-operators-own.
+
 `vera-jsonrpc` serves HTTP + WebSocket JSON-RPC:
 
 | Surface | Methods | Consumer |

@@ -7,6 +7,9 @@
 mod archive;
 pub use archive::{ArchiveReader, IndexLookup};
 
+mod cors;
+pub use cors::{CorsOrigins, PREFLIGHT_MAX_AGE_SECS};
+
 mod error;
 pub use error::{RpcError, TxSubmitError, codes as error_codes};
 

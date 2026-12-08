@@ -2,7 +2,10 @@
 
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-use vera_config::{DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, SnapshotConfig};
+use vera_config::{
+    AllowedOrigins, DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, RpcConfig,
+    SnapshotConfig,
+};
 use vera_domain::PublicKey;
 
 use super::{Backup, DeviceRole, Successor, ThreadBudget, ThreadSetup};
@@ -68,6 +71,9 @@ pub struct EmbeddedConfig {
     pub p2p_dialable: Option<SocketAddr>,
     /// Network JSON-RPC listener. `None` exposes methods in-process only.
     pub rpc_listen: Option<SocketAddr>,
+    /// Browser origins whose pages may call [`Self::rpc_listen`] directly.
+    /// Empty, the default, refuses cross-origin calls.
+    pub rpc_allowed_origins: AllowedOrigins,
     /// Time a leader has to propose before the view is abandoned.
     pub leader_timeout: Duration,
     /// Time a proposal has to be certified before the view is abandoned.
@@ -154,6 +160,7 @@ impl EmbeddedConfig {
             p2p_listen,
             p2p_dialable: None,
             rpc_listen: None,
+            rpc_allowed_origins: AllowedOrigins::default(),
             leader_timeout: Duration::from_secs(12),
             certification_timeout: Duration::from_secs(13),
             timeout_retry: Duration::from_millis(500),
@@ -297,6 +304,10 @@ impl EmbeddedConfig {
                 ..SnapshotConfig::default()
             }),
             watchdog_stall_seconds: self.watchdog_stall.as_secs(),
+            rpc: RpcConfig {
+                allowed_origins: self.rpc_allowed_origins.clone(),
+                ..RpcConfig::default()
+            },
             ..NodeConfig::default()
         }
     }
@@ -344,6 +355,7 @@ mod tests {
         assert_eq!(config.network.listen_addr, "127.0.0.1:0");
         assert_eq!(config.network.dialable_addr, None);
         assert_eq!(config.network.discovery, DiscoveryConfig::local());
+        assert!(config.rpc.allowed_origins.is_empty());
         assert_eq!(config.pruning, Some(EmbeddedConfig::RETENTION));
         assert_eq!(
             config.history_retention,

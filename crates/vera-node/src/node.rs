@@ -1809,6 +1809,9 @@ pub async fn run_node_with_options(
 
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
         .with_max_connections(config.rpc.max_connections.get())
+        .with_allowed_origins(vera_jsonrpc::CorsOrigins::new(
+            config.rpc.allowed_origins.entries(),
+        ))
         .with_tx_submit(tx_submit)
         .with_headers_subscription(headers_tx)
         .with_vera_index_and_modules(block_index, modules.clone())
