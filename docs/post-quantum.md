@@ -109,6 +109,22 @@ by any device the epoch's record lists. A stolen listed device can finalize
 a fork that such a verifier accepts until a term change moves the holder
 and the device is removed; each such signature names the device's key.
 
+### Anchored ML-DSA deployments
+
+A deployment that anchors another ([anchoring.md](anchoring.md)) holds the
+anchored deployment's committee records: the first one at registration (a
+home's genesis record, or the activation record of a deployment that
+finalized with BLS before), and each later one from the same successor
+evidence a verifier reads, submitted with `advanceCommittee`, at most eight
+epochs per request. An anchor, fork report or term change verifies under the
+record of its block's epoch. A deployment registered without a BLS key is
+named by its genesis block and the commitment of its first record. For a
+home, the anchor records which device key signed it, an anchor of a recorded
+term by any other device is refused, and its term certificates are approved
+by a majority of the devices of the cut's record. A reader of a snapshot of
+such a deployment trusts only the anchoring deployment's finality, which may
+itself be BLS or ML-DSA.
+
 ## Verification
 
 `vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and
