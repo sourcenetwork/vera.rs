@@ -222,11 +222,15 @@ pub async fn run_node_with_options(
         (None, None) => config.validator_key()?,
     };
     let local = signing_key.public_key();
-    // Term 0 is its creator's. Another device validates only under a
-    // certificate naming it, which the stored term record checks.
+    // Term 0 is its creator's. Another device validates only under the
+    // newest certificate it stored, and only when that names it.
     if is_home_validator
-        && term_record.deciding().is_none()
-        && local != crate::solo::creator(&genesis)?
+        && local
+            != *crate::term::TermHolders::new(
+                crate::solo::creator(&genesis)?,
+                term_record.deciding(),
+            )?
+            .current()
     {
         return Err(crate::TermRefusal::NotCertified.into());
     }
@@ -438,14 +442,9 @@ pub async fn run_node_with_options(
     // A home's engine accepts votes from the holder of the newest term this
     // node knows alone, so a deposed device cannot finalize a block of its own.
     if genesis.is_home() {
-        let holder = match term_record.deciding() {
-            Some(authorization) => commonware_codec::DecodeExt::decode(commonware_codec::Copying(
-                authorization.change().holder.as_slice(),
-            ))
-            .map_err(|_| anyhow::anyhow!("the stored term names an invalid holder key"))?,
-            None => crate::solo::creator(&genesis)?,
-        };
-        runtime.hold_term(holder);
+        let holders =
+            crate::term::TermHolders::new(crate::solo::creator(&genesis)?, term_record.deciding())?;
+        runtime.hold_term(holders.current().clone());
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
@@ -1106,6 +1105,15 @@ pub async fn run_node_with_options(
             })
         })
     });
+    let (term_refused, mut term_refusals) = ::tokio::sync::mpsc::unbounded_channel();
+    let term_holders = if genesis.is_home() {
+        Some(crate::term::TermHolders::new(
+            crate::solo::creator(&genesis)?,
+            term_record.deciding(),
+        )?)
+    } else {
+        None
+    };
     let sink = NodeSink::new(SinkParts {
         history: history.clone(),
         index: block_index.clone(),
@@ -1125,7 +1133,8 @@ pub async fn run_node_with_options(
     .with_transport_archive(transport_archive.clone())
     .with_device_transport(device_transport.clone())
     .with_history_retention(history_retention)
-    .with_devices(roster.clone());
+    .with_devices(roster.clone())
+    .with_term_holders(term_holders, term_refused.clone());
     #[cfg(feature = "fault-injection")]
     let sink = sink.with_crash_directory(config.data_dir.clone());
     hold.attach({
@@ -1210,7 +1219,6 @@ pub async fn run_node_with_options(
     let sync_term = term.clone();
     let handing_off = crate::snapshot_refresh::HandingOff::default();
     let sync_handing_off = handing_off.clone();
-    let (term_refused, mut term_refusals) = ::tokio::sync::mpsc::unbounded_channel();
     let sync_refused = term_refused.clone();
     let applied = crate::term::Applied::default();
     let sync_applied = applied.clone();

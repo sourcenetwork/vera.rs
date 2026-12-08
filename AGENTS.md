@@ -528,8 +528,7 @@ optional. The deployment's administrator is the account's operator policy
 (`SoloGenesis::operators`), `SoloGenesis::devices` seeds the device list
 with the keys the host gives, its own transport key among them (compared in
 order at every start; a duplicate or more than 16 is `SoloError::Genesis`),
-its
-consensus share comes from operating-system randomness, and a tripped watchdog
+the creating device votes under an ML-DSA-65 voter key it generates, and a tripped watchdog
 stops the node without exiting the host. `stop` holds back new proposals and
 waits up to two seconds for proposed blocks to finalize, so the next start
 does not wait out a view. A lone validator waits for a first
@@ -571,18 +570,19 @@ archives and state journals by default (`EmbeddedConfig::RETENTION`); finalized
 history keeps `EmbeddedConfig::HISTORY_RETENTION` (16,384 revisions); receipts
 and light blocks below its floor are unavailable on every device.
 `EmbeddedNode::genesis_id` names the genesis block (block 1's parent) from
-the node's genesis record, on every device and after pruning. A host may hold the key material itself:
-`SoloDeployment` pairs the genesis record with the validator key and share,
-`EmbeddedConfig::adopt` opens it in an empty directory or the one that already
-holds it without writing either secret, and `EmbeddedNode::export` returns it
-for another device. The export carries no state. Two devices started as
-validator fork the deployment while they cannot reach each other; without
-`switching` nothing detects it.
+the node's genesis record, on every device and after pruning. A home keeps
+no key that leaves a device: each device generates its ML-DSA-65 voter key
+in `mldsa65-voters/` and its transport key in its own directory, no API
+returns either, and a device given another device's voter seed or a
+consensus share refuses to start (`TermRefusal::ForeignKeys`). Another
+device joins from the genesis record (`EmbeddedNode::record`,
+`SoloGenesis::of_record`) as a backup.
 `EmbeddedConfig::backup` instead starts a backup from the genesis record alone:
 it follows the active device at a given address under its own `DeviceKey`,
 catches up by snapshot from an empty directory (importing older history
 after it has started), re-executes blocks, serves
-reads and proofs, and holds no validator key or share. The account's devices
+reads and proofs, holds no consensus share and votes only once a term
+certificate names it. The account's devices
 are the device list in state (`EmbeddedNode::devices`). The host adds
 pre-admissions (`EmbeddedConfig::backups` and the keys of
 `Switching::devices`) and addresses, which are configuration, not state:
@@ -608,7 +608,7 @@ backups or switching), and a set beyond a tracked set's capacity
 `docs/embedded-node.md`. Fault-injection builds abort an embedded
 node at a point named in its directory's `crash-at` (`crate::crash`), and
 `embedded_crash.rs` and `embedded_crash_term.rs` kill a child process at each
-persisted first-boot, adoption, proposal, history, catch-up, backfill, handover,
+persisted first-boot (voter seed, record, native genesis), proposal, history, catch-up, backfill, handover,
 approval, takeover and rewind step and check the restart keeps every
 finalized request once and a stored approval binding. Admission by the device
 list adds no crash point: the node persists nothing for it.
@@ -740,9 +740,7 @@ decision is stored in `term.json` first and an interrupted clearing is
 finished by the next start. Every start that does not synchronize by snapshot
 hands Simplex the finalization of the node's newest block as its floor, so a
 voter with an empty journal starts on that block. See
-docs/active-term.md#consensus-storage-across-a-switch. A lone
-validator signs an epoch whose ceremony it only observed with the share its
-host holds, once the epoch's sharing confirms it. An active device
+docs/active-term.md#consensus-storage-across-a-switch. An active device
 announces its listener's address on channel 14 every five seconds, signed
 with its transport key, and keeps the backups that answer as followers of
 its term in `term.json` (in a certified term, those holding its certificate
@@ -822,35 +820,37 @@ Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
 signatures, at most four approvals. See docs/post-quantum.md.
-A device replaces a single validator under keys it made itself: it
-nominates itself (`EmbeddedNode::nominate`, a `SoloSuccessor` whose identity
-is its device key, signed by that key, a fresh ML-DSA-65 voter key whose seed
-stays in `mldsa65-voters/`, its validator transport key and its certified
-device transport key), the operator policy approves `StageSoloSuccessor`
-for an epoch `E` at least three ahead, and the deployment publishes it
-(`VeraModule::close_membership_epoch`): the rosters of `E` and `E + 1` name
-the device, and the last block of `E - 1` replaces the registry's only
-member and writes the finality (and existing transport) directory of `E`.
-One nomination is pending at a time and membership commands wait for it.
-A term certificate cut at that block moves the role; `EmbeddedNode::succeed`
-restarts the device as `DeviceRole::Successor` (no consensus share, refuses
-other devices' key material: `TermRefusal::ForeignKeys`). A single
-validator whose epoch's committee does not name it refuses to start
-(`TermRefusal::NotInCommittee`), a cut off the boundary is
-`TermRefusal::NotAtBoundary`, and from ML-DSA activation a single-validator
-deployment deals nothing in its ceremonies, since its share is the group
-secret. The outgoing validator must finalize up to the boundary; after it,
-the account key certifies the change without it (docs/post-quantum.md#liveness).
-A home can also finalize under the home rule (`CommitteeScheme::HomeMlDsa65`):
-one voter, quorum one, and one signature by any device voter key the
-epoch's record lists (`home_scheme.rs`; the signature carries the key's
-index). Devices enroll their own voter key (`EnrollDeviceVoterKey`, removed
-with the device); genesis writes epoch 0's record and each epoch's last
-block the next one's. A node started as validator accepts only its own key,
-every node refuses devices its state holds as removed, and the light client
-refuses a home revision of the held term not signed by its holder
-(docs/post-quantum.md#home-committees). Embedded homes do not start in this
-mode yet: the boundary switch above is still the device switch.
+Every embedded home finalizes under the home rule
+(`CommitteeScheme::HomeMlDsa65`) from genesis: one voter, quorum one, and
+one signature by any device voter key the epoch's certified record lists
+(`home_scheme.rs`; the signature carries the key's index). Genesis writes
+epoch 0's record, listing the creator's voter key, and each epoch's last
+block writes the next one's. A device is paired with `AddDevice` and then
+`EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`,
+both approved by the account key; the key counts from the epoch after the
+one that executes the enrollment and is dropped with the device. A client
+pins `home_activation_pin` or `home_trust_root` (`HomeTrustRoot`), both
+derived from the genesis record, and accepts a signature by any listed key;
+`EmbeddedNode::finality_pin` returns the same pin on every device. The
+engine accepts votes only from the holder of the newest term the node knows
+(the creator in term 0, the newest stored certificate's holder later), and
+every node refuses devices its state holds as removed. A finalized home
+block signed by a device other than the holder of the block's term, when the
+node knows that holder (term 0 or its newest certificate's term), is refused
+before it is acknowledged with `TermRefusal::NotTermHolder { height, term,
+signer }`, on validators and backups alike; a block of a term between the
+two stands. A device starts as validator only as the creator with no stored
+certificate or as the holder its newest stored certificate names
+(`TermRefusal::NotCertified`). `take_over` and `follow` take a
+`TermAuthorization` (a `TermCertificate` the operator policy approved, or a
+`HybridTermAuthorization` a majority of the listed devices approved) and no
+key material; `take_over_routed` and `follow_routed` also restore the hybrid
+RPC route. A takeover is refused with `TermRefusal::NotListed { epoch }`
+until the committee of the epoch after the cut lists the device's voter key.
+The light client refuses a home revision of the held term not signed by its
+holder (docs/post-quantum.md#home-committees). Same-term contests remain a
+defence, but the API does not reach them: only the creator validates in term
+0, and only a certificate's holder later.
 
 Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
 of `iverc/commonware-upstream` (the post-quantum stack, head of

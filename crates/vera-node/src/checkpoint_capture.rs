@@ -509,6 +509,27 @@ impl CheckpointCapture {
     }
 }
 
+impl CheckpointCapture {
+    /// The device whose voter key signed `finalization` of `block`, when its
+    /// epoch is a home's that the verified schedule covers.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn home_signer(
+        &self,
+        block: &Block,
+        finalization: &[u8],
+    ) -> Option<vera_domain::HomeSigner> {
+        let trust = self.verified.read().clone()?;
+        let revision = LightBlock::from_parts(block, finalization, &[]);
+        match trust.finalized_block_signed(&revision) {
+            Ok((_, signer)) => signer,
+            Err(error) => {
+                tracing::debug!(%error, height = block.height, "cannot name a finalization's signer");
+                None
+            }
+        }
+    }
+}
+
 impl FinalityTrust for CheckpointCapture {
     fn finalized_block(&self, revision: &LightBlock) -> Result<Block, LightBlockError> {
         if let Some(trust) = self.verified.read().clone() {

@@ -27,9 +27,6 @@ pub enum TermRefusal {
     /// Only a backup takes the deployment over.
     #[error("this device is the active device")]
     Active,
-    /// A node keeps its keys in files, which a backup's directory must not hold.
-    #[error("switching needs key material held by the host")]
-    KeysInFiles,
     /// A home's device was given another device's key material, or its
     /// directory keeps another device's voter seed or a consensus share. It
     /// signs with its own keys alone.
@@ -90,16 +87,6 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
-    /// The active voter completed an explicitly planned retirement.
-    #[error("planned ML-DSA voter retired at block {} before epoch {epoch}", cut.height)]
-    PlannedVoterRetirement {
-        /// Term of the certified final predecessor block.
-        term: u64,
-        /// Final predecessor block.
-        cut: vera_domain::TermCut,
-        /// First epoch the outgoing participant does not enter.
-        epoch: u64,
-    },
     /// Another device holds a later hybrid-authorized term.
     #[cfg(feature = "post-quantum")]
     #[error("another device holds hybrid term {0}")]
@@ -135,6 +122,20 @@ pub enum TermRefusal {
         term: u64,
         /// The term this device holds.
         held: u64,
+    },
+    /// A home's finalized block is signed by a device that does not hold
+    /// the block's term: a deposed device, or one that never held it,
+    /// certified it. The node does not apply it.
+    #[error(
+        "block {height} in term {term} is signed by device {signer}, which does not hold the term"
+    )]
+    NotTermHolder {
+        /// Height of the refused block.
+        height: u64,
+        /// The block's term.
+        term: u64,
+        /// The device whose voter key signed the block's finalization.
+        signer: Box<PublicKey>,
     },
     /// This device's block at the cut's height is not the cut: its history
     /// left the deployment's below the block the term builds on. The

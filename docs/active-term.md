@@ -1,9 +1,12 @@
 # Terms and the active device
 
-Every device of an account holds the deployment's validator key, so each of
-them can finalize blocks that verify against the deployment's consensus key.
-One device is active at a time. The term tells the blocks of one active device
-apart from those of the device that replaced it.
+A home is one logical validator. Every device of the account votes under an
+ML-DSA-65 voter key it generated itself, and a finality signature by any
+device key the epoch's committee lists verifies
+([home committees](post-quantum.md#home-committees)). One device is active
+at a time: the creator in term 0, and later the device a term certificate
+names. The term tells the blocks of one active device apart from those of
+the device that replaced it, and no key moves between devices.
 
 ## The term in a block
 
@@ -31,8 +34,8 @@ term 0, and the rule never fails.
 ## The term certificate
 
 A `TermCertificate` records a switch of the active device. It changes no key:
-the blocks of the new term verify against the consensus key the deployment
-already had. It is what tells a client, or another device, which chain to
+the new holder signs under its own voter key, which the epoch's committee
+already lists. It is what tells a client, or another device, which chain to
 follow when two devices finalized blocks at the same height.
 
 ```json
@@ -111,8 +114,8 @@ majority.
 
 A device signs with its transport key because it has exactly one, and the
 device's record in state is then the key alone. A separate approval key would
-protect nothing: a device that can be made to sign with it also holds the
-validator key and share, which finalize blocks in any term. The transport key
+protect nothing: a device that can be made to sign with it also holds its
+voter key, which the committee lists. The transport key
 otherwise signs Commonware's p2p handshake and the device's
 [announcement of its address](#finding-the-active-device), each under a
 namespace, so neither is a bare 32-byte message.
@@ -323,7 +326,7 @@ there still does.
 An embedded node switches when it is configured for it:
 
 ```rust
-let mut config = EmbeddedConfig::adopt(data_dir, deployment, p2p_listen)?;
+let mut config = EmbeddedConfig::new(data_dir, genesis, p2p_listen);
 config.switching = Some(Switching::new(device_key, vec![Device { key, address }]));
 ```
 
@@ -361,56 +364,49 @@ before the block that lists it; it gives the device no say in a term change.
 See
 [Changing the devices of a running node](embedded-node.md#changing-the-devices-of-a-running-node).
 
-A device that switches holds its key material in the host
-([adopted](embedded-node.md#key-material-held-by-the-host)): a backup's
-directory must not hold a validator key or share, so a node that keeps them in
-files is refused with `TermRefusal::KeysInFiles`.
+A device that switches holds only its own keys: its transport key and its
+voter key in `mldsa65-voters/`. A directory that holds another device's voter
+seed, or a consensus share, is refused with `TermRefusal::ForeignKeys`
+(`SoloError::Incomplete` for `validator.key` or `secrets.json`).
 
 A switch changes a device's role, and a role is fixed for the life of a node,
 so `take_over` and `follow` stop the node and start another in its place, in
 the same directory. They take `&mut self`: `rpc()` afterwards returns the new
 node's method table, and clones taken before end with `LocalRpcError::Stopped`.
-`EmbeddedConfig::activated` and `EmbeddedConfig::following` build the same
+`EmbeddedConfig::validating` and `EmbeddedConfig::following` build the same
 configurations for a host that starts a device after it already switched.
 
-### A keyless switch
+### Who validates
 
-With ML-DSA-65 finality a device takes over under keys it made itself
-instead of the genesis validator's
-([custody](post-quantum.md#validator-custody)). The switch is one term
-change whose cut is an epoch boundary:
+`take_over` and `follow` take a `TermAuthorization`: a `TermCertificate` the
+operator policy (the account key) or the listed devices approved, or a
+`HybridTermAuthorization` a majority of the listed devices approved with
+both signature suites. Neither carries key material. `take_over_routed` and
+`follow_routed` take the same with the holder's hybrid RPC route and restore
+it after the restart.
 
-1. On the device that takes over (a backup), the host calls
-   `EmbeddedNode::nominate(&Nomination { successor_epoch, operator_sequence,
-   outgoing })`, with `outgoing` the active device's `identity()` and
-   `successor_epoch` at least three epochs ahead, and has the account key
-   approve `StageSoloSuccessor(nomination.encode())`.
-2. The active device finalizes up to the last block of the epoch before
-   `successor_epoch`. The deployment publishes the device's keys as the
-   committee of `successor_epoch` there, and the active device votes in no
-   later epoch: its height stays at that block.
-3. The active device hands over (`hand_over`): the change's cut is that
-   block. A majority of the listed devices approves it, both devices in a
-   two-device home, or the account key does. On the successor,
-   `EmbeddedNode::succeed(certificate)` refuses a cut that is not the last
-   block of an epoch (`TermRefusal::NotAtBoundary`) and restarts the node as
-   `DeviceRole::Successor`; the outgoing device calls `follow`.
-4. If the active device stopped after the boundary block reached the
-   successor, the successor offers the change itself (`takeover_change`) and
-   the account key certifies it. The returning device refuses to start as
-   validator (`TermRefusal::NotInCommittee`) and starts as a backup of the
-   successor (`EmbeddedConfig::following`), then follows the certificate.
+- A device starts as validator only as the creator with no stored
+  certificate, or as the holder its newest stored certificate (or staged
+  takeover) names; otherwise it is refused with `TermRefusal::NotCertified`.
+- `take_over` refuses with `TermRefusal::NotListed { epoch }` while the
+  committee of the epoch after the cut does not list the device's voter key.
+  A key enrolled during an epoch counts from the next one. The cut may be
+  any block; it need not be an epoch boundary.
+- The new holder votes under its own voter key from its first block. Every
+  node's consensus engine accepts votes only from the holder of the newest
+  term it knows, so a deposed device's votes count nowhere it has been
+  replaced.
+- Before a finalized block is acknowledged, a validator or backup names the
+  device whose voter key signed its finalization. When it knows the holder
+  of the block's term (term 0, or the term of its newest certificate) and
+  the signer is another device, it refuses the block with
+  `TermRefusal::NotTermHolder { height, term, signer }`, stops, and marks
+  its stores to be taken again from the holder. A block of an earlier term
+  whose certificate it replaced, or of a later term it has not seen, stands.
 
-A device in the successor role votes under its device key, the identity the
-committee names, with the voter seed it staged; it holds no consensus share
-and refuses another device's key material (`TermRefusal::ForeignKeys` for a
-`deployment` in its configuration, `SoloError::Mismatch` for `validator.key`
-or `secrets.json` in its directory). `EmbeddedConfig::succeeding` builds its
-configuration for a host that starts it after the switch. The validator of a
-single-validator deployment, the genesis one included, refuses to start in an
-epoch whose committee does not name its key, so two devices never vote in one
-epoch: the committee, not the term, decides who signs. A backup dials the holder of its stored term under
-the holder's device key as well as the genesis key.
+Only one device validates a term through this API, so the same-term
+contests described below arise only from a directory copied outside it;
+the wake check stays as a defence.
 
 ### A cancelled switch
 
@@ -435,7 +431,7 @@ once the certificate was accepted:
   `EmbedError::Interrupted` and change nothing, and `failed` resolves with it.
   `demoted` and `contested` do not resolve. `rpc()` returns the method table of the node
   that was stopped, whose calls fail with `LocalRpcError::Stopped`.
-- A start with `EmbeddedConfig::activated` or `EmbeddedConfig::following`
+- A start with `EmbeddedConfig::validating` or `EmbeddedConfig::following`
   completes the switch, as it does after a killed process: the start reads the
   stored decision and finishes a clearing of consensus storage that the
   stopped node had begun.
@@ -455,7 +451,7 @@ let certificate = TermCertificate::by_devices(change, vec![
     active.approve_term(&change).await?,                 // the device that hands over
     backup.approve_term(&change).await?,                 // the successor
 ]);
-backup.take_over(keys, certificate.clone()).await?;      // on the successor
+backup.take_over(certificate.clone()).await?;            // on the successor
 active.follow(certificate).await?;                       // on the device that handed over
 ```
 
@@ -530,7 +526,7 @@ let certificate = if approvals.len() >= required {
     TermCertificate::by_operators(change, account_key_approvals)
 };
 
-backup.take_over(keys, certificate).await?;
+backup.take_over(certificate).await?;
 ```
 
 A majority of backups takes over without the account key: two of three
@@ -761,10 +757,11 @@ that ceremony without a share, and Commonware registers the next epoch's
 scheme for it as a member that cannot sign. With that scheme alone the
 deployment would stop at the epoch's last block.
 
-A lone validator's share is the same in every epoch, so the node signs with
-the share its host holds whenever the epoch's public sharing confirms it.
-No dealing is copied between devices. This holds for one validator only,
-like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
+A home does not sign with its sharing: no device holds a share, and
+finality comes from the device voter keys the epoch's committee lists. A
+device that becomes the validator in any epoch votes under its own voter
+key once that epoch's committee lists it. No dealing or key is copied
+between devices.
 
 ### What other devices and clients see
 
@@ -785,7 +782,7 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
   node stops with `TermRefusal::LowerTerm` before the block reaches
   execution. The block stays in its consensus archive.
 - A client sees blocks of both sides of a fork verify: each carries a valid
-  finalization under the deployment's consensus key, and neither
+  finalization by a device key the epoch's committee lists, and neither
   `verify_finalized_block` nor the current-evidence checks compare them with
   blocks the client accepted earlier. A client notices only by comparing the
   identifier of a block at a height it already accepted, or by finding that a
@@ -798,7 +795,7 @@ like the [host-held share](embedded-node.md#the-share-after-the-first-epoch).
 A block that raises the term carries no certificate. A re-executing node
 accepts any term at or above its parent's; it requires a certificate only to
 change its own role and to refuse lower terms. A client that must not follow
-a device holding the validator key without an approved term checks the
+a listed device without an approved term checks the
 certificate itself, as [Verifying one](#verifying-one) describes.
 
 ## Finding the active device
@@ -813,8 +810,9 @@ makes itself known to the backups that followed it
   the term the device holds when, in a term a certificate started, it holds
   that certificate or a block above its cut; in term 0 every backup that
   answers is. The device keeps its followers in `term.json`.
-- It dials a follower that does not answer, under the validator key. A
-  backup takes the address a connection under the validator key announces,
+- It dials a follower that does not answer, under its own key. A
+  backup takes the address a connection from the device it follows as
+  validator announces,
   so the backup then dials the device's listener. A device that has not
   followed the term is not dialed: it takes the term through `follow`,
   which clears what the term voids before the device receives a block of
@@ -882,8 +880,8 @@ still accepts a state at), it asks every device of the account whose address
   proposal consensus abandoned. Neither then delays the question of the
   proposal that follows, which an unreachable device would otherwise hold
   back by an answer timeout each time.
-- Two devices that both run as the validator share one network key and cannot
-  connect. The device therefore asks over a separate connection under its
+- Two devices that both run as the validator are each other's strangers on
+  the consensus network. The device therefore asks over a separate connection under its
   transport key, which the device that replaced it admits as a backup's. It
   dials each listed address and waits up to `Switching::answer_timeout` for
   an answer, answering questions from the others meanwhile.
@@ -891,7 +889,7 @@ still accepts a state at), it asks every device of the account whose address
   certificate it holds. A device asked by one that holds a later term, valid
   under the term policy in the asked device's own state (its operator policy
   and device list), learns of it from the question and is demoted as below.
-- Only a device that runs as the validator answers under the validator key,
+- Only a device that runs as the validator answers as the validator,
   so an answer means another device is active, and the device does not
   propose, with two exceptions. An answer in a lower term than the
   certificate this device holds, or one that holds that same certificate,
@@ -908,7 +906,7 @@ still accepts a state at), it asks every device of the account whose address
   two hold the same block at that height. This settles two devices that
   start together, and two that noticed each other and both hold back, with
   one device proposing, and it keeps the device that holds the deployment's
-  history ahead of one that adopted the deployment into an empty directory.
+  history ahead of one that starts from an empty directory.
   The height rule applies only where an answer counts at all: an answer in a
   lower term, or one holding the asker's own certificate, still does not
   stop the asker.
@@ -963,7 +961,7 @@ tokio::select! {
 This bounds a fork; it does not prevent one. A device that wakes or
 restarts while no other device is reachable goes on as the active device.
 While two devices that both validate cannot reach each other, both finalize
-blocks, and each verifies against the deployment's consensus key: two
+blocks, and each verifies under a key the epoch's committee lists: two
 certified blocks exist at one height. The fork stops growing once they reach
 each other, and its blocks are dropped from the device that follows. Preventing it takes a lease and an always-on
 voter, which this version does not have.
@@ -971,14 +969,14 @@ voter, which this version does not have.
 ### Settling a contest
 
 Two devices that validated in the same term without a certificate between
-them, as two devices that adopted one export, end with one of them
+them, as a directory copied to another device outside the API, end with one of them
 proposing and the other answered. The account key decides which history the
 deployment keeps. The device that keeps it renews its term:
 
 ```rust
 let change = keeper.hand_over(&keeper_device_key.public_key()).await?; // next term, itself, its newest block
 let certificate = TermCertificate::by_operators(change, approvals);    // the account key
-keeper.take_over(keys, certificate.clone()).await?;   // restarts in place in the new term
+keeper.take_over(certificate.clone()).await?;         // restarts in place in the new term
 other.follow(certificate).await?;                     // returns what it finalized alone
 ```
 
@@ -1095,8 +1093,8 @@ snapshot is taken at and refuses the same way.
 
 ## Limits
 
-These follow from sticky active without a lease, from one shared key and from
-devices that approve their own switches:
+These follow from sticky active without a lease, from listed device keys
+that each finalize, and from devices that approve their own switches:
 
 - An unanswered check permits proposing. Two devices that cannot reach each
   other both validate, and both finalize blocks, until they can; then they
@@ -1171,10 +1169,12 @@ devices that approve their own switches:
 
 Also:
 
-- One validator key shared by every device. A device that holds it can
-  finalize blocks in any term; the term and its certificate tell honest
-  devices and clients which chain to follow, and they do not take the key
-  away from a stolen device. That needs key rotation, which is not built.
+- Every listed voter key finalizes for a verifier that holds no term
+  information. A stolen listed device can finalize a fork that such a
+  verifier accepts until a term change moves the holder and the device is
+  removed; nodes and verifiers that know the term's holder refuse it
+  (`TermRefusal::NotTermHolder`, `LightBlockError::NotTermHolder`), and
+  each such signature names the device's key.
 - Sticky active without a lease. A fork is bounded by the wake check, the
   background check and clients that require certificates; it is not
   prevented. A confirmed takeover loses whatever the replaced device
@@ -1198,8 +1198,8 @@ Also:
 - An active device finds a backup only if the backup followed it in the
   term it holds, and only at the address its host has for it. When both
   changed address, one host supplies the other's. A backup that is
-  connected to no device is pointed at whichever device holding the
-  validator key dials it first; devices that keep to the rules dial only
+  connected to no device is pointed at the holder of the newest term it
+  knows when that device dials it; devices that keep to the rules dial only
   their followers, only while they may propose, and turn away a backup
   their blocks do not extend
   ([Finding the active device](#finding-the-active-device)).
