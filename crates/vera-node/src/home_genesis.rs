@@ -96,6 +96,35 @@ pub struct HomeTrustRoot {
     pub committee: Vec<u8>,
 }
 
+impl HomeTrustRoot {
+    /// How another deployment's operators register this home to anchor its
+    /// revisions, administered by `operators`: by its genesis block and the
+    /// committee of epoch 0, with no consensus key. The identifier is the
+    /// one its anchors carry.
+    #[must_use]
+    pub fn anchor_registration(
+        &self,
+        operators: vera_modules::vera::administration::OperatorPolicy,
+    ) -> (vera_modules::vera::anchors::DeploymentRegistration, B256) {
+        let genesis = self.anchor.genesis.0;
+        let registration = vera_modules::vera::anchors::DeploymentRegistration {
+            consensus_key: None,
+            genesis_id: genesis.0,
+            operators,
+            devices: Vec::new(),
+            finality: Some(vera_modules::vera::anchors::FinalityRegistration {
+                epoch_length: self.anchor.epoch_length.get(),
+                checkpoint: hex::encode(&self.committee),
+            }),
+        };
+        let deployment = vera_modules::vera::anchors::keyless_deployment_id(
+            &genesis,
+            &B256::from(self.anchor.activation_commitment),
+        );
+        (registration, deployment)
+    }
+}
+
 /// The trust root of the home whose genesis record is `record` and whose
 /// genesis block is `genesis_id`; `None` for a deployment of validators.
 ///

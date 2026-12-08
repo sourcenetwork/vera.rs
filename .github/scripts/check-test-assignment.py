@@ -46,15 +46,6 @@ IGNORED_CASES = {
     'native_hybrid_commands::stale_validator_restarts_after_its_next_block_is_pruned_from_regolith': (
         'advances through the full Regolith retention window; run explicitly'
     ),
-    'embedded_anchored_term::a_device_switch_is_anchored_under_its_certificate_and_continues_from_its_cut': (
-        'a home certifies its blocks with ML-DSA-65, which the anchor module does not verify yet'
-    ),
-    'embedded_anchoring::a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_revocation': (
-        'a home certifies its blocks with ML-DSA-65, which the anchor module does not verify yet'
-    ),
-    'parent_baby_anchoring::a_parent_orders_and_attests_the_policies_of_two_babies': (
-        'a home certifies its blocks with ML-DSA-65, which the anchor module does not verify yet'
-    ),
 }
 
 IGNORE = re.compile(r'#\[ignore\b[^\]]*\]')

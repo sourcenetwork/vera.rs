@@ -17,7 +17,6 @@ mod support;
 use std::{net::SocketAddr, time::Duration};
 
 use alloy_primitives::B256;
-use commonware_codec::Encode as _;
 use devices::{certify, pair};
 use vera_client::administration::{
     AdministrativeCommand, AdministrativeRequest, OperatorPolicy, SignedAdministrativeRequest,
@@ -25,10 +24,14 @@ use vera_client::administration::{
 };
 use vera_client::{
     BlsSigner, ClientError, RefusalKind, VeraClient,
-    anchoring::{AnchorSubmitterGrant, AnchoringError, DeploymentRegistration, deployment_id},
+    anchoring::{AnchorSubmitterGrant, AnchoringError, DeploymentRegistration, KeylessDeployment},
 };
-use vera_domain::ConsensusPublicKey;
 use vera_node::{EmbedError, EmbeddedNode, TermRefusal};
+
+use support::HomeTrust;
+
+/// A home as anchors name it: by its genesis block and first committee.
+type Home = KeylessDeployment<HomeTrust>;
 
 const DEADLINE: Duration = Duration::from_secs(60);
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -61,48 +64,32 @@ async fn reach(client: &VeraClient, target: u64) {
     }
 }
 
-/// The identifier of a deployment's genesis block: the parent of its first block.
-async fn genesis_id(client: &VeraClient, key: &ConsensusPublicKey) -> B256 {
-    reach(client, 1).await;
-    let first = client.read_finalized_revision(1, key).await.unwrap();
-    first.parent_hash.parse().unwrap()
-}
-
 /// The anchoring deployment and the relay its operators admit.
 struct Anchoring {
     client: VeraClient,
-    key: ConsensusPublicKey,
+    genesis: B256,
+    trust: HomeTrust,
     relay: BlsSigner,
 }
 
 impl Anchoring {
-    /// Register the deployment with consensus key `owner` and grant the relay.
-    async fn admit(&self, owner: &ConsensusPublicKey, genesis: B256) {
+    /// Register the home `registration` names as `deployment` and grant the relay.
+    async fn admit(&self, registration: DeploymentRegistration, deployment: B256) {
         let mut secret = [0u8; 32];
         secret[31] = 1;
         let account = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-        let own_genesis = genesis_id(&self.client, &self.key).await;
         let operator = BlsSigner::random(self.client.chain_id().await.unwrap()).unwrap();
         let commands = [
-            AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: Some(hex::encode(owner.encode())),
-                finality: None,
-                genesis_id: genesis.0,
-                devices: Vec::new(),
-                operators: OperatorPolicy {
-                    threshold: 1,
-                    keys: vec![ACCOUNT_KEY.into()],
-                },
-            }),
+            AdministrativeCommand::RegisterDeployment(registration),
             AdministrativeCommand::SetAnchorSubmitter(AnchorSubmitterGrant {
-                deployment: deployment_id(owner).0,
+                deployment: deployment.0,
                 submitter: self.relay.did().to_owned(),
                 quota: 16,
             }),
         ];
         for (sequence, command) in (0..).zip(commands) {
             let request = AdministrativeRequest {
-                genesis_id: own_genesis.0,
+                genesis_id: self.genesis.0,
                 sequence,
                 expires_at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -128,19 +115,22 @@ impl Anchoring {
     async fn anchor(
         &self,
         device: &VeraClient,
-        owner: &ConsensusPublicKey,
+        owner: &Home,
         height: u64,
     ) -> Result<(), RefusalKind> {
-        let revision = device.read_finalized_revision(height, owner).await.unwrap();
+        let revision = device
+            .read_finalized_revision_with_trust(height, &owner.finality)
+            .await
+            .unwrap();
         let lineage = self
             .client
-            .read_anchor_lineage(&deployment_id(owner), 0, &self.key)
+            .read_anchor_lineage(&owner.deployment, 0, &self.trust)
             .await
             .unwrap();
         let proof = device.anchor_proof(lineage.tip(), height).await.unwrap();
         let submission = self
             .client
-            .submit_anchor(&self.relay, &revision, owner, proof.as_ref())
+            .submit_anchor(&self.relay, &revision, &owner.deployment, proof.as_ref())
             .await
             .unwrap();
         self.outcome(submission).await
@@ -149,7 +139,7 @@ impl Anchoring {
     async fn outcome(&self, submission: B256) -> Result<(), RefusalKind> {
         match self
             .client
-            .await_anchor(submission, &self.key, DEADLINE)
+            .await_anchor(submission, &self.trust, DEADLINE)
             .await
         {
             Ok(_) => Ok(()),
@@ -160,7 +150,6 @@ impl Anchoring {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a home certifies its blocks with ML-DSA-65, which the anchor module does not verify yet"]
 async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_its_cut() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let mut anchoring_config = support::config(directories[2].path(), 9_441);
@@ -177,18 +166,27 @@ async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_it
     second.backup.rpc_listen = loopback();
     let mut laptop = EmbeddedNode::start(first.active.clone()).await.unwrap();
     let mut phone = EmbeddedNode::start(second.backup.clone()).await.unwrap();
-    let owner = *laptop.consensus_key();
-    let deployment = deployment_id(&owner);
+    let (registration, deployment) =
+        vera_node::home_trust_root(&laptop.record().unwrap(), laptop.genesis_id())
+            .unwrap()
+            .expect("an embedded node runs a home")
+            .anchor_registration(OperatorPolicy {
+                threshold: 1,
+                keys: vec![ACCOUNT_KEY.into()],
+            });
+    let owner = KeylessDeployment {
+        deployment,
+        finality: HomeTrust::of(&laptop),
+    };
     let (laptop_client, phone_client) = (client(&laptop), client(&phone));
 
     let anchoring = Anchoring {
         client: client(&anchoring_node),
-        key: *anchoring_node.consensus_key(),
+        genesis: anchoring_node.genesis_id(),
+        trust: HomeTrust::of(&anchoring_node),
         relay: BlsSigner::random(9_441).unwrap(),
     };
-    anchoring
-        .admit(&owner, genesis_id(&laptop_client, &owner).await)
-        .await;
+    anchoring.admit(registration, deployment).await;
 
     // Term 0: the laptop's chain is anchored.
     let anchored = height(&laptop_client).await.max(2);
@@ -227,14 +225,14 @@ async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_it
     );
     let submission = anchoring
         .client
-        .submit_term_change(&anchoring.relay, &owner, &certificate)
+        .submit_term_change(&anchoring.relay, &deployment, &certificate)
         .await
         .unwrap();
     anchoring.outcome(submission).await.unwrap();
 
     let lineage = anchoring
         .client
-        .read_anchor_lineage(&deployment, 0, &anchoring.key)
+        .read_anchor_lineage(&deployment, 0, &anchoring.trust)
         .await
         .unwrap();
     assert_eq!(lineage.certified_term(), 1);
@@ -252,7 +250,7 @@ async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_it
         .unwrap();
     let latest = anchoring
         .client
-        .read_latest_anchor(&deployment, 0, &anchoring.key)
+        .read_latest_anchor(&deployment, 0, &anchoring.trust)
         .await
         .unwrap()
         .record
@@ -265,7 +263,7 @@ async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_it
     // The handover lost no block, so the term voids no anchor.
     let terms = anchoring
         .client
-        .read_anchor_terms(&deployment, 0, 128, 0, &anchoring.key)
+        .read_anchor_terms(&deployment, 0, 128, 0, &anchoring.trust)
         .await
         .unwrap()
         .entries;
