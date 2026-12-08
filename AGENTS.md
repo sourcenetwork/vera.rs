@@ -824,9 +824,15 @@ Commonware's `track_suites`, from the certified transport directory of its
 epoch or genesis `validator_transport`; the set before a suite change is
 evicted with the next epoch's set, so a peer without the hybrid suite is
 reached over the classical one until then (one epoch, not configurable; a
-start in the epoch of a change registers the set before it too). A
+start in, skip to, or late directory for the epoch of a change registers
+the set before it too; only that epoch's set keeps old suites). A
 validator a directory does not name stays classical; `vera_nodeStatus`
-reports each peer's registered and connected suite under `transport`. Both
+reports each peer's registered and connected suite under `transport`, and
+during the epoch of a change `cutOffAt` for a peer the next epoch cuts off
+(a device without a binding, a peer still connected only classically),
+also through `EmbeddedNode::transport_cut_offs` and a logged warning.
+`prepare_solo_transport_pin` stages the pin on a stopped solo home, classical
+or hybrid from genesis. Both
 suites run under one genesis-bound namespace; discovery records stay
 Ed25519-signed.
 Devices enroll their own ML-DSA-65 transport key per admission
