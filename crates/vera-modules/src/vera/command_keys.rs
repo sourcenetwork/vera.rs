@@ -219,7 +219,7 @@ impl VeraModule {
         changed_at: u64,
     ) -> Result<()> {
         // A key bound to a validator's finality or transport identity, or to
-        // a device's transport admission, signs nothing else.
+        // a device's transport or voter admission, signs nothing else.
         if self.mldsa65_key_binding(&public_key).is_some() {
             return Err(invalid("hybrid command signing must use a dedicated key"));
         }

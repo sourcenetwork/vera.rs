@@ -45,14 +45,14 @@ where
     S: Sender<PublicKey = PublicKey>,
 {
     macro_rules! start_epoch {
-        ($scheme:expr, $variant:ident) => {{
+        ($scheme:expr, $certificate:pat => $inner:ident, $wrap:expr) => {{
             let floor = match config.floor {
                 Floor::Genesis(digest) => Floor::Genesis(digest),
                 Floor::Finalized(finalization) => {
-                    let either::Certificate::$variant(certificate) = finalization.certificate
-                    else {
+                    let $certificate = finalization.certificate else {
                         panic!("the finalized floor must use the epoch's signing scheme");
                     };
+                    let certificate = $inner;
                     Floor::Finalized(Finalization {
                         proposal: finalization.proposal,
                         certificate,
@@ -69,7 +69,7 @@ where
                     relay: config.relay,
                     reporter: NativeReporter {
                         reporter: config.reporter,
-                        wrap: either::Certificate::$variant,
+                        wrap: $wrap,
                     },
                     track_historical_votes: config.track_historical_votes,
                     strategy: config.strategy,
@@ -95,8 +95,23 @@ where
     }
 
     match config.scheme {
-        either::Scheme::Left(scheme) => start_epoch!(scheme, Left),
-        either::Scheme::Right(scheme) => start_epoch!(scheme, Right),
+        either::Scheme::Left(scheme) => start_epoch!(
+            scheme,
+            either::Certificate::Left(certificate) => certificate,
+            either::Certificate::Left
+        ),
+        either::Scheme::Right(epoch) => match epoch.as_ref() {
+            either::Scheme::Left(scheme) => start_epoch!(
+                scheme,
+                either::Certificate::Right(either::Certificate::Left(certificate)) => certificate,
+                |certificate| either::Certificate::Right(either::Certificate::Left(certificate))
+            ),
+            either::Scheme::Right(scheme) => start_epoch!(
+                scheme,
+                either::Certificate::Right(either::Certificate::Right(certificate)) => certificate,
+                |certificate| either::Certificate::Right(either::Certificate::Right(certificate))
+            ),
+        },
     }
 }
 

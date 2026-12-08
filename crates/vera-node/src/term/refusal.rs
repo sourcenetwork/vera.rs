@@ -30,6 +30,25 @@ pub enum TermRefusal {
     /// A node keeps its keys in files, which a backup's directory must not hold.
     #[error("switching needs key material held by the host")]
     KeysInFiles,
+    /// A device that validates under a published committee was given
+    /// another device's key material, or its directory keeps it. It signs
+    /// with its own keys alone.
+    #[error("a successor validates with its own keys and takes no other device's key material")]
+    ForeignKeys,
+    /// The committee of the epoch the device would validate in does not
+    /// name its key: another device replaced it, or it was never nominated.
+    #[error("the committee of epoch {epoch} does not name this device")]
+    NotInCommittee {
+        /// The epoch the device would start in.
+        epoch: u64,
+    },
+    /// A keyless switch moves the vote at an epoch boundary: the cut must
+    /// be the last block of an epoch.
+    #[error("block {height} is not the last block of an epoch")]
+    NotAtBoundary {
+        /// Height of the certificate's cut.
+        height: u64,
+    },
     /// The successor did not report the handover's final block in time.
     #[error("the successor did not confirm block {height} in time")]
     SuccessorNotCurrent {

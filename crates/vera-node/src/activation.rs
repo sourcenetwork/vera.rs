@@ -10,7 +10,7 @@ use commonware_consensus::{
 };
 use commonware_cryptography::{
     Hasher as _, Sha256, Signer as _,
-    certificate::{Provider, Scoped},
+    certificate::{Provider, Scoped, Verifier},
     ml_dsa,
 };
 use commonware_utils::ordered::BiMap;
@@ -18,12 +18,15 @@ use parking_lot::RwLock;
 use vera_domain::{Mldsa65Checkpoint, Mldsa65TransitionTrust, PublicKey};
 use zeroize::Zeroizing;
 
+use crate::home_scheme::{HomeScheme, HomeSchemeError, RemovedDevices};
 #[cfg(test)]
 use crate::provider::DynamicProvider;
 
 type PublicSigningKey = ml_dsa::PublicKey<ml_dsa::MlDsa65>;
 pub(crate) type PrivateSigningKey = ml_dsa::PrivateKey<ml_dsa::MlDsa65>;
 pub(crate) type VotingScheme = simplex_ml_dsa::Scheme<PublicKey, ml_dsa::MlDsa65>;
+/// The scheme of one post-quantum epoch: a committee's, or a home's.
+pub(crate) type EpochScheme = either::Scheme<VotingScheme, HomeScheme>;
 #[cfg(test)]
 pub(crate) type ArchiveProvider = either::Provider<DynamicProvider, Activation>;
 
@@ -43,6 +46,8 @@ pub(crate) enum ActivationError {
     UnknownValidator,
     #[error("the local ML-DSA key differs from the certified validator key")]
     WrongKey,
+    #[error("invalid home committee: {0}")]
+    Home(#[from] HomeSchemeError),
 }
 
 #[derive(Clone, Debug)]
@@ -53,13 +58,15 @@ struct Schedule {
     first: Epoch,
     namespace: Vec<u8>,
     committees: RwLock<BTreeMap<Epoch, Committee>>,
+    removed: RemovedDevices,
 }
 
 #[derive(Debug)]
 struct Committee {
     commitment: B256,
     directory: BiMap<PublicKey, PublicSigningKey>,
-    verifier: Arc<VotingScheme>,
+    home: Option<Arc<[(PublicKey, PublicSigningKey)]>>,
+    verifier: Arc<EpochScheme>,
 }
 
 pub(crate) fn voter_key_id(public_key: &[u8]) -> B256 {
@@ -91,6 +98,14 @@ impl Activation {
     pub(crate) fn from_verified_schedule(
         trust: &Mldsa65TransitionTrust,
     ) -> Result<Self, ActivationError> {
+        Self::with_removed(trust, RemovedDevices::default())
+    }
+
+    /// As [`Self::from_verified_schedule`], refusing the devices in `removed`.
+    pub(crate) fn with_removed(
+        trust: &Mldsa65TransitionTrust,
+        removed: RemovedDevices,
+    ) -> Result<Self, ActivationError> {
         let first = trust
             .checkpoints()
             .next()
@@ -99,6 +114,7 @@ impl Activation {
             first: Epoch::new(first.epoch),
             namespace: first.simplex_namespace(),
             committees: RwLock::new(BTreeMap::new()),
+            removed,
         }));
         activation.extend_verified_schedule(trust)?;
         Ok(activation)
@@ -135,7 +151,7 @@ impl Activation {
             }
             extension.push((
                 Epoch::new(checkpoint.epoch),
-                Committee::from_checkpoint(checkpoint, &self.0.namespace)?,
+                Committee::from_checkpoint(checkpoint, &self.0.namespace, &self.0.removed)?,
             ));
             next = checkpoint.epoch.checked_add(1);
         }
@@ -149,7 +165,7 @@ impl Activation {
         Some(hex::encode(voter_key_id(key.as_ref())))
     }
 
-    pub(crate) fn verifier_for_engine(&self, epoch: Epoch) -> Option<Arc<VotingScheme>> {
+    pub(crate) fn verifier_for_engine(&self, epoch: Epoch) -> Option<Arc<EpochScheme>> {
         self.0
             .committees
             .read()
@@ -157,12 +173,21 @@ impl Activation {
             .map(|committee| committee.verifier.clone())
     }
 
+    /// Whether `epoch` is a home's: one voter, any listed device key.
+    pub(crate) fn is_home(&self, epoch: Epoch) -> Option<bool> {
+        self.0
+            .committees
+            .read()
+            .get(&epoch)
+            .map(|committee| committee.home.is_some())
+    }
+
     pub(crate) fn load_voter(
         &self,
         epoch: Epoch,
         identity: &PublicKey,
         path: &Path,
-    ) -> Result<VotingScheme, ActivationError> {
+    ) -> Result<EpochScheme, ActivationError> {
         let seed = read_voter_seed(path)?;
         let key = PrivateSigningKey::decode(Copying(seed.as_ref()))
             .map_err(|_| ActivationError::SeedLength)?;
@@ -174,7 +199,7 @@ impl Activation {
         epoch: Epoch,
         identity: &PublicKey,
         key: PrivateSigningKey,
-    ) -> Result<VotingScheme, ActivationError> {
+    ) -> Result<EpochScheme, ActivationError> {
         let committees = self.0.committees.read();
         let committee = committees
             .get(&epoch)
@@ -186,9 +211,20 @@ impl Activation {
         if expected != &key.public_key() {
             return Err(ActivationError::WrongKey);
         }
+        if let Some(voters) = &committee.home {
+            let scheme = HomeScheme::signer(
+                &self.0.namespace,
+                voters.clone(),
+                identity,
+                key,
+                self.0.removed.clone(),
+            )?;
+            return Ok(EpochScheme::Right(Arc::new(scheme)));
+        }
         // The upstream signer selects the identity by signing key. Check the explicit
         // local binding first so a misplaced key cannot vote for another validator.
         VotingScheme::signer(&self.0.namespace, committee.directory.clone(), key)
+            .map(|scheme| EpochScheme::Left(Arc::new(scheme)))
             .ok_or(ActivationError::WrongKey)
     }
 
@@ -214,14 +250,41 @@ impl either::Selector for Activation {
 
 impl Provider for Activation {
     type Scope = Epoch;
-    type Scheme = VotingScheme;
+    type Scheme = EpochScheme;
 
-    fn scoped(&self, epoch: Epoch) -> Option<Scoped<VotingScheme>> {
+    fn scoped(&self, epoch: Epoch) -> Option<Scoped<EpochScheme>> {
         self.0
             .committees
             .read()
             .get(&epoch)
             .map(|committee| Scoped::verifier(committee.verifier.clone()))
+    }
+
+    fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
+        either::Config::Select {
+            selector: Arc::new(CommitteeKinds(self.clone())),
+            left: VotingScheme::certificate_codec_config_unbounded(),
+            right: (),
+        }
+    }
+}
+
+pub(crate) type EpochCertificateConfig =
+    <<EpochScheme as Verifier>::Certificate as commonware_codec::Read>::Cfg;
+
+/// Names, per post-quantum epoch, whether a committee or a home signs it.
+#[derive(Debug)]
+pub(crate) struct CommitteeKinds(pub(crate) Activation);
+
+impl either::Selector for CommitteeKinds {
+    fn side(&self, epoch: Epoch) -> Option<either::Side> {
+        self.0.is_home(epoch).map(|home| {
+            if home {
+                either::Side::Right
+            } else {
+                either::Side::Left
+            }
+        })
     }
 }
 
@@ -229,10 +292,8 @@ impl Committee {
     fn from_checkpoint(
         checkpoint: &Mldsa65Checkpoint,
         namespace: &[u8],
+        removed: &RemovedDevices,
     ) -> Result<Self, ActivationError> {
-        // Each epoch's engine runs on the scheme its checkpoint names; this
-        // build runs ML-DSA-65 only.
-        let vera_domain::CommitteeScheme::MlDsa65 = checkpoint.scheme;
         let bindings = checkpoint
             .validators
             .iter()
@@ -244,11 +305,32 @@ impl Committee {
         let directory: BiMap<_, _> = bindings
             .try_into()
             .map_err(|_| ActivationError::Directory)?;
-        let verifier = Arc::new(VotingScheme::verifier(namespace, directory.clone()));
+        // Each epoch's engine runs on the scheme its checkpoint names.
+        let (home, verifier) = match checkpoint.scheme {
+            vera_domain::CommitteeScheme::MlDsa65 => (
+                None,
+                EpochScheme::Left(Arc::new(VotingScheme::verifier(
+                    namespace,
+                    directory.clone(),
+                ))),
+            ),
+            vera_domain::CommitteeScheme::HomeMlDsa65 => {
+                let voters: Arc<[_]> = directory
+                    .keys()
+                    .iter()
+                    .zip(directory.values().iter())
+                    .map(|(identity, key)| (identity.clone(), key.clone()))
+                    .collect();
+                let scheme =
+                    HomeScheme::verifier(namespace, voters.clone(), None, removed.clone())?;
+                (Some(voters), EpochScheme::Right(Arc::new(scheme)))
+            }
+        };
         Ok(Self {
             commitment: checkpoint.commitment(),
             directory,
-            verifier,
+            home,
+            verifier: Arc::new(verifier),
         })
     }
 }

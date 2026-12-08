@@ -38,6 +38,8 @@ struct Roster {
     /// admits none of them, whatever state and the host say: its blocks
     /// would not extend theirs.
     turned_away: HashSet<PublicKey>,
+    /// Where the devices state holds as removed are refused as home voters.
+    removals: Option<crate::home_scheme::RemovedDevices>,
 }
 
 impl Roster {
@@ -108,6 +110,19 @@ impl Roster {
         if self.state.as_ref() == Some(&state) {
             return;
         }
+        if let Some(removals) = &self.removals {
+            for entry in state
+                .entries()
+                .iter()
+                .filter(|entry| entry.removed.is_some())
+            {
+                if let Ok(device) =
+                    PublicKey::decode(commonware_codec::Copying(entry.device.as_slice()))
+                {
+                    removals.remove(device);
+                }
+            }
+        }
         self.state = Some(state);
         match self.apply() {
             Ok(()) => {}
@@ -139,7 +154,14 @@ impl DeviceRoster {
             state: None,
             peers,
             turned_away: HashSet::new(),
+            removals: None,
         })))
+    }
+
+    /// Refuse, as home voters, the devices state holds as removed, from the
+    /// next read of state on.
+    pub(crate) fn track_removals(&self, removals: crate::home_scheme::RemovedDevices) {
+        self.lock().removals = Some(removals);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Roster> {

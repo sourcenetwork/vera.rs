@@ -31,8 +31,15 @@ use vera_permission::RecordResponse;
 
 use super::{DynamicProvider, Scheme as Bls, signer_scheme};
 
-use crate::activation::{Activation, ActivationError, VotingScheme as Pq};
-type Mixed = either::Scheme<Bls, Pq>;
+use crate::activation::{Activation, ActivationError, EpochScheme, VotingScheme as Pq};
+type Mixed = either::Scheme<Bls, EpochScheme>;
+
+fn committee_voter(scheme: EpochScheme) -> Pq {
+    match scheme {
+        EpochScheme::Left(scheme) => scheme.as_ref().clone(),
+        EpochScheme::Right(_) => panic!("a committee epoch signs with the committee scheme"),
+    }
+}
 type MixedFinality = Finalization<Mixed, ConsensusDigest>;
 
 fn assert_mixed_application<A>()
@@ -278,7 +285,9 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         .players
         .iter()
         .zip(&pq_keys)
-        .map(|(identity, key)| plan.voter(activation, identity, key.clone()).unwrap())
+        .map(|(identity, key)| {
+            committee_voter(plan.voter(activation, identity, key.clone()).unwrap())
+        })
         .collect();
     let after = block_at(124, activation);
     let finalization = sign_proposal(proposal(&after), &pq_signers);
@@ -526,7 +535,9 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         .players
         .iter()
         .zip(&successor_keys)
-        .map(|(identity, key)| plan.voter(successor_epoch, identity, key.clone()).unwrap())
+        .map(|(identity, key)| {
+            committee_voter(plan.voter(successor_epoch, identity, key.clone()).unwrap())
+        })
         .collect();
     assert!(matches!(
         plan.voter(successor_epoch, local, pq_keys[0].clone()),

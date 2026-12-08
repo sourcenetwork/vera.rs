@@ -13,6 +13,10 @@ mod set;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod voter;
+pub use voter::{
+    DEVICE_VOTER_PREFIX, DeviceVoter, DeviceVoterEnrollment, DeviceVoterKey, device_voter_key,
+};
 
 pub use error::DeviceError;
 pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};
