@@ -354,6 +354,49 @@ fn receipt(node: &EmbeddedNode, submission: alloy_primitives::B256) -> bool {
 }
 
 #[test]
+fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a_block() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_515;
+    let dealt = short_epochs::deployment(chain_id, 115);
+    let [first, second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        Duration::from_secs(2),
+    );
+    let laptop = block_on(EmbeddedNode::start(first.active.clone())).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
+    let signer = BlsSigner::new(79u64.into(), chain_id).unwrap();
+    let kept = finalize_a_write(&laptop, &signer);
+    await_certified_receipt(&phone, kept);
+    hand_over(&laptop, &second.key.public_key());
+    block_on(phone.stop()).unwrap();
+    block_on(laptop.resume()).unwrap();
+    let lost = finalize_a_write(&laptop, &signer);
+    block_on(laptop.stop()).unwrap();
+
+    // The new holder takes over and finalizes nothing before the replaced
+    // device follows: the follower's floor is the cut, which the previous
+    // holder signed in term 0.
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let certificate = certify(takeover_change(&phone));
+    let cut = certificate.change.cut.height;
+    block_on(phone.take_over(certificate.clone())).unwrap();
+    let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    assert_eq!(await_demotion(&laptop, 1), certificate);
+    let discarded = block_on(laptop.follow(certificate)).unwrap();
+    assert!(discarded.iter().any(|record| record.submission == lost));
+
+    await_certified_receipt(&laptop, kept);
+    let other = BlsSigner::new(80u64.into(), chain_id).unwrap();
+    let after = finalize_a_write(&phone, &other);
+    await_certified_receipt(&laptop, after);
+    assert_eq!(block(&laptop, cut).term, 0);
+    assert_eq!(block(&laptop, cut + 1).term, 1);
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
+#[test]
 fn a_device_replaced_while_it_was_down_rewinds_above_the_cut_and_follows() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_505;
