@@ -8,7 +8,7 @@ Original texts are reproduced below and identified by SHA-256. For texts from
 upstream source trees, the source URL includes the reviewed revision. Aurora's
 package records a dirty source tree; see its package-specific notice below.
 
-Cargo.lock SHA-256: b29e337d5fdf8081decd030dca55f4753e0a0cd1429d050ab15268dd8ebaff57
+Cargo.lock SHA-256: cdf568e43fcfc24f609acc25f81a5e894fabfb56d9d44abd3e18426728d512ba
 Packages: 468
 
 PACKAGE INDEX
