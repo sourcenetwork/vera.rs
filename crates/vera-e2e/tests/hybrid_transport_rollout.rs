@@ -52,15 +52,30 @@ fn plain(line: &str) -> String {
     plain
 }
 
-/// Wait until `client`'s finalized height reaches `height`.
+/// Wait until `client`'s finalized height reaches `height`, failing once it
+/// stops rising for `deadline`.
+///
+/// Some targets lie hundreds of blocks ahead, so one deadline over the whole
+/// distance would assume a block rate that a loaded host does not keep.
 async fn reach(client: &VeraClient, height: u64, deadline: Duration, what: &str) {
-    tokio::time::timeout(deadline, async {
-        while client.block_number().await.unwrap_or(0) < height {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut best = 0;
+    loop {
+        let rose = tokio::time::timeout(deadline, async {
+            loop {
+                let current = client.block_number().await.unwrap_or(0);
+                if current >= height || current > best {
+                    return current;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        match rose {
+            Ok(current) if current >= height => return,
+            Ok(current) => best = current,
+            Err(_) => panic!("{what} did not reach height {height}: stalled at {best}"),
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what} did not reach height {height}"));
+    }
 }
 
 /// The suite `client`'s node holds an open session with `peer` under.
