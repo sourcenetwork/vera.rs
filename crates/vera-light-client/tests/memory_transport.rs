@@ -84,6 +84,7 @@ impl Node {
             .insert(method, serde_json::to_value(result).unwrap());
     }
 
+    #[cfg(feature = "post-quantum")]
     fn answer_for(&self, method: &'static str, params: Value, result: impl serde::Serialize) {
         self.results_for.lock().insert(
             (method, params.to_string()),
