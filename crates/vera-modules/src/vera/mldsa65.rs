@@ -1,6 +1,7 @@
 //! Operator-approved ML-DSA-65 finality and transport directories.
 
 mod current;
+mod solo;
 
 use std::collections::{BTreeMap, BTreeSet};
 

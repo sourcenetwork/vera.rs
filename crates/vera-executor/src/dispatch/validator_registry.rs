@@ -67,16 +67,6 @@ fn info(address: Address, member: MemberRecord) -> ValidatorInfo {
     }
 }
 
-/// Consensus keys of the active members, sorted, for the roster an epoch
-/// boundary records.
-pub(crate) fn active_consensus_keys(vera: &VeraModule) -> Result<Vec<[u8; 32]>, ModuleError> {
-    let keys = read(vera.active_consensus_keys())?;
-    if !keys.iter().all(valid_consensus_key) {
-        return Err(internal_fault("invalid consensus key"));
-    }
-    Ok(keys)
-}
-
 /// Dispatch an ABI-encoded call to the validator registry by selector.
 pub(super) fn dispatch(
     vera: &mut VeraModule,

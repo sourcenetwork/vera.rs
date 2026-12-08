@@ -7,7 +7,8 @@ use sha2::{Digest as _, Sha256};
 use super::devices::DeviceError;
 pub use super::passkey_approval::PasskeyAssertion;
 use super::solo_successor::{
-    SoloSuccessor, SoloSuccessorContext, SoloSuccessorScope, staged_solo_successor_key,
+    SOLO_SUCCESSOR_LEAD, STAGED_PREFIX, SoloSuccessor, SoloSuccessorContext, SoloSuccessorScope,
+    staged_solo_successor_key,
 };
 use super::{Result, VeraError, VeraModule, operator_key};
 use crate::acp::{AcpModule, types::AcpParams};
@@ -482,7 +483,29 @@ impl VeraModule {
         Ok(Some(nomination))
     }
 
-    fn stage_solo_successor(
+    /// The staged nomination the deployment has yet to publish, if any.
+    ///
+    /// At most one is pending: staging refuses another until the deployment
+    /// has published the first at its boundary.
+    pub fn pending_solo_successor(&self) -> Result<Option<SoloSuccessor>> {
+        let mut staged = self.store.prefix_iter(STAGED_PREFIX);
+        let Some((key, _)) = staged.next() else {
+            return Ok(None);
+        };
+        if staged.next().is_some() {
+            return Err(VeraError::Corrupt(
+                "more than one solo successor is pending".into(),
+            ));
+        }
+        let epoch = key
+            .strip_prefix(STAGED_PREFIX)
+            .and_then(|epoch| epoch.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or_else(|| VeraError::Corrupt("invalid staged solo successor key".into()))?;
+        self.staged_solo_successor(epoch)
+    }
+
+    pub(in crate::vera) fn stage_solo_successor(
         &mut self,
         bytes: &[u8],
         genesis_id: [u8; 32],
@@ -494,15 +517,23 @@ impl VeraModule {
         let scope = &nomination.binding.scope;
         let epoch_length = context.blocks_per_epoch.get();
         let epoch = scope.successor_epoch;
-        if epoch <= block.block_height / epoch_length || epoch.checked_mul(epoch_length).is_none() {
+        let current = block.block_height / epoch_length;
+        if current
+            .checked_add(SOLO_SUCCESSOR_LEAD)
+            .is_none_or(|earliest| epoch < earliest)
+            || epoch
+                .checked_add(1)
+                .and_then(|after| after.checked_mul(epoch_length))
+                .is_none()
+        {
             return Err(invalid(
-                "solo successor epoch must be a reachable future epoch",
+                "a solo successor names an epoch at least three after the current one",
             ));
         }
-        let key = staged_solo_successor_key(epoch);
-        if self.store.has(&key) {
-            return Err(invalid("a solo successor is already staged for this epoch"));
+        if self.pending_solo_successor()?.is_some() {
+            return Err(invalid("a solo successor is already pending"));
         }
+        let key = staged_solo_successor_key(epoch);
         let device = self
             .device_transport(&scope.nominated_device)
             .map_err(device_refusal)?
@@ -523,6 +554,8 @@ impl VeraModule {
                 &device,
             )
             .map_err(invalid)?;
+        self.check_sole_validator(&scope.outgoing_identity, &scope.nominated_device)?;
+        self.claim_solo_successor_keys(&nomination.binding)?;
         self.store.put(&key, bytes.to_vec());
         Ok(())
     }
