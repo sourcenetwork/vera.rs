@@ -74,7 +74,12 @@ async fn bls_and_mldsa65_finality_under_the_same_load() {
         .genesis(
             GenesisBuilder::new()
                 .operators(administration::operators())
-                .blocks_per_epoch(EPOCH_LENGTH),
+                .blocks_per_epoch(EPOCH_LENGTH)
+                .simplex(vera_domain::SimplexParameters {
+                    term_length: 2,
+                    optimistic_views: 1,
+                    ..Default::default()
+                }),
         )
         .node_initializer(move |dir, _| {
             let path = dir.join("genesis.json");
@@ -178,10 +183,11 @@ async fn measure(
 ) -> Run {
     let commands = requests.len();
     let request_bytes = requests.iter().map(Vec::len).sum::<usize>() / commands;
-    let span = Duration::from_secs(1) / rate * commands as u32;
     let load = load_average();
-    let (latencies, refused, blocks) = load::offer(url, requests, rate, deadline * 2).await;
-    let (unfinished, committed, [p50, p95, p99]) = load::summarize(&latencies, span);
+    let offered = load::offer(url, requests, rate, deadline * 2).await;
+    let (refused, blocks) = (offered.refused, offered.blocks);
+    let (unfinished, committed, [p50, p95, p99]) =
+        load::summarize(&offered.latencies, offered.span);
     Run {
         finality,
         envelope,
@@ -212,8 +218,10 @@ fn window(
     let mut totals = std::collections::BTreeMap::<String, f64>::new();
     let mut blocks = Vec::new();
     for index in 0..cluster.node_count() {
-        let log = cluster.node(index).log_dir.join("stdout.log");
-        let snapshots = snapshots::read(&log);
+        let logs = &cluster.node(index).log_dir;
+        let mut snapshots = snapshots::read(&logs.join("stdout.log"));
+        snapshots.extend(snapshots::read(&logs.join("stderr.log")));
+        snapshots.sort_by_key(|snapshot| snapshot.height);
         if let Some((counted, deltas)) = snapshots::per_block(&snapshots, from, to) {
             blocks.push(counted);
             for (key, value) in deltas {
@@ -317,7 +325,7 @@ impl Report {
             .unwrap();
         }
         out.push_str(
-            "\n| Finality | Window | Blocks counted per node | Commands | All validators' outbound bytes per block | Vote broadcasts per block | Certificate broadcasts per block | Load average 1/5/15 |\n\
+            "\n| Finality | Window | Blocks counted per node | Commands | All validators' outbound bytes per block | Vote messages sent per block | Certificate messages sent per block | Load average 1/5/15 |\n\
              | --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n",
         );
         for window in &self.windows {
@@ -333,18 +341,9 @@ impl Report {
                     .sum()
             };
             let outbound = sum(&|key| key.contains("outbound_bandwidth"));
-            let votes = sum(&|key| {
-                key.contains("outbound_messages")
-                    && ["notarize\"", "finalize\"", "nullify\""]
-                        .iter()
-                        .any(|kind| key.contains(kind))
-            });
-            let certificates = sum(&|key| {
-                key.contains("outbound_messages")
-                    && ["notarization\"", "finalization\"", "nullification\""]
-                        .iter()
-                        .any(|kind| key.contains(kind))
-            });
+            let votes = sum(&|key| key.contains("messages_sent") && key.contains("\"data_0\""));
+            let certificates =
+                sum(&|key| key.contains("messages_sent") && key.contains("\"data_1\""));
             let load = window["load_average"]
                 .as_array()
                 .map(|values| values.iter().filter_map(Value::as_f64).collect::<Vec<_>>());

@@ -6,6 +6,10 @@ use serde::Serialize;
 
 use super::workload::{Measurements, Method, quantiles};
 
+/// A batch row counts as cheaper only below this share of the per-command
+/// row, so that equal costs measured with noise do not pass.
+const MATERIAL: f64 = 0.9;
+
 #[derive(Serialize)]
 pub(super) struct Host {
     revision: Option<String>,
@@ -107,8 +111,8 @@ pub(super) fn rows(
                 p99_ms: latency.p99,
                 p99_fill_ms: median(rounds.iter().map(|m| m.fill_ms.p99)),
                 p99_added_ms: p99_added,
-                fewer_bytes: first && bytes < base_bytes,
-                less_verification: first && verify < base_verify,
+                fewer_bytes: first && bytes < MATERIAL * base_bytes,
+                less_verification: first && verify < MATERIAL * base_verify,
                 within_budget: method.flush_ms().map(|budget| p99_added <= budget as f64),
             }
         })
@@ -186,7 +190,7 @@ fn median(values: impl Iterator<Item = f64>) -> f64 {
     let mut values: Vec<f64> = values.collect();
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
-    if values.len() % 2 == 0 {
+    if values.len().is_multiple_of(2) {
         (values[middle - 1] + values[middle]) / 2.0
     } else {
         values[middle]

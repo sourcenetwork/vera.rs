@@ -124,7 +124,7 @@ impl Batch {
         let mut index = position;
         let mut current = leaf(index, command);
         for sibling in siblings {
-            current = if index % 2 == 0 {
+            current = if index.is_multiple_of(2) {
                 node(&current, sibling)
             } else {
                 node(sibling, &current)
@@ -239,7 +239,7 @@ impl Tree {
     }
 }
 
-fn depth(count: usize) -> usize {
+const fn depth(count: usize) -> usize {
     count.next_power_of_two().trailing_zeros() as usize
 }
 

@@ -55,7 +55,7 @@ struct Sizes {
 
 impl Sizes {
     /// Bytes one validator sends in a view that notarizes and finalizes a block.
-    fn per_validator_view(&self, committee: usize) -> usize {
+    const fn per_validator_view(&self, committee: usize) -> usize {
         (committee - 1) * (self.notarize + self.finalize + self.notarization + self.finalization)
     }
 }

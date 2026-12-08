@@ -47,7 +47,9 @@ const METHODS: [Method; 6] = [
 ];
 
 fn main() {
-    assert!(!cfg!(debug_assertions), "build with --release");
+    if cfg!(debug_assertions) {
+        eprintln!("warning: timings of a debug build are not comparable; use --release");
+    }
     let args: Vec<usize> = std::env::args()
         .skip(1)
         .map(|value| {

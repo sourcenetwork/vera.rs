@@ -64,7 +64,7 @@ pub(super) fn sign(
                     .into_bytes()
                     .into(),
                 marshalType: 1,
-                nonce: B256::from(alloy_primitives::U256::from(index)).into(),
+                nonce: B256::from(alloy_primitives::U256::from(index)),
             }
             .abi_encode()
             .into();
@@ -97,7 +97,7 @@ pub(super) async fn offer(
     requests: Vec<Vec<u8>>,
     per_second: u32,
     deadline: Duration,
-) -> (Vec<Option<Duration>>, usize, u64) {
+) -> Offered {
     let first_seen = Arc::new(Mutex::new(BTreeMap::<u64, Instant>::new()));
     let client = VeraClient::new(url.to_owned());
     let watcher = tokio::spawn(watch_finality(
@@ -146,16 +146,32 @@ pub(super) async fn offer(
     tokio::time::sleep(Duration::from_millis(100)).await;
     watcher.abort();
     let seen = first_seen.lock().unwrap();
+    let mut span = Duration::ZERO;
     let latencies = submissions
         .iter()
         .zip(heights)
         .map(|(entry, height)| {
             let (_, submitted) = (*entry)?;
-            let finalized = seen.range(height?..).next()?.1;
+            let finalized = *seen.range(height?..).next()?.1;
+            span = span.max(finalized.saturating_duration_since(started));
             Some(finalized.saturating_duration_since(submitted))
         })
         .collect();
-    (latencies, refused, end_height - start_height)
+    Offered {
+        latencies,
+        refused,
+        blocks: end_height - start_height,
+        span,
+    }
+}
+
+/// What one offered run observed.
+pub(super) struct Offered {
+    pub(super) latencies: Vec<Option<Duration>>,
+    pub(super) refused: usize,
+    pub(super) blocks: u64,
+    /// From the first submission to the last observed finalization.
+    pub(super) span: Duration,
 }
 
 /// Record when each finalized height is first observed, every 10 ms.
@@ -177,7 +193,8 @@ async fn watch_finality(client: VeraClient, seen: Arc<Mutex<BTreeMap<u64, Instan
     }
 }
 
-/// Quantiles of the finished commands and the committed rate over the offered span.
+/// Quantiles of the finished commands and their rate from the first submission
+/// to the last finalization.
 pub(super) fn summarize(latencies: &[Option<Duration>], span: Duration) -> (usize, f64, [f64; 3]) {
     let mut finished: Vec<_> = latencies.iter().flatten().copied().collect();
     finished.sort_unstable();

@@ -45,7 +45,7 @@ impl Method {
         }
     }
 
-    fn schedule(self) -> (usize, Duration) {
+    const fn schedule(self) -> (usize, Duration) {
         match self {
             Self::Batch { limit, flush_ms } => (limit, Duration::from_millis(flush_ms)),
             Self::PerCommand => (1, Duration::ZERO),
@@ -96,7 +96,7 @@ impl Fixture {
         Self { accounts, commands }
     }
 
-    pub(super) fn signers(&self) -> usize {
+    pub(super) const fn signers(&self) -> usize {
         self.accounts.len()
     }
 }
