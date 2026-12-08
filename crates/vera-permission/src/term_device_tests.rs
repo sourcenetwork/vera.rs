@@ -185,3 +185,65 @@ fn one_key_listed_as_operator_and_as_device_signs_each_approval_apart() {
     mixed.approvals = by_operator(as_operator.into()).approvals;
     assert_eq!(verify(&mixed, devices), Err(TermError::Mixed));
 }
+
+#[test]
+fn a_majority_of_the_devices_listed_at_the_cut_approves() {
+    let records = [(1, 0, None), (2, 0, None), (3, 0, None), (4, 0, None)];
+    let devices = listed(&records);
+    let term = TermDevices::Listed {
+        devices: &devices,
+        term: 0,
+    };
+    assert_eq!(term.required(&by_devices(&[2, 3])), 3);
+    assert_eq!(
+        verify(&by_devices(&[2, 3]), term),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(
+        verify(&by_devices(&[1, 4]), term),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(verify(&by_devices(&[2, 3, 4]), term), Ok(()));
+}
+
+#[test]
+fn a_device_removed_at_or_below_the_cut_neither_approves_nor_counts() {
+    for removed in [60, 70] {
+        let records = [
+            (1, 0, None),
+            (2, 0, None),
+            (3, 0, None),
+            (4, 0, Some(removed)),
+        ];
+        let devices = listed(&records);
+        let term = TermDevices::Listed {
+            devices: &devices,
+            term: 3,
+        };
+        assert_eq!(term.counting(&by_devices(&[2])), 3);
+        assert_eq!(
+            verify(&by_devices(&[2, 4]), term),
+            Err(TermError::Device(key(4)))
+        );
+        assert_eq!(
+            verify(&by_devices(&[1, 2, 4]), term),
+            Err(TermError::Device(key(4)))
+        );
+        assert_eq!(verify(&by_devices(&[1, 2]), term), Ok(()));
+    }
+}
+
+#[test]
+fn a_majority_of_the_registered_devices_approves() {
+    let registered = [key(1), key(2), key(3), key(4), key(5)];
+    let devices = TermDevices::Registered(&registered);
+    assert_eq!(
+        verify(&by_devices(&[2, 3]), devices),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(verify(&by_devices(&[2, 3, 5]), devices), Ok(()));
+    assert_eq!(
+        verify(&by_devices(&[1]), TermDevices::Registered(&registered[..1])),
+        Err(TermError::Devices { required: 2 })
+    );
+}

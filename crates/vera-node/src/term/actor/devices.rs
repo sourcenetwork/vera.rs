@@ -2,7 +2,7 @@
 
 use alloy_primitives::B256;
 use commonware_p2p::{Receiver, Sender};
-use vera_domain::{PublicKey, TermCertificate};
+use vera_domain::{PublicKey, TermCertificate, TermChange};
 use vera_modules::vera::devices::DeviceSet;
 
 use super::{Actor, Device, TermRefusal, device_id};
@@ -40,9 +40,21 @@ where
         Ok(())
     }
 
+    /// Device approvals a certificate of `change` by devices needs: a
+    /// majority of the devices that count at its cut in the device list of
+    /// this node's finalized state, read in the term of its newest block, as
+    /// [`Self::verify`] judges it.
+    pub(super) fn required(&self, change: &TermChange) -> Result<usize, TermRefusal> {
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        let counting = self
+            .listed()?
+            .counting(change.cut.height, change.term, term);
+        Ok(vera_domain::term_device_quorum(counting))
+    }
+
     /// Refuse a successor the host gave no address for, or that the device
-    /// list in state does not list: two devices could not hand the role on
-    /// from it, and no device would follow it.
+    /// list in state does not list: no device certificate could hand the
+    /// role on from it, and no device would follow it.
     pub(super) fn admits_successor(&self, successor: &PublicKey) -> Result<(), TermRefusal> {
         if self.devices.device(successor).is_none() || !self.lists(&device_id(successor))? {
             return Err(TermRefusal::UnknownDevice(Box::new(successor.clone())));

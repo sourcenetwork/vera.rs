@@ -83,7 +83,7 @@ impl VeraApiImpl {
         devices: Vec<B256>,
     ) -> RpcResult<vera_permission::HybridTermEvidence> {
         use vera_domain::MAX_HYBRID_APPROVALS;
-        use vera_modules::vera::devices::device_transport_key;
+        use vera_modules::vera::devices::{DEVICE_PREFIX, device_transport_key};
         use vera_permission::{
             HYBRID_TERM_EVIDENCE_RESPONSE_BYTES, HybridTermEvidence, RECORD_PROOF_BYTES,
         };
@@ -100,7 +100,7 @@ impl VeraApiImpl {
             .iter()
             .map(|device| device_transport_key(&device.0))
             .collect();
-        let (revision, credentials, _permit) = self
+        let (revision, (credentials, listed), _permit) = self
             .capture_revision(
                 cut.height,
                 Some(cut),
@@ -120,15 +120,24 @@ impl VeraApiImpl {
                                 .await?,
                             );
                         }
-                        Ok(proofs)
+                        let listed = vera_backend::native::prefix_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            DEVICE_PREFIX,
+                        )
+                        .await?;
+                        Ok((proofs, listed))
                     })
                 },
             )
             .await?;
         encoded_size(&credentials, RECORD_PROOF_BYTES).map_err(request_error)?;
+        encoded_size(&listed, RECORD_PROOF_BYTES).map_err(request_error)?;
         let result = HybridTermEvidence {
             revision,
             credentials,
+            devices: listed,
         };
         encoded_size(&result, HYBRID_TERM_EVIDENCE_RESPONSE_BYTES - 1024).map_err(request_error)?;
         Ok(result)

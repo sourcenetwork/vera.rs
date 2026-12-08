@@ -59,7 +59,11 @@ A term change is approved in exactly one of two ways, and a certificate
 carries the approvals of one: `devices` or `approvals`. A certificate that
 carries both does not verify (`TermError::Mixed`).
 
-**Devices.** Two of the account's devices approve the change. An approval
+**Devices.** A majority of the account's devices approves the change: of
+the `n` devices that count at the cut, `n / 2 + 1`, and never fewer than two
+(`vera_domain::term_device_quorum`). With one device listed no device
+certificate can be formed, and the account key approves; with two, both
+approve; with three, two; with four, three; with sixteen, nine. An approval
 names a device by its transport key (`DeviceKey`, Ed25519), the key a
 certificate names the holder by, and carries that key's strict Ed25519
 signature with the 32 bytes of `TermChange::device_digest` as the message:
@@ -80,17 +84,30 @@ with both integers as 8 bytes, big-endian.
 }
 ```
 
-- A certificate lists at least `TERM_DEVICE_APPROVALS` (2) and at most
+- A certificate lists at least the majority and at most
   `MAX_TERM_DEVICE_APPROVALS` (16) approvals, in strictly ascending `device`
   order, so a device counts once. Anything else is refused with
-  `TermError::Devices`.
+  `TermError::Devices { required }`, which names the majority. More
+  approvals than the majority are accepted.
 - Every listed approval must be by a device that counts for the certificate
-  and must verify, not only the first two (`TermError::Device`).
-- The holder must itself be a device that counts (`TermError::Holder`): two
+  and must verify, not only as many as the majority (`TermError::Device`).
+- The holder must itself be a device that counts (`TermError::Holder`): the
   devices cannot hand the role to a device the account key never admitted.
 
-Which devices count is decided by the deployment's device list at the cut;
-see [The device list that judges a certificate](#the-device-list-that-judges-a-certificate).
+The majority is what makes a device certificate exclusive. A device approves
+one change per term ([Approving a change](#approving-a-change)), and two
+disjoint groups of devices cannot both hold a majority of one list, so the
+devices certify at most one change of a term, as a Raft election elects at
+most one leader of a term. Two groups of devices cut off from each other
+cannot each take the deployment over: only the side holding a majority, or
+the account key, moves the role. The account key remains the override in
+every case: lost devices, a home left with one device, and contests.
+
+Which devices count, and so how many make a majority, is decided by the
+deployment's device list at the cut; see
+[The device list that judges a certificate](#the-device-list-that-judges-a-certificate).
+A device removed at or below the cut neither approves nor counts toward the
+majority.
 
 A device signs with its transport key because it has exactly one, and the
 device's record in state is then the key alone. A separate approval key would
@@ -135,12 +152,12 @@ operator key. Administrative requests take operator approvals only: a device
 key carries no weight in them.
 
 Devices approve the switches they can witness, without the user: an announced
-handover, signed by the device that hands over and its successor, and a
-takeover by a backup that a second backup approves too. The account key
-approves what two devices cannot:
+handover, signed by the device that hands over, its successor and as many
+other devices as the majority needs, and a takeover by a backup that enough
+other backups approve. The account key approves what the devices cannot:
 
-- a takeover in a home with a single remaining device, which has no second
-  device to approve;
+- a takeover in a home with a single listed device, or where the devices
+  that remain reachable are not a majority of the list;
 - a takeover by a backup that state does not list, which devices cannot
   name as holder (a handover names a listed successor whoever approves it);
 - a [contest](#settling-a-contest) between two devices that both validate.
@@ -151,7 +168,9 @@ key, a single passkey assertion or signature approves the change.
 The certificate carries neither the operator policy nor the device list. The
 node holds no operator key. It signs a device approval when its host asks
 (`EmbeddedNode::approve_term`) and assembles no certificate: the host
-collects the approvals. `vera_client::term::device_term_approval(seed,
+collects the approvals: `EmbeddedNode::term_approvals_required(&change)`
+says how many, as the node verifies them, so a host does not compute the
+rule. `vera_client::term::device_term_approval(seed,
 change)` signs a device approval from the 32-byte seed of a transport key
 the host holds (`DeviceApproval::sign`), and `TermCertificate::by_devices`
 puts approvals in device order. `approve_term`, `external_term_approval`,
@@ -167,20 +186,24 @@ term above 0, and is approved in one of the two ways above.
 - `TermCertificate::verify` in `vera-domain` checks the structure. For
   operator approvals it takes the policy's threshold and size and calls back
   for each approval, with its signature and any passkey assertion. For device
-  approvals it verifies each Ed25519 signature itself and calls back to ask
+  approvals it takes how many devices count at the cut, requires a majority
+  of them, verifies each Ed25519 signature itself and calls back to ask
   whether a device, an approver or the holder, counts.
 - `vera_permission::verify_term_certificate` checks a certificate against a
   `TermPolicy`: the `OperatorPolicy` and the devices, as `TermDevices`.
   `TermDevices::Listed` is the device list of the deployment's own state
   (`DeviceSet`) with the term of the block of the revision it was read at;
   `TermDevices::Registered` is the device keys an anchoring deployment
-  registered. `vera_permission::approves_term` checks one operator approval.
+  registered. `TermDevices::counting` and `TermDevices::required` give the
+  number of devices that count for a certificate and the majority it needs;
+  `DeviceSet::counting` counts them in a device list.
+  `vera_permission::approves_term` checks one operator approval.
   The node, the executor and the client verify through them. A certificate
   whose JSON encoding exceeds `MAX_TERM_CERTIFICATE_BYTES` (32 KiB) does not
   verify: that holds an approval from each of 128 operators signing raw, at
   least 13 passkey approvals with 1,024 bytes of client data each (about 57
   with the 135 bytes Chrome writes), or 16 device approvals, which take
-  about 3.5 KiB.
+  about 3.5 KiB; the 9 a majority of 16 devices needs take about 2 KiB.
 - `VeraClient::verify_term_certificate(certificate, genesis_id, minimum,
   trusted)` makes two certified reads: the operator policy at `minimum` or
   later, as `read_administration` does, and then the device list at the
@@ -225,10 +248,19 @@ With the `post-quantum` feature, `HybridTermCertificate` carries device
 approvals that each sign the change twice, with the device's Ed25519 key and
 the ML-DSA-65 transport key enrolled for its admission
 ([device credentials](post-quantum.md#device-credentials)), at most
-`MAX_HYBRID_APPROVALS` (4). The keys are read from certified state at the
-cut, so a removed or re-admitted device's old key does not count. Nodes serve
-the certified certificate with `vera_getHybridTermCertificate`, and
-`HybridRpcRoute` lets a holder prove its RPC endpoint to a fresh challenge.
+`MAX_HYBRID_APPROVALS` (16). The keys are read from certified state at the
+cut, so a removed or re-admitted device's old key does not count. The same
+majority applies: `HybridTermEvidence` proves, at the exact finalized cut,
+the credential of the holder and of every signer and the complete device
+list (`devices`, a complete-prefix proof of the device records), and
+`HybridTermEvidence::verify_holder` requires the signers to be a majority of
+the devices that list holds. `HybridTermEvidence::required` reads the
+majority from the evidence. A hybrid approval's JSON is about 7 KiB, so the 9
+approvals a majority of 16 devices needs take about 62 KiB, and 16 about
+110 KiB, within `MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB); classical
+certificates keep the 32 KiB bound. Nodes serve the certified certificate
+with `vera_getHybridTermCertificate`, and `HybridRpcRoute` lets a holder
+prove its RPC endpoint to a fresh challenge.
 
 ### The device list that judges a certificate
 
@@ -272,11 +304,14 @@ A change of the list that races a certificate cannot be used to approve it:
   removal and accepts the certificate. The two devices then contest each
   other, and the account key [settles it](#settling-a-contest).
 
-The last case has an accepted side effect: two backups cut off from a
-healthy active device can take over, and the term voids the blocks the
-other device finalized above the cut, a racing device change among them. The
-device reports them as [discarded submissions](#discarded-submissions), and
-the host submits them again.
+The last case has an accepted side effect: a majority of backups cut off
+from a healthy active device can take over, and the term voids the blocks
+the other device finalized above the cut, a racing device change among
+them. The device reports them as
+[discarded submissions](#discarded-submissions), and the host submits them
+again. A minority cannot: the active device counts toward the majority
+whether or not it answers, so backups that cannot reach it need a majority
+of the whole list without it.
 
 A verifier behind the cut judges with the list it has, as it does with the
 operator policy: it does not wait for the cut. A device admitted between its
@@ -426,35 +461,47 @@ accepts under a certificate naming it replaces the announcement. A proposal that
 answered when the hold is lifted, so the first block after `resume`, or after
 a refused handover, can be late by the leader timeout.
 
-A handover needs no user and no account key: the device that hands over and
-its successor approve the change with their transport keys, and the host
-carries the two approvals between them. `approve_term` on the active device
-signs only the change of the handover it announced.
+A handover needs no user and no account key: a majority of the listed
+devices approves the change with their transport keys, and the host carries
+the approvals between them. With two or three devices listed the device that
+hands over and its successor are enough; with four or more the host collects
+approvals from other devices too, `term_approvals_required` of them in all.
+`approve_term` on the active device signs only the change of the handover
+it announced.
 
 ### Confirmed takeover
 
 Without a handover, a backup takes over only under a certificate that a
-second backup or the account key approves.
+majority of the listed devices, this backup among them, or the account key
+approves.
 
 ```rust
 let change = backup.takeover_change().await?;            // next term, this device, its newest block
+let required = backup.term_approvals_required(&change).await?; // a majority of the listed devices
 
-// Two backups: this one and another approve.
-let certificate = TermCertificate::by_devices(change, vec![
-    backup.approve_term(&change).await?,
-    other_backup.approve_term(&change).await?,
-]);
-// A single remaining device: the account key approves.
-let certificate = TermCertificate::by_operators(change, approvals);
+// Enough backups reachable: this one and others approve.
+let mut approvals = vec![backup.approve_term(&change).await?];
+for other in reachable_backups {
+    approvals.push(other.approve_term(&change).await?);
+}
+let certificate = if approvals.len() >= required {
+    TermCertificate::by_devices(change, approvals)
+} else {
+    // Too few devices reachable, or one device listed: the account key approves.
+    TermCertificate::by_operators(change, account_key_approvals)
+};
 
 backup.take_over(keys, certificate).await?;
 ```
 
-Two backups take over without the account key. The backup that approves for
-another must not hold a block above the cut, so the host names the backup
-with the newest block as the holder. A home whose only other device was the
-active one has a single device left, and the account key approves its
-takeover: one prompt for the user.
+A majority of backups takes over without the account key: two of three
+devices, three of four or five. The stopped active device counts toward the
+list, so the backups need a majority of all listed devices. A backup that
+approves for another must not hold a block above the cut, so the host names
+the backup with the newest block as the holder. A home whose only other
+device was the active one has a single device left, and the account key
+approves its takeover: one prompt for the user. So does a home whose
+reachable backups are not a majority.
 
 The cut is the backup's own newest block. Whatever the active device
 finalized and this backup never received is above the cut and void in the new
@@ -511,8 +558,8 @@ The checks run in this order:
 - An approval changes no role.
 
 A device approves one change per term. Two certificates of one term number
-would each verify, and two devices that each approved both would have made
-them.
+would each verify; under one device list a majority for each needs a device
+that approved both, and the device refuses the second.
 
 - The device stores the change it approves in `term.json`, durably, before
   it signs. A device killed after the write and before the host has the
@@ -890,7 +937,7 @@ only the certificate of that announcement.
 The account key settles a contest the devices cannot. The keeper approves
 its own renewal, and the other device, which is active too, refuses a change
 it did not announce (`TermRefusal::Active`): two contesting devices never
-gather two device approvals. A backup gives the second approval only while
+gather a majority between them alone. A backup gives an approval only while
 its newest block is the cut or below it. The same holds for two
 certificates of one term number and for a takeover that raced the removal of
 a device that approved it.
@@ -1000,7 +1047,10 @@ devices that approve their own switches:
 
 - An unanswered check permits proposing. Two devices that cannot reach each
   other both validate, and both finalize blocks, until they can; then they
-  notice within one freshness window and the answer timeout.
+  notice within one freshness window and the answer timeout. A device that
+  reaches nobody keeps proposing in its own term, but a minority partition
+  cannot move the role: only a majority of the listed devices, or the
+  account key, certifies a new term.
 - Two devices that start as the validator at nearly the same moment can each
   finish asking before the other answers, and both propose until the next
   background check.
@@ -1019,10 +1069,12 @@ devices that approve their own switches:
   the first: the device list is read at the policy's revision or later.
 - A deployment without an operator policy in state verifies no certificate,
   a device-approved one included.
-- Two backups cut off from a healthy active device can take over without
-  the account key. The term voids the blocks the active device finalized
-  above the cut, a racing device change among them; the device reports them
-  as discarded submissions when it follows.
+- A majority of backups cut off from a healthy active device can take over
+  without the account key. The term voids the blocks the active device
+  finalized above the cut, a racing device change among them; the device
+  reports them as discarded submissions when it follows. A minority of the
+  devices cannot, so devices split into two groups void nothing by
+  certifying terms on both sides.
 - A chain that skips a term number lets a reader whose state is in a later
   term count a device that was removed above the cut of the skipped term's
   certificate, although no block of that term followed the removal. Devices
@@ -1037,9 +1089,13 @@ devices that approve their own switches:
 - Device addresses are host configuration. State lists keys only, and a
   device that state lists is asked and followed once the host supplies its
   address.
-- A device approves one change per term, so two device-approved
-  certificates of one term number need four devices that each approved one.
-  Nothing stops the operators from approving two changes for one term
+- A device approves one change per term and a certificate needs a
+  majority of the devices that count at its cut, so two device-approved
+  certificates of one term number with one cut need a device that approved
+  both, which it refuses. Two certificates of one term with different cuts
+  are judged by the lists at their cuts; a list that changed between the
+  cuts can let both verify, and the devices contest each other. Nothing
+  stops the operators from approving two changes for one term
   number, or one that differs from a device-approved certificate. A device
   does not detect it from the certificates; the two devices contest each
   other when one asks, and the account key settles it.
@@ -1105,10 +1161,14 @@ Also:
 - Device approvals were exercised in one process on loopback, in
   `crates/vera-node/tests`:
   - `embedded_device_terms.rs`: a handover approved by the two devices
-    alone, a takeover by two backups of a stopped active device, and one
-    backup alone refused with `TermError::Devices`, with operator and device
-    approvals together refused with `TermError::Mixed`, and accepted under
-    the account key.
+    alone; a handover among four devices refused with the outgoing and
+    incoming devices' approvals alone (`TermError::Devices { required: 3 }`)
+    and accepted with a third; a takeover by two of three devices while the
+    active one is stopped; a takeover by two of five devices refused and by
+    three accepted; one backup of two alone refused with
+    `TermError::Devices`, with operator and device approvals together
+    refused with `TermError::Mixed`, and accepted under the account key.
+    `term_approvals_required` is checked against each.
   - `embedded_approve_term.rs`: each refusal of `approve_term` except
     `EmbedError::Interrupted`, which a unit test of the node covers, and
     `TermError::Holder`, the approval of a cut above the

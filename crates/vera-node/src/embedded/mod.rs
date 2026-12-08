@@ -232,8 +232,10 @@ impl EmbeddedNode {
     /// The node holds back new proposals, waits for the blocks it proposed
     /// to finalize, and asks the successor to confirm it holds the last of
     /// them. That block is the change's cut, so the switch loses nothing. The
-    /// host has the operator policy approve the change, or this device and
-    /// another listed one ([`Self::approve_term`]), and gives the
+    /// host has the operator policy approve the change, or a majority of the
+    /// listed devices, [`Self::term_approvals_required`] of them
+    /// ([`Self::approve_term`]): with more than three devices listed, this
+    /// device and the successor are not enough. It gives the
     /// certificate to the successor, which calls [`Self::take_over`], and to
     /// this node, which follows with [`Self::follow`].
     ///
@@ -264,7 +266,11 @@ impl EmbeddedNode {
     ///
     /// Blocks the active device finalized and this device never received are
     /// above that cut and are lost to the switch. The host asks the user to
-    /// confirm before it has the change approved.
+    /// confirm before it has the change approved: by the operator policy, or
+    /// by a majority of the listed devices, [`Self::term_approvals_required`]
+    /// of them, the active device counted though it cannot answer. A minority
+    /// of the devices cut off from the others cannot take the deployment
+    /// over; the account key can.
     pub async fn takeover_change(&self) -> Result<TermChange, EmbedError> {
         self.running()?;
         Ok(self.node.term.offer().await?)

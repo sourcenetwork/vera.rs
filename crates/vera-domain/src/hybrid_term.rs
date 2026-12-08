@@ -5,7 +5,7 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use serde::{Deserialize, Serialize};
 use vera_crypto::{actor, mldsa65};
 
-use crate::{MAX_HYBRID_APPROVALS, TERM_DEVICE_APPROVALS, TermChange, TermError};
+use crate::{MAX_HYBRID_APPROVALS, TermChange, TermError, term_device_quorum};
 
 const DEVICE_DOMAIN: &[u8] = b"vera/term/hybrid-device/v1\0";
 const MLDSA_DOMAIN: &[u8] = b"vera/term/hybrid-device/mldsa65/v1\0";
@@ -99,10 +99,13 @@ pub struct HybridTermCertificate {
 
 impl HybridTermCertificate {
     /// Verify all approvals. Resolve the holder and each signer from the
-    /// same authenticated device state at the proposed cut.
+    /// same authenticated device state at the proposed cut, where `counting`
+    /// devices count: a majority of them must approve
+    /// ([`crate::term_device_quorum`]).
     pub fn verify<'a>(
         &self,
         genesis_id: &B256,
+        counting: usize,
         mut enrolled: impl FnMut(&B256) -> Option<HybridTermDevice<'a>>,
     ) -> Result<(), TermError> {
         if &self.change.genesis_id != genesis_id {
@@ -111,19 +114,17 @@ impl HybridTermCertificate {
         if self.change.term == 0 {
             return Err(TermError::Term);
         }
-        // At most four hex-encoded ML-DSA-65 approvals fit the existing term limit.
         if self.devices.len() > MAX_HYBRID_APPROVALS {
             return Err(TermError::TooLarge);
         }
-        if self.devices.len() < TERM_DEVICE_APPROVALS
+        let required = term_device_quorum(counting);
+        if self.devices.len() < required
             || self
                 .devices
                 .windows(2)
                 .any(|pair| pair[0].device >= pair[1].device)
         {
-            return Err(TermError::Devices {
-                required: TERM_DEVICE_APPROVALS,
-            });
+            return Err(TermError::Devices { required });
         }
         if enrolled(&self.change.holder).is_none() {
             return Err(TermError::Holder(self.change.holder));
