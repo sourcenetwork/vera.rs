@@ -120,6 +120,11 @@ impl VeraClient {
     /// certificate's cut, with the term of the block the list was read at.
     /// `genesis_id` is the identifier of the deployment's genesis block,
     /// which the caller holds independently of the node it asks.
+    ///
+    /// Once every listed device holds a transport key, devices approve only
+    /// hybrid certificates and a certificate they approve is refused with
+    /// [`TermError::HybridDevices`]. A certificate that verifies is held
+    /// ([`Self::hold_term`]).
     pub async fn verify_term_certificate(
         &self,
         certificate: &TermCertificate,
@@ -140,6 +145,7 @@ impl VeraClient {
                 devices: devices.term_devices(),
             },
         )?;
+        self.hold_term(certificate.change);
         Ok(administration.revision)
     }
 }

@@ -103,10 +103,15 @@ bytes, so every signature names the device that made it.
   the block it signed (`HomeSigner`), and `HomeSigner::check_holder`
   refuses another device (`LightBlockError::NotTermHolder`). The light
   client's header sync refuses a home revision of the term whose
-  certificate it holds unless the term's holder signed it.
+  certificate it holds unless the term's holder signed it, and so do
+  `VeraClient`'s certified reads for the term it holds
+  (`VeraClient::hold_term`, or the newest certificate it verified);
+  `VeraClient::verify_signed_revision` returns the signer
+  ([active term](active-term.md#the-signer-of-a-homes-revision)).
 
 Trust: a verifier that holds no term information accepts a block finalized
-by any device the epoch's record lists. A stolen listed device can finalize
+by any device the epoch's record lists: `Mldsa65TransitionTrust` alone and a
+`VeraClient` that holds no term. A stolen listed device can finalize
 a fork that such a verifier accepts until a term change moves the holder
 and the device is removed; each such signature names the device's key.
 
@@ -248,7 +253,9 @@ An embedded backup or switching device authenticates with its own ML-DSA-65
 transport key, enrolled per admission with `EnrollDeviceTransportKey` (a
 possession proof binding deployment, operator sequence, Ed25519 device
 identity and admission). Removal deletes the active record and keeps a key
-assignment, so a retired key is not enrolled again. A backup verifies its
+assignment, so a retired key is not enrolled again. A validator likewise
+stages again only its current finality or transport key: a key a rotation
+or the validator's removal retired is refused. A backup verifies its
 `device-transport-proof.json` under the deployment's finality before its
 first connection, and a removed or rotated binding closes the device's
 sessions. Wake and ancestry probes authenticate with the device's key.
@@ -259,7 +266,11 @@ sessions. Wake and ancestry probes authenticate with the device's key.
 ML-DSA-65 signatures of a majority of the devices listed at the cut, each
 under its admission, at most `MAX_HYBRID_APPROVALS` (16) approvals within
 `MAX_HYBRID_TERM_CERTIFICATE_BYTES` (128 KiB). Its evidence carries the
-device list at the cut. Nodes serve the certified certificate
+device list at the cut. Once every listed device holds a transport key,
+devices approve only hybrid certificates (`TermError::HybridDevices`), and
+after a hybrid term a classical certificate is accepted only from the
+operators, the account key (`TermError::AfterHybridTerm` for devices). Nodes
+serve the certified certificate
 and the holder's evidence over `vera_getHybridTermCertificate`,
 `vera_getHybridTermEvidence` and `vera_answerHybridTermQuery`;
 `HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.

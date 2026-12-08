@@ -101,7 +101,8 @@ devices certify at most one change of a term, as a Raft election elects at
 most one leader of a term. Two groups of devices cut off from each other
 cannot each take the deployment over: only the side holding a majority, or
 the account key, moves the role. The account key remains the override in
-every case: lost devices, a home left with one device, and contests.
+every case: lost devices, a home left with one device, and contests, after
+a [hybrid term](#hybrid-term-certificates) as before one.
 
 Which devices count, and so how many make a majority, is decided by the
 deployment's device list at the cut; see
@@ -192,7 +193,9 @@ term above 0, and is approved in one of the two ways above.
 - `vera_permission::verify_term_certificate` checks a certificate against a
   `TermPolicy`: the `OperatorPolicy` and the devices, as `TermDevices`.
   `TermDevices::Listed` is the device list of the deployment's own state
-  (`DeviceSet`) with the term of the block of the revision it was read at;
+  (`DeviceSet`) with the term of the block of the revision it was read at
+  and whether every listed device held a transport key there
+  (`hybrid_only`, from `DeviceRecords::hybrid_only`);
   `TermDevices::Registered` is the device keys an anchoring deployment
   registered. `TermDevices::counting` and `TermDevices::required` give the
   number of devices that count for a certificate and the majority it needs;
@@ -206,20 +209,23 @@ term above 0, and is approved in one of the two ways above.
   about 3.5 KiB; the 9 a majority of 16 devices needs take about 2 KiB.
 - `VeraClient::verify_term_certificate(certificate, genesis_id, minimum,
   trusted)` makes two certified reads: the operator policy at `minimum` or
-  later, as `read_administration` does, and then the device list at the
+  later, as `read_administration` does, and then the device records at the
   policy's revision or later, as `read_devices` does. It checks the
   certificate against the policy and against the list as
   `TermDevices::Listed` under the term of the block the list was read at
   (`DeviceList::term_devices`), and returns the revision the operator policy
   was read at. The two reads need not name one revision: a certificate is
-  judged under exactly one of the two.
+  judged under exactly one of the two. A certificate that verifies is held
+  ([the signer of a home's revision](#the-signer-of-a-homes-revision)).
 - `VeraClient::read_devices(minimum, trusted)` is the certified
-  complete-prefix read of the device records. It returns a
-  `DeviceList { revision, timestamp, term, devices }`: the `DeviceSet` with
-  the height and timestamp of the revision read and the term of its block.
+  complete-prefix read of the device records (`DEVICE_RECORDS_PREFIX`,
+  `device/`: memberships, transport and voter keys at one root). It returns
+  a `DeviceList { revision, timestamp, term, devices, hybrid_only }`: the
+  `DeviceSet` with the height and timestamp of the revision read, the term
+  of its block and whether every listed device held a transport key.
 - The light client (`ProofClient::verified_term` in `vera-light-client`)
   reads the same way: the operator policy at its minimum height, then the
-  device list at the policy's revision or later.
+  device records at the policy's revision or later.
 - A node verifies every certificate it takes over under, follows or learns
   from another device against the operator policy and device list in its
   own state at its newest block, with that block's term.
@@ -261,6 +267,43 @@ approvals a majority of 16 devices needs take about 62 KiB, and 16 about
 certificates keep the 32 KiB bound. Nodes serve the certified certificate
 with `vera_getHybridTermCertificate`, and `HybridRpcRoute` lets a holder
 prove its RPC endpoint to a fresh challenge.
+
+Devices that can approve with hybrid approvals approve only with them:
+
+- Once every listed device holds a transport key enrolled for its current
+  admission (`DeviceRecords::hybrid_only`), a classical certificate approved
+  by devices is refused with `TermError::HybridDevices { listed }`. A device
+  admitted without a transport key reopens classical device certificates
+  until it enrolls one.
+- After a hybrid term, a classical certificate approved by devices is
+  refused with `TermError::AfterHybridTerm { term }`, by the node
+  (`TermRefusal::Certificate`) and by the light client, whatever the
+  transport keys.
+- The operators' certificate (`TermCertificate::by_operators`, the account
+  key) is accepted in both cases: it settles a contest, recovers a home that
+  lost its device majority and moves the role of a home left with one
+  device. After such a term the node holds no hybrid authorization and signs
+  no `HybridRpcRoute` until devices certify a hybrid term again.
+
+### The signer of a home's revision
+
+A home finalizes with one signature by any device voter key its epoch's
+record lists ([home committees](post-quantum.md#home-committees)), so a
+revision verifies whichever listed device signed it. A verifier that holds
+a term's certificate refuses a revision of that term signed by another
+device (`LightBlockError::NotTermHolder { term }`):
+
+- the light client's header sync, for the newest term it verified;
+- `VeraClient`'s certified reads (records, prefixes, pages, device lists,
+  permission evidence, receipts, revisions) for the term it holds: the
+  newest certificate it verified with `verify_term_certificate` or
+  `read_hybrid_term_evidence`, or one the caller gives it with
+  `VeraClient::hold_term`. `VeraClient::held_term` returns it.
+
+A revision of another term is accepted from any listed key.
+`VeraClient::verify_signed_revision(revision, trusted)` verifies a revision
+and returns its `HomeSigner` (device and term), so a caller that holds a
+certificate of another term compares the signer with its holder.
 
 ### The device list that judges a certificate
 

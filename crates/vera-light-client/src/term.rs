@@ -3,7 +3,7 @@
 //! Every device of a deployment holds its consensus key, so the blocks of a
 //! device that was replaced verify like those of the device that replaced it.
 //! A term certificate, approved under the deployment's operator policy or by
-//! two of its listed devices, says
+//! a majority of its listed devices, says
 //! which device proposes from a term on and names the last block of the term
 //! before as its cut. A client accepts a revision of a term above 0 only under
 //! that certificate, and drops a revision it accepted that the term voided.
@@ -206,11 +206,11 @@ fn adopt(
         return Ok(());
     }
     #[cfg(feature = "post-quantum")]
-    eyre::ensure!(
-        !matches!(tracked.certificate, Some(CertifiedTerm::Hybrid(_)))
-            || matches!(certificate, CertifiedTerm::Hybrid(_)),
-        "a classical term certificate cannot replace a verified hybrid term"
-    );
+    if let (Some(CertifiedTerm::Hybrid(held)), CertifiedTerm::Classical(classical)) =
+        (&tracked.certificate, &certificate)
+    {
+        classical.check_after_hybrid(held.term)?;
+    }
     let void = tracked.head.as_ref().is_some_and(|head| {
         !change.keeps(head.revision.height, &head.revision.block_hash)
             || departed == Some(&head.revision)
@@ -370,13 +370,22 @@ mod tests {
         assert!(observe(&state, revision(CUT, 1, 20)).is_err());
         observe(&state, revision(CUT + 1, 1, 23)).unwrap();
 
-        let error = adopt(&state, certificate(2).into(), None).unwrap_err();
+        let mut by_devices = certificate(2);
+        by_devices.devices = vec![vera_domain::DeviceApproval {
+            device: B256::repeat_byte(8),
+            signature: alloy_primitives::FixedBytes::repeat_byte(1),
+        }];
+        let error = adopt(&state, by_devices.into(), None).unwrap_err();
         assert_eq!(
-            error.to_string(),
-            "a classical term certificate cannot replace a verified hybrid term"
+            error.downcast_ref::<vera_domain::TermError>(),
+            Some(&vera_domain::TermError::AfterHybridTerm { term: 1 })
         );
         assert_eq!(state.read().certified_term(), 1);
         assert_eq!(state.read().head.as_ref().unwrap().revision.term, 1);
+
+        // The operators' certificate settles the role after a hybrid term.
+        adopt(&state, certificate(2).into(), None).unwrap();
+        assert_eq!(state.read().certified_term(), 2);
     }
 
     #[test]
