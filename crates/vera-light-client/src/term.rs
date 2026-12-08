@@ -141,6 +141,36 @@ pub(crate) fn observe_revision(
 /// certificate, so it is compared with the block the node holds at its height,
 /// and counts as void unless the node shows that block: a caller that checks
 /// again what it decided loses nothing, and one that is not told may.
+/// Refuse a home's revision signed by a device other than the holder of its
+/// term, when the client holds that term's certificate. A revision of a term
+/// whose certificate the client does not hold is accepted from any listed key.
+#[cfg(feature = "post-quantum")]
+pub(crate) fn check_signer(
+    state: &RwLock<Tracked>,
+    signer: Option<&vera_domain::HomeSigner>,
+) -> eyre::Result<()> {
+    let Some(signer) = signer else {
+        return Ok(());
+    };
+    let Some(change) = state.read().certificate.as_ref().map(CertifiedTerm::change) else {
+        return Ok(());
+    };
+    eyre::ensure!(
+        change.term != signer.term || change.holder.as_slice() == signer.device.as_ref(),
+        "block of term {} was finalized by a device that does not hold the term",
+        signer.term
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "post-quantum"))]
+pub(crate) fn check_signer(
+    _: &RwLock<Tracked>,
+    signer: Option<&std::convert::Infallible>,
+) -> eyre::Result<()> {
+    signer.map_or(Ok(()), |never| match *never {})
+}
+
 pub(crate) async fn certify(
     client: &ProofClient,
     state: &RwLock<Tracked>,
@@ -363,5 +393,29 @@ mod tests {
         adopt(&state, certificate(1).into(), None).unwrap();
         assert_eq!(state.read().certified_term(), 2);
         assert!(state.read().head.is_some());
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn a_home_block_of_the_held_term_must_be_signed_by_its_holder() {
+        use commonware_cryptography::{Signer as _, ed25519};
+
+        let holder = ed25519::PrivateKey::from_seed(1).public_key();
+        let other = ed25519::PrivateKey::from_seed(2).public_key();
+        let mut held = certificate(3);
+        held.change.holder = B256::from_slice(holder.as_ref());
+        let state = RwLock::new(Tracked {
+            certificate: Some(CertifiedTerm::from(held)),
+            ..Tracked::default()
+        });
+        let signed = |device: &vera_domain::PublicKey, term| vera_domain::HomeSigner {
+            device: device.clone(),
+            term,
+        };
+        assert!(check_signer(&state, Some(&signed(&holder, 3))).is_ok());
+        assert!(check_signer(&state, Some(&signed(&other, 3))).is_err());
+        assert!(check_signer(&state, Some(&signed(&other, 2))).is_ok());
+        assert!(check_signer(&state, None).is_ok());
+        assert!(check_signer(&RwLock::new(Tracked::default()), Some(&signed(&other, 3))).is_ok());
     }
 }

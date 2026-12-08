@@ -36,6 +36,36 @@ pub(crate) fn follow_solo(
     ))
 }
 
+/// Open the deployment `record` describes in `config.data_dir` for `device`
+/// to validate under its own key, as the committee its state published
+/// names it.
+///
+/// Like a backup, the directory holds none of the genesis validator's key
+/// material: a directory that keeps it is refused.
+pub(crate) fn succeed_solo(
+    config: &NodeConfig,
+    identity: &SoloGenesis,
+    record: &[u8],
+    device: &crate::DeviceKey,
+) -> Result<(VeraGenesis, PeerSet), SoloError> {
+    let directory = &config.data_dir;
+    let (genesis, validator) = verify_solo_backup(directory, identity, record)?;
+    store_record(directory, identity, &validator, &genesis, record)?;
+    let local = device.public_key();
+    let listen = config
+        .network
+        .listen_addr
+        .parse()
+        .map_err(|_| SoloError::ListenAddress(config.network.listen_addr.clone()))?;
+    Ok((
+        genesis,
+        PeerSet {
+            participants: vec![local.clone()],
+            bootstrappers: vec![(local, listen)],
+        },
+    ))
+}
+
 /// Verify a backup's public record without opening or updating its directory.
 pub(crate) fn verify_solo_backup(
     directory: &Path,

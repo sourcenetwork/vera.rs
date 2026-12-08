@@ -144,4 +144,11 @@ impl FinalityTrust for FollowedSchedule {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.schedule.read().finalized_block(light)
     }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.schedule.read().finalized_block_signed(light)
+    }
 }

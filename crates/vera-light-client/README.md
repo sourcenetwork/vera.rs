@@ -137,7 +137,10 @@ What works there:
   calls and its `WebSocket` for `vera_subscribeHeaders`. Any `AcpTransport`
   can replace it.
 - Finality under a BLS consensus key, under a fixed ML-DSA-65 schedule
-  (`with_transition`, BLS history included) and under a `FollowedSchedule`.
+  (`with_transition`, BLS history included) and under a `FollowedSchedule`,
+  for validator committees (`ml-dsa-65`) and home committees
+  (`home-ml-dsa-65`, where any listed device finalizes and is named, so a
+  revision of a held term signed by another device is refused).
 - The native limits: each response is refused past its byte limit whether
   declared or streamed, the JSON-RPC version, request ID and result/error
   envelope are checked by the same function, a call and a subscription's

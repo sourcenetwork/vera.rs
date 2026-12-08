@@ -332,8 +332,9 @@ async fn run_header_loop(
             continue;
         }
         let accepted = async {
-            let verified = authenticate_header(proof_client, &header).await?;
+            let (verified, signer) = authenticate_header(proof_client, &header).await?;
             term::certify(proof_client, state, &verified).await?;
+            term::check_signer(state, signer.as_ref())?;
             observe_revision(state, notify, freshness, clock, verified)
         };
         match accepted.await {
@@ -465,8 +466,8 @@ pub(crate) fn extract_header(
 async fn authenticate_header(
     client: &ProofClient,
     header: &GossipHeader,
-) -> eyre::Result<SyncState> {
-    let verified = client.verified_state(header.height).await?;
+) -> eyre::Result<(SyncState, Option<crate::proof_client::HomeSigner>)> {
+    let (verified, signer) = client.verified_state_signed(header.height).await?;
     eyre::ensure!(
         verified.block_hash == header.block_hash,
         "header block hash differs from verified block"
@@ -479,7 +480,7 @@ async fn authenticate_header(
         verified.term == header.term,
         "header term differs from verified block"
     );
-    Ok(verified)
+    Ok((verified, signer))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

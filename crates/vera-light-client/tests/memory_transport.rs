@@ -627,6 +627,92 @@ mod post_quantum {
         assert!(followed.refresh_through(2).await.is_err());
         assert_eq!(followed.latest_epoch(), 1);
     }
+
+    /// A home's committee: two listed devices, any one of which finalizes.
+    fn home_committee() -> (Mldsa65Checkpoint, Vec<(ed25519::PublicKey, SigningKey)>) {
+        let mut devices: Vec<_> = (0..2_u8)
+            .map(|index| {
+                (
+                    ed25519::PrivateKey::from_seed(u64::from(index) + 70).public_key(),
+                    SigningKey::from_seed(&[index + 11; 32]),
+                )
+            })
+            .collect();
+        devices.sort_by(|left, right| left.0.cmp(&right.0));
+        let checkpoint = Mldsa65Checkpoint {
+            genesis: BlockId(B256::repeat_byte(6)),
+            epoch: 1,
+            scheme: CommitteeScheme::HomeMlDsa65,
+            validators: devices
+                .iter()
+                .map(|(identity, key)| (identity.clone(), key.public_key()))
+                .collect(),
+        };
+        (checkpoint, devices)
+    }
+
+    /// A home certificate: the proposal, the signing device's index and its signature.
+    fn certify_home(
+        block: &Block,
+        namespace: &Namespace,
+        index: u8,
+        key: &SigningKey,
+    ) -> LightBlock {
+        let proposal = Proposal::new(block.context.round, block.context.parent.0, block.digest());
+        let message = union_unique(&namespace.finalize, &proposal.encode());
+        let signature = key.sign(&message, &mut StdRng::seed_from_u64(9)).unwrap();
+        let mut finalization = proposal.encode().to_vec();
+        finalization.push(index);
+        finalization.extend_from_slice(&signature);
+        LightBlock::from_parts(block, &finalization, &[])
+    }
+
+    #[async_test]
+    async fn a_home_committee_finalizes_with_any_listed_device() {
+        let records = records();
+        let (checkpoint, devices) = home_committee();
+        let namespace = Namespace::new(&checkpoint.simplex_namespace());
+        let deployment = TestDeployment::new(61);
+        let trust = Mldsa65TransitionTrust::new(
+            deployment.key(),
+            Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap(),
+            NZU64!(2),
+        );
+        let mut block = deployment.block(2, B256::repeat_byte(6), 0, records.root);
+        block.context.round = Round::new(Epoch::new(1), View::new(2));
+        block.context.leader = devices[1].0.clone();
+        block.timestamp = unix_now();
+        let light = certify_home(&block, &namespace, 1, &devices[1].1);
+
+        let (node, headers) = Node::new();
+        node.answer("vera_getLightBlock", &light);
+        let client =
+            AcpLightClient::with_transition(node.clone(), trust, 16, FreshnessPolicy::default())
+                .unwrap();
+        headers
+            .unbounded_send(GossipHeader::from_block(&block, 1, 0))
+            .unwrap();
+        client.wait_for_height(2, WAIT).await.unwrap();
+        node.serve_record(&light, &records.proofs[PRESENT]);
+        let read = client
+            .read_current_record(ModuleId::Acp, PRESENT)
+            .await
+            .unwrap();
+        assert_eq!(
+            read.record.value.as_deref().map(|value| &value[..]),
+            Some(&b"allowed"[..])
+        );
+
+        let proofs = client.proof_client();
+        let first = certify_home(&block, &namespace, 0, &devices[0].1);
+        proofs.verify_finalized_block(&first).await.unwrap();
+        let misnamed = certify_home(&block, &namespace, 0, &devices[1].1);
+        assert!(proofs.verify_finalized_block(&misnamed).await.is_err());
+        let unlisted = certify_home(&block, &namespace, 1, &SigningKey::from_seed(&[99; 32]));
+        assert!(proofs.verify_finalized_block(&unlisted).await.is_err());
+        let beyond = certify_home(&block, &namespace, 2, &devices[1].1);
+        assert!(proofs.verify_finalized_block(&beyond).await.is_err());
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

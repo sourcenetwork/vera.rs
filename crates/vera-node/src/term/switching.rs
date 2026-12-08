@@ -29,7 +29,9 @@ pub struct Switching {
     /// it as removed, and asks, hands over to and follows only those.
     pub devices: Vec<Device>,
     /// Longest gap in this device's own blocks after which it asks the other
-    /// devices for the current term before it proposes again.
+    /// devices for the current term before it proposes again. A device that
+    /// lists others also asks before its first proposal after every start,
+    /// whatever the age of its newest block.
     pub freshness: Duration,
     /// Longest the active device waits for an answer to that question, and
     /// for a successor to confirm it holds the final block of a handover.
