@@ -349,7 +349,7 @@ mod tests {
             peers: vec![PeerTransport {
                 peer: "ab".into(),
                 role: PeerRole::Validator,
-                suite: TransportSuite::Classical,
+                suite: Some(TransportSuite::Classical),
                 connected: None,
             }],
         };

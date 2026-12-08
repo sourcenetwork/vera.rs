@@ -575,8 +575,10 @@ pub async fn run_node_with_options(
         crate::devices::Registry::suites(
             oracle.clone(),
             upgrader.clone(),
-            move |epoch, suites: &crate::transport_suites::Suites| {
-                *newest.lock() = Some((epoch, suites.clone()));
+            move |epoch,
+                  peers: &commonware_p2p::TrackedPeers<vera_domain::PublicKey>,
+                  suites: &_| {
+                *newest.lock() = Some((epoch, peers.clone(), suites.clone()));
             },
         ),
     );
@@ -1000,10 +1002,11 @@ pub async fn run_node_with_options(
     );
     let reporting = upgrader.clone();
     node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
-        let (epoch, suites) = registered.lock().clone()?;
+        let (epoch, peers, suites) = registered.lock().clone()?;
         Some(crate::transport_suites::status(
             epoch,
             reporting.signs_hybrid(),
+            &peers,
             &suites,
             &reporting.open_sessions(),
         ))

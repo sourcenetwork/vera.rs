@@ -60,7 +60,9 @@ impl Registry {
     pub(crate) fn suites<S>(
         mut oracle: S,
         upgrader: crate::validator_transport::ValidatorUpgrader,
-        report: impl Fn(u64, &crate::transport_suites::Suites) + Send + 'static,
+        report: impl Fn(u64, &TrackedPeers<PublicKey>, &crate::transport_suites::Suites)
+        + Send
+        + 'static,
     ) -> Self
     where
         S: crate::transport_suites::TrackSuites + Send + 'static,
@@ -69,7 +71,7 @@ impl Registry {
         Self {
             register: Box::new(move |number, epoch, peers| {
                 let suites = upgrader.suites(epoch, &peers);
-                report(epoch, &suites);
+                report(epoch, &peers, &suites);
                 oracle.track_suites(number, suites)
             }),
             fingerprint: Some(Box::new(move |epoch, peers| {

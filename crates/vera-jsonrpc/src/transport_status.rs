@@ -12,8 +12,7 @@ pub struct TransportStatus {
     /// Whether this node signs the hybrid suite: a certified directory or
     /// device binding names its transport key and it holds the seed.
     pub hybrid_signer: bool,
-    /// Every peer of the set, validators first, each with its suite. A
-    /// device the set does not admit is not listed.
+    /// Every peer of the set, validators first, each with its suite.
     pub peers: Vec<PeerTransport>,
 }
 
@@ -22,7 +21,7 @@ impl TransportStatus {
     pub fn classical_validators(&self) -> impl Iterator<Item = &PeerTransport> {
         self.peers.iter().filter(|peer| {
             peer.role == PeerRole::Validator
-                && (peer.suite == TransportSuite::Classical
+                && (peer.suite == Some(TransportSuite::Classical)
                     || peer.connected == Some(TransportSuite::Classical))
         })
     }
@@ -37,8 +36,9 @@ pub struct PeerTransport {
     /// Whether the peer is a validator of the set or a device beside it.
     pub role: PeerRole,
     /// The suite the set registers for the peer: the one this node dials
-    /// it under.
-    pub suite: TransportSuite,
+    /// it under. Null for a device the set does not admit: under a
+    /// directory, one without a certified transport binding.
+    pub suite: Option<TransportSuite>,
     /// The suite of this node's open session with the peer, if any. During
     /// the epoch after a change it can be the suite of the set before.
     #[serde(default, skip_serializing_if = "Option::is_none")]

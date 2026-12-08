@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use commonware_actor::Feedback;
 use commonware_cryptography::ml_dsa::{self, MlDsa65};
-use commonware_p2p::{AddressableTrackedPeers, authenticated::discovery};
+use commonware_p2p::{AddressableTrackedPeers, TrackedPeers, authenticated::discovery};
 use commonware_stream::{
     cups,
     sake::{self, multi},
@@ -76,12 +76,14 @@ impl PeerSuite {
 /// A tracked set with the suite each peer is registered under.
 pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
 
-/// What `vera_nodeStatus` reports of a set of `epoch`: each peer's suite
-/// and the suite of its open session, validators first, and whether this
-/// node signs the hybrid suite.
+/// What `vera_nodeStatus` reports of the set of `epoch` holding `peers`:
+/// the suite `suites` registers for each, none for a device it does not
+/// admit, and the suite of the session open with it, validators first;
+/// and whether this node signs the hybrid suite.
 pub(crate) fn status(
     epoch: u64,
     hybrid_signer: bool,
+    peers: &TrackedPeers<PublicKey>,
     suites: &Suites,
     open: &BTreeMap<PublicKey, PeerSuite>,
 ) -> vera_jsonrpc::TransportStatus {
@@ -90,24 +92,28 @@ pub(crate) fn status(
         PeerSuite::Classical => TransportSuite::Classical,
         PeerSuite::Hybrid(_) => TransportSuite::Hybrid,
     };
-    let listed = |map: &commonware_utils::ordered::Map<PublicKey, PeerSuite>, role| {
-        map.keys()
-            .iter()
-            .zip(map.values().iter())
-            .map(|(peer, suite)| PeerTransport {
+    let listed = |set: &commonware_utils::ordered::Set<PublicKey>,
+                  registered: &commonware_utils::ordered::Map<PublicKey, PeerSuite>,
+                  role| {
+        set.iter()
+            .map(|peer| PeerTransport {
                 peer: hex::encode(peer.as_ref()),
                 role,
-                suite: reported(suite),
+                suite: registered.get_value(peer).map(reported),
                 connected: open.get(peer).map(reported),
             })
             .collect::<Vec<_>>()
     };
-    let mut peers = listed(&suites.primary, PeerRole::Validator);
-    peers.extend(listed(&suites.secondary, PeerRole::Device));
+    let mut listing = listed(&peers.primary, &suites.primary, PeerRole::Validator);
+    listing.extend(listed(
+        &peers.secondary,
+        &suites.secondary,
+        PeerRole::Device,
+    ));
     vera_jsonrpc::TransportStatus {
         epoch,
         hybrid_signer,
-        peers,
+        peers: listing,
     }
 }
 

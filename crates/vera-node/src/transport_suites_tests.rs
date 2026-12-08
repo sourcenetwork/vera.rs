@@ -54,11 +54,15 @@ fn a_set_far_behind_the_newest_directory_takes_it() {
 
 #[test]
 fn the_status_lists_each_peer_with_its_role_and_suite() {
-    use commonware_utils::ordered::Map;
+    use commonware_utils::ordered::{Map, Set};
     use vera_jsonrpc::{PeerRole, TransportSuite};
 
-    let [validator, classical, device] =
-        [1, 2, 3].map(|seed| ed25519::PrivateKey::from_seed(seed).public_key());
+    let [validator, classical, device, refused] =
+        [1, 2, 3, 4].map(|seed| ed25519::PrivateKey::from_seed(seed).public_key());
+    let peers = TrackedPeers::new(
+        Set::from_iter_dedup([validator.clone(), classical.clone()]),
+        Set::from_iter_dedup([device.clone(), refused.clone()]),
+    );
     let suites = Suites::new(
         Map::from_iter_dedup([
             (validator.clone(), PeerSuite::hybrid(key(1))),
@@ -66,33 +70,29 @@ fn the_status_lists_each_peer_with_its_role_and_suite() {
         ]),
         Map::from_iter_dedup([(device.clone(), PeerSuite::hybrid(key(3)))]),
     );
-    let open = BTreeMap::from([(classical.clone(), PeerSuite::Classical)]);
-    let status = status(7, true, &suites, &open);
+    let open = BTreeMap::from([
+        (classical.clone(), PeerSuite::Classical),
+        (refused.clone(), PeerSuite::Classical),
+    ]);
+    let status = status(7, true, &peers, &suites, &open);
     assert_eq!((status.epoch, status.hybrid_signer), (7, true));
-    let listed: Vec<_> = status
-        .peers
-        .iter()
-        .map(|peer| (peer.peer.clone(), peer.role, peer.suite))
-        .collect();
-    assert_eq!(status.peers[1].connected, Some(TransportSuite::Classical));
-    assert!(
-        status
+    let entry = |peer: &PublicKey| {
+        let peer = hex::encode(peer.as_ref());
+        let entry = status
             .peers
             .iter()
-            .filter(|peer| peer.connected.is_some())
-            .count()
-            == 1
+            .find(|entry| entry.peer == peer)
+            .unwrap();
+        (entry.role, entry.suite, entry.connected)
+    };
+    use TransportSuite::{Classical, Hybrid};
+    assert_eq!(entry(&validator), (PeerRole::Validator, Some(Hybrid), None));
+    assert_eq!(
+        entry(&classical),
+        (PeerRole::Validator, Some(Classical), Some(Classical))
     );
-    assert!(listed.contains(&(
-        hex::encode(validator.as_ref()),
-        PeerRole::Validator,
-        TransportSuite::Hybrid
-    )));
-    assert!(listed.contains(&(
-        hex::encode(device.as_ref()),
-        PeerRole::Device,
-        TransportSuite::Hybrid
-    )));
+    assert_eq!(entry(&device), (PeerRole::Device, Some(Hybrid), None));
+    assert_eq!(entry(&refused), (PeerRole::Device, None, Some(Classical)));
     let classical_validators: Vec<_> = status
         .classical_validators()
         .map(|peer| peer.peer.clone())
