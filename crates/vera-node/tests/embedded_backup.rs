@@ -339,7 +339,12 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     );
 
     let pq = TransportSeed::new(Zeroizing::new([90; 32]));
-    let enrolled = pq.device_enrollment(&genesis_id, 0, listed, 0).unwrap();
+    let admission = device_terms::record(&active, &device.public_key())
+        .unwrap()
+        .admission;
+    let enrolled = pq
+        .device_enrollment(&genesis_id, 0, listed, admission)
+        .unwrap();
     device_terms::administer(
         &active,
         &signer,
@@ -359,9 +364,15 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     };
     let evidence = proof_at(0);
     let trust = HomeTrust::of(&active);
-    let certified = evidence.verify(&genesis_id, &listed, 0, &trust).unwrap();
+    let certified = evidence
+        .verify(&genesis_id, &listed, admission, &trust)
+        .unwrap();
     assert_eq!(certified, Some(enrolled.key));
-    assert!(evidence.verify(&[5; 32], &listed, 0, &trust).is_err());
+    assert!(
+        evidence
+            .verify(&[5; 32], &listed, admission, &trust)
+            .is_err()
+    );
     assert!(
         evidence
             .verify(&genesis_id, &listed, evidence.height() + 1, &trust)

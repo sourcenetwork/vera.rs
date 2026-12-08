@@ -9,6 +9,9 @@
 //! millisecond, `poll200` every 200 ms, and `headers` polls once per
 //! finalized header. Stage timings are reported for one writer only.
 
+#[path = "support/home_trust.rs"]
+mod home_trust;
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -253,7 +256,7 @@ async fn commit_latency_breakdown() {
                 let verifying = Instant::now();
                 assert!(
                     proof
-                        .verify(submission, node.consensus_key())
+                        .verify_with_finality(submission, &home_trust::HomeTrust::of(&node))
                         .unwrap()
                         .success()
                 );

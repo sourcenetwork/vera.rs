@@ -1,5 +1,8 @@
 //! A lone validator batches requests only while a block is in flight.
 
+#[path = "support/home_trust.rs"]
+mod home_trust;
+
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -94,7 +97,7 @@ async fn finalized_height(node: &EmbeddedNode, submission: B256) -> u64 {
             if let Some(proof) = proof {
                 assert!(
                     proof
-                        .verify(submission, node.consensus_key())
+                        .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
                         .unwrap()
                         .success()
                 );

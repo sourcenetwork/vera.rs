@@ -1,5 +1,8 @@
 //! A solo deployment administered by an account key and a device key of other key types.
 
+#[path = "support/home_trust.rs"]
+mod home_trust;
+
 use std::{net::SocketAddr, time::Duration};
 
 use alloy_sol_types::SolCall as _;
@@ -45,7 +48,7 @@ async fn apply(
                 .unwrap();
             if let Some(proof) = proof {
                 return proof
-                    .verify(submission, node.consensus_key())
+                    .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
                     .unwrap()
                     .success();
             }
@@ -109,7 +112,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
     })
     .await
     .expect("first finalized revision");
-    vera_domain::verify_light_block(&first, node.consensus_key()).unwrap();
+    vera_domain::FinalityTrust::finalized_block(&home_trust::HomeTrust::of(&node), &first).unwrap();
     let genesis_id = first
         .parent_hash
         .parse::<alloy_primitives::B256>()

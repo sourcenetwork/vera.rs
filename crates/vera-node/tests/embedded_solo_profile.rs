@@ -1,6 +1,9 @@
 //! Measures an embedded single-validator node. Run explicitly:
 //! `cargo test --release -p vera-node --test embedded_solo_profile -- --ignored --nocapture`
 
+#[path = "support/home_trust.rs"]
+mod home_trust;
+
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -136,7 +139,7 @@ async fn certified_write(node: &EmbeddedNode, signer: &BlsSigner, index: usize) 
         if let Some(proof) = proof {
             assert!(
                 proof
-                    .verify(submission, node.consensus_key())
+                    .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
                     .unwrap()
                     .success()
             );

@@ -16,7 +16,7 @@ use serde_json::json;
 use short_epochs::{BLOCKS_PER_EPOCH, deployment, height};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
-use vera_domain::{LightBlock, verify_finalized_block};
+use vera_domain::LightBlock;
 use vera_jsonrpc::LocalRpcError;
 use vera_node::{DeviceKey, EmbeddedNode, minimum_history_retention};
 
@@ -34,7 +34,7 @@ fn refuses_as_pruned(node: &EmbeddedNode, height: u64) -> bool {
 fn first_parent(node: &EmbeddedNode) -> alloy_primitives::B256 {
     let proof: LightBlock =
         block_on(node.rpc().request("vera_getLightBlock", vec![json!("0x1")])).unwrap();
-    verify_finalized_block(&proof, node.consensus_key())
+    vera_domain::FinalityTrust::finalized_block(&support::HomeTrust::of(node), &proof)
         .unwrap()
         .parent
         .0
