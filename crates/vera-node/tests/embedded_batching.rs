@@ -1,7 +1,5 @@
 //! A lone validator batches requests only while a block is in flight.
 
-#[path = "support/home_trust.rs"]
-mod home_trust;
 #[expect(
     dead_code,
     reason = "these tests take only a listen address from the shared helpers"
@@ -99,7 +97,7 @@ async fn finalized_height(node: &EmbeddedNode, submission: B256) -> u64 {
             if let Some(proof) = proof {
                 assert!(
                     proof
-                        .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
+                        .verify_with_finality(submission, &support::HomeTrust::of(node))
                         .unwrap()
                         .success()
                 );

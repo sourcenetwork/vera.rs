@@ -1,7 +1,5 @@
 //! A solo deployment administered by an account key and a device key of other key types.
 
-#[path = "support/home_trust.rs"]
-mod home_trust;
 #[expect(
     dead_code,
     reason = "these tests take only a listen address from the shared helpers"
@@ -53,7 +51,7 @@ async fn apply(
                 .unwrap();
             if let Some(proof) = proof {
                 return proof
-                    .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap()
                     .success();
             }
@@ -114,7 +112,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
     })
     .await
     .expect("first finalized revision");
-    vera_domain::FinalityTrust::finalized_block(&home_trust::HomeTrust::of(&node), &first).unwrap();
+    vera_domain::FinalityTrust::finalized_block(&support::HomeTrust::of(&node), &first).unwrap();
     let genesis_id = first
         .parent_hash
         .parse::<alloy_primitives::B256>()

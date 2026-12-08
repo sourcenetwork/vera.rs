@@ -1,7 +1,5 @@
 //! A single-validator node hosted in the test process.
 
-#[path = "support/home_trust.rs"]
-mod home_trust;
 #[expect(
     dead_code,
     reason = "these tests take only a listen address from the shared helpers"
@@ -83,7 +81,7 @@ async fn verified_receipt(node: &EmbeddedNode, submission: B256) -> ReceiptRespo
                 .unwrap();
             if let Some(proof) = proof {
                 let receipt = proof
-                    .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap();
                 assert!(receipt.success(), "policy creation must succeed");
                 return proof;
@@ -95,7 +93,7 @@ async fn verified_receipt(node: &EmbeddedNode, submission: B256) -> ReceiptRespo
     .expect("certified receipt deadline")
 }
 
-fn height(proof: &ReceiptResponse, trusted: &home_trust::HomeTrust) -> u64 {
+fn height(proof: &ReceiptResponse, trusted: &support::HomeTrust) -> u64 {
     vera_domain::FinalityTrust::finalized_block(trusted, &proof.revision)
         .unwrap()
         .height
@@ -139,7 +137,7 @@ async fn solo_node_finalizes_native_writes_and_recovers_them_after_restart() {
         .await
         .unwrap();
     assert_eq!(*node.consensus_key(), trusted);
-    let trusted = home_trust::HomeTrust::of(&node);
+    let trusted = support::HomeTrust::of(&node);
     let recovered = verified_receipt(&node, first).await;
     assert_eq!(height(&recovered, &trusted), height(&proof, &trusted));
     assert_eq!(sequence(&node, &signer).await, 1);
@@ -165,7 +163,7 @@ async fn two_deployments_share_a_process_without_sharing_trust() {
     let proof = verified_receipt(&left, submission).await;
     assert!(
         proof
-            .verify_with_finality(submission, &home_trust::HomeTrust::of(&right))
+            .verify_with_finality(submission, &support::HomeTrust::of(&right))
             .is_err()
     );
     let absent: Option<ReceiptResponse> = right
@@ -396,7 +394,7 @@ fn a_host_without_an_async_runtime_follows_finalized_headers() {
     let block: vera_domain::LightBlock =
         block_on(rpc.request("vera_getLightBlock", vec![json!(second.height)])).unwrap();
     assert_eq!(
-        vera_domain::FinalityTrust::finalized_block(&home_trust::HomeTrust::of(&node), &block)
+        vera_domain::FinalityTrust::finalized_block(&support::HomeTrust::of(&node), &block)
             .unwrap()
             .height,
         second.height
@@ -452,7 +450,7 @@ async fn a_rejected_request_does_not_stop_the_heartbeat() {
     .expect("certified receipt deadline");
     assert!(
         !rejected
-            .verify_with_finality(submission, &home_trust::HomeTrust::of(&node))
+            .verify_with_finality(submission, &support::HomeTrust::of(&node))
             .unwrap()
             .success()
     );

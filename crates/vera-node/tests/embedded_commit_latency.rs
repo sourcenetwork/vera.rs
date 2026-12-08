@@ -9,8 +9,6 @@
 //! millisecond, `poll200` every 200 ms, and `headers` polls once per
 //! finalized header. Stage timings are reported for one writer only.
 
-#[path = "support/home_trust.rs"]
-mod home_trust;
 #[expect(
     dead_code,
     reason = "these tests take only a listen address from the shared helpers"
@@ -258,7 +256,7 @@ async fn commit_latency_breakdown() {
                 let verifying = Instant::now();
                 assert!(
                     proof
-                        .verify_with_finality(submission, &home_trust::HomeTrust::of(&node))
+                        .verify_with_finality(submission, &support::HomeTrust::of(&node))
                         .unwrap()
                         .success()
                 );

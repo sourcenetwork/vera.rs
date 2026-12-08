@@ -1,8 +1,6 @@
 //! Measures an embedded single-validator node. Run explicitly:
 //! `cargo test --release -p vera-node --test embedded_solo_profile -- --ignored --nocapture`
 
-#[path = "support/home_trust.rs"]
-mod home_trust;
 #[expect(
     dead_code,
     reason = "these tests take only a listen address from the shared helpers"
@@ -144,7 +142,7 @@ async fn certified_write(node: &EmbeddedNode, signer: &BlsSigner, index: usize) 
         if let Some(proof) = proof {
             assert!(
                 proof
-                    .verify_with_finality(submission, &home_trust::HomeTrust::of(node))
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap()
                     .success()
             );
