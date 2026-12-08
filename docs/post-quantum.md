@@ -5,7 +5,8 @@ finality from an operator-approved epoch, hybrid validator and device
 transport, certified device credentials and the device-approved hybrid term.
 Hybrid native commands are described in
 [hybrid native commands](hybrid-native-commands.md); sealed bulletin posts in
-[sealed bulletin](sealed-bulletin.md).
+[sealed bulletin](sealed-bulletin.md). What each boundary trusts and checks
+is reviewed in [post-quantum trust boundaries](post-quantum-trust-boundaries.md).
 
 This is a preview line. It runs on a temporary Commonware fork pin (see
 [Commonware pin](#commonware-pin)); a release depends only on a published
