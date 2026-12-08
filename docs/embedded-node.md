@@ -657,19 +657,13 @@ To move it to hybrid transport, the operator enrolls the validator's
 transport key (`EnrollMldsa65TransportKey`) and each backup's device key
 (`EnrollDeviceTransportKey`) and chooses the activation epoch `A`; the
 digest of the directory of epoch `A` is the pin's commitment. The host
-stops the active device, calls `prepare_solo_transport_pin` on its
-directory, and starts it again with the validator seed in
-`HostTransport::validator`; each backup with a device key does the same
-with its device seed in `HostTransport::device`. The directory is
-published during epoch `A - 2` (`PublishMldsa65TransportCheckpoint`).
-
-`prepare_solo_transport_pin` takes the deployment's genesis ID, `A` and
-the commitment. It refuses another deployment's directory, a home that
-already holds a different pin (it already moves to hybrid transport), and
-a pin whose boundary, the last block of epoch `A - 1`, is the next block to
-finalize or already finalized. Preparing the same pin again changes
-nothing. On a deployment hybrid from genesis it prepares the capture of a
-successor directory the same way.
+stops the active device, writes the pin as `transport-activation.json`
+(`activation_epoch` `A`, `commitment`) in its data directory, and starts
+it again with the validator seed in `HostTransport::validator`; each
+backup with a device key does the same with its device seed in
+`HostTransport::device`. The directory is published during epoch `A - 2`
+(`PublishMldsa65TransportCheckpoint`). See
+[operating](operating.md) for the file.
 
 A backup without a certified device binding is reached over the classical
 suite during epoch `A` and cut off from epoch `A + 1`. During epoch `A` the
