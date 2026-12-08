@@ -3,10 +3,19 @@
 //! Header synchronization verifies finalization against configured consensus trust.
 //! Record reads may use a root-bound cache; permission requests fetch complete
 //! evidence and run the shared evaluator before returning a result.
+//!
+//! The crate builds natively and for `wasm32-unknown-unknown`. In WebAssembly
+//! the default transport is the host's `fetch` and `WebSocket`
+//! ([`browser::BrowserTransport`]) and the background header task runs on the
+//! JavaScript event loop; verification is the same code on both.
 
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
 pub mod cache;
+pub mod clock;
 mod freshness;
 pub mod header_sync;
+pub mod platform;
 pub mod proof_client;
 pub mod rpc;
 mod term;
@@ -14,12 +23,20 @@ pub mod transport;
 pub mod types;
 pub mod verify;
 
+#[cfg(target_arch = "wasm32")]
+pub use browser::BrowserTransport;
 pub use cache::AcpCache;
+pub use clock::{Clock, SystemClock};
 pub use freshness::FreshnessPolicy;
 pub use header_sync::{HeaderChain, HeaderStartError, SyncState};
+pub use platform::{PlatformFuture, PlatformStream};
 pub use proof_client::{AssignmentReadError, ProofClient};
+#[cfg(feature = "post-quantum")]
+pub use proof_client::{FollowError, FollowedSchedule};
 pub use term::Voided;
-pub use transport::{AcpTransport, HeaderStream, HttpWsTransport, TransportError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use transport::HttpWsTransport;
+pub use transport::{AcpTransport, DefaultTransport, HeaderStream, TransportError};
 pub use types::{
     ConsensusPublicKey, ExecutionReceipt, GossipHeader, LightBlock, ModuleId, ReceiptResponse,
     ReceiptResponseError, Refusal, RefusalKind, RefusingModule, TermCertificate, VerifiedReceipt,
@@ -119,7 +136,7 @@ impl AcpLightClient {
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
         Ok(Self::with_transport(
-            Arc::new(HttpWsTransport::new(rpc_url, ws_url)?),
+            Arc::new(DefaultTransport::new(rpc_url, ws_url)?),
             trusted,
             staleness_threshold,
             freshness,
@@ -129,7 +146,8 @@ impl AcpLightClient {
     /// Create a client that reaches the node through `transport`.
     ///
     /// Verification does not depend on the transport: every response and header
-    /// is checked against `trusted`. Must be called inside a Tokio runtime.
+    /// is checked against `trusted`. Natively it must be called inside a Tokio
+    /// runtime.
     ///
     /// This client follows a deployment whose active device never changes: it
     /// refuses a revision of any term above 0. See [`Self::for_deployment`].
@@ -180,8 +198,23 @@ impl AcpLightClient {
         Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
-    /// Start a client that can follow authenticated ML-DSA committee rotations.
+    /// Start a client whose ML-DSA-65 schedule follows committee rotations
+    /// through the node and keeps them in memory; it runs in WebAssembly.
     #[cfg(feature = "post-quantum")]
+    pub fn with_followed_schedule(
+        transport: Arc<dyn AcpTransport>,
+        schedule: Arc<FollowedSchedule>,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_followed_schedule(transport.clone(), schedule);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
+    }
+
+    /// Start a client that can follow authenticated ML-DSA committee rotations.
+    ///
+    /// Not available in WebAssembly: the schedule keeps its evidence in files.
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
     pub fn with_live_finality(
         transport: Arc<dyn AcpTransport>,
         trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
@@ -192,13 +225,50 @@ impl AcpLightClient {
         Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 
+    /// Start a client from a configured [`ProofClient`], reading time from `clock`.
+    ///
+    /// `proof_client` carries the finality trust and must reach the node
+    /// through `transport`. Revision freshness and waits use `clock`.
+    pub fn with_clock(
+        transport: Arc<dyn AcpTransport>,
+        proof_client: ProofClient,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, HeaderStartError> {
+        Self::start_with(
+            transport,
+            proof_client,
+            staleness_threshold,
+            freshness,
+            clock,
+        )
+    }
+
     fn start(
         transport: Arc<dyn AcpTransport>,
         proof_client: ProofClient,
         staleness_threshold: u64,
         freshness: FreshnessPolicy,
     ) -> Result<Self, HeaderStartError> {
-        let header_chain = HeaderChain::start_checked(transport, proof_client.clone(), freshness)?;
+        Self::start_with(
+            transport,
+            proof_client,
+            staleness_threshold,
+            freshness,
+            Arc::new(SystemClock::default()),
+        )
+    }
+
+    fn start_with(
+        transport: Arc<dyn AcpTransport>,
+        proof_client: ProofClient,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, HeaderStartError> {
+        let header_chain =
+            HeaderChain::start_checked(transport, proof_client.clone(), freshness, clock)?;
         let cache = AcpCache::new(staleness_threshold);
 
         Ok(Self {

@@ -16,7 +16,6 @@ workspace = true
 post-quantum = ["dep:vera-client", "vera-domain/post-quantum", "vera-permission/post-quantum"]
 
 [dependencies]
-vera-client = { workspace = true, optional = true, features = ["post-quantum"] }
 vera-domain.workspace = true
 vera-permission.workspace = true
 vera-modules.workspace = true
@@ -27,28 +26,57 @@ eyre.workspace = true
 futures.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tokio-tungstenite.workspace = true
+tokio = { version = "1.50", default-features = false, features = ["sync"] }
 tracing.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+vera-client = { workspace = true, optional = true, features = ["post-quantum"] }
+reqwest.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.104"
+wasm-bindgen = "0.2.127"
+wasm-bindgen-futures = "0.4.77"
+web-sys = { version = "0.3.104", features = [
+    "AbortController",
+    "AbortSignal",
+    "BinaryType",
+    "CloseEvent",
+    "Event",
+    "Headers",
+    "MessageEvent",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "RequestInit",
+    "Response",
+    "WebSocket",
+] }
+
 [dev-dependencies]
-vera-client.workspace = true
-vera-backend = { path = "../vera-backend" }
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
-commonware-glue.workspace = true
 commonware-parallel.workspace = true
-commonware-runtime.workspace = true
 commonware-utils.workspace = true
-axum.workspace = true
 borsh.workspace = true
 vera-crypto = { workspace = true, features = ["testing"] }
 vera-domain = { workspace = true, features = ["testing"] }
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 k256 = { workspace = true, features = ["ecdsa"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+vera-client.workspace = true
+vera-backend = { path = "../vera-backend" }
+commonware-glue.workspace = true
+commonware-runtime.workspace = true
+axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }

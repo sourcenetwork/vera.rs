@@ -1,5 +1,7 @@
 //! Finality, freshness and evidence checks against mock nodes serving certified revisions.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::B256;

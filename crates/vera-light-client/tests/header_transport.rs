@@ -1,5 +1,7 @@
 //! The header subscription's failures, with the text the header task logs.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::time::Duration;
 
 use futures::{FutureExt as _, SinkExt as _, StreamExt as _, future::BoxFuture};

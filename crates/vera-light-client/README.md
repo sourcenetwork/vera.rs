@@ -77,7 +77,8 @@ successful decision against its exact submission and expiry; it does not establi
 permission after subsequent revocation or authorize a payload by itself.
 
 The default freshness policy permits revisions less than 30 seconds old and at most
-15 seconds in the future. Transport operations have a ten-second deadline. A caller
+15 seconds in the future. Transport operations have a ten-second deadline
+(`transport::TRANSPORT_DEADLINE`). A caller
 may configure stricter age and clock-skew bounds. Arbitrary historical native record
 reads are not provided.
 
@@ -114,6 +115,93 @@ the configured freshness policy.
 
 Use `AcpLightClient::with_transition` for a fixed, preverified schedule when
 the caller controls its updates.
+
+`FollowedSchedule` follows rotations the same way without files: it starts
+from a schedule whose activation the caller verified (for instance with
+`vera_permission::mldsa65::verify_mldsa65_activation` over the node's
+`vera_getMldsa65CommitteeEvidence` for the activation epoch and the configured
+pin), asks the node it reads from for each missing successor, admits a
+committee only when the committee before it certified it, and keeps the result
+in memory. Pass it to `AcpLightClient::with_followed_schedule`. A client built
+again starts from the schedule it is given. It is the way to follow rotations
+in WebAssembly, where `Mldsa65LiveFinality` does not build.
+
+## In a browser
+
+The crate builds for `wasm32-unknown-unknown`, with and without
+`post-quantum`. Verification is the same code as natively; only the transport,
+the background task and the clocks differ.
+
+What works there:
+
+- `AcpLightClient`, `HeaderChain`, `ProofClient` and `AcpCache`: header
+  following, freshness, terms, record, prefix, ownership, relationship and
+  permission reads, and receipt verification.
+- `AcpLightClient::new`, `ProofClient::new` and `HeaderChain::connect` use
+  `BrowserTransport` (the `DefaultTransport` there): the host's `fetch` for
+  calls and its `WebSocket` for `vera_subscribeHeaders`. Any `AcpTransport`
+  can replace it.
+- Finality under a BLS consensus key, under a fixed ML-DSA-65 schedule
+  (`with_transition`, BLS history included) and under a `FollowedSchedule`,
+  for validator committees (`ml-dsa-65`) and home committees
+  (`home-ml-dsa-65`, where any listed device finalizes and is named, so a
+  revision of a held term signed by another device is refused).
+- The native limits: each response is refused past its byte limit whether
+  declared or streamed, the JSON-RPC version, request ID and result/error
+  envelope are checked by the same function, a call and a subscription's
+  connection and acknowledgement each have ten seconds
+  (`TRANSPORT_DEADLINE`), and a header message is limited to 64 KiB.
+- The header task runs on the JavaScript event loop and stops when the
+  `HeaderChain` is dropped. It runs in a page, a worker and Node.js 22 or later.
+- Time comes from a `Clock`: `SystemClock` reads `Date.now`,
+  `performance.now` and `setTimeout` there and the operating system and Tokio
+  natively. `AcpLightClient::with_clock` and `HeaderChain::start_with_clock`
+  take another one; freshness, waits and the delay before resubscribing use
+  it, while a transport's deadlines use the platform's timers.
+
+What differs or does not work:
+
+- A browser cannot hold a WebSocket back. When more than 64 header
+  notifications wait unread, the subscription ends with an error and header
+  synchronization subscribes again a second later. Like a subscriber that
+  falls more than 64 headers behind the node, it goes on from the node's
+  newest header; skipped heights are not replayed and need no replay, since
+  each header is verified on its own.
+- The node's RPC sends no CORS headers and refuses preflight requests, so a
+  page can call it only from the same origin, for instance through a reverse
+  proxy that serves the page and forwards the RPC path. The WebSocket is not
+  subject to CORS.
+- A page has no files: build the trust with `GenesisTrust::from_json` from
+  the genesis record's bytes the page ships with, or pass the consensus key;
+  `GenesisTrust::read` reads a path and has no file system to read there.
+- `with_live_finality` and `Mldsa65LiveFinality` are native only: they keep
+  committee evidence in files and fetch through `vera-client`. Use
+  `FollowedSchedule`.
+- `vera-client` does not build for WebAssembly (its HTTP client, Tokio
+  networking and file-backed stores), so signing and submitting requests from
+  a browser is not provided here.
+- The `rpc::get_*` functions take a `reqwest::Client` and are native only;
+  `ProofClient` offers the same reads on both.
+- Nothing persists across page loads: the cache, the followed schedule and the
+  tracked revision start again with the client.
+
+Native and WebAssembly futures differ in one respect: WebAssembly futures hold
+JavaScript values and are not `Send`. `AcpTransport` returns `PlatformFuture`
+and `HeaderStream` is a `PlatformStream`, which are `Send` natively and local
+to their thread in WebAssembly; `platform::boxed` and `platform::boxed_stream`
+build them.
+
+`tests/memory_transport.rs` runs the client against an in-memory node on both
+targets. In WebAssembly it runs under Node.js:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.127
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test -p vera-light-client --features post-quantum \
+  --target wasm32-unknown-unknown --test memory_transport
+```
+
+On macOS, set `AR_wasm32_unknown_unknown` to the toolchain's `llvm-ar`.
 
 ## License
 

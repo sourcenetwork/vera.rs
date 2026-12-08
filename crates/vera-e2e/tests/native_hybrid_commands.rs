@@ -505,6 +505,49 @@ async fn live_acp_consumer(
     .unwrap()
 }
 
+/// A consumer that keeps no files, as a browser does: it verifies the
+/// activation evidence the node serves against the pin, then follows later
+/// committees through the node in memory.
+async fn followed_acp_consumer(
+    rpc_url: &str,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+    activation_epoch: u64,
+) -> vera_light_client::AcpLightClient {
+    use std::sync::Arc;
+    use vera_light_client::{
+        AcpLightClient, AcpTransport as _, FollowedSchedule, FreshnessPolicy, HttpWsTransport,
+    };
+
+    let websocket = rpc_url.replacen("http://", "ws://", 1);
+    let transport = Arc::new(HttpWsTransport::new(rpc_url, &websocket).unwrap());
+    let evidence = transport
+        .call(
+            "vera_getMldsa65CommitteeEvidence",
+            serde_json::json!([format!("{activation_epoch:#x}")]),
+            vera_permission::RECORD_RESPONSE_BYTES + 1024,
+        )
+        .await
+        .unwrap();
+    let committee = vera_permission::mldsa65::verify_mldsa65_activation(
+        &serde_json::to_vec(&evidence).unwrap(),
+        anchor.genesis,
+        anchor.epoch_length,
+        &anchor.historical_key,
+        anchor.activation_commitment,
+    )
+    .expect("verify the activation the node serves against the pin");
+    let schedule = Arc::new(FollowedSchedule::new(
+        vera_domain::Mldsa65TransitionTrust::new(
+            anchor.historical_key,
+            committee,
+            anchor.epoch_length,
+        ),
+        transport.clone(),
+    ));
+    AcpLightClient::with_followed_schedule(transport, schedule, 1, FreshnessPolicy::default())
+        .unwrap()
+}
+
 async fn recover_mldsa65_snapshot(
     pruning: bool,
     hybrid_transport: bool,
@@ -1542,6 +1585,11 @@ resources:
         .wait_for_height(continued_height, deadline)
         .await
         .expect("a restarted consumer restores the rotated schedule from disk");
+    let followed = followed_acp_consumer(&rpc_url, &anchor, published.epoch).await;
+    followed
+        .wait_for_height(continued_height, deadline)
+        .await
+        .expect("a schedule kept in memory follows the rotation from the activation");
 
     let extended = Mldsa65EvidenceStore::new(&evidence_dir)
         .restore(&anchor, continued_epoch)
