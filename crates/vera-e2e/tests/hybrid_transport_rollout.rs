@@ -251,10 +251,10 @@ async fn validators_move_to_hybrid_transport_one_at_a_time() {
     let start = activation * EPOCH_LENGTH;
     let evicted = start + EPOCH_LENGTH;
     reach(&clients[0], start + 8, deadline, "the activation epoch").await;
-    for index in 1..BEHIND {
+    for identity in &identities[1..BEHIND] {
         wait_connected(
             &clients[0],
-            &identities[index],
+            identity,
             Some(TransportSuite::Hybrid),
             deadline,
             "an upgraded validator in the activation epoch",
