@@ -355,8 +355,8 @@ let address = backup.active_moved(configured).await;
   dialed. It may hold what the term voids, such as the certificate of a
   block it never received, and `follow` clears that before the device takes
   a block of the term; dialed first, it would keep both.
-- The backup accepts that connection because it comes from the deployment's
-  validator, its only peer. Commonware takes the address the connection's
+- The backup accepts that connection because it comes from the device it
+  follows, its only primary peer. Commonware takes the address the connection's
   greeting announces under the active device's key as that peer's address,
   and the backup dials it when the connection closes. From there it follows
   as it did before.
