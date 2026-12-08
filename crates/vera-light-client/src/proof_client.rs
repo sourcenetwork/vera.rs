@@ -2,6 +2,10 @@
 
 mod assignments;
 pub use assignments::AssignmentReadError;
+#[cfg(feature = "post-quantum")]
+mod followed;
+#[cfg(feature = "post-quantum")]
+pub use followed::{FollowError, FollowedSchedule};
 mod term;
 
 use std::sync::Arc;
@@ -17,6 +21,10 @@ use crate::rpc;
 use crate::transport::{AcpTransport, DefaultTransport};
 use crate::types::{ConsensusPublicKey, LightBlock, ModuleId, VerifiedReceipt, VerifiedRecord};
 use crate::verify;
+
+/// How long a read waits for its finality schedule to reach a later epoch.
+#[cfg(feature = "post-quantum")]
+const SCHEDULE_REFRESH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// JSON-RPC client with an independently configured consensus trust anchor.
 #[derive(Clone)]
@@ -84,6 +92,20 @@ impl ProofClient {
             transport,
             genesis: Some(trust.genesis().0),
             finality: ConfiguredFinality::Live(trust),
+        }
+    }
+
+    /// Verify through a schedule that follows committee rotations through the
+    /// node and keeps them in memory; it builds for WebAssembly.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_followed_schedule(
+        transport: Arc<dyn AcpTransport>,
+        schedule: Arc<FollowedSchedule>,
+    ) -> Self {
+        Self {
+            transport,
+            genesis: Some(schedule.genesis().0),
+            finality: ConfiguredFinality::Followed(schedule),
         }
     }
 
@@ -170,25 +192,32 @@ impl ProofClient {
 
     /// Fetch the committees a live schedule lacks for `light`'s epoch, within
     /// 15 seconds. Returns whether it fetched any.
-    #[cfg_attr(
-        not(all(feature = "post-quantum", not(target_arch = "wasm32"))),
-        allow(clippy::unused_async)
-    )]
+    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
     async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
+        #[cfg(feature = "post-quantum")]
+        if let ConfiguredFinality::Followed(schedule) = &self.finality
+            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
+                schedule.finalized_block(light)
+        {
+            crate::clock::before(
+                crate::platform::sleep(SCHEDULE_REFRESH_DEADLINE),
+                schedule.refresh_through(epoch),
+            )
+            .await
+            .ok_or_else(|| eyre::eyre!("recovering the finality schedule timed out"))??;
+            return Ok(true);
+        }
         #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
         if let ConfiguredFinality::Live(trust) = &self.finality
             && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
                 trust.finalized_block(light)
         {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                trust.refresh_through(epoch),
-            )
-            .await
-            .wrap_err("recovering the finality schedule timed out")??;
+            tokio::time::timeout(SCHEDULE_REFRESH_DEADLINE, trust.refresh_through(epoch))
+                .await
+                .wrap_err("recovering the finality schedule timed out")??;
             return Ok(true);
         }
-        #[cfg(not(all(feature = "post-quantum", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "post-quantum"))]
         let _ = light;
         Ok(false)
     }
@@ -370,6 +399,8 @@ enum ConfiguredFinality {
     Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
     #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
     Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
+    #[cfg(feature = "post-quantum")]
+    Followed(Arc<FollowedSchedule>),
 }
 
 impl FinalityTrust for ConfiguredFinality {
@@ -380,6 +411,8 @@ impl FinalityTrust for ConfiguredFinality {
             Self::Transition(trust) => trust.finalized_block(light),
             #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
             Self::Live(trust) => trust.finalized_block(light),
+            #[cfg(feature = "post-quantum")]
+            Self::Followed(schedule) => schedule.finalized_block(light),
         }
     }
 }

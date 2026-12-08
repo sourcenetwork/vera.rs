@@ -65,6 +65,7 @@ fn records() -> Records {
 #[derive(Default)]
 struct Node {
     results: Mutex<HashMap<&'static str, Value>>,
+    results_for: Mutex<HashMap<(&'static str, String), Value>>,
     asked: Mutex<Vec<&'static str>>,
     headers: Mutex<Option<mpsc::UnboundedReceiver<GossipHeader>>>,
 }
@@ -83,6 +84,13 @@ impl Node {
             .insert(method, serde_json::to_value(result).unwrap());
     }
 
+    fn answer_for(&self, method: &'static str, params: Value, result: impl serde::Serialize) {
+        self.results_for.lock().insert(
+            (method, params.to_string()),
+            serde_json::to_value(result).unwrap(),
+        );
+    }
+
     fn serve_record(&self, revision: &LightBlock, proof: &RecordProof) {
         self.answer(
             "vera_getCurrentRecordProof",
@@ -98,11 +106,16 @@ impl AcpTransport for Node {
     fn call(
         &self,
         method: &'static str,
-        _params: Value,
+        params: Value,
         max_bytes: usize,
     ) -> PlatformFuture<'_, Result<Value, TransportError>> {
         self.asked.lock().push(method);
-        let result = self.results.lock().get(method).cloned();
+        let result = self
+            .results_for
+            .lock()
+            .get(&(method, params.to_string()))
+            .cloned()
+            .or_else(|| self.results.lock().get(method).cloned());
         platform::boxed(async move {
             let result = result.ok_or(TransportError::Rpc {
                 method,
@@ -337,6 +350,8 @@ mod post_quantum {
     use vera_domain::{
         BlockId, CommitteeScheme, Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust,
     };
+    use vera_light_client::{FollowError, FollowedSchedule};
+    use vera_modules::vera::mldsa65::{CHECKPOINT_KEY, successor_checkpoint_key};
 
     use super::*;
 
@@ -460,6 +475,156 @@ mod post_quantum {
                 .await
                 .is_err()
         );
+    }
+
+    /// The checkpoint record evidence of the fixture, certified at `light`.
+    fn evidence(light: &LightBlock, proof: &RecordProof) -> vera_permission::RecordResponse {
+        vera_permission::RecordResponse {
+            revision: light.clone(),
+            record: proof.clone(),
+        }
+    }
+
+    /// The fixture's records certified in epoch 0 (BLS), at the epoch-1
+    /// boundary (first committee) and in epoch 2 (rotated committee).
+    struct Rotation {
+        schedule: Schedule,
+        activation: LightBlock,
+        boundary: LightBlock,
+        later_block: Block,
+        later: LightBlock,
+    }
+
+    fn rotation(root: B256) -> Rotation {
+        let schedule = schedule();
+        let mut historical = schedule.deployment.block(1, B256::repeat_byte(6), 0, root);
+        historical.timestamp = unix_now();
+        let activation = schedule.deployment.light_block(&historical);
+        let boundary = certify(
+            &mldsa_block(&schedule, 2, root),
+            &schedule.namespace,
+            &schedule.key,
+        );
+        let later_block = mldsa_block(&schedule, 4, root);
+        let later = certify(
+            &later_block,
+            &schedule.namespace,
+            &SigningKey::from_seed(&[2; 32]),
+        );
+        Rotation {
+            schedule,
+            activation,
+            boundary,
+            later_block,
+            later,
+        }
+    }
+
+    #[async_test]
+    async fn a_followed_schedule_activates_from_evidence_and_follows_a_rotation() {
+        let records = records();
+        let rotation = rotation(records.root);
+        let activation = serde_json::to_vec(&evidence(
+            &rotation.activation,
+            &records.proofs[CHECKPOINT_KEY],
+        ))
+        .unwrap();
+        let checkpoint = Mldsa65Checkpoint {
+            genesis: BlockId(B256::repeat_byte(6)),
+            epoch: 1,
+            scheme: CommitteeScheme::MlDsa65,
+            validators: vec![(
+                rotation.schedule.identity.clone(),
+                rotation.schedule.key.public_key(),
+            )],
+        };
+        let committee = vera_permission::mldsa65::verify_mldsa65_activation(
+            &activation,
+            checkpoint.genesis,
+            NZU64!(2),
+            &rotation.schedule.deployment.key(),
+            checkpoint.commitment(),
+        )
+        .unwrap();
+        let trust =
+            Mldsa65TransitionTrust::new(rotation.schedule.deployment.key(), committee, NZU64!(2));
+
+        let (node, headers) = Node::new();
+        let followed = Arc::new(FollowedSchedule::new(trust, node.clone()));
+        let client = AcpLightClient::with_followed_schedule(
+            node.clone(),
+            followed.clone(),
+            16,
+            FreshnessPolicy::default(),
+        )
+        .unwrap();
+        node.answer_for(
+            "vera_getLightBlock",
+            serde_json::json!([4]),
+            &rotation.later,
+        );
+        node.answer("vera_getMldsa65CommitteeEvidence", Value::Null);
+        headers
+            .unbounded_send(GossipHeader::from_block(&rotation.later_block, 1, 0))
+            .unwrap();
+        assert!(
+            client
+                .wait_for_height(4, Duration::from_millis(500))
+                .await
+                .is_err(),
+            "a node without the successor's evidence cannot move the schedule"
+        );
+        assert_eq!(followed.latest_epoch(), 1);
+
+        node.answer(
+            "vera_getMldsa65CommitteeEvidence",
+            evidence(
+                &rotation.boundary,
+                &records.proofs[successor_checkpoint_key(2).as_slice()],
+            ),
+        );
+        node.serve_record(&rotation.later, &records.proofs[PRESENT]);
+        let read = client
+            .proof_client()
+            .fetch_and_verify_record(ModuleId::Acp, PRESENT, 4)
+            .await
+            .unwrap();
+        assert_eq!(
+            read.record.value.as_deref().map(|value| &value[..]),
+            Some(&b"allowed"[..])
+        );
+        assert_eq!(followed.latest_epoch(), 2);
+    }
+
+    #[async_test]
+    async fn a_followed_schedule_refuses_evidence_its_committee_did_not_certify() {
+        let records = records();
+        let rotation = rotation(records.root);
+        let (node, _headers) = Node::new();
+        let followed = Arc::new(FollowedSchedule::new(schedule().trust, node.clone()));
+        let forged = certify(
+            &mldsa_block(&rotation.schedule, 2, records.root),
+            &rotation.schedule.namespace,
+            &SigningKey::from_seed(&[3; 32]),
+        );
+        node.answer(
+            "vera_getMldsa65CommitteeEvidence",
+            evidence(
+                &forged,
+                &records.proofs[successor_checkpoint_key(2).as_slice()],
+            ),
+        );
+        let error = followed.refresh_through(2).await.unwrap_err();
+        assert!(
+            matches!(error, FollowError::Unverified { epoch: 2, .. }),
+            "{error}"
+        );
+        node.answer(
+            "vera_getMldsa65CommitteeEvidence",
+            evidence(&rotation.boundary, &records.proofs[PRESENT]),
+        );
+        assert!(followed.refresh_through(2).await.is_err());
+        assert_eq!(followed.latest_epoch(), 1);
     }
 }
 

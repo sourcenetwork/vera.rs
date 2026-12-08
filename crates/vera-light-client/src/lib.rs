@@ -31,6 +31,8 @@ pub use freshness::FreshnessPolicy;
 pub use header_sync::{HeaderChain, HeaderStartError, SyncState};
 pub use platform::{PlatformFuture, PlatformStream};
 pub use proof_client::{AssignmentReadError, ProofClient};
+#[cfg(feature = "post-quantum")]
+pub use proof_client::{FollowError, FollowedSchedule};
 pub use term::Voided;
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::HttpWsTransport;
@@ -183,6 +185,19 @@ impl AcpLightClient {
         freshness: FreshnessPolicy,
     ) -> Result<Self, HeaderStartError> {
         let proof_client = ProofClient::with_transition(transport.clone(), trust);
+        Self::start(transport, proof_client, staleness_threshold, freshness)
+    }
+
+    /// Start a client whose ML-DSA-65 schedule follows committee rotations
+    /// through the node and keeps them in memory; it runs in WebAssembly.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_followed_schedule(
+        transport: Arc<dyn AcpTransport>,
+        schedule: Arc<FollowedSchedule>,
+        staleness_threshold: u64,
+        freshness: FreshnessPolicy,
+    ) -> Result<Self, HeaderStartError> {
+        let proof_client = ProofClient::with_followed_schedule(transport.clone(), schedule);
         Self::start(transport, proof_client, staleness_threshold, freshness)
     }
 

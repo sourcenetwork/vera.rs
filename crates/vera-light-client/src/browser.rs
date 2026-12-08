@@ -259,13 +259,15 @@ impl Socket {
         let opened = handler(|_| SocketEvent::Open);
         let message = handler(|event| {
             let data = event.unchecked_ref::<MessageEvent>().data();
-            match data.as_string() {
-                Some(text) => SocketEvent::Text(text),
-                None => SocketEvent::Binary(
-                    data.dyn_ref::<js_sys::ArrayBuffer>()
-                        .map_or(0, |buffer| buffer.byte_length() as usize),
-                ),
-            }
+            data.as_string().map_or_else(
+                || {
+                    SocketEvent::Binary(
+                        data.dyn_ref::<js_sys::ArrayBuffer>()
+                            .map_or(0, |buffer| buffer.byte_length() as usize),
+                    )
+                },
+                SocketEvent::Text,
+            )
         });
         let errored = handler(|_| SocketEvent::Error);
         let closed = handler(|event| {
