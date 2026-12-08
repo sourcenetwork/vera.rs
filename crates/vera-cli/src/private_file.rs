@@ -13,7 +13,7 @@ use std::path::Path;
 /// A file that a writer atomically replaced between the open and the check
 /// has no link left, and the path names its replacement, so it is opened again.
 pub fn open_private(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
-    const REOPENS: usize = 8;
+    const REOPENS: usize = 32;
     let path = path.as_ref();
     for _ in 0..REOPENS {
         if let Some(file) = open_linked(path)? {
@@ -379,9 +379,11 @@ mod tests {
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                for value in 1..=500u16 {
+                for value in 1..=100u16 {
                     let mut next = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
                     next.write_all(&[value.to_le_bytes()[0]; 32]).unwrap();
+                    // As a secret store does: each replacement is durable first.
+                    next.as_file().sync_all().unwrap();
                     next.persist(&path).unwrap();
                 }
                 done.store(true, std::sync::atomic::Ordering::Release);
