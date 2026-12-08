@@ -29,6 +29,9 @@ const DEPLOYMENT: u64 = 9131;
 const VALIDATORS: usize = 4;
 const EPOCH_LENGTH: u64 = 64;
 const SIGNERS: [usize; 3] = [1, 8, 32];
+/// Hybrid signers take the ML-DSA seeds 1 to this count.
+const HYBRID_SIGNERS: u8 = 32;
+const _: () = assert!(HYBRID_SIGNERS < activation::FINALITY_SEED);
 
 fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().expect(name))
@@ -46,10 +49,10 @@ async fn bls_and_mldsa65_finality_under_the_same_load() {
         .build()
         .unwrap();
     let trusted = *keys.epoch_info().output.public().public();
-    let mut hybrid: Vec<_> = (0..32u64)
-        .map(|index| Account {
-            bls: BlsSigner::new((100 + index).into(), DEPLOYMENT).unwrap(),
-            mldsa: Some(SigningKey::from_seed(&[index as u8 + 1; 32])),
+    let mut hybrid: Vec<_> = (1..=HYBRID_SIGNERS)
+        .map(|seed| Account {
+            bls: BlsSigner::new((99 + u64::from(seed)).into(), DEPLOYMENT).unwrap(),
+            mldsa: Some(SigningKey::from_seed(&[seed; 32])),
             next: 0,
         })
         .collect();

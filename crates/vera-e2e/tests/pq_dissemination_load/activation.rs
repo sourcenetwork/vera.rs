@@ -21,6 +21,14 @@ use vera_permission::RECORD_PROOF_BYTES;
 
 use super::{administration, receipt};
 
+/// First seed of the validators' finality keys. The load's hybrid signers
+/// take the seeds below it, and a finality key must not be a command key.
+pub(super) const FINALITY_SEED: u8 = 201;
+
+fn finality_seed(index: usize) -> [u8; 32] {
+    [FINALITY_SEED + index as u8; 32]
+}
+
 /// Returns the height of the last BLS-certified block.
 pub(super) async fn activate(
     cluster: &mut TestCluster,
@@ -40,7 +48,7 @@ pub(super) async fn activate(
         let sequence = index as u64;
         let identity: [u8; 32] = identity.as_ref().try_into().unwrap();
         let address = Address::from_slice(&keccak256(identity)[12..]);
-        let key = SigningKey::from_seed(&[(index + 1) as u8; 32]);
+        let key = SigningKey::from_seed(&finality_seed(index));
         let enrollment = ValidatorKeyEnrollment::sign(
             &genesis.0,
             sequence,
@@ -127,11 +135,8 @@ pub(super) async fn activate(
         let voters = directory.join("mldsa65-voters");
         fs::create_dir_all(&voters).unwrap();
         let key_id = hex::encode(Sha256::hash(&[&key.public_key]).0);
-        vera_cli::write_private(
-            voters.join(format!("{key_id}.seed")),
-            &[(index + 1) as u8; 32],
-        )
-        .unwrap();
+        vera_cli::write_private(voters.join(format!("{key_id}.seed")), &finality_seed(index))
+            .unwrap();
     }
     for index in 0..validators {
         cluster.restart_node(index).unwrap();
