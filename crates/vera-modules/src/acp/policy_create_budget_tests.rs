@@ -263,12 +263,7 @@ fn every_spelling_of_a_key_gives_one_id() {
     assert_eq!(ids.len(), 1);
     let mut module = AcpModule::new();
     let created = module
-        .create_policy(
-            &Did::new(&spellings[0]).unwrap(),
-            POLICY,
-            yaml,
-            nonce(0),
-        )
+        .create_policy(&Did::new(&spellings[0]).unwrap(), POLICY, yaml, nonce(0))
         .unwrap();
     assert!(ids.contains(created.policy.id.as_str()));
     assert!(matches!(
