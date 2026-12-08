@@ -16,6 +16,7 @@ pub use checkpoint_capture::{
 };
 
 mod activation;
+mod home_scheme;
 mod voter_key;
 pub use voter_key::{StagedVoterKey, VoterKeyError, stage_voter_key};
 mod config;
@@ -39,12 +40,12 @@ mod finalization_metrics;
 mod embedded;
 pub use embedded::{
     Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
-    RetirementWatch, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
+    RetirementWatch, Successor, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
     migrate_legacy_solo_custody,
 };
 #[cfg(feature = "post-quantum")]
 pub use embedded::{
-    export_retired_solo_transport_proof, install_solo_transport_pin,
+    Nomination, export_retired_solo_transport_proof, install_solo_transport_pin,
     migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
 };
 

@@ -115,3 +115,28 @@ pub fn stage_voter_key(
         enrollment,
     })
 }
+
+/// Generate a voter key and store its seed in `home`'s voter directory,
+/// where the node finds it once a published committee names its public key.
+pub(crate) fn stage_local(home: &Path) -> Result<SigningKey, VoterKeyError> {
+    if !home.is_dir() {
+        return Err(VoterKeyError::Directory(home.to_owned()));
+    }
+    let mut seed = Zeroizing::new([0; 32]);
+    OsRng.try_fill_bytes(seed.as_mut())?;
+    let key = SigningKey::from_seed(&seed);
+    let directory = home.join("mldsa65-voters");
+    fs::create_dir_all(&directory)?;
+    vera_cli::write_private(
+        directory.join(format!(
+            "{}.seed",
+            hex::encode(voter_key_id(&key.public_key()))
+        )),
+        seed.as_ref(),
+    )?;
+    #[cfg(unix)]
+    fs::File::open(&directory)?.sync_all()?;
+    #[cfg(feature = "fault-injection")]
+    crate::crash::point(home, "nominated");
+    Ok(key)
+}

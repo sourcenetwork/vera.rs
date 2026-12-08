@@ -48,6 +48,10 @@ pub struct NodeOptions {
     /// blocks, serves reads, and neither proposes, votes nor deals. `None`
     /// runs a validator, whose network identity is its validator key.
     pub backup: Option<crate::DeviceKey>,
+    /// Validate under this device key, the identity a published ML-DSA-65
+    /// committee names, with a voter seed of the device's own and no
+    /// consensus share. Refused together with [`Self::keys`] or [`Self::backup`].
+    pub successor: Option<crate::DeviceKey>,
     /// Network identities of backups, accepted as peers of every epoch.
     /// The host may replace them while the node runs.
     pub devices: crate::devices::DeviceList,
@@ -121,6 +125,7 @@ impl NodeOptions {
             hold: None,
             keys: None,
             backup: None,
+            successor: None,
             devices: crate::devices::DeviceList::new(Vec::new()),
             roster: None,
             switching: None,

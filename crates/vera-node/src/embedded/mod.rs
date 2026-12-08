@@ -22,6 +22,8 @@ mod retired_follow;
 mod retirement;
 mod role;
 mod rpc_socket;
+#[cfg(feature = "post-quantum")]
+mod succession;
 mod thread;
 mod thread_budget;
 mod thread_setup;
@@ -45,8 +47,10 @@ pub use custody::migrate_legacy_mldsa65_solo_custody;
 pub use custody::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
 pub use error::EmbedError;
 pub use retirement::{PlannedVoterRetirement, RetirementWatch};
-pub use role::{Backup, DeviceRole};
+pub use role::{Backup, DeviceRole, Successor};
 use rpc_socket::RpcSocket;
+#[cfg(feature = "post-quantum")]
+pub use succession::Nomination;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
 #[cfg(feature = "post-quantum")]
@@ -767,10 +771,11 @@ impl EmbeddedNode {
     /// Resolves when this active device learns that another device holds a
     /// later term, with that term's certificate.
     ///
-    /// The device asks the others after a gap in its own blocks longer than
-    /// [`crate::Switching::freshness`]: after it was stopped or the machine
-    /// slept. Once this resolves it proposes nothing more, and the host
-    /// calls [`Self::follow`] with the certificate.
+    /// The device asks the others before its first proposal after every
+    /// start, after a gap in its own blocks longer than
+    /// [`crate::Switching::freshness`] (the machine slept), and every
+    /// freshness window while it proposes. Once this resolves it proposes
+    /// nothing more, and the host calls [`Self::follow`] with the certificate.
     pub async fn demoted(&self) -> TermCertificate {
         self.node.term.demoted().await
     }
@@ -891,7 +896,10 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
     if matches!(config.role, DeviceRole::Backup(_)) {
         return Ok(());
     }
-    if config.switching.is_some() && config.deployment.is_none() {
+    if config.switching.is_some()
+        && config.deployment.is_none()
+        && matches!(config.role, DeviceRole::Active)
+    {
         return Err(TermRefusal::KeysInFiles.into());
     }
     if let Some(switching) = &config.switching

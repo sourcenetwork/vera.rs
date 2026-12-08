@@ -20,7 +20,11 @@ node.stop().await?;
 
 `start` returns after startup recovery has completed, the node has applied
 the finalized blocks its consensus archive holds (for up to 30 seconds), and
-it serves requests. It can be awaited from any async runtime. A host crate needs no
+it serves requests. It can be awaited from any async runtime. An active
+device with `switching` that lists other devices returns as soon, but its
+first proposal waits until it has asked them where they stand, up to
+`Switching::answer_timeout` (see
+[The wake check](active-term.md#the-wake-check)). A host crate needs no
 `recursion_limit` attribute: the node's actor graph is built inside `vera-node`
 and the host holds it behind a pointer.
 
@@ -172,9 +176,9 @@ protected channel, and that device opens it with `EmbeddedConfig::adopt`.
   asks the other, neither stops, and a client sees both histories verify.
   With it, each device asks the account's other devices at the addresses its
   host gives, and two that both validate notice each other as soon as one
-  can reach the other: a device does not start
-  proposing while another answers as the validator, and an active device
-  asks again every `Switching::freshness`. One of the two then stops
+  can reach the other: a device asks before its first proposal after every
+  start and does not propose while another answers as the validator, and an
+  active device asks again every `Switching::freshness`. One of the two then stops
   proposing and reports it (`EmbeddedNode::contested`, or
   `EmbeddedNode::demoted` when the other holds a later term), and the host
   settles it with a certificate; the device that follows drops what it
@@ -702,6 +706,15 @@ binding and the RPC source a backup refreshes that binding from. The source
 establishes no trust: the node verifies what it fetches under the
 deployment's finality.
 
+A device takes the deployment over under keys it made itself with
+`EmbeddedNode::nominate` and `EmbeddedNode::succeed`, and then runs as
+`DeviceRole::Successor` (`EmbeddedConfig::succeeding`): its device key is
+its consensus identity, its voter seed stays in `mldsa65-voters/`, and it
+holds no consensus share and no other device's key. See
+[a keyless switch](active-term.md#a-keyless-switch). A validator whose
+committee no longer names it refuses to start
+(`TermRefusal::NotInCommittee`).
+
 The custody steps of a stopped home run without starting the node:
 `migrate_legacy_solo_custody` and `migrate_legacy_mldsa65_solo_custody` move
 plaintext key files into host custody, `prepare_solo_transport_pin`,
@@ -1204,8 +1217,9 @@ default has two parts:
   leaves room for one late heartbeat. A host that lengthens the idle wait must
   keep twice the wait inside the limit its clients use.
 
-  The first proposal after a start does not wait, so a node that just started
-  publishes a current state at once.
+  The first proposal after a start does not wait for a request, so a node
+  that just started publishes a current state at once, after asking its
+  other devices if it lists any.
 
   Block timestamps follow the device's clock. A solo genesis lifts the limit
   on how far a timestamp may advance past its parent's

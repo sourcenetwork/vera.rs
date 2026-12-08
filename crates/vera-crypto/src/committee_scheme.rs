@@ -15,6 +15,11 @@ pub enum CommitteeScheme {
     /// ML-DSA-65 (FIPS 204), one signature per voter.
     #[serde(rename = "ml-dsa-65")]
     MlDsa65,
+    /// ML-DSA-65 keys of one home's devices: the home is one voter, and one
+    /// signature by any listed key finalizes. The signature names its key by
+    /// the key's index in the committee.
+    #[serde(rename = "home-ml-dsa-65")]
+    HomeMlDsa65,
 }
 
 impl CommitteeScheme {
@@ -23,6 +28,7 @@ impl CommitteeScheme {
     pub const fn byte(self) -> u8 {
         match self {
             Self::MlDsa65 => 1,
+            Self::HomeMlDsa65 => 2,
         }
     }
 }
@@ -33,6 +39,7 @@ impl TryFrom<u8> for CommitteeScheme {
     fn try_from(byte: u8) -> Result<Self, Self::Error> {
         match byte {
             1 => Ok(Self::MlDsa65),
+            2 => Ok(Self::HomeMlDsa65),
             other => Err(UnknownCommitteeScheme(other)),
         }
     }
@@ -64,7 +71,11 @@ mod tests {
     #[test]
     fn only_known_bytes_name_a_scheme() {
         assert_eq!(CommitteeScheme::try_from(1), Ok(CommitteeScheme::MlDsa65));
-        for byte in [0, 2, u8::MAX] {
+        assert_eq!(
+            CommitteeScheme::try_from(2),
+            Ok(CommitteeScheme::HomeMlDsa65)
+        );
+        for byte in [0, 3, u8::MAX] {
             assert_eq!(
                 CommitteeScheme::try_from(byte),
                 Err(UnknownCommitteeScheme(byte))
@@ -81,6 +92,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&CommitteeScheme::MlDsa65).unwrap(),
             "\"ml-dsa-65\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CommitteeScheme::HomeMlDsa65).unwrap(),
+            "\"home-ml-dsa-65\""
         );
         assert!(serde_json::from_str::<CommitteeScheme>("\"falcon-512\"").is_err());
     }

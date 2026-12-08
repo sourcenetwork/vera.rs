@@ -71,13 +71,29 @@ pub(super) fn launch(
     if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
         return Err(EmbedError::Config("a backup takes no key material"));
     }
+    if matches!(config.role, DeviceRole::Successor(_)) && config.deployment.is_some() {
+        return Err(TermRefusal::ForeignKeys.into());
+    }
     let claim = directory::claim(&config.data_dir)?;
     // Nothing below may touch a directory another node runs on.
     let storage = config.data_dir.join("commonware");
     if storage.is_dir() {
         directory::refuse_held(&storage)?;
     }
+    let mut successor = None;
     let (genesis, peers, backup) = match (&config.role, &config.deployment) {
+        (DeviceRole::Successor(role), _) => {
+            let device = config
+                .switching
+                .as_ref()
+                .ok_or(TermRefusal::NotConfigured)?
+                .device_key
+                .clone();
+            let (genesis, peers) =
+                crate::solo::succeed_solo(&node_config, &config.genesis, &role.record, &device)?;
+            successor = Some(device);
+            (genesis, peers, None)
+        }
         (DeviceRole::Backup(backup), _) => {
             let (genesis, peers) = crate::solo::follow_solo(
                 &node_config,
@@ -90,6 +106,7 @@ pub(super) fn launch(
                 (None, Some(switching)) => switching.device_key.clone(),
                 (None, None) => crate::DeviceKey::load_or_create(&config.data_dir)?,
             };
+            let peers = successor_route(&config.data_dir, peers, &key, backup.active)?;
             (genesis, peers, Some(key))
         }
         (DeviceRole::Active, Some(deployment)) => {
@@ -238,6 +255,7 @@ pub(super) fn launch(
             .deployment
             .as_ref()
             .map(|deployment| deployment.keys().clone()),
+        successor,
         devices,
         roster: Some(roster.clone()),
         backup,
@@ -357,6 +375,31 @@ pub(super) fn launch(
         cut_offs,
     };
     Ok((launched, ready_rx))
+}
+
+/// Reach the holder of the stored term under its device key as well: a
+/// device that succeeded without the genesis validator's key validates
+/// under its own, and the dial under the key it does not answer to fails.
+fn successor_route(
+    directory: &std::path::Path,
+    mut peers: crate::PeerSet,
+    this: &crate::DeviceKey,
+    active: SocketAddr,
+) -> Result<crate::PeerSet, EmbedError> {
+    use commonware_codec::DecodeExt as _;
+    let record = crate::term::TermRecord::load(directory)?;
+    let Some(certificate) = record.deciding() else {
+        return Ok(peers);
+    };
+    let Ok(holder) = PublicKey::decode(commonware_codec::Copying(
+        certificate.change().holder.as_slice(),
+    )) else {
+        return Ok(peers);
+    };
+    if holder != this.public_key() && !peers.participants.contains(&holder) {
+        peers.bootstrappers.push((holder, active));
+    }
+    Ok(peers)
 }
 
 /// How a node ended, from whether its runtime unwound and the result its root
