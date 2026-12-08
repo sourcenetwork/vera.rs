@@ -135,6 +135,8 @@ epoch-zero finality signature suite.
    `transport-activation.json` (`activation_epoch` `A`, `commitment`; with
    `archive_url` naming a node that holds the evidence once `A` has passed)
    and its seed, and starts again. The other validators keep finalizing.
+   An embedded deployment stages the pin with `prepare_solo_transport_pin`
+   (see [embedded node](embedded-node.md#moving-a-deployment-to-hybrid-transport)).
 4. During epoch `A - 2`, operators publish the directory with
    `PublishMldsa65TransportCheckpoint`. Each validator holding the pin
    captures it at the boundary.
@@ -147,7 +149,10 @@ before; a validator restarted during epoch `A` registers that set too. From
 epoch `A + 1` its peers refuse its classical connections: it is cut off until
 it installs its seed and the directory (a restart with the pin, or the
 archive refresh of a pin with an archive source). The old suite is accepted
-for exactly one epoch after a change; this is not configurable.
+for exactly one epoch after a change; this is not configurable. A node that
+learns of the directory after it started in epoch `A`, or that skipped to
+epoch `A`, also keeps the set of epoch `A - 1`; one that starts in or skips
+to a later epoch does not admit the classical suite again.
 
 A validator cut off before it finalized the last block of epoch `A` has no
 share of epoch `A + 1`. After it upgrades it follows the chain at once and
@@ -164,6 +169,21 @@ hybrid suite (`hybridSigner`). A validator listed with `suite` or
 `connected` `classical` is still classical; a device listed with no `suite`
 has no certified binding and is admitted only until the set of the epoch
 before the change is evicted.
+
+During the epoch of a change the node also names, in `cutOffAt`, the epoch
+from which it stops admitting a peer: a device without a certified binding
+(listed with no `suite`), and a validator or device registered hybrid whose
+only session is still classical, which has not moved to the hybrid suite.
+`TransportStatus::cut_off` lists them. Each peer is listed once; a validator
+that is also a secondary peer of the set (a player of the next epoch) is
+listed as a validator. The node logs a warning for each
+once two samples a second apart find it (`device has no certified transport
+binding and is cut off from epoch N`, or `peer is connected only over the
+classical transport suite and is cut off from epoch N`), naming the peer.
+Before the epoch of the change nothing is named, and a validator that is
+not connected is not named: the node cannot tell whether it moved. A
+validator a later directory names for the first time is named the same way
+during that directory's epoch.
 
 A validator whose own transport key changes in a successor directory signs
 only with its new key from that epoch. A peer that has not yet installed the

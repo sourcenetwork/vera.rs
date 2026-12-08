@@ -84,6 +84,12 @@ pub use native_simulation::{NativeCallRequest, NativeCallSimulation, SimulatedLo
 mod view_call;
 pub use view_call::ViewCallResult;
 
+mod genesis_trust;
+pub use genesis_trust::{
+    DEFAULT_BLOCKS_PER_EPOCH, GenesisTrust, GenesisTrustError, MAX_GENESIS_RECORD_BYTES,
+    consensus_key_from_epoch_info, decode_consensus_key, encode_consensus_key,
+};
+
 mod light_block;
 pub use light_block::{
     ConsensusPublicKey, EpochMaterial, FinalityTrust, FinalizedArtifacts,
@@ -98,6 +104,12 @@ pub use light_block::{
     Mldsa65EpochTrust, Mldsa65TransitionTrust, verify_before_mldsa65_activation,
 };
 pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
+#[cfg(feature = "post-quantum")]
+mod mldsa65_pin;
+#[cfg(feature = "post-quantum")]
+pub use mldsa65_pin::{
+    MAX_ACTIVATION_PIN_BYTES, Mldsa65ActivationPin, Mldsa65EvidenceArchive, Mldsa65PinError,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

@@ -6323,6 +6323,7 @@ version = "0.2.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
+ "ark-bls12-381",
  "blst",
  "borsh",
  "commonware-codec",
@@ -6336,6 +6337,7 @@ dependencies = [
  "jsonrpsee",
  "jsonrpsee-server",
  "k256 0.14.0",
+ "libc",
  "orbis-reporting",
  "p256",
  "rand 0.10.2",

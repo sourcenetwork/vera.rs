@@ -1,0 +1,125 @@
+name: Post-quantum measurements
+
+# Produces the tables of docs/post-quantum-measurements.md on a hosted runner:
+# command authentication per command against signed batches, Simplex vote and
+# certificate sizes per scheme, and one local four-validator deployment run
+# under BLS threshold finality and then ML-DSA-65 finality.
+
+on:
+  pull_request:
+    paths:
+      - 'crates/vera-e2e/examples/pq_command_auth.rs'
+      - 'crates/vera-e2e/examples/pq_command_auth/**'
+      - 'crates/vera-e2e/tests/pq_dissemination_load.rs'
+      - 'crates/vera-e2e/tests/pq_dissemination_load/**'
+      - 'crates/vera-node/examples/pq_dissemination_sizes.rs'
+      - '.github/workflows/pq-measurements.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pq-measurements-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  components:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Command authentication and certificate sizes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: pq-measurements
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Test the measurement-only batch format
+        run: cargo test --frozen --release -p vera-e2e --features post-quantum --example pq_command_auth
+      - name: Build both examples
+        run: |
+          cargo build --frozen --release -p vera-e2e --features post-quantum --example pq_command_auth
+          cargo build --frozen --release -p vera-node --example pq_dissemination_sizes
+      - name: Measure
+        run: |
+          mkdir -p results
+          nproc > results/cpus.txt
+          PQ_DISSEMINATION_SUMMARY=results/dissemination-sizes.md target/release/examples/pq_dissemination_sizes
+          PQ_COMMAND_AUTH_SUMMARY=results/command-auth.md target/release/examples/pq_command_auth 3 1024 > results/command-auth.jsonl
+      - name: Publish summary
+        if: always()
+        run: |
+          for file in results/dissemination-sizes.md results/command-auth.md; do
+            [[ -f "$file" ]] && { echo "## $file"; cat "$file"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pq-measurements-components-${{ github.sha }}
+          path: results/
+          retention-days: 30
+
+  cluster:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Four validators, BLS then ML-DSA-65 finality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      VERAD_BINARY: ${{ github.workspace }}/target/release/verad
+      VERA_E2E_DEADLINE_SCALE: "4"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: pq-measurements-cluster
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Build release verad and the measurement
+        run: |
+          cargo build --frozen --release -p verad
+          cargo test --frozen --release -p vera-e2e --features post-quantum --test pq_dissemination_load --no-run
+      - name: Measure
+        env:
+          VERA_E2E_DIR: ${{ runner.temp }}/pq-load-logs
+          VERA_E2E_KEEP: "1"
+          PQ_LOAD_SUMMARY: ${{ github.workspace }}/results/cluster.md
+        run: |
+          mkdir -p results
+          nproc > results/cpus.txt
+          cargo test --frozen --release -p vera-e2e --features post-quantum --test pq_dissemination_load \
+            -- --ignored --test-threads=1 --nocapture
+      - name: Publish summary
+        if: always()
+        run: |
+          [[ -f results/cluster.md ]] && { echo "## Four validators"; cat results/cluster.md; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pq-measurements-cluster-${{ github.sha }}
+          path: |
+            results/
+            ${{ runner.temp }}/pq-load-logs/**/stdout.log
+          retention-days: 30

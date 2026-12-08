@@ -15,6 +15,7 @@ use std::{
 };
 
 use alloy_primitives::B256;
+#[cfg(feature = "post-quantum")]
 use commonware_codec::Encode as _;
 use futures::{StreamExt as _, channel::mpsc};
 use parking_lot::Mutex;
@@ -143,10 +144,6 @@ fn unix_now() -> u64 {
     SystemClock::default().unix_now().unwrap().as_secs()
 }
 
-fn key_hex(deployment: &TestDeployment) -> String {
-    hex::encode(deployment.key().encode())
-}
-
 /// A certified block at `height` committing to the fixture's state, stamped now.
 fn revision(deployment: &TestDeployment, height: u64, root: B256) -> (Block, LightBlock) {
     let mut block = deployment.block(height, B256::repeat_byte(3), 0, root);
@@ -164,7 +161,7 @@ async fn follows_headers_and_reads_certified_records_and_absences() {
     node.answer("vera_getLightBlock", &light);
     let client = AcpLightClient::with_transport(
         node.clone(),
-        &key_hex(&deployment),
+        deployment.key(),
         16,
         FreshnessPolicy::default(),
     )
@@ -219,7 +216,7 @@ async fn a_header_certified_under_another_key_is_refused() {
     node.answer("vera_getLightBlock", &light);
     let client = AcpLightClient::with_transport(
         node.clone(),
-        &key_hex(&TestDeployment::new(8)),
+        TestDeployment::new(8).key(),
         16,
         FreshnessPolicy::default(),
     )
@@ -249,7 +246,7 @@ async fn a_response_over_its_limit_is_refused() {
         "00".repeat(vera_light_client::rpc::LIGHT_BLOCK_RESPONSE_BYTES)
     );
     node.answer("vera_getLightBlock", &oversized);
-    let client = ProofClient::with_transport(node, &key_hex(&deployment)).unwrap();
+    let client = ProofClient::with_transport(node, deployment.key());
     let error = client.verified_state(10).await.unwrap_err();
     assert!(
         matches!(
@@ -308,7 +305,7 @@ async fn a_supplied_clock_decides_freshness() {
     let clock = ManualClock::at(block.timestamp + 5);
     let client = AcpLightClient::with_clock(
         node.clone(),
-        ProofClient::with_transport(node.clone(), &key_hex(&deployment)).unwrap(),
+        ProofClient::with_transport(node.clone(), deployment.key()),
         16,
         FreshnessPolicy::default(),
         clock.clone(),

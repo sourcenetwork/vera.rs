@@ -25,6 +25,11 @@ impl TransportStatus {
                     || peer.connected == Some(TransportSuite::Classical))
         })
     }
+
+    /// The peers this node stops admitting at the next epoch.
+    pub fn cut_off(&self) -> impl Iterator<Item = &PeerTransport> {
+        self.peers.iter().filter(|peer| peer.cut_off_at.is_some())
+    }
 }
 
 /// One peer of the newest tracked set.
@@ -43,6 +48,13 @@ pub struct PeerTransport {
     /// the epoch after a change it can be the suite of the set before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected: Option<TransportSuite>,
+    /// The epoch from which this node no longer admits the peer, set during
+    /// the epoch of a transport change while the set of the epoch before
+    /// still admits it: a device without a certified transport binding, or
+    /// a peer whose only session runs over the classical suite where the
+    /// newest set registers it hybrid. Absent once the peer is cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_off_at: Option<u64>,
 }
 
 /// Why a peer is in a tracked set.

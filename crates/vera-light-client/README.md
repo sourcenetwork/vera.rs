@@ -23,7 +23,11 @@ acp_light_client = { package = "vera-light-client", version = "0.2.0" }
 ## Behaviour
 
 The client verifies native Vera records and permission evidence against a consensus
-key provisioned by the operator. It uses `vera_getCurrentRecordProof` for policy
+key provisioned by the operator. Constructors take the key as a value, as
+`vera-client` does, or the `GenesisTrust` read from the deployment's genesis
+record (`GenesisTrust::read`); `ProofClient::from_hex` and
+`AcpLightClient::from_hex` take a key written in hexadecimal, as configuration
+files carry it. It uses `vera_getCurrentRecordProof` for policy
 and persisted access-decision records, `vera_getCurrentPolicyPrefixProof` for
 ownership and relationship reads, and `vera_getCurrentPermissionProof` for
 permission evaluation. Each response pairs the evidence with its certified revision.
@@ -86,9 +90,10 @@ verification before they can advance cached state.
 ## Following an ML-DSA finality transition
 
 Build the client with the `post-quantum` feature for deployments that
-activate ML-DSA-65 finality. Provision the genesis identifier, epoch length,
-historical consensus key, activation epoch and initial checkpoint commitment
-from operator configuration. A node that runs ML-DSA-65 finality supplies the
+activate ML-DSA-65 finality. Provision the genesis record and the activation pin
+(`mldsa65-activation.json`: activation epoch, committee scheme and checkpoint
+commitment) from operator configuration. `VeraClient::mldsa65_finality` builds
+the schedule from those two alone, without a store, for `with_transition`. A node that runs ML-DSA-65 finality supplies the
 proofs for those pins through `vera_getMldsa65CommitteeEvidence` from the
 committee evidence it retains. A node without ML-DSA finality answers null, and
 restoring from it fails with `Mldsa65EvidenceError::MissingArchivedEpoch`. Use a
@@ -169,6 +174,9 @@ What differs or does not work:
   a page needs the same origin, for instance through a reverse proxy that
   serves the page and forwards the RPC path. With a list, a WebSocket upgrade
   from an unlisted origin is refused too.
+- A page has no files: build the trust with `GenesisTrust::from_json` from
+  the genesis record's bytes the page ships with, or pass the consensus key;
+  `GenesisTrust::read` reads a path and has no file system to read there.
 - `with_live_finality` and `Mldsa65LiveFinality` are native only: they keep
   committee evidence in files and fetch through `vera-client`. Use
   `FollowedSchedule`.

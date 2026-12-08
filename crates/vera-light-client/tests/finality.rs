@@ -403,7 +403,7 @@ impl Server {
     }
 
     fn client(&self) -> ProofClient {
-        ProofClient::new(&self.url, &self.fixture.read().key).unwrap()
+        ProofClient::from_hex(&self.url, &self.fixture.read().key).unwrap()
     }
 }
 
@@ -451,7 +451,7 @@ async fn endpoint_cannot_supply_its_own_trust_key() {
     *server.fixture.write() = fixture(99);
     assert!(client.verified_state(HEIGHT).await.is_err());
     for key in ["", "xyz", "00", &"00".repeat(96)] {
-        assert!(ProofClient::new(&server.url, key).is_err());
+        assert!(ProofClient::from_hex(&server.url, key).is_err());
     }
 }
 
@@ -510,7 +510,7 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
         }
     });
     let key = server.fixture.read().key.clone();
-    let client = AcpLightClient::new(&server.url, &ws_url, &key, 10)
+    let client = AcpLightClient::from_hex(&server.url, &ws_url, &key, 10)
         .await
         .unwrap();
     send.send(header.clone()).await.unwrap();
@@ -817,7 +817,7 @@ async fn verify_permission_records(owner: &str) {
         ws.send(Message::Text(serde_json::json!({"jsonrpc":"2.0", "method":"vera_header", "params":{"subscription":"1", "result":header}}).to_string().into())).await.unwrap();
         while ws.next().await.is_some() {}
     });
-    let client = AcpLightClient::new(&server.url, &ws_url, &trusted, 10)
+    let client = AcpLightClient::from_hex(&server.url, &ws_url, &trusted, 10)
         .await
         .unwrap();
     client
@@ -940,7 +940,7 @@ async fn oversized_header_frames_and_fragmented_messages_close_without_publishin
                 "{response:?}"
             );
         });
-        let client = AcpLightClient::new(&server.url, &ws_url, &trusted, 10)
+        let client = AcpLightClient::from_hex(&server.url, &ws_url, &trusted, 10)
             .await
             .unwrap();
         task.await.unwrap();
@@ -1063,7 +1063,7 @@ async fn an_unreachable_node_is_reported_with_the_method_and_the_http_error() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let client = ProofClient::new(&url, &fixture(42).key).unwrap();
+    let client = ProofClient::from_hex(&url, &fixture(42).key).unwrap();
 
     let error = client.verified_state(HEIGHT).await.unwrap_err();
     assert_eq!(error.to_string(), "fetching light block");
@@ -1291,8 +1291,13 @@ async fn injected_transport_is_verified_like_a_network_endpoint() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client =
-        AcpLightClient::with_transport(transport, &key, 10, FreshnessPolicy::default()).unwrap();
+    let client = AcpLightClient::with_transport(
+        transport,
+        vera_light_client::decode_consensus_key(&key).unwrap(),
+        10,
+        FreshnessPolicy::default(),
+    )
+    .unwrap();
 
     let genuine = GossipHeader {
         chain_id: 9001,
@@ -1362,9 +1367,13 @@ async fn injected_transport_errors_reach_the_caller_with_their_text_and_type() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client =
-        AcpLightClient::with_transport(transport.clone(), &key, 10, FreshnessPolicy::default())
-            .unwrap();
+    let client = AcpLightClient::with_transport(
+        transport.clone(),
+        vera_light_client::decode_consensus_key(&key).unwrap(),
+        10,
+        FreshnessPolicy::default(),
+    )
+    .unwrap();
     send.send(GossipHeader {
         chain_id: 9001,
         height: HEIGHT,

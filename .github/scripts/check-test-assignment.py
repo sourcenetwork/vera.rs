@@ -23,6 +23,10 @@ EXCLUDED_TARGETS = {
         'release-mode overload and network-fault suite with resource evidence; '
         'native-pressure.yml runs it on pull requests that change its paths and on dispatch'
     ),
+    'pq_dissemination_load': (
+        'release-mode four-validator measurement; pq-measurements.yml runs it on pull requests '
+        'that change its paths and on dispatch'
+    ),
 }
 
 IGNORED_CASES = {
@@ -30,6 +34,9 @@ IGNORED_CASES = {
         'needs explicitly enabled network fault injection; native-pressure.yml runs it with --include-ignored'
     ),
     'embedded_solo_profile::profile_solo_writes_and_idle_cost': 'measurement, run explicitly in release mode',
+    'pq_dissemination_load::bls_and_mldsa65_finality_under_the_same_load': (
+        'measurement, run explicitly in release mode; pq-measurements.yml runs it with --ignored'
+    ),
     'embedded_commit_latency::commit_latency_breakdown': 'measurement, run explicitly in release mode',
     'embedded_backup_profile::profile_backup_catch_up_and_idle_cost': 'measurement, run explicitly in release mode',
     'embedded_backup_busy_profile::profile_backup_catch_up_from_a_busy_active_device': (
