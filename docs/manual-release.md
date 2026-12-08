@@ -227,6 +227,33 @@ A `vMAJOR.MINOR.PATCH` tag additionally prepares a **draft** GitHub release; the
 maintainer reviews and publishes that draft. Crate uploads remain independent
 manual actions. A daemon draft alone does not satisfy the registry gates above.
 
+### Release notes record
+
+Before tagging, merge the release's notes record into `main` as
+`docs/releases/<version>.md` (for example [`0.2.0.md`](releases/0.2.0.md)). It
+holds the parts that change with each release and nothing else, as exactly two
+sections in this order:
+
+- `## Changes since <previous version>`: what changed for operators and
+  consumers since the previous release, which must be an earlier version.
+- `## Client crates`: the crates published at this version, and any former
+  crate that has no release at it.
+
+The draft's notes are that record placed between fixed text from
+[`prepare-daemon-release.py`](../.github/scripts/prepare-daemon-release.py): an
+opening paragraph with the source commit and the archive's verification, then
+after the record `## Formats` (fresh state only) and `## Qualification and
+limits` (multi-validator clusters on a single host qualified; separate hosts
+and a specific Orbis service version not qualified; the epoch-midpoint
+resharing limitation) and a link to the
+[release qualification](release-qualification.md) document at the source
+commit. Change the fixed text in the script, with its test, when what is
+qualified changes. The tag's validation job refuses to build when the record
+is missing from the tagged source, has another section, an empty section or a
+heading inside one, or names a previous version that is not earlier.
+
+### Tag the release
+
 Select the qualified commit already merged into `main`, then create and push the
 version tag yourself:
 
@@ -237,8 +264,9 @@ git tag --annotate "$VERA_RELEASE_TAG" "$VERA_RELEASE_SOURCE" --message "Vera $V
 git push origin "refs/tags/$VERA_RELEASE_TAG"
 ```
 
-The workflow rejects a tag pointing to a different source or a version that does
-not match `verad` and the seven public crates. Source must be in `main`'s history.
+The workflow rejects a tag pointing to a different source, a version that does
+not match `verad` and the seven public crates, or a source without a valid notes
+record for the version. Source must be in `main`'s history.
 It binds the comparison to the checkout's source tree, lockfile and toolchain
 file. Only the final draft-release job has repository write permission.
 Protect release tags against updates and deletion; do not move an existing tag.
@@ -265,7 +293,7 @@ commit. To retry draft creation, dispatch with that same source and its existing
 inspect and remove an incomplete draft manually before retrying. Never delete or
 replace an already published release to make a rerun pass.
 
-The release notes disclose the DKG midpoint recovery limitation, the
-post-release WAN qualification and the excluded Orbis service qualification.
-See [release qualification](release-qualification.md) for operating limits,
+The release notes state that the release is qualified on a single host only,
+not across separate hosts or with a specific Orbis service version, and the DKG
+midpoint resharing limitation. See [release qualification](release-qualification.md) for operating limits,
 key/backup handling, recovery evidence and the remaining acceptance gates.
