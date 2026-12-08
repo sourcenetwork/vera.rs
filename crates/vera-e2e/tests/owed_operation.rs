@@ -57,12 +57,13 @@ async fn an_owed_list_runs_under_the_raised_lead_once_and_only_as_signed() {
     let created = client
         .native_create_policy(
             &worker,
-            b"name: owed\nresources:\n  - name: file\n",
-            1,
+            "name: owed\nresources:\n  - name: file\n",
+            vera_client::PolicyMarshalingType::ShortYaml,
             Default::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .receipt;
     let policy = client
         .read_policy_page(None, 1, created.block_number, &trusted)
         .await

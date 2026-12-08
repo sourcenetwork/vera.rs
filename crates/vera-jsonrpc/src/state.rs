@@ -346,18 +346,32 @@ mod tests {
         let reported = TransportStatus {
             epoch: 3,
             hybrid_signer: false,
-            peers: vec![PeerTransport {
-                peer: "ab".into(),
-                role: PeerRole::Validator,
-                suite: Some(TransportSuite::Classical),
-                connected: None,
-            }],
+            peers: vec![
+                PeerTransport {
+                    peer: "ab".into(),
+                    role: PeerRole::Validator,
+                    suite: Some(TransportSuite::Classical),
+                    connected: None,
+                    cut_off_at: None,
+                },
+                PeerTransport {
+                    peer: "cd".into(),
+                    role: PeerRole::Device,
+                    suite: None,
+                    connected: Some(TransportSuite::Classical),
+                    cut_off_at: Some(4),
+                },
+            ],
         };
         let source = reported.clone();
         state.set_transport_source(TransportSource::new(move || Some(source.clone())));
         let json = serde_json::to_value(state.status()).unwrap();
         assert_eq!(json["transport"]["peers"][0]["suite"], "classical");
         assert!(json["transport"]["peers"][0].get("connected").is_none());
+        assert!(json["transport"]["peers"][0].get("cutOffAt").is_none());
+        assert_eq!(json["transport"]["peers"][1]["cutOffAt"], 4);
+        let cut: Vec<_> = reported.cut_off().map(|peer| peer.peer.as_str()).collect();
+        assert_eq!(cut, ["cd"]);
         assert_eq!(state.status().transport, Some(reported));
     }
 

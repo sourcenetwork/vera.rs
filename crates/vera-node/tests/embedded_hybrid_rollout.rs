@@ -1,8 +1,9 @@
 //! An active device moves a running classical deployment to hybrid
-//! transport with two backups. The backup that takes a certified device key
-//! follows throughout; the one that does not is reached over the classical
-//! suite during the activation epoch and cut off once the next epoch evicts
-//! that suite.
+//! transport with two backups, staging the pin with
+//! `prepare_solo_transport_pin`. The backup that takes a certified device
+//! key follows throughout; the one that does not is reached over the
+//! classical suite during the activation epoch, reported as about to be cut
+//! off, and cut off once the next epoch evicts that suite.
 
 #[path = "support/backup.rs"]
 mod backup;
@@ -17,7 +18,10 @@ mod devices;
 mod short_epochs;
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use alloy_primitives::B256;
 use short_epochs::{BLOCKS_PER_EPOCH, deployment, height, run_until};
@@ -29,8 +33,11 @@ use vera_client::{
     },
 };
 use vera_crypto::mldsa65::SigningKey;
-use vera_jsonrpc::{NodeStatus, TransportSuite};
-use vera_node::{DeviceKey, EmbeddedNode, SoloPacing, TransportSeed};
+use vera_jsonrpc::{NodeStatus, PeerRole, PeerTransport, TransportSuite};
+use vera_node::{
+    CutOffReason, DeviceKey, EmbeddedNode, SoloPacing, TransportCutOff, TransportSeed,
+    prepare_solo_transport_pin,
+};
 use zeroize::Zeroizing;
 
 const VALIDATOR_SEED: [u8; 32] = [91; 32];
@@ -40,16 +47,25 @@ fn status(node: &EmbeddedNode) -> NodeStatus {
     block_on(node.rpc().call_empty("vera_nodeStatus")).unwrap()
 }
 
+/// How `node` lists `device` in its transport status.
+fn device_entry(node: &EmbeddedNode, device: &vera_domain::PublicKey) -> Option<PeerTransport> {
+    let name = hex::encode(device.as_ref());
+    status(node)
+        .transport
+        .and_then(|transport| transport.peers.into_iter().find(|peer| peer.peer == name))
+}
+
 /// The suites `node` registers and holds open for `device`.
 fn device_suites(
     node: &EmbeddedNode,
     device: &vera_domain::PublicKey,
 ) -> (Option<TransportSuite>, Option<TransportSuite>) {
-    let name = hex::encode(device.as_ref());
-    status(node)
-        .transport
-        .and_then(|transport| transport.peers.into_iter().find(|peer| peer.peer == name))
-        .map_or((None, None), |peer| (peer.suite, peer.connected))
+    device_entry(node, device).map_or((None, None), |peer| (peer.suite, peer.connected))
+}
+
+/// The epoch `node`'s status names for cutting `device` off.
+fn cut_off_at(node: &EmbeddedNode, device: &vera_domain::PublicKey) -> Option<u64> {
+    device_entry(node, device).and_then(|peer| peer.cut_off_at)
 }
 
 /// Wait until `holds` holds for `node`'s status.
@@ -155,27 +171,24 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
         }],
     };
     let digest = directory.transport_publication_digest().unwrap();
-    let pin = serde_json::to_vec(&serde_json::json!({
-        "activation_epoch": activation,
-        "commitment": B256::from(digest),
-    }))
-    .unwrap();
+    let activation_epoch = NonZeroU64::new(activation).unwrap();
 
     block_on(active.stop()).unwrap();
-    std::fs::write(
-        directories[0].path().join("transport-activation.json"),
-        &pin,
-    )
-    .unwrap();
+    // The helper stages the pin; it refuses another deployment and, once
+    // staged, a different pin.
+    let prepare = |home: &std::path::Path, genesis: [u8; 32], commitment| {
+        prepare_solo_transport_pin(home, B256::from(genesis), activation_epoch, commitment)
+    };
+    let commitment = B256::from(digest);
+    assert!(prepare(directories[0].path(), [3; 32], commitment).is_err());
+    prepare(directories[0].path(), genesis_id, commitment).unwrap();
+    assert!(prepare(directories[0].path(), genesis_id, B256::repeat_byte(4)).is_err());
     active_settings.transport.validator = Some(TransportSeed::new(Zeroizing::new(VALIDATOR_SEED)));
     let active = block_on(EmbeddedNode::start(active_settings)).unwrap();
+    let cut_offs = active.transport_cut_off_watch();
 
     block_on(upgraded_backup.stop()).unwrap();
-    std::fs::write(
-        directories[1].path().join("transport-activation.json"),
-        &pin,
-    )
-    .unwrap();
+    prepare(directories[1].path(), genesis_id, commitment).unwrap();
     upgraded_settings.transport.device = Some(device_seed);
     upgraded_settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
     upgraded_backup = block_on(EmbeddedNode::start(upgraded_settings)).unwrap();
@@ -217,6 +230,24 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
     assert!(status(&active).transport.unwrap().hybrid_signer);
     assert!(status(&upgraded_backup).transport.unwrap().hybrid_signer);
     assert!(!status(&stale_backup).transport.unwrap().hybrid_signer);
+
+    // The active device names the epoch the stale backup is cut off at, in
+    // its status and to its host; the upgraded backup is not named.
+    let cut_off = activation + 1;
+    assert_eq!(cut_off_at(&active, &stale.public_key()), Some(cut_off));
+    assert_eq!(cut_off_at(&active, &upgraded.public_key()), None);
+    let expected = vec![TransportCutOff {
+        peer: stale.public_key(),
+        role: PeerRole::Device,
+        epoch: cut_off,
+        reason: CutOffReason::Unbound,
+    }];
+    assert!(block_on(cut_offs.due()).contains(&expected[0]));
+    wait_for(
+        &active,
+        "only the stale backup is about to be cut off",
+        |node| node.transport_cut_offs() == expected,
+    );
     backup::await_height(&stale_backup, start + 2);
 
     // The next epoch evicts the classical suite: the stale backup is cut off
@@ -224,6 +255,10 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
     run_until(&active, |reached| reached >= evicted + BLOCKS_PER_EPOCH / 2);
     wait_for(&active, "the stale backup is cut off", |node| {
         device_suites(node, &stale.public_key()) == (None, None)
+    });
+    assert_eq!(cut_off_at(&active, &stale.public_key()), None);
+    wait_for(&active, "nothing more is about to be cut off", |node| {
+        node.transport_cut_offs().is_empty()
     });
     wait_for(&stale_backup, "the stale backup has no peer", |node| {
         status(node).peer_count == Some(0)

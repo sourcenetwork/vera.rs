@@ -153,7 +153,7 @@ fn genesis_seeded_policies_match_predicted_ids() {
         AcpModule::predict_policy_id(other_policy, &yaml, &nonce(2), owner.as_str()).unwrap();
     let seed = |definition: &str, byte| PolicySeed {
         definition: definition.to_string(),
-        marshal_type: yaml.clone(),
+        marshal_type: yaml,
         nonce: nonce(byte),
     };
 
@@ -175,12 +175,12 @@ fn genesis_seeded_policies_match_predicted_ids() {
     // Live creation of a seeded triple is refused and keeps the seed.
     let before = module.store.serialize();
     assert!(matches!(
-        module.create_policy(&owner, POLICY, yaml.clone(), nonce(1)),
+        module.create_policy(&owner, POLICY, yaml, nonce(1)),
         Err(AcpError::PolicyAlreadyExists { id }) if id == predicted_first
     ));
     assert_eq!(module.store.serialize(), before);
     let live = module
-        .create_policy(&owner, POLICY, yaml.clone(), nonce(9))
+        .create_policy(&owner, POLICY, yaml, nonce(9))
         .unwrap();
     assert_ne!(live.policy.id.as_str(), predicted_first);
 }
@@ -191,7 +191,7 @@ fn placed_policies_take_the_chosen_nonces_and_owners() {
     let yaml = PolicyMarshalingType::ShortYaml;
     let placed = |definition: &str, byte, owner: &str| PlacedPolicy {
         definition: definition.to_string(),
-        marshal_type: yaml.clone(),
+        marshal_type: yaml,
         nonce: nonce(byte),
         owner: owner.to_string(),
     };
@@ -222,7 +222,7 @@ fn placed_policies_take_the_chosen_nonces_and_owners() {
 
     let owner = Did::new("did:key:owner").unwrap();
     let live = module
-        .create_policy(&owner, POLICY, yaml.clone(), nonce(3))
+        .create_policy(&owner, POLICY, yaml, nonce(3))
         .unwrap();
     assert_eq!(
         live.policy.id.to_string(),
@@ -263,12 +263,7 @@ fn every_spelling_of_a_key_gives_one_id() {
     assert_eq!(ids.len(), 1);
     let mut module = AcpModule::new();
     let created = module
-        .create_policy(
-            &Did::new(&spellings[0]).unwrap(),
-            POLICY,
-            yaml.clone(),
-            nonce(0),
-        )
+        .create_policy(&Did::new(&spellings[0]).unwrap(), POLICY, yaml, nonce(0))
         .unwrap();
     assert!(ids.contains(created.policy.id.as_str()));
     assert!(matches!(

@@ -147,15 +147,16 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     let created = d
         .native_create_policy(
             &author,
-            POLICY.as_bytes(),
-            1,
+            POLICY,
+            vera_client::PolicyMarshalingType::ShortYaml,
             vera_client::random_policy_nonce(),
         )
         .await
         .unwrap();
-    assert!(created.success);
+    assert!(created.receipt.success);
     let policy = d.get_policy_ids().await.unwrap().remove(0);
     let policy_id = vera_client::parse_policy_id(&policy).unwrap();
+    assert_eq!(policy_id, created.policy_id);
     let registered = d
         .native_register_object(&author, policy_id, "notes", "collection")
         .await
