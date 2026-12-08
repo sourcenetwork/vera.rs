@@ -118,6 +118,7 @@ pub async fn run_node_with_options(
         transport,
         finality_pin,
         term: seat,
+        cut_offs,
     } = options;
     let hold = hold.unwrap_or_default();
     if let RpcMode::Network(Some(listener)) = &rpc {
@@ -561,8 +562,7 @@ pub async fn run_node_with_options(
     let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
-    let registered = Arc::new(parking_lot::Mutex::new(None));
-    let newest = registered.clone();
+    let tracked = devices.clone();
     let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
         devices.clone(),
@@ -572,15 +572,7 @@ pub async fn run_node_with_options(
             retained: tracked_peer_sets.get(),
             peers: has_peers,
         },
-        crate::devices::Registry::suites(
-            oracle.clone(),
-            upgrader.clone(),
-            move |epoch,
-                  peers: &commonware_p2p::TrackedPeers<vera_domain::PublicKey>,
-                  suites: &_| {
-                *newest.lock() = Some((epoch, peers.clone(), suites.clone()));
-            },
-        ),
+        crate::devices::Registry::suites(oracle.clone(), upgrader.clone()),
     );
     upgrader.on_suites_changed(move || {
         if let Err(error) = devices.refresh() {
@@ -1001,15 +993,23 @@ pub async fn run_node_with_options(
         peers.participants.len() as u32,
     );
     let reporting = upgrader.clone();
+    let retained_suites = Arc::new(move || -> crate::transport_cutoff::RetainedSuites {
+        tracked
+            .retained()
+            .into_iter()
+            .map(|(epoch, peers)| {
+                let suites = reporting.suites(epoch, &peers);
+                (epoch, peers, suites)
+            })
+            .collect()
+    });
+    let (status_sets, status_upgrader) = (retained_suites.clone(), upgrader.clone());
     node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
-        let (epoch, peers, suites) = registered.lock().clone()?;
-        Some(crate::transport_suites::status(
-            epoch,
-            reporting.signs_hybrid(),
-            &peers,
-            &suites,
-            &reporting.open_sessions(),
-        ))
+        crate::transport_suites::status(
+            &status_sets(),
+            status_upgrader.signs_hybrid(),
+            &status_upgrader.open_sessions(),
+        )
     }));
     // A lone validator without backups never has a peer to count, so it skips the sampling work.
     if has_peers {
@@ -1018,6 +1018,16 @@ pub async fn run_node_with_options(
             context
                 .child("connectivity")
                 .spawn(move |context| crate::connectivity::run(context, state)),
+        );
+        let sessions = upgrader.clone();
+        let read = move || {
+            crate::transport_cutoff::cut_offs(&retained_suites(), &sessions.open_sessions())
+        };
+        let report = cut_offs.clone();
+        state_resolver_handles.push(
+            context
+                .child("transport_cut_offs")
+                .spawn(move |_| crate::transport_cutoff::run(read, report)),
         );
     }
     if let Some(height) = completed_sync_height {

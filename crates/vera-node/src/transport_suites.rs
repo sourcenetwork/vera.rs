@@ -76,18 +76,22 @@ impl PeerSuite {
 /// A tracked set with the suite each peer is registered under.
 pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
 
-/// What `vera_nodeStatus` reports of the set of `epoch` holding `peers`:
-/// the suite `suites` registers for each, none for a device it does not
-/// admit, and the suite of the session open with it, validators first;
-/// and whether this node signs the hybrid suite.
+/// What `vera_nodeStatus` reports of the newest of the retained `sets`:
+/// the suite it registers for each peer, none for a device it does not
+/// admit, the suite of the session open with it, validators first, and the
+/// epoch the next eviction cuts it off at; and whether this node signs the
+/// hybrid suite.
 pub(crate) fn status(
-    epoch: u64,
+    sets: &[(u64, TrackedPeers<PublicKey>, Suites)],
     hybrid_signer: bool,
-    peers: &TrackedPeers<PublicKey>,
-    suites: &Suites,
     open: &BTreeMap<PublicKey, PeerSuite>,
-) -> vera_jsonrpc::TransportStatus {
+) -> Option<vera_jsonrpc::TransportStatus> {
     use vera_jsonrpc::{PeerRole, PeerTransport, TransportSuite};
+    let (epoch, peers, suites) = sets.last()?;
+    let cut: BTreeMap<PublicKey, u64> = crate::transport_cutoff::cut_offs(sets, open)
+        .into_iter()
+        .map(|cut| (cut.peer, cut.epoch))
+        .collect();
     let reported = |suite: &PeerSuite| match suite {
         PeerSuite::Classical => TransportSuite::Classical,
         PeerSuite::Hybrid(_) => TransportSuite::Hybrid,
@@ -101,6 +105,7 @@ pub(crate) fn status(
                 role,
                 suite: registered.get_value(peer).map(reported),
                 connected: open.get(peer).map(reported),
+                cut_off_at: cut.get(peer).copied(),
             })
             .collect::<Vec<_>>()
     };
@@ -110,11 +115,11 @@ pub(crate) fn status(
         &suites.secondary,
         PeerRole::Device,
     ));
-    vera_jsonrpc::TransportStatus {
-        epoch,
+    Some(vera_jsonrpc::TransportStatus {
+        epoch: *epoch,
         hybrid_signer,
         peers: listing,
-    }
+    })
 }
 
 /// Registers a peer set with a suite per peer, as Commonware's discovery

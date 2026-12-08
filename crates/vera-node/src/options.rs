@@ -64,6 +64,9 @@ pub struct NodeOptions {
     pub finality_pin: Option<crate::Mldsa65ActivationPin>,
     /// Where the host reads the node's term and asks it to change.
     pub term: Option<crate::term::TermSeat>,
+    /// Where the node reports the peers it is about to cut off at a
+    /// transport change.
+    pub cut_offs: crate::TransportCutOffs,
 }
 
 /// Verification parallelism when the host does not choose one.
@@ -124,6 +127,7 @@ impl NodeOptions {
             transport: crate::HostTransport::default(),
             finality_pin: None,
             term: None,
+            cut_offs: crate::TransportCutOffs::default(),
         }
     }
 }

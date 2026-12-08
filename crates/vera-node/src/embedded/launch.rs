@@ -47,6 +47,7 @@ pub(super) struct Launched {
     pub(super) term: TermControl,
     pub(super) thread: NodeThread,
     pub(super) retirement: super::RetirementWatch,
+    pub(super) cut_offs: crate::TransportCutOffs,
 }
 
 /// Check `config`, claim its directory and start the node's thread.
@@ -205,6 +206,7 @@ pub(super) fn launch(
     let (exit_tx, exit_rx) = oneshot::channel();
     let (retirement_tx, retirement) = super::RetirementWatch::channel();
     let hold = crate::ProposalHold::default();
+    let cut_offs = crate::TransportCutOffs::default();
     let (term, seat) = TermControl::new();
     // The list stays empty until the node has read its state, which may
     // hold a device the host names as removed. Backups do not connect to
@@ -243,6 +245,7 @@ pub(super) fn launch(
         transport: config.transport,
         finality_pin: config.finality_pin,
         term: Some(seat),
+        cut_offs: cut_offs.clone(),
     };
     let thread_setup = config.thread_setup;
     let data_dir = config.data_dir.clone();
@@ -351,6 +354,7 @@ pub(super) fn launch(
         term,
         thread: NodeThread::new(stop_tx, exit_rx, handle),
         retirement,
+        cut_offs,
     };
     Ok((launched, ready_rx))
 }
