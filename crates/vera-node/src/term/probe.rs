@@ -21,7 +21,7 @@ use crate::validator_transport::ValidatorUpgrader;
 
 /// Every channel a validator sends on. A message on a channel the receiver
 /// never registered ends the connection.
-const CHANNELS: [u64; 14] = [
+const CHANNELS: [u64; 15] = [
     crate::VOTE_CHANNEL,
     crate::CERTIFICATE_CHANNEL,
     crate::RESOLVER_CHANNEL,
@@ -36,6 +36,7 @@ const CHANNELS: [u64; 14] = [
     crate::QMDB_CHANNELS[3],
     crate::HISTORY_CHANNEL,
     crate::TERM_CHANNEL,
+    crate::COMMITTEE_CHANNEL,
 ];
 
 const RETRY: Duration = Duration::from_millis(200);

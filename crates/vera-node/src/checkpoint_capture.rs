@@ -360,6 +360,34 @@ impl CheckpointCapture {
         Ok(schedule)
     }
 
+    /// The epoch after the newest committee this capture verified.
+    pub(crate) fn next_committee_epoch(&self) -> u64 {
+        self.verified
+            .read()
+            .as_ref()
+            .map_or(self.activation_epoch, |trust| {
+                trust.latest_epoch().saturating_add(1)
+            })
+    }
+
+    /// Verify `evidence` of the committee of `epoch` against the committees
+    /// before it, keep it and install it.
+    pub(crate) async fn install_committee_evidence(
+        &self,
+        epoch: u64,
+        evidence: &[u8],
+    ) -> Result<(), CaptureError> {
+        let store = self.store.clone();
+        let anchor = self.anchor;
+        let evidence = evidence.to_vec();
+        let schedule = tokio::task::spawn_blocking(move || {
+            store.store_successor(&anchor, epoch, &evidence)?;
+            store.restore(&anchor, epoch)
+        })
+        .await??;
+        self.install_verified(schedule).map(|_| ())
+    }
+
     pub(crate) fn archived_evidence(
         &self,
         epoch: u64,

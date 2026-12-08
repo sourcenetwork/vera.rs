@@ -665,6 +665,7 @@ pub async fn run_node_with_options(
     };
     let history_network = p2p.register(crate::HISTORY_CHANNEL, transfer_rate);
     let term_network = p2p.register(crate::TERM_CHANNEL, channel_rate);
+    let committee_network = p2p.register(crate::COMMITTEE_CHANNEL, channel_rate);
     let mut state_resolver_handles = Vec::new();
     macro_rules! state_channel {
         ($id:literal, $db:ty) => {{
@@ -697,6 +698,20 @@ pub async fn run_node_with_options(
         (),
     );
     let p2p_handle = p2p.start();
+    // A backup that starts behind a home learns its later committees from
+    // its peers; every node of a home answers with those it archived.
+    match (&checkpoint_capture, genesis.is_home()) {
+        (Some(capture), true) => {
+            let capture = capture.clone();
+            let (sender, receiver) = committee_network;
+            state_resolver_handles.push(
+                context.child("committee_peer").spawn(move |_| {
+                    crate::committee_peer::run(sender, receiver, capture, is_backup)
+                }),
+            );
+        }
+        _ => drop(committee_network),
+    }
 
     // Marshal, broadcast, archives.
     let resolver = marshal_resolver::init(
@@ -913,6 +928,9 @@ pub async fn run_node_with_options(
     } else {
         None
     };
+    if let Some(seat) = &consensus_floor {
+        runtime.admit_floor(commonware_codec::Encode::encode(&seat.floor.proposal));
+    }
     let (marshal_actor, marshal, floor) = MarshalActor::init(
         context.child("marshal"),
         finalizations_by_height,

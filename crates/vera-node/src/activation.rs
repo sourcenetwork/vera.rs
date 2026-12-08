@@ -181,12 +181,13 @@ impl Activation {
         &self,
         epoch: Epoch,
         holder: &PublicKey,
+        floor: Option<bytes::Bytes>,
     ) -> Option<Arc<EpochScheme>> {
         let committees = self.0.committees.read();
         let voters = committees.get(&epoch)?.home.clone()?;
         HomeScheme::holder(&self.0.namespace, voters, holder, self.0.removed.clone())
             .ok()
-            .map(|scheme| Arc::new(EpochScheme::Right(Arc::new(scheme))))
+            .map(|scheme| Arc::new(EpochScheme::Right(Arc::new(scheme.with_floor(floor)))))
     }
 
     /// Whether `epoch` is a home's: one voter, any listed device key.

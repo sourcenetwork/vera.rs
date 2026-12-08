@@ -24,6 +24,9 @@ pub(crate) struct RuntimeSchedule {
     /// The device that holds the newest term this node knows: the only
     /// device whose votes a home's engine accepts.
     holder: Arc<parking_lot::RwLock<Option<PublicKey>>>,
+    /// The encoded proposal of the finalized block consensus starts on,
+    /// whose finalization any listed device may have signed.
+    floor: Arc<parking_lot::RwLock<Option<bytes::Bytes>>>,
 }
 
 impl RuntimeSchedule {
@@ -35,6 +38,7 @@ impl RuntimeSchedule {
             voter,
             removed: RemovedDevices::default(),
             holder: Arc::default(),
+            floor: Arc::default(),
         }
     }
 
@@ -42,6 +46,12 @@ impl RuntimeSchedule {
     /// here on: the device that holds the newest term this node knows.
     pub(crate) fn hold_term(&self, holder: PublicKey) {
         *self.holder.write() = Some(holder);
+    }
+
+    /// Accept the finalization of `proposal`, the block consensus starts
+    /// on, whichever listed device signed it.
+    pub(crate) fn admit_floor(&self, proposal: bytes::Bytes) {
+        *self.floor.write() = Some(proposal);
     }
 
     /// Devices whose removal this node executed: no home epoch accepts their keys.
@@ -145,6 +155,12 @@ impl Provider for RuntimeSchedule {
         {
             let file = directory.join(format!("{key_id}.seed"));
             match schedule.load_voter(epoch, identity, &file) {
+                Ok(EpochScheme::Right(home)) => {
+                    let floor = self.floor.read().clone();
+                    return Some(Arc::new(EpochScheme::Right(Arc::new(
+                        (*home).clone().with_floor(floor),
+                    ))));
+                }
                 Ok(key) => return Some(Arc::new(key)),
                 Err(error) => {
                     tracing::error!(%epoch, %error, "cannot install the certified ML-DSA signer");
@@ -153,7 +169,7 @@ impl Provider for RuntimeSchedule {
             }
         }
         if let Some(holder) = self.holder.read().as_ref()
-            && let Some(gated) = schedule.holder_verifier(epoch, holder)
+            && let Some(gated) = schedule.holder_verifier(epoch, holder, self.floor.read().clone())
         {
             return Some(gated);
         }
