@@ -253,7 +253,12 @@ mod tests {
             decode_mldsa65_checkpoint(&bytes).unwrap().scheme,
             CommitteeScheme::MlDsa65
         );
-        for unknown in [0, 2, u8::MAX] {
+        bytes[40] = CommitteeScheme::HomeMlDsa65.byte();
+        assert_eq!(
+            decode_mldsa65_checkpoint(&bytes).unwrap().scheme,
+            CommitteeScheme::HomeMlDsa65
+        );
+        for unknown in [0, 3, u8::MAX] {
             bytes[40] = unknown;
             assert!(matches!(
                 decode_mldsa65_checkpoint(&bytes),

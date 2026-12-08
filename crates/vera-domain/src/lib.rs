@@ -100,8 +100,8 @@ pub use light_block::{
 };
 #[cfg(feature = "post-quantum")]
 pub use light_block::{
-    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
-    verify_before_mldsa65_activation,
+    HOME_SIGNATURE_BYTES, HomeSigner, MAX_HOME_VOTERS, Mldsa65Checkpoint, Mldsa65CheckpointError,
+    Mldsa65EpochTrust, Mldsa65TransitionTrust, verify_before_mldsa65_activation,
 };
 pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
 #[cfg(feature = "post-quantum")]

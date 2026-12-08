@@ -2,7 +2,7 @@
 
 use super::{
     DeviceError, DeviceRecord, MAX_DEVICE_RECORDS, MAX_DEVICES, device_transport_key,
-    valid_device_key,
+    device_voter_key, valid_device_key,
 };
 use crate::kv_store::ModuleKvStore as _;
 use crate::vera::VeraModule;
@@ -55,6 +55,10 @@ impl VeraModule {
             .get(device)
             .filter(|entry| entry.removed.is_none())
             .ok_or(DeviceError::NotListed)?;
+        let voters = self.device_voters()?;
+        if voters.len() == 1 && voters[0].0 == *device {
+            return Err(DeviceError::LastVoter);
+        }
         self.put_device(
             device,
             &DeviceRecord {
@@ -63,6 +67,7 @@ impl VeraModule {
             },
         );
         self.store.delete(&device_transport_key(device));
+        self.store.delete(&device_voter_key(device));
         Ok(())
     }
 

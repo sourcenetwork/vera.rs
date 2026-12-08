@@ -30,11 +30,15 @@ mod trust;
 pub use trust::FinalityTrust;
 
 #[cfg(feature = "post-quantum")]
+mod home;
+#[cfg(feature = "post-quantum")]
+pub use home::{HOME_SIGNATURE_BYTES, MAX_HOME_VOTERS};
+#[cfg(feature = "post-quantum")]
 mod mldsa;
 #[cfg(feature = "post-quantum")]
 pub use mldsa::{
-    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
-    verify_before_mldsa65_activation,
+    HomeSigner, Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust,
+    Mldsa65TransitionTrust, verify_before_mldsa65_activation,
 };
 
 /// Simplex namespace shared with validator nodes.
@@ -301,6 +305,12 @@ pub enum LightBlockError {
     /// The finalization certificate is invalid.
     #[error("finalization certificate verification failed")]
     InvalidCertificate,
+    /// A home's block was finalized by a device other than its term's holder.
+    #[error("block of term {term} was finalized by a device that does not hold the term")]
+    NotTermHolder {
+        /// Term of the certified block.
+        term: u64,
+    },
     /// There is no trusted committee for the epoch of the certified block.
     #[error("no trusted finality committee for epoch {0}")]
     UntrustedFinalityEpoch(u64),
@@ -501,6 +511,8 @@ fn verify_bls_certificate(
 struct CertificationTarget {
     proposal: Proposal<ConsensusDigest>,
     epoch_end: bool,
+    #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
+    term: u64,
 }
 
 impl CertificationTarget {
@@ -523,6 +535,7 @@ impl CertificationTarget {
         let mut certified_context = block.context.clone();
         let mut certified_height = block.height;
         let mut certified_hash = block_hash;
+        let mut certified_term = block.term;
         for bytes in descendants {
             let descendant = decode_block(bytes)?;
             if descendant.parent.0 != certified_hash
@@ -534,6 +547,7 @@ impl CertificationTarget {
             certified_hash = keccak256(bytes);
             certified_height = descendant.height;
             certified_epoch_end = is_epoch_end(&descendant);
+            certified_term = descendant.term;
             certified_context = descendant.context;
         }
         let proposal = Proposal::new(
@@ -544,6 +558,7 @@ impl CertificationTarget {
         Ok(Self {
             proposal,
             epoch_end: certified_epoch_end,
+            term: certified_term,
         })
     }
 

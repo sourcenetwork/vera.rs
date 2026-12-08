@@ -1,4 +1,12 @@
 //! Device-bound proof of possession for a solo validator successor.
+//!
+//! A single-validator deployment moves its only vote to another of the
+//! account's devices at an epoch boundary. The device generates its keys
+//! itself and proves possession of each; the operator policy approves the
+//! nomination with `StageSoloSuccessor`, and the deployment publishes the
+//! successor committee at the boundary (`mldsa65::solo`). The device's
+//! Ed25519 key, the one the device list names, becomes the consensus
+//! identity: no key leaves the device that made it.
 
 use std::num::NonZeroU64;
 
@@ -12,7 +20,12 @@ const VERSION: u8 = 1;
 const DOMAIN: &[u8] = b"vera/solo-validator-successor-possession/v1\0";
 const ED25519_SIGNATURE_BYTES: usize = 64;
 const BINDING_BYTES: usize = 4 * 32 + 4 * 8 + 2 * PUBLIC_KEY_BYTES;
-const STAGED_PREFIX: &[u8] = b"solo-successor/staged/v1/";
+pub(super) const STAGED_PREFIX: &[u8] = b"solo-successor/staged/v1/";
+
+/// Epochs between the epoch a nomination is staged in and the first epoch
+/// it may name: the roster of epoch `E` is frozen at the last block of epoch
+/// `E - 3`, and a nomination replaces the rosters from `E` on.
+pub const SOLO_SUCCESSOR_LEAD: u64 = 3;
 
 /// Consensus context for a block executed under an authenticated solo ML-DSA committee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +68,8 @@ pub struct SoloSuccessorScope {
 pub struct SoloSuccessorBinding {
     /// Nomination and deployment this binding authorizes.
     pub scope: SoloSuccessorScope,
-    /// New Ed25519 consensus and discovery identity.
+    /// New Ed25519 consensus and discovery identity: the nominated device's
+    /// own key, so the device keeps one network identity in every role.
     pub destination_identity: [u8; 32],
     /// Raw FIPS 204 ML-DSA-65 voter verification key.
     pub voter_key: [u8; PUBLIC_KEY_BYTES],
@@ -240,6 +254,7 @@ impl SoloSuccessorBinding {
         if scope.genesis_id == [0; 32]
             || scope.successor_epoch == 0
             || scope.outgoing_identity == self.destination_identity
+            || scope.nominated_device != self.destination_identity
             || verifying_identity(&scope.nominated_device).is_none()
             || verifying_identity(&scope.outgoing_identity).is_none()
             || self.voter_key == [0; PUBLIC_KEY_BYTES]

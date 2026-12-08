@@ -127,10 +127,14 @@ fn every_scope_field_and_the_current_device_credential_are_required() {
             admission: expected.admission,
             public_key: credential.public_key,
         };
-        assert!(matches!(
-            edited.verify(&expected, &current_credential),
-            Err(SoloSuccessorError::DestinationProof)
-        ));
+        // The device's own key is the new identity, so naming another
+        // device breaks the binding before any proof is checked.
+        let refusal = edited.verify(&expected, &current_credential);
+        if expected.nominated_device == scope.nominated_device {
+            assert!(matches!(refusal, Err(SoloSuccessorError::DestinationProof)));
+        } else {
+            assert!(matches!(refusal, Err(SoloSuccessorError::Binding)));
+        }
     }
 
     let rotated = DeviceTransportKey {
@@ -198,9 +202,12 @@ fn rejects_an_incumbent_identity_or_reuse_of_a_transport_key() {
     let voter = SigningKey::from_seed(&[4; 32]);
     let transport = SigningKey::from_seed(&[5; 32]);
     let device_transport = SigningKey::from_seed(&[6; 32]);
+    let another = Ed25519Key::from_bytes(&[12; 32]);
     let mut rng = StdRng::from_seed([7; 32]);
     for (identity, voting, validator_transport) in [
         (&incumbent, &voter, &transport),
+        // A key other than the nominated device's own is never the new identity.
+        (&another, &voter, &transport),
         (&destination, &voter, &voter),
         (&destination, &device_transport, &transport),
         (&destination, &voter, &device_transport),
@@ -285,6 +292,13 @@ fn staging_requires_the_quorum_and_live_context_and_keeps_one_nomination_per_epo
             keys: vec![vera_crypto::actor::ed25519_did(&identity(9)).unwrap()],
         })
         .unwrap();
+    module
+        .seed_validators([(
+            crate::validator_registry::consensus_address(&scope.outgoing_identity),
+            scope.outgoing_identity,
+            "127.0.0.1:9000".into(),
+        )])
+        .unwrap();
     module.add_device(&scope.nominated_device, 1).unwrap();
     let enrollment = DeviceTransportEnrollment::sign(
         &scope.genesis_id,
@@ -307,7 +321,9 @@ fn staging_requires_the_quorum_and_live_context_and_keeps_one_nomination_per_epo
     };
     let block = Timestamp {
         seconds: 1_000,
-        block_height: (scope.successor_epoch - 1) * context.blocks_per_epoch.get() + 1,
+        block_height: (scope.successor_epoch - SOLO_SUCCESSOR_LEAD)
+            * context.blocks_per_epoch.get()
+            + 1,
     };
     let stage = |module: &mut VeraModule,
                  acp: &mut AcpModule,
@@ -341,11 +357,13 @@ fn staging_requires_the_quorum_and_live_context_and_keeps_one_nomination_per_epo
         ..context
     };
     assert!(stage(&mut module, &mut acp, &block, &signed, &different_incumbent).is_err());
-    let late = Timestamp {
-        block_height: scope.successor_epoch * context.blocks_per_epoch.get(),
-        ..block
-    };
-    assert!(stage(&mut module, &mut acp, &late, &signed, &context).is_err());
+    for late in [scope.successor_epoch, scope.successor_epoch - 2] {
+        let late = Timestamp {
+            block_height: late * context.blocks_per_epoch.get(),
+            ..block
+        };
+        assert!(stage(&mut module, &mut acp, &late, &signed, &context).is_err());
+    }
     let mut removed = module.clone();
     removed
         .remove_device(&scope.nominated_device, block.block_height - 1)

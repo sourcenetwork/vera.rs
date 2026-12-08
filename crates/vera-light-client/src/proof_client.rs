@@ -137,6 +137,17 @@ impl ProofClient {
 
     /// Authenticate the requested revision using the configured consensus key.
     pub async fn verified_state(&self, height: u64) -> eyre::Result<SyncState> {
+        self.verified_state_signed(height)
+            .await
+            .map(|(state, _)| state)
+    }
+
+    /// As [`Self::verified_state`], naming the home device that signed the
+    /// revision when its epoch is a home's.
+    pub(crate) async fn verified_state_signed(
+        &self,
+        height: u64,
+    ) -> eyre::Result<(SyncState, Option<HomeSigner>)> {
         let light = self
             .get_light_block(height)
             .await
@@ -145,14 +156,20 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = self.verify_finalized_block(&light).await?;
-        Ok(SyncState {
+        #[cfg(feature = "post-quantum")]
+        let (block, signer) = self
+            .following(&light, |finality| finality.finalized_block_signed(&light))
+            .await??;
+        #[cfg(not(feature = "post-quantum"))]
+        let (block, signer) = (self.verify_finalized_block(&light).await?, None);
+        let state = SyncState {
             height,
             timestamp: block.timestamp,
             term: block.term,
             module_state_root: block.module_state_root,
             block_hash: light.block_hash.parse()?,
-        })
+        };
+        Ok((state, signer))
     }
 
     /// Verify `light` with `verify`, again after following a live schedule into
@@ -363,6 +380,12 @@ impl FinalityTrust for ProofClient {
     }
 }
 
+/// The home device that signed a revision; nothing outside a home's epoch.
+#[cfg(feature = "post-quantum")]
+pub(crate) type HomeSigner = vera_domain::HomeSigner;
+#[cfg(not(feature = "post-quantum"))]
+pub(crate) type HomeSigner = std::convert::Infallible;
+
 #[derive(Clone)]
 enum ConfiguredFinality {
     Legacy(Arc<ConsensusPublicKey>),
@@ -380,6 +403,18 @@ impl FinalityTrust for ConfiguredFinality {
             Self::Transition(trust) => trust.finalized_block(light),
             #[cfg(feature = "post-quantum")]
             Self::Live(trust) => trust.finalized_block(light),
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        match self {
+            Self::Legacy(key) => key.finalized_block(light).map(|block| (block, None)),
+            Self::Transition(trust) => trust.finalized_block_signed(light),
+            Self::Live(trust) => trust.finalized_block_signed(light),
         }
     }
 }

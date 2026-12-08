@@ -445,6 +445,16 @@ impl FinalityTrust for Mldsa65LiveFinality {
             LiveSchedule::Certified(policy) => policy.finalized_block(light),
         }
     }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        match &*self.policy.read() {
+            LiveSchedule::Certified(policy) => policy.finalized_block_signed(light),
+            LiveSchedule::Pending { .. } => self.finalized_block(light).map(|block| (block, None)),
+        }
+    }
 }
 
 impl VeraClient {
