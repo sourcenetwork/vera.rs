@@ -540,6 +540,7 @@ jobs:
               --test native_hybrid_commands
               --test hybrid_genesis
               --test validator_bootstrap
+              --test hybrid_transport_rollout
           - suite: snapshot-catchup
             exact: ""
             binary-features: ""
@@ -623,6 +624,10 @@ jobs:
           cargo test --frozen -p vera-e2e ${{ matrix.test-features }}
           ${{ matrix.tests }}
           -- --test-threads=1 ${{ matrix.exact }}
+
+      - name: Run embedded hybrid transport rollout
+        if: matrix.suite == 'post-quantum'
+        run: cargo test --frozen -p vera-node --test embedded_hybrid_rollout -- --test-threads=1
 
       - name: Collect bounded recovery evidence
         if: always()
