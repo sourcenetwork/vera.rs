@@ -8,7 +8,7 @@ use std::{
 
 use commonware_runtime::Runner as _;
 use tokio::sync::oneshot;
-use vera_domain::{ConsensusPublicKey, PublicKey};
+use vera_domain::{ConsensusPublicKey, PublicKey, UnsupportedVersion};
 use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
@@ -46,6 +46,7 @@ pub(super) struct Launched {
     pub(super) config: Box<EmbeddedConfig>,
     pub(super) term: TermControl,
     pub(super) thread: NodeThread,
+    pub(super) retirement: super::RetirementWatch,
 }
 
 /// Check `config`, claim its directory and start the node's thread.
@@ -57,6 +58,8 @@ pub(super) fn launch(
     config: EmbeddedConfig,
     rpc_socket: Option<RpcSocket>,
 ) -> Result<(Launched, oneshot::Receiver<LocalRpc>), EmbedError> {
+    #[cfg(feature = "post-quantum")]
+    let mut config = config;
     let threads = config.thread_budget();
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
@@ -66,6 +69,12 @@ pub(super) fn launch(
     super::refuse_role(&config)?;
     if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
         return Err(EmbedError::Config("a backup takes no key material"));
+    }
+    let claim = directory::claim(&config.data_dir)?;
+    // Nothing below may touch a directory another node runs on.
+    let storage = config.data_dir.join("commonware");
+    if storage.is_dir() {
+        directory::refuse_held(&storage)?;
     }
     let (genesis, peers, backup) = match (&config.role, &config.deployment) {
         (DeviceRole::Backup(backup), _) => {
@@ -88,21 +97,49 @@ pub(super) fn launch(
             (genesis, peers, None)
         }
         (DeviceRole::Active, None) => {
-            let (genesis, peers) = crate::prepare_solo(&node_config, &config.genesis)?;
+            let (genesis, peers) = crate::solo::prepare_solo_with_transport(
+                &node_config,
+                &config.genesis,
+                config.transport.validator.as_ref(),
+            )?;
             (genesis, peers, None)
         }
     };
     let is_backup = backup.is_some();
-    let claim = directory::claim(&config.data_dir)?;
-    // Nothing below may touch a directory another node runs on.
-    let storage = config.data_dir.join("commonware");
-    if storage.is_dir() {
-        directory::refuse_held(&storage)?;
-    }
     let p2p = P2pReservation::bind(config.p2p_listen)?;
     // A restart in place binds the port this start chose.
     node_config.network.listen_addr = p2p.address().to_string();
     configured.p2p_listen = p2p.address();
+    let consensus_key = *genesis
+        .decode_epoch_info()
+        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
+        .output
+        .public()
+        .public();
+    #[cfg(feature = "post-quantum")]
+    let peers = {
+        let mut peers = peers;
+        if let Some(device) = &backup {
+            let successor = super::retired_follow::verify_retired_backup(
+                &mut config,
+                &genesis,
+                consensus_key,
+                &device.public_key(),
+            )?;
+            if let Some(successor) = successor {
+                let [(peer, _)] = peers.bootstrappers.as_mut_slice() else {
+                    return Err(EmbedError::Config(
+                        "retired backup must have one bootstrap route",
+                    ));
+                };
+                *peer = successor.clone();
+                peers.participants = vec![successor];
+            }
+            configured.transport.clone_from(&config.transport);
+        }
+        peers
+    };
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config
@@ -115,13 +152,6 @@ pub(super) fn launch(
         || peers.participants[0].clone(),
         crate::DeviceKey::public_key,
     );
-    let consensus_key = *genesis
-        .decode_epoch_info()
-        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
-        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
-        .output
-        .public()
-        .public();
     let verification_threads = std::num::NonZeroUsize::new(threads.verification);
     if threads.workers == 0 || threads.max_blocking == 0 || verification_threads.is_none() {
         return Err(EmbedError::Config("thread counts must be nonzero"));
@@ -173,6 +203,7 @@ pub(super) fn launch(
     let (table_tx, table_rx) = oneshot::channel::<LocalRpc>();
     let (stop_tx, stop_rx) = oneshot::channel();
     let (exit_tx, exit_rx) = oneshot::channel();
+    let (retirement_tx, retirement) = super::RetirementWatch::channel();
     let hold = crate::ProposalHold::default();
     let (term, seat) = TermControl::new();
     // The list stays empty until the node has read its state, which may
@@ -209,6 +240,8 @@ pub(super) fn launch(
         roster: Some(roster.clone()),
         backup,
         switching: config.switching,
+        transport: config.transport,
+        finality_pin: config.finality_pin,
         term: Some(seat),
     };
     let thread_setup = config.thread_setup;
@@ -253,7 +286,10 @@ pub(super) fn launch(
                             Ok(()) => EmbedError::Stopped("node actors exited".into()),
                             Err(error) => match error.downcast::<TermRefusal>() {
                                 Ok(refusal) => EmbedError::Term(refusal),
-                                Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                Err(error) => match error.downcast::<UnsupportedVersion>() {
+                                    Ok(version) => EmbedError::UnsupportedVersion(version),
+                                    Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                },
                             },
                         })
                     };
@@ -282,6 +318,15 @@ pub(super) fn launch(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             let result = ended(run.is_ok(), decided);
+            if let Err(EmbedError::Term(TermRefusal::PlannedVoterRetirement { term, cut, epoch })) =
+                &result
+            {
+                retirement_tx.send_replace(Some(super::PlannedVoterRetirement {
+                    term: *term,
+                    cut: *cut,
+                    successor_epoch: *epoch,
+                }));
+            }
             // The table holds the node's state, and that state holds the directory.
             // A host's clone may outlive the node, so the directory is freed here.
             if let Some(rpc) = table.get() {
@@ -305,6 +350,7 @@ pub(super) fn launch(
         config: configured,
         term,
         thread: NodeThread::new(stop_tx, exit_rx, handle),
+        retirement,
     };
     Ok((launched, ready_rx))
 }

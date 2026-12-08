@@ -26,7 +26,7 @@ use vera_modules::acp::AcpModule;
 use vera_modules::bulletin::BulletinModule;
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::validator_registry::MembershipLimits;
-use vera_modules::vera::VeraModule;
+use vera_modules::vera::{VeraModule, solo_successor::SoloSuccessorContext};
 
 /// ACP module address.
 pub const ACP_ADDRESS: Address = address_from_last_two_bytes(0x08, 0x10);
@@ -168,6 +168,24 @@ pub fn dispatch_to_module(
     limits: MembershipLimits,
     gas_limit: u64,
 ) -> Option<DispatchReturn> {
+    dispatch_with_solo_context(
+        acp, bulletin, vera, target, calldata, block_ctx, tx_ctx, limits, gas_limit, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_with_solo_context(
+    acp: &mut AcpModule,
+    bulletin: &mut BulletinModule,
+    vera: &mut VeraModule,
+    target: Address,
+    calldata: &[u8],
+    block_ctx: &BlockExecCtx,
+    tx_ctx: &TxExecCtx,
+    limits: MembershipLimits,
+    gas_limit: u64,
+    solo: Option<&SoloSuccessorContext>,
+) -> Option<DispatchReturn> {
     if target == ACP_ADDRESS {
         Some(acp::dispatch(
             acp, vera, block_ctx, tx_ctx, calldata, gas_limit,
@@ -178,7 +196,7 @@ pub fn dispatch_to_module(
         ))
     } else if target == VERA_ADDRESS {
         Some(vera::dispatch(
-            vera, acp, block_ctx, tx_ctx, calldata, gas_limit,
+            vera, acp, block_ctx, tx_ctx, calldata, gas_limit, solo,
         ))
     } else if target == ANCHOR_ADDRESS {
         Some(anchor::dispatch(

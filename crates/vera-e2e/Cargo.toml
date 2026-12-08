@@ -9,7 +9,7 @@ description = "End-to-end test harness for vera"
 [features]
 fault-injection = []
 sealed-bulletin = ["vera-client/sealed-bulletin"]
-post-quantum = ["vera-client/post-quantum"]
+post-quantum = ["vera-client/post-quantum", "vera-light-client/post-quantum"]
 
 [[test]]
 name = "module_commit_crash"
@@ -23,6 +23,10 @@ required-features = ["fault-injection"]
 name = "native_hybrid_commands"
 required-features = ["post-quantum"]
 
+[[test]]
+name = "hybrid_genesis"
+required-features = ["post-quantum"]
+
 [dependencies]
 vera-genesis.workspace = true
 vera-harness.workspace = true
@@ -34,6 +38,7 @@ rand10 = { package = "rand", version = "0.10", default-features = false, feature
 vera-cli.workspace = true
 orbis-reporting.workspace = true
 blst = "0.3"
+borsh.workspace = true
 tempfile.workspace = true
 alloy-primitives.workspace = true
 alloy-sol-types.workspace = true
@@ -45,6 +50,7 @@ commonware-utils.workspace = true
 futures.workspace = true
 hex.workspace = true
 vera-client.workspace = true
+vera-light-client.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 vera-crypto = { workspace = true, features = ["testing"] }
 vera-modules.workspace = true

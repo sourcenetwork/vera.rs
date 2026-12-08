@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use crate::runtime_scheme::{RuntimeCertificateConfig, RuntimeScheme};
 use alloy_primitives::B256;
 use commonware_codec::{Decode as _, Encode as _};
 use commonware_consensus::simplex::types::Finalization;
@@ -20,7 +21,6 @@ use commonware_storage::{
     translator::TwoCap,
 };
 use serde::{Deserialize, Serialize};
-use vera_app::ConsensusScheme;
 use vera_domain::ConsensusDigest;
 
 use super::{TermRecord, TermRefusal, kept};
@@ -35,7 +35,7 @@ const JOURNAL: &str = "_consensus_";
 /// The partitions marshal caches the blocks and certificates of recent views in.
 const CACHE: &str = "-cache-";
 
-pub(crate) type Certificate = Finalization<ConsensusScheme, ConsensusDigest>;
+pub(crate) type Certificate = Finalization<RuntimeScheme, ConsensusDigest>;
 /// Marshal's finalization certificates by height.
 pub(crate) type Finalizations =
     prunable::Archive<TwoCap, tokio::Context, ConsensusDigest, Certificate>;
@@ -125,7 +125,7 @@ pub(crate) async fn settle(
     directory: &Path,
     start: Start,
     mut finalizations: Finalizations,
-    config: prunable::Config<TwoCap, ()>,
+    config: prunable::Config<TwoCap, RuntimeCertificateConfig>,
 ) -> Result<Finalizations, TermRefusal> {
     let Start {
         this,
@@ -146,7 +146,7 @@ pub(crate) async fn settle(
     }
     let role = Role::of(backup);
     if !backup && let Some(certificate) = &record.taking_over {
-        let cut = certificate.change.cut.height;
+        let cut = certificate.change().cut.height;
         let above = newest_block.filter(|newest| *newest > cut);
         if above.is_some() || executed != cut {
             record.taking_over = None;
@@ -161,8 +161,8 @@ pub(crate) async fn settle(
         record
             .certificate
             .as_ref()
-            .filter(|certificate| Some(certificate.change.holder) != this)
-            .map(|certificate| certificate.change.cut.height)
+            .filter(|certificate| Some(certificate.change().holder) != this)
+            .map(|certificate| certificate.change().cut.height)
             .filter(|cut| {
                 finalizations.last_index() > Some(*cut)
                     && newest_block.is_none_or(|newest| newest <= *cut)
@@ -171,7 +171,7 @@ pub(crate) async fn settle(
         record
             .taking_over
             .as_ref()
-            .map(|certificate| certificate.change.cut.height)
+            .map(|certificate| certificate.change().cut.height)
     };
     let changed = record.ran.map_or(backup, |ran| ran != role);
     if (changed && backup) || cut.is_some() {
@@ -202,7 +202,7 @@ async fn clear(
     directory: &Path,
     seating: Seating,
     finalizations: Finalizations,
-    config: &prunable::Config<TwoCap, ()>,
+    config: &prunable::Config<TwoCap, RuntimeCertificateConfig>,
 ) -> Result<Finalizations, TermRefusal> {
     let storage = directory.join("commonware");
     let removed = |source| TermRefusal::Io {
@@ -231,7 +231,7 @@ async fn cut_back(
     directory: &Path,
     archive: Finalizations,
     cut: u64,
-    config: &prunable::Config<TwoCap, ()>,
+    config: &prunable::Config<TwoCap, RuntimeCertificateConfig>,
 ) -> Result<Finalizations, TermRefusal> {
     if !kept::stored(directory) {
         if archive.last_index().is_none_or(|last| last <= cut) {
@@ -260,11 +260,14 @@ async fn cut_back(
         .map_err(archive_failed)?;
     for entry in kept::read(directory)? {
         let (height, bytes) = entry?;
-        let certificate = Certificate::decode_cfg(commonware_codec::Copying(bytes.as_slice()), &())
-            .map_err(|error| TermRefusal::Record {
-                path: kept::path(directory),
-                reason: error.to_string(),
-            })?;
+        let certificate = Certificate::decode_cfg(
+            commonware_codec::Copying(bytes.as_slice()),
+            &commonware_consensus::simplex::scheme::either::Config::Left(()),
+        )
+        .map_err(|error| TermRefusal::Record {
+            path: kept::path(directory),
+            reason: error.to_string(),
+        })?;
         archive = archive
             .put(height, certificate.proposal.payload, &certificate)
             .await

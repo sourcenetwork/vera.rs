@@ -7,10 +7,17 @@
 
 mod allocator_memory;
 mod bootstrap;
+mod checkpoint_capture;
 pub use bootstrap::{
     BootstrapSettings, GenesisEpochInfo, epoch_info_hex, run_bootstrap, trusted_setup,
 };
+pub use checkpoint_capture::{
+    Mldsa65ActivationPin, Mldsa65EvidenceArchive, read_mldsa65_activation_pin,
+};
 
+mod activation;
+mod voter_key;
+pub use voter_key::{StagedVoterKey, VoterKeyError, stage_voter_key};
 mod config;
 mod connectivity;
 mod consensus_timeouts;
@@ -31,11 +38,20 @@ mod finalization_metrics;
 
 mod embedded;
 pub use embedded::{
-    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, ThreadBudget, ThreadSetup,
+    Backup, DeviceRole, EmbedError, EmbeddedConfig, EmbeddedNode, PlannedVoterRetirement,
+    RetirementWatch, ThreadBudget, ThreadSetup, has_migrated_legacy_solo_custody,
+    migrate_legacy_solo_custody,
+};
+#[cfg(feature = "post-quantum")]
+pub use embedded::{
+    export_retired_solo_transport_proof, install_solo_transport_pin,
+    migrate_legacy_mldsa65_solo_custody, prepare_solo_transport_pin,
 };
 
 mod term;
 pub use term::{Contest, Device, Switching, TermRefusal, TermSeat};
+#[cfg(feature = "post-quantum")]
+pub use term::{HybridFollowRoute, HybridTermAuthorization};
 
 mod finalize;
 pub use finalize::index_finalized_block;
@@ -52,6 +68,8 @@ pub use history::{
 
 #[cfg(feature = "fault-injection")]
 mod crash;
+mod host_transport;
+pub use host_transport::{DeviceTransportAnchor, HostTransport, TransportSeed};
 mod marshal;
 mod native_genesis;
 mod node;
@@ -68,6 +86,8 @@ pub use participants::{RegistryParticipants, validator_address};
 
 mod peer_capacity;
 mod peer_discovery;
+mod peer_kem;
+mod validator_transport;
 
 mod proposal_hold;
 pub use proposal_hold::ProposalHold;
@@ -78,7 +98,10 @@ mod provider;
 mod ready_application;
 mod rejoin;
 mod replay;
+mod runtime_engine;
+mod runtime_scheme;
 mod snapshot_refresh;
+mod voter_retirement;
 mod watchdog;
 pub use provider::{DynamicProvider, Registrar};
 pub(crate) use watchdog::run as run_watchdog;
@@ -91,6 +114,7 @@ pub use solo::{
     DeviceKey, SOLO_BLOCKS_PER_EPOCH, SOLO_STALL_TIMEOUT_MS, SoloDeployment, SoloError,
     SoloGenesis, SoloKeys, prepare_solo,
 };
+pub use solo::{SoloPublicGenesis, read_solo_public_genesis};
 
 mod sink;
 pub use sink::{FinalizationArtifacts, FinalizationLookup, NodeSink, SinkParts};

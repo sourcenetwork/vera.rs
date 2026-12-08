@@ -48,6 +48,10 @@ pub(crate) enum Commands {
     Testnet(testnet::TestnetArgs),
     /// Run the distributed epoch-0 DKG ceremony.
     Genesis(GenesisArgs),
+    /// Store a dedicated hybrid transport key and print its public genesis entry.
+    GenerateTransportKey,
+    /// Stage a destination-local ML-DSA finality key and print its enrollment proof.
+    StageVoterKey(crate::voter_key::VoterKeyArgs),
     /// Interact with a running vera node.
     Client(crate::client::ClientArgs),
 }
@@ -93,6 +97,15 @@ impl Cli {
                 testnet::run(globals.chain_id, data_dir, &args)
             }
             Some(Commands::Genesis(args)) => globals.run_genesis(&args),
+            Some(Commands::GenerateTransportKey) => {
+                Ok(crate::transport_key::generate(&globals.load_config()?)?)
+            }
+            Some(Commands::StageVoterKey(args)) => {
+                let directory = globals
+                    .data_dir
+                    .ok_or_else(|| eyre::eyre!("stage-voter-key requires --data-dir"))?;
+                args.run(&directory)
+            }
             Some(Commands::Client(args)) => args.run(globals.chain_id),
             None => {
                 eprintln!("No subcommand given. Use --help for usage.");

@@ -30,9 +30,8 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, buffer::paged::CacheRef, tokio};
 use commonware_storage::{
-    journal::contiguous::variable,
-    merkle::full,
-    qmdb::{current::VariableConfig, floor::Proportional},
+    journal::{authenticated, contiguous::variable},
+    qmdb::current::ordered::variable::Config,
     translator::Translator,
 };
 use commonware_utils::{NZU16, NZU64, NZUsize};
@@ -45,21 +44,16 @@ use vera_modules::acp::{
 
 type LogCodec = ((RangeCfg<usize>, ()), RangeCfg<usize>);
 
-fn config<T: Translator + Default>(
-    _context: &tokio::Context,
-) -> VariableConfig<T, LogCodec, Sequential> {
+fn config<T: Translator + Default>(_context: &tokio::Context) -> Config<T, LogCodec, Sequential> {
     let cache = CacheRef::new(NZU16!(4096), NZUsize!(1024));
-    VariableConfig {
-        merkle_config: full::Config {
-            journal_partition: "prefix-mmr".into(),
-            metadata_partition: "prefix-mmr-meta".into(),
-            items_per_blob: NZU64!(1024),
-            write_buffer: NZUsize!(1 << 20),
+    Config {
+        merkle: authenticated::Config {
+            partition: "prefix-mmr-meta".into(),
             replay_buffer: NZUsize!(1 << 20),
             strategy: Sequential,
-            page_cache: cache.clone(),
+            resident_height: Default::default(),
         },
-        journal_config: variable::Config {
+        log: variable::Config {
             partition: "prefix-log".into(),
             items_per_section: NZU64!(1024),
             compression: None,
@@ -72,7 +66,7 @@ fn config<T: Translator + Default>(
         translator: T::default(),
         init_cache: Some(NZUsize!(1024)),
         init_buffer: NZUsize!(1 << 21),
-        init_concurrency: (),
+        init_concurrency: NZUsize!(1),
     }
 }
 
@@ -158,7 +152,7 @@ fn main() {
                 *buckets.entry(translator.transform(&key)).or_default() += 1;
                 batch = batch.write(key, Some(value.clone()));
             }
-            let batch = batch.merkleize(&db, None, &mut Proportional).await.unwrap();
+            let batch = batch.merkleize(&db).await.unwrap();
             db = db.apply_batch(batch).await.unwrap();
             db = db.commit().await.unwrap();
         }
@@ -175,7 +169,7 @@ fn main() {
                     *buckets.entry(translator.transform(&key)).or_default() += 1;
                     batch = batch.write(key, Some(value.clone()));
                 }
-                let batch = batch.merkleize(&db, None, &mut Proportional).await.unwrap();
+                let batch = batch.merkleize(&db).await.unwrap();
                 db = db.apply_batch(batch).await.unwrap();
                 db = db.commit().await.unwrap();
             }

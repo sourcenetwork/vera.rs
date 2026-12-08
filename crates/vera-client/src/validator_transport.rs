@@ -109,6 +109,57 @@ impl TransportDirectory {
         Self::new(record, self.epoch_length)
     }
 
+    /// Authenticate an explicit successor publication before its predecessor boundary.
+    /// Boundary consumers still use [Self::verify_successor] to verify the exact cut.
+    pub fn verify_successor_publication(
+        &self,
+        evidence: &[u8],
+        trust: &vera_domain::Mldsa65TransitionTrust,
+    ) -> Result<(Self, vera_domain::Block), ClientError> {
+        let epoch = self
+            .epoch()
+            .checked_add(1)
+            .ok_or(ClientError::InvalidResponse("transport epoch overflow"))?;
+        let boundary = epoch
+            .checked_mul(self.epoch_length.get())
+            .and_then(|height| height.checked_sub(1))
+            .ok_or(ClientError::InvalidResponse(
+                "transport epoch boundary overflow",
+            ))?;
+        if evidence.len() > RECORD_RESPONSE_BYTES {
+            return Err(vera_permission::PermissionError::Limit.into());
+        }
+        let response: RecordResponse = serde_json::from_slice(evidence)?;
+        vera_permission::encoded_size(&response.revision, vera_domain::LIGHT_BLOCK_RESPONSE_BYTES)?;
+        let block = trust.finalized_for_successor(&response.revision, epoch)?;
+        if block.height >= boundary
+            || block.context.round.epoch().get().checked_add(1) != Some(epoch)
+        {
+            return Err(ClientError::InvalidResponse(
+                "transport successor requires a publication in the predecessor epoch before its boundary",
+            ));
+        }
+        response.record.verify(
+            block.module_state_root,
+            ModuleId::Vera,
+            &successor_transport_checkpoint_key(epoch),
+            RECORD_PROOF_BYTES,
+        )?;
+        let bytes = response.record.value.ok_or(ClientError::InvalidResponse(
+            "missing transport successor publication",
+        ))?;
+        let record = decode_directory(&bytes)?;
+        if record.epoch != epoch
+            || record.genesis_id != self.record.genesis_id
+            || trust.genesis().0.0 != record.genesis_id
+        {
+            return Err(ClientError::InvalidResponse(
+                "transport successor deployment or epoch differs",
+            ));
+        }
+        Ok((Self::new(record, self.epoch_length)?, block))
+    }
+
     /// Epoch whose peers these credentials authenticate.
     #[must_use]
     pub const fn epoch(&self) -> u64 {
@@ -329,8 +380,8 @@ impl VeraClient {
     /// The configured horizon and pin are independent of the archive. Every
     /// verified proof is synced before proceeding. An invalid local proof
     /// stops recovery instead of being replaced with material from the network.
-    /// `verad` serves no transport evidence, so a proof missing locally ends
-    /// recovery from it with `MissingArchivedEpoch`.
+    /// A node that retains no transport archive serves no transport evidence,
+    /// so a proof missing locally ends recovery from it with `MissingArchivedEpoch`.
     pub async fn restore_transport_from_archive(
         &self,
         store: &TransportEvidenceStore,

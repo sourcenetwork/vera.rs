@@ -30,7 +30,7 @@ impl std::fmt::Debug for SoloDeployment {
 impl SoloDeployment {
     /// Pair a genesis record, the content of `solo-genesis.json`, with its key material.
     ///
-    /// Nothing is checked until a node opens the deployment.
+    /// Use [Self::verify_custody] to check the keys before storing them.
     #[must_use]
     pub fn new(record: impl Into<Vec<u8>>, keys: SoloKeys) -> Self {
         Self {
@@ -47,6 +47,16 @@ impl SoloDeployment {
         identity: &SoloGenesis,
         p2p_listen: std::net::SocketAddr,
     ) -> Result<Self, SoloError> {
+        Self::create_with_transport(identity, p2p_listen, None)
+    }
+
+    /// Deal a fresh deployment with an optional hybrid validator transport key.
+    /// The host retains the separate transport seed and supplies it when starting the node.
+    pub fn create_with_transport(
+        identity: &SoloGenesis,
+        p2p_listen: std::net::SocketAddr,
+        transport: Option<&crate::TransportSeed>,
+    ) -> Result<Self, SoloError> {
         let mut seed = zeroize::Zeroizing::new([0u8; 32]);
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
         let validator_key = PrivateKey::decode(commonware_codec::Copying(&seed[..]))
@@ -55,6 +65,7 @@ impl SoloDeployment {
             identity,
             &validator_key.public_key(),
             &p2p_listen.to_string(),
+            transport,
         )?;
         Ok(Self {
             record: super::encode(&genesis)?,
@@ -72,6 +83,11 @@ impl SoloDeployment {
     #[must_use]
     pub const fn keys(&self) -> &SoloKeys {
         &self.keys
+    }
+
+    /// Check the validator identity and historical share against the genesis record.
+    pub fn verify_custody(&self) -> Result<(), SoloError> {
+        super::verify_solo_custody(&self.record, &self.keys)
     }
 
     /// The identity the record describes.

@@ -20,7 +20,7 @@ use commonware_consensus::{
     },
     types::{Epoch, FixedEpocher, Height, ViewDelta},
 };
-use commonware_cryptography::{Digested, Digestible as _, Signer as _};
+use commonware_cryptography::{Digested, Digestible as _, Signer as _, certificate::Provider as _};
 use commonware_glue::{
     dkg::{
         SecretStore as _,
@@ -35,7 +35,7 @@ use commonware_glue::{
     },
 };
 use commonware_p2p::{Ingress, Provider as _, authenticated::discovery};
-use commonware_parallel::{Rayon, Sequential};
+use commonware_parallel::{Rayon, Sequential, rayon::ThreadPoolBuilder};
 use commonware_runtime::{Handle, Spawner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_storage::{
     archive::{Archive as _, prunable},
@@ -59,13 +59,14 @@ use vera_jsonrpc::{IndexedStateProvider, NodeState, RpcServer, TxSubmitCallback}
 
 use crate::{
     BACKFILL_CHANNEL, BROADCAST_CHANNEL, CERTIFICATE_CHANNEL, DKG_CHANNEL, DKG_PROBE_CHANNEL,
-    DynamicProvider, FileSecretStore, IO_BUFFER_SIZE, MAILBOX_SIZE, MAX_BLOCK_TXS,
-    MAX_PARTICIPANTS, MAX_SUPPORTED_MODE, MAX_TX_BYTES, MEMPOOL_CHANNEL, NAMESPACE, NodeOptions,
-    NodeSettings, PAGE_SIZE, RESOLVER_CHANNEL, REVEAL, Registrar, RegistryParticipants, RpcMode,
-    SHARING_MODE, TxGossip, VOTE_CHANNEL,
+    DynamicProvider, IO_BUFFER_SIZE, MAILBOX_SIZE, MAX_BLOCK_TXS, MAX_PARTICIPANTS,
+    MAX_SUPPORTED_MODE, MAX_TX_BYTES, MEMPOOL_CHANNEL, NAMESPACE, NodeOptions, NodeSettings,
+    PAGE_SIZE, RESOLVER_CHANNEL, REVEAL, Registrar, RegistryParticipants, RpcMode, SHARING_MODE,
+    TxGossip, VOTE_CHANNEL,
     peer_capacity::PeerCapacity,
     rejoin,
-    secret_store::{HeldSecretStore, NodeSecretStore, ObserverSecretStore},
+    runtime_scheme::{RuntimeSchedule, RuntimeScheme},
+    secret_store::NodeSecretStore,
     sink::{FinalizationArtifacts, FinalizationLookup, NodeSink, SinkParts},
     spawn_tx_receiver,
     tx_admission::Admission,
@@ -114,6 +115,8 @@ pub async fn run_node_with_options(
         devices,
         roster,
         switching,
+        transport,
+        finality_pin,
         term: seat,
     } = options;
     let hold = hold.unwrap_or_default();
@@ -206,7 +209,10 @@ pub async fn run_node_with_options(
     let signing_key = match (&backup, &keys) {
         (Some(device), _) => device.signer(),
         (None, Some(keys)) => keys.signer(),
-        (None, None) => config.validator_key()?,
+        (None, None) => {
+            crate::solo::require_file_custody(&config.data_dir)?;
+            config.validator_key()?
+        }
     };
     let local = signing_key.public_key();
     let validator_index = match peers.participants.iter().position(|pk| *pk == local) {
@@ -225,8 +231,11 @@ pub async fn run_node_with_options(
         .filter(|key| *key != local)
         .collect();
     // A device that may switch is sized for the devices its host may add.
-    let has_peers =
-        peers.participants.len() > 1 || is_backup || !admitted.is_empty() || switching.is_some();
+    let has_peers = peers.participants.len() > 1
+        || is_backup
+        || !admitted.is_empty()
+        || switching.is_some()
+        || transport.allow_backups;
     let epoch_info = genesis
         .decode_epoch_info()?
         .ok_or_else(|| anyhow::anyhow!("genesis.json is missing epoch_info"))?;
@@ -248,6 +257,22 @@ pub async fn run_node_with_options(
         !genesis.validators.is_empty(),
         "genesis.json lists no registry validators"
     );
+    let genesis_transport = genesis.validator_transport_keys()?;
+    if let Some(directory) = &genesis_transport {
+        anyhow::ensure!(
+            directory.len() == epoch_info.next_players.len()
+                && epoch_info
+                    .next_players
+                    .iter()
+                    .all(|peer| directory.contains_key(peer))
+                && players.iter().all(|peer| directory.contains_key(peer))
+                && epoch_info
+                    .players
+                    .iter()
+                    .all(|peer| directory.contains_key(peer)),
+            "genesis transport directory does not match the genesis DKG roster"
+        );
+    }
     let listen: std::net::SocketAddr = config.network.listen_addr.parse()?;
     let dial: std::net::SocketAddr = config
         .network
@@ -255,6 +280,249 @@ pub async fn run_node_with_options(
         .as_deref()
         .map_or(Ok(listen), str::parse)?;
     let page_cache = CacheRef::new(PAGE_SIZE, sizing.page_cache_pages);
+
+    // The public genesis sharing always supplies the historical verifier.
+    // Only a legacy validator opens a private share store for signing.
+    let provider = DynamicProvider::default();
+    let sharing = epoch_info.output.public().clone();
+    let verifier = || ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone());
+    let (store, held_share, epoch_zero) = if is_backup {
+        (NodeSecretStore::observer(), None, verifier())
+    } else {
+        let (mut store, held_share) =
+            NodeSecretStore::legacy_validator(&local, keys.as_ref(), secrets_path)?;
+        let epoch_zero = match store.get_share(Epoch::zero()).await {
+            Some(share) => {
+                crate::provider::signer_scheme(&local, players.clone(), sharing.clone(), share)?
+            }
+            None => verifier(),
+        };
+        (store, held_share, epoch_zero)
+    };
+    provider.register(Epoch::zero(), epoch_zero);
+
+    let verification_strategy = Rayon::new(ThreadPoolBuilder::new(
+        verification_threads.unwrap_or_else(crate::options::default_verification_threads),
+    ))?;
+    let executor = VeraExecutor::new(chain_id)
+        .with_membership_epochs(blocks_per_epoch, term_length)
+        .with_native_verification_strategy(verification_strategy.clone());
+    #[cfg(feature = "fault-injection")]
+    let executor = executor.with_crash_marker(config.data_dir.join("module-commit-crash"));
+    let modules = executor.modules().clone();
+    let genesis_block =
+        crate::native_genesis::load_or_create(&context, &config.data_dir, &genesis, &page_cache)
+            .await?
+            .with_payload(Payload::EpochInfo(epoch_info.clone()));
+    let executor = executor.with_genesis_id(genesis_block.id().0.0);
+    let execution_config = executor.config().clone();
+
+    let finalization_metrics = crate::diagnostics::enabled().then(|| {
+        Arc::new(crate::finalization_metrics::FinalizationMetrics::register(
+            &context.child("finalization"),
+        ))
+    });
+    let history = crate::FinalizedHistory::open_with(
+        config.data_dir.join("history"),
+        &genesis_block,
+        history_memory,
+    )?
+    .with_metrics(finalization_metrics.clone());
+    #[cfg(feature = "post-quantum")]
+    let mut history = history;
+    let checkpoint_capture = crate::checkpoint_capture::CheckpointCapture::load(
+        &config.data_dir,
+        genesis_block.id(),
+        blocks_per_epoch,
+        *sharing.public(),
+        finality_pin,
+    )?;
+    #[cfg(not(feature = "post-quantum"))]
+    anyhow::ensure!(
+        checkpoint_capture.is_none(),
+        "ML-DSA finality requires the post-quantum build feature",
+    );
+    let direct_proof_rpc = {
+        #[cfg(feature = "post-quantum")]
+        {
+            is_backup
+                && matches!(&term_record.certificate, Some(crate::term::Authorization::Hybrid(authorization)) if authorization.rpc.is_some())
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        {
+            false
+        }
+    };
+    #[cfg(feature = "post-quantum")]
+    let mut transport = transport;
+    #[cfg(feature = "post-quantum")]
+    let checkpoint_capture = {
+        let mut capture = checkpoint_capture;
+        if is_backup
+            && let Some(crate::term::Authorization::Hybrid(authorization)) =
+                &term_record.certificate
+            && authorization.rpc.is_some()
+        {
+            // Reconstruct the cut's trust from verified local evidence before
+            // using a persisted socket as a recovery source.
+            let mut local = capture.as_ref().map(|capture| capture.local_only());
+            if let Some(local) = &mut local {
+                let end = local.startup_epoch(
+                    authorization
+                        .certificate
+                        .change
+                        .cut
+                        .height
+                        .saturating_sub(1),
+                )?;
+                local.restore_for_startup(end).await?;
+            }
+            let verifier = crate::validator_transport::TransportFinality {
+                committee: local,
+                historical: *sharing.public(),
+            };
+            if let Some(address) =
+                authorization.verified_recovery_rpc(&genesis_block.id().0, &verifier)?
+            {
+                let base = transport.proof_rpc.as_deref().unwrap_or("http://127.0.0.1");
+                let base = base
+                    .parse()
+                    .map_err(|_| crate::TermRefusal::Policy("invalid backup RPC URL".into()))?;
+                let url = vera_client::hybrid_rpc_url(base, address)
+                    .map_err(|error| crate::TermRefusal::Policy(error.to_string()))?
+                    .to_string();
+                if let Some(capture) = &mut capture {
+                    capture.set_archive_url(url.clone());
+                }
+                transport.proof_rpc = Some(url);
+            }
+        }
+        capture
+    };
+    let runtime = RuntimeSchedule::new(
+        checkpoint_capture
+            .as_ref()
+            .map(|capture| capture.activation_epoch()),
+        (!is_backup).then(|| (local.clone(), config.data_dir.join("mldsa65-voters"))),
+    );
+    if !is_backup && let Some(capture) = &checkpoint_capture {
+        capture.recover_retirement(&local, &history, &runtime)?;
+    }
+    let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
+    let mut restarting_with_mldsa65 = false;
+    let mut verified_epoch = None;
+    if let Some(capture) = &checkpoint_capture {
+        let required_epoch = capture.startup_epoch(history.head_height())?;
+        restarting_with_mldsa65 = runtime.is_post_quantum(Epoch::new(required_epoch));
+        if let Some(schedule) = ::tokio::time::timeout(
+            Duration::from_millis(snapshot.initialization_timeout_ms),
+            capture.restore_for_startup(required_epoch),
+        )
+        .await??
+        {
+            // An archive source may just have supplied the pending boundary.
+            if !is_backup {
+                capture.recover_retirement(&local, &history, &runtime)?;
+            }
+            verified_epoch = Some(schedule.latest_epoch());
+            runtime.install(&schedule)?;
+            #[cfg(feature = "post-quantum")]
+            {
+                // History follows the committees the capture verifies after startup.
+                history = history.with_following_finality(&schedule, Arc::new(capture.clone()))?;
+            }
+            if restarting_with_mldsa65 {
+                anyhow::ensure!(
+                    runtime.scheme(Epoch::new(required_epoch)).is_some(),
+                    "cannot start epoch {required_epoch} without its certified ML-DSA signer",
+                );
+            }
+        }
+    }
+    let retirement_arming = seat
+        .as_ref()
+        .map(|seat| seat.view.retirement_arming.clone());
+    let checkpoint_capture = checkpoint_capture.map(|capture| {
+        let capture = capture.with_runtime(runtime.clone(), retirement_arming);
+        if is_backup {
+            capture.with_backup_device(&transport)
+        } else {
+            capture
+        }
+    });
+    let transport_verifier = Arc::new(crate::validator_transport::TransportFinality {
+        committee: checkpoint_capture.clone(),
+        historical: *sharing.public(),
+    });
+    #[cfg(feature = "post-quantum")]
+    let term_device_seed = transport.device.clone();
+    #[cfg(feature = "post-quantum")]
+    for authorization in [&term_record.certificate, &term_record.taking_over]
+        .into_iter()
+        .flatten()
+    {
+        authorization.verify_recovered(&genesis_block.id().0, transport_verifier.as_ref())?;
+    }
+    #[cfg(feature = "post-quantum")]
+    if !is_backup
+        && let Some(crate::term::Authorization::Hybrid(authorization)) = term_record.deciding()
+    {
+        history = history.with_takeover_cut(authorization.certificate.change.cut);
+    }
+    let proof_source = match &transport.proof_rpc {
+        Some(url) if direct_proof_rpc => Some(Arc::new(vera_client::VeraClient::new_direct(url)?)),
+        Some(url) => Some(Arc::new(vera_client::VeraClient::new(url))),
+        None => None,
+    };
+    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone())
+        .with_host_transport(transport);
+    let upgrader = if is_backup {
+        // The source's current proof may be certified in an epoch past the verified schedule.
+        let credential = || {
+            upgrader.clone().with_backup_credential(
+                &config.data_dir,
+                genesis_block.id(),
+                history.head_height(),
+                transport_verifier.as_ref(),
+                direct_proof_rpc,
+            )
+        };
+        ::tokio::time::timeout(timeout, async {
+            match &checkpoint_capture {
+                Some(capture) => capture.following(proof_source.as_deref(), credential).await,
+                None => credential().await,
+            }
+        })
+        .await??
+    } else {
+        upgrader
+    };
+    let transport_archive = ::tokio::time::timeout(
+        timeout,
+        crate::validator_transport::load(
+            &config.data_dir,
+            upgrader.clone(),
+            genesis_block.id(),
+            blocks_per_epoch,
+            history.head_height(),
+            transport_verifier.clone(),
+        ),
+    )
+    .await??;
+    let device_transport =
+        (genesis_transport.is_some() || transport_archive.is_some()).then(|| upgrader.clone());
+    if let Some(directory) = genesis_transport
+        && !upgrader.is_hybrid()?
+    {
+        upgrader.install_hybrid(
+            &config.data_dir,
+            crate::validator_transport::TransportScope::Runtime(genesis_block.id()),
+            directory,
+        )?;
+    }
+    let history = Arc::new(history);
+    let archive_provider = runtime.archive(provider.clone());
+    let certificate_codec = archive_provider.certificate_codec_config_unbounded();
 
     // Network.
     let bootstrappers = peers
@@ -278,8 +546,8 @@ pub async fn run_node_with_options(
         "{} backup devices and the committee exceed the {max_peers_per_set} peers an epoch of {blocks_per_epoch} blocks tracks",
         admitted.len(),
     );
-    let p2p_config = crate::peer_discovery::config(
-        signing_key.clone(),
+    let p2p_config = crate::peer_discovery::with_upgrader(
+        upgrader.clone(),
         listen,
         dial,
         bootstrappers,
@@ -337,6 +605,7 @@ pub async fn run_node_with_options(
                     peer_provider: oracle.clone(),
                     blocker: oracle.clone(),
                     database: None::<Shared<WireDatabase<$db>>>,
+                    operation_codec_config: (),
                     mailbox_size: NZUsize!(16),
                     me: Some(local.clone()),
                     fetch_timeout: commonware_utils::NZDuration!(Duration::from_secs(2)),
@@ -359,45 +628,6 @@ pub async fn run_node_with_options(
         (),
     );
     let p2p_handle = p2p.start();
-
-    // Epoch-0 certificate scheme.
-    let provider = DynamicProvider::default();
-    let held_share = keys
-        .as_ref()
-        .filter(|_| !is_backup)
-        .map(crate::SoloKeys::consensus_share);
-    let mut store = match keys {
-        _ if is_backup => NodeSecretStore::Observer(ObserverSecretStore::default()),
-        Some(keys) => NodeSecretStore::Held(HeldSecretStore::new(&local, keys.consensus_share())),
-        None => NodeSecretStore::File(FileSecretStore::load(&secrets_path)?),
-    };
-    let sharing = epoch_info.output.public().clone();
-    match store.get_share(Epoch::zero()).await {
-        Some(share) => provider.register(
-            Epoch::zero(),
-            crate::provider::signer_scheme(&local, players.clone(), sharing.clone(), share)?,
-        ),
-        None => provider.register(
-            Epoch::zero(),
-            ConsensusScheme::verifier(NAMESPACE, players.clone(), sharing.clone()),
-        ),
-    }
-
-    let verification_strategy = Rayon::new(
-        verification_threads.unwrap_or_else(crate::options::default_verification_threads),
-    )?;
-    let executor = VeraExecutor::new(chain_id)
-        .with_membership_epochs(blocks_per_epoch, term_length)
-        .with_native_verification_strategy(verification_strategy.clone());
-    #[cfg(feature = "fault-injection")]
-    let executor = executor.with_crash_marker(config.data_dir.join("module-commit-crash"));
-    let modules = executor.modules().clone();
-    let genesis_block =
-        crate::native_genesis::load_or_create(&context, &config.data_dir, &genesis, &page_cache)
-            .await?
-            .with_payload(Payload::EpochInfo(epoch_info.clone()));
-    let executor = executor.with_genesis_id(genesis_block.id().0.0);
-    let execution_config = executor.config().clone();
 
     // Marshal, broadcast, archives.
     let resolver = marshal_resolver::init(
@@ -423,13 +653,18 @@ pub async fn run_node_with_options(
             priority: false,
             codec_config: block_cfg(),
             peer_provider: oracle.clone(),
+            blocker: oracle.clone(),
             strategy: verification_strategy.clone(),
         },
     );
     let broadcast_handle = broadcast_engine.start(broadcast_network);
     let finalizations_by_height = prunable::Archive::init(
         context.child("finalizations_by_height"),
-        archive_config("finalizations", page_cache.clone(), ()),
+        archive_config(
+            "finalizations",
+            page_cache.clone(),
+            certificate_codec.clone(),
+        ),
     )
     .await?;
     let finalized_blocks = prunable::Archive::init(
@@ -439,8 +674,13 @@ pub async fn run_node_with_options(
     .await?;
 
     let stateful_startup = context.child("stateful_startup");
-    let mut plan = SyncPlan::init(stateful_startup.child("plan"), PARTITION_PREFIX).await;
-    let (probe_actor, probe_mailbox) = probe::Actor::new(probe::Config {
+    let mut plan = SyncPlan::init_with_certificate_codec(
+        stateful_startup.child("plan"),
+        PARTITION_PREFIX,
+        certificate_codec.clone(),
+    )
+    .await;
+    let (probe_actor, probe_mailbox) = probe::Actor::new_with_provider(probe::Config {
         floor: plan.floor().cloned(),
         context: context.child("dkg_probe"),
         manager: manager.clone(),
@@ -449,7 +689,7 @@ pub async fn run_node_with_options(
             participants: epoch_info.participants(),
             directory: Unit,
         },
-        verifier: ConsensusScheme::certificate_verifier(NAMESPACE, *sharing.public()),
+        verifier: archive_provider.clone(),
         genesis: epoch_info.clone(),
         strategy: Sequential,
         blocker: oracle.clone(),
@@ -460,19 +700,6 @@ pub async fn run_node_with_options(
     });
     let probe_handle = probe_actor.start(dkg_probe_network);
 
-    let finalization_metrics = crate::diagnostics::enabled().then(|| {
-        Arc::new(crate::finalization_metrics::FinalizationMetrics::register(
-            &context.child("finalization"),
-        ))
-    });
-    let history = Arc::new(
-        crate::FinalizedHistory::open_with(
-            config.data_dir.join("history"),
-            &genesis_block,
-            history_memory,
-        )?
-        .with_metrics(finalization_metrics.clone()),
-    );
     // An embedded node changes role between starts; marshal and consensus
     // have not opened their storage yet.
     let finalizations_by_height = if seat.is_some() {
@@ -497,7 +724,11 @@ pub async fn run_node_with_options(
                 executed: history.head_height(),
             },
             finalizations_by_height,
-            archive_config("finalizations", page_cache.clone(), ()),
+            archive_config(
+                "finalizations",
+                page_cache.clone(),
+                certificate_codec.clone(),
+            ),
         )
         .await?;
         term_record = crate::term::TermRecord::load(&config.data_dir)?;
@@ -508,13 +739,18 @@ pub async fn run_node_with_options(
     let completed_sync_height = plan.completed();
     let mut snapshot_sync = plan.should_sync(config.snapshot.is_some());
     let mut probe_artifact = None;
-    if !snapshot_sync && history.head_height() > 0 && (peers.participants.len() > 1 || is_backup) {
+    let our_epoch = history.head_height() / blocks_per_epoch.get();
+    let certified_rejoin = verified_epoch.is_some_and(|epoch| rejoin::stranded(our_epoch, epoch));
+    if !snapshot_sync
+        && (!restarting_with_mldsa65 || certified_rejoin)
+        && history.head_height() > 0
+        && (peers.participants.len() > 1 || is_backup)
+    {
         // A completed state sync skips peer synchronization forever, which
         // strands a restart that fell too far behind to follow reshare
         // ceremonies forward. Ask the network for its epoch before
         // proceeding; a bounded wait keeps peerless cluster restarts on the
         // plain backfill path.
-        let our_epoch = history.head_height() / blocks_per_epoch.get();
         match ::tokio::time::timeout(Duration::from_secs(30), probe_mailbox.subscribe()).await {
             Ok(Ok(artifact))
                 if rejoin::stranded(our_epoch, artifact.floor.proposal.round.epoch().get())
@@ -536,7 +772,12 @@ pub async fn run_node_with_options(
                 );
                 drop(plan);
                 rejoin::reset_sync_bookkeeping(&config.data_dir)?;
-                plan = SyncPlan::init(stateful_startup.child("plan"), PARTITION_PREFIX).await;
+                plan = SyncPlan::init_with_certificate_codec(
+                    stateful_startup.child("plan"),
+                    PARTITION_PREFIX,
+                    certificate_codec.clone(),
+                )
+                .await;
                 snapshot_sync = true;
                 probe_artifact = Some(artifact);
             }
@@ -597,6 +838,7 @@ pub async fn run_node_with_options(
             &finalized_blocks,
             &epoch_info,
             blocks_per_epoch,
+            &certificate_codec,
         )
         .await?
     } else {
@@ -607,7 +849,7 @@ pub async fn run_node_with_options(
         finalizations_by_height,
         finalized_blocks,
         marshal::Config {
-            provider: provider.clone(),
+            provider: archive_provider,
             epocher: FixedEpocher::new(blocks_per_epoch),
             start: plan.marshal_start(
                 Digested::compute(genesis_block.clone(), &verification_strategy).await,
@@ -636,28 +878,32 @@ pub async fn run_node_with_options(
             .cloned()
             .expect("state sync startup carries a floor"),
     });
-    let state_sync = StateSyncPlan::init(
+    let state_sync = StateSyncPlan::init_with_certificate_codec(
         context.child("dkg_state_sync_plan"),
         StateSyncConfig {
             partition_prefix: PARTITION_PREFIX.to_string(),
             max_participants: MAX_PARTICIPANTS,
             max_supported_mode: MAX_SUPPORTED_MODE,
+            block_codec_config: block_cfg(),
         },
         state_sync,
+        certificate_codec.clone(),
     )
     .await;
     // The reshare actor reads an epoch's ceremony from the blocks it holds.
     // Only Simplex is told where the node stands.
     let consensus_start = match consensus_floor {
         Some(seat) => {
-            StateSyncPlan::init(
+            StateSyncPlan::init_with_certificate_codec(
                 context.child("consensus_seat"),
                 StateSyncConfig {
                     partition_prefix: format!("{PARTITION_PREFIX}-seat"),
                     max_participants: MAX_PARTICIPANTS,
                     max_supported_mode: MAX_SUPPORTED_MODE,
+                    block_codec_config: block_cfg(),
                 },
                 Some(seat),
+                certificate_codec.clone(),
             )
             .await
         }
@@ -680,7 +926,9 @@ pub async fn run_node_with_options(
             participants_provider: participants_provider.clone(),
             secret_store: store,
             strategy: Sequential,
-            registrar: Registrar::new(provider.clone(), local.clone()).with_held_share(held_share),
+            registrar: Registrar::new(provider.clone(), local.clone())
+                .with_held_share(held_share)
+                .with_runtime(runtime.clone()),
             marshal: marshal.clone(),
             state_sync: state_sync.clone(),
             fence,
@@ -700,7 +948,13 @@ pub async fn run_node_with_options(
     // Mempool, RPC plumbing, and the application.
     let mempool = InMemoryMempool::default();
     let block_index = Arc::new(BlockIndex::new());
-    let light_block_index = Arc::new(LightBlockIndex::new(blocks_per_epoch));
+    let light_block_index = Arc::new(
+        LightBlockIndex::new(blocks_per_epoch).with_mldsa65_activation(
+            checkpoint_capture
+                .as_ref()
+                .map(|capture| capture.activation_epoch().get()),
+        ),
+    );
     let initial_material = EpochMaterial::new(
         epoch_info.output.players().clone(),
         epoch_info.output.public().clone(),
@@ -787,6 +1041,9 @@ pub async fn run_node_with_options(
         validator: validator.clone(),
     })
     .with_metrics(finalization_metrics)
+    .with_checkpoint_capture(checkpoint_capture.clone())
+    .with_transport_archive(transport_archive.clone())
+    .with_device_transport(device_transport.clone())
     .with_history_retention(history_retention)
     .with_devices(roster.clone());
     #[cfg(feature = "fault-injection")]
@@ -801,7 +1058,7 @@ pub async fn run_node_with_options(
         term.raise(change.term, change.cut.height);
     }
     if is_backup && let Some(certificate) = &term_record.certificate {
-        term.raise(certificate.change.term, certificate.change.cut.height);
+        term.raise(certificate.change().term, certificate.change().cut.height);
     }
     let wake = match (&switching, &seat) {
         (Some(switching), Some(seat)) if !is_backup => {
@@ -809,7 +1066,7 @@ pub async fn run_node_with_options(
         }
         _ => crate::term::WakeGate::default(),
     };
-    let application = StatefulVeraApp::<_, OrderedState>::new(
+    let application = StatefulVeraApp::<_, OrderedState, RuntimeScheme>::new(
         executor.clone(),
         genesis_block.clone(),
         mempool.clone(),
@@ -842,6 +1099,13 @@ pub async fn run_node_with_options(
         },
         deadline: Duration::from_millis(snapshot.peer_timeout_ms),
         defer: is_backup,
+        defer_pruned_rejoin: certified_rejoin,
+        committees: checkpoint_capture.clone().map(|capture| {
+            crate::checkpoint_capture::CommitteeSource {
+                capture,
+                fallback: proof_source.clone(),
+            }
+        }),
         #[cfg(feature = "fault-injection")]
         crash_marker: config.data_dir.join("snapshot-import-crash"),
     };
@@ -986,7 +1250,7 @@ pub async fn run_node_with_options(
         orchestrator::Config {
             oracle: oracle.clone(),
             manager,
-            provider: provider.for_consensus(),
+            provider: runtime.consensus(provider.for_consensus()),
             marshal: marshal.clone(),
             application: deferred,
             strategy: Sequential,
@@ -1050,8 +1314,12 @@ pub async fn run_node_with_options(
         resolver_network.0,
         crate::epoch_replay::EpochReplay::passing(resolver_network.1),
     );
-    let orchestrator_handle =
-        orchestrator_actor.start(vote_network, certificate_network, resolver_network);
+    let orchestrator_handle = orchestrator_actor.start_with_engine(
+        vote_network,
+        certificate_network,
+        resolver_network,
+        crate::runtime_engine::start,
+    );
 
     let term_reporter = crate::term::TermReporter::new(
         crate::finalization_diagnostics::Reporter::new(stateful_mailbox.clone()),
@@ -1064,7 +1332,7 @@ pub async fn run_node_with_options(
         Reporters::from((orchestrator_mailbox, reshare_mailbox)),
     ));
     let marshal_handle = marshal_actor.start(reporters, buffer, resolver);
-    probe_mailbox.attach(marshal.clone());
+    probe_mailbox.attach(marshal.clone(), state_sync);
     if !snapshot_sync {
         let processed_height = marshal
             .get_processed()
@@ -1111,7 +1379,7 @@ pub async fn run_node_with_options(
             // being replaced since, and the takeover is abandoned: its
             // certificate would void a block this device already holds.
             if let Some(certificate) = term_record.taking_over.take() {
-                let cut = certificate.change.cut;
+                let cut = certificate.change().cut;
                 let above = crate::term::archived(marshal.clone(), cut.height + 1).await;
                 if above != crate::term::Archived::Nothing || recovered.inner().height != cut.height
                 {
@@ -1131,7 +1399,7 @@ pub async fn run_node_with_options(
                 term_record.store(&config.data_dir)?;
             }
             if let Some(certificate) = &term_record.certificate {
-                term.raise(certificate.change.term, certificate.change.cut.height);
+                term.raise(certificate.change().term, certificate.change().cut.height);
             }
             // A validator builds in the term it holds. Blocks of a later term
             // mean another device was certified since, and this one must follow it.
@@ -1148,7 +1416,7 @@ pub async fn run_node_with_options(
         }
     }
     if let Some(certificate) = &term_record.certificate {
-        node_state.set_term_certificate(certificate.clone());
+        certificate.publish_term_certificate(&node_state);
         if let Some(seat) = &seat {
             *seat.view.certificate.write() = Some(certificate.clone());
         }
@@ -1250,6 +1518,9 @@ pub async fn run_node_with_options(
         admission.reset(recovered_modules.nonces.clone());
         let _ = validator.set(::tokio::sync::Mutex::new(Admission::new(admission)));
     }
+    if let Some(upgrader) = &device_transport {
+        upgrader.refresh_device_transports(&modules, block_index.head_block_number());
+    }
     if let Some(roster) = &roster {
         roster.read(&modules);
     }
@@ -1258,6 +1529,21 @@ pub async fn run_node_with_options(
     context
         .child("history_backfill")
         .spawn(move |_| backfill.run());
+    if let Some((archive, client)) = transport_archive.as_ref().and_then(|archive| {
+        let url = archive.refresh_source()?;
+        Some((archive.clone(), vera_client::VeraClient::new(url)))
+    }) {
+        state_resolver_handles.push(context.child("transport_archive_refresh").spawn(move |_| async move {
+            loop {
+                match ::tokio::time::timeout(Duration::from_secs(10), archive.refresh(&client)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, "cannot refresh certified transport directory"),
+                    Err(error) => tracing::debug!(%error, "transport archive refresh timed out"),
+                }
+                ::tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }));
+    }
     let gossip = TxGossip::new(
         context.child("tx_clock"),
         mempool.clone(),
@@ -1348,9 +1634,14 @@ pub async fn run_node_with_options(
         );
     }
 
+    #[cfg(feature = "post-quantum")]
+    let term_query = seat.as_ref().map(crate::term::TermControl::for_seat);
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
             signer: switching.device_key.signer(),
+            transport: upgrader.clone(),
+            data_dir: data_dir.clone(),
+            cached: Default::default(),
             validator: peers.participants[0].clone(),
             max_peers: max_peers_per_set,
             rate: channel_rate,
@@ -1359,7 +1650,7 @@ pub async fn run_node_with_options(
         // Only a device that may switch has the transport key an
         // announcement is signed with and the addresses of its backups.
         let herald = (switching.is_some() && !is_backup).then(|| crate::term::Herald {
-            signer: signing_key.clone(),
+            transport: upgrader.clone(),
             dialable: dial,
             max_peers: max_peers_per_set,
             rate: channel_rate,
@@ -1391,6 +1682,10 @@ pub async fn run_node_with_options(
                 Arc::new(move || history.floor_height())
             },
             modules: modules.clone(),
+            #[cfg(feature = "post-quantum")]
+            device_seed: term_device_seed,
+            #[cfg(feature = "post-quantum")]
+            finality: transport_verifier,
             status: node_state.clone(),
             network: term_network,
             probe,
@@ -1414,6 +1709,23 @@ pub async fn run_node_with_options(
             return Err(crate::term::resync_after(&data_dir, refusal));
         }
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
+    }
+
+    // A recovered boundary may finish retiring during replay. Do not expose
+    // this active node's RPC table while that retirement is pending.
+    if runtime.retirement_cut().is_some() {
+        ::tokio::select! {
+            refusal = runtime.retired() => return Err(refusal.into()),
+            result = &mut startup_actors => {
+                anyhow::bail!("validator actor stopped while replaying retirement: {result:?}");
+            }
+            _ = ::tokio::time::sleep(timeout) => {
+                anyhow::bail!("timed out replaying the planned voter retirement boundary");
+            }
+            Some(refusal) = term_refusals.recv() => {
+                return Err(crate::term::resync_after(&data_dir, refusal));
+            }
+        }
     }
 
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
@@ -1453,6 +1765,53 @@ pub async fn run_node_with_options(
             })
         })
         .with_vera_light_block_index(light_block_index);
+    let rpc_server = if let Some(capture) = checkpoint_capture {
+        rpc_server.with_vera_mldsa65_evidence_lookup(Arc::new(move |epoch| {
+            capture.archived_evidence(epoch).map_err(|error| {
+                tracing::warn!(%error, epoch, "committee evidence lookup failed");
+                vera_jsonrpc::RpcError::Internal("cannot read retained committee evidence".into())
+            })
+        }))
+    } else {
+        rpc_server
+    };
+    let rpc_server = if let Some(archive) = transport_archive {
+        rpc_server.with_vera_transport_evidence_lookup(Arc::new(move |epoch| {
+            archive.evidence(epoch).map_err(|error| {
+                tracing::warn!(%error, epoch, "transport evidence lookup failed");
+                vera_jsonrpc::RpcError::Internal("cannot read retained transport evidence".into())
+            })
+        }))
+    } else {
+        rpc_server
+    };
+    #[cfg(feature = "post-quantum")]
+    let rpc_server = if let Some(term_query) = term_query {
+        rpc_server.with_hybrid_term_query(Arc::new(move |address, query| {
+            let term = term_query.clone();
+            Box::pin(async move {
+                let authorization = term.discover_hybrid_term(address, query).await.map_err(
+                    |error| match error {
+                        crate::TermRefusal::HybridTermQueryBusy => {
+                            vera_jsonrpc::RpcError::LimitExceeded(error.to_string())
+                        }
+                        _ => vera_jsonrpc::RpcError::InvalidParams(
+                            "hybrid term query refused".into(),
+                        ),
+                    },
+                )?;
+                vera_permission::encoded_size(
+                    &authorization,
+                    crate::HybridTermAuthorization::RPC_RESPONSE_BYTES - 1024,
+                )
+                .map_err(|error| vera_jsonrpc::RpcError::LimitExceeded(error.to_string()))?;
+                serde_json::to_value(authorization)
+                    .map_err(|error| vera_jsonrpc::RpcError::Internal(error.to_string()))
+            })
+        }))
+    } else {
+        rpc_server
+    };
     let local = match rpc {
         RpcMode::Network(listener) => {
             let (rpc_handle, local) = rpc_server.start_with_local(listener)?;
@@ -1479,6 +1838,7 @@ pub async fn run_node_with_options(
 
     ::tokio::select! {
         result = &mut startup_actors => result,
+        refusal = runtime.retired() => return Err(refusal.into()),
         result = Handle::select(state_resolver_handles) => result,
         Some(refusal) = term_refusals.recv() => {
             return Err(crate::term::resync_after(&data_dir, refusal));

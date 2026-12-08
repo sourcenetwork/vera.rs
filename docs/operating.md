@@ -68,6 +68,85 @@ A node given other values stops before opening storage.
 rename, so an interrupted ceremony leaves the original document or the
 completed one.
 
+### Commonware revision and fresh state
+
+This line pins a temporary Commonware fork revision (Commonware's
+post-quantum stack plus Glue entry points; see
+[post-quantum](post-quantum.md#commonware-pin)). Its QMDB, journal, proof and
+handshake formats differ from Commonware 2026.10. A data directory written by
+a 2026.10 build is not readable by this one, and a 2026.10 peer or consumer cannot exchange
+state ranges, proofs or handshakes with this one. Start deployments on fresh
+state and move the daemon, embedded nodes and every proof-verifying consumer
+to the same revision together.
+
+### Stage a validator finality key
+
+Run the staging command on the destination that will hold the ML-DSA-65
+voting key. Use the existing Vera data directory, the authenticated genesis
+identifier, and the validator identity and admission from the certified
+registry. The operator sequence is the one reserved for key enrollment.
+
+```sh
+verad --data-dir "$VERA_DATA_DIR" stage-voter-key \
+  --genesis "$GENESIS_ID" --identity "$VALIDATOR_IDENTITY" \
+  --admission "$VALIDATOR_ADMISSION" --operator-sequence "$OPERATOR_SEQUENCE"
+```
+
+The command creates an owner-only seed under
+`mldsa65-voters/<key-id>.seed` and prints the public key, key ID and
+enrollment proof. Send the proof to the operator for
+`EnrollMldsa65ValidatorKey` and keep the seed on the destination. If the
+operator sequence changes, repeat with the new sequence and `--key-id`
+to sign a fresh proof using the same seed. The operator still approves
+enrollment and publishes the successor checkpoint before the new key can vote.
+
+### Hybrid transport from genesis
+
+For a fresh deployment that requires hybrid validator transport, generate a
+dedicated ML-DSA-65 transport key on each validator before running DKG.
+
+```sh
+verad --config nodeN/config.toml generate-transport-key > nodeN-transport.json
+```
+
+The command writes the private seed to the validator's local
+`mldsa65-transport/<public-key-digest>.seed` directory and prints only the
+public binding. Share the public JSON with the operator coordinating launch.
+Place exactly one binding per validator in the shared genesis document's
+`validator_transport` array. Review the same genesis file on each validator
+before starting `verad genesis`. Each node requires its matching private seed
+and the directory must match the ceremony roster. A missing or mismatched
+seed stops the node before discovery.
+
+Bootstrap handshakes authenticate the launch configuration before the DKG
+output exists. Validator handshakes after DKG use the genesis block ID
+under a separate domain. Omitting the field selects the existing
+classical bootstrap path. The setting does not change the BLS DKG or the
+epoch-zero finality signature suite.
+
+A backup on a hybrid deployment needs a certified device transport binding
+before opening its first connection. Pair the device under its Ed25519
+identity, then have the operator approve its ML-DSA-65 possession proof
+for that admission. Supply the verified record evidence as
+`device-transport-proof.json` in the backup's data directory. The local
+seed lives in `mldsa65-transport/<public-key-digest>.seed` under owner-only
+permissions. Keep the seed on the device.
+
+The backup authenticates the proof under the deployment's finality policy
+and checks the genesis ID, device name, and its local execution height.
+When restarting with later local history, supply evidence at or above
+that height. Once the backup has reached the proof's revision, recovered
+state must still authorize exactly that binding. A confirmed removal or
+key change retires the local connection credentials.
+
+For a deployment with device switching, enroll each device's separate
+transport key and stage its local seed before enabling hybrid term probes.
+The active device announces under the validator identity. Its wake and
+ancestry probes use its own device identity. Once the proposal freshness
+window expires, a device holds proposals when its probe credentials are
+unavailable or retired. Switching approvals still use the deployment's
+existing term signature rules.
+
 `validator.key` and `secrets.json` in the data directory are the node's
 identity: they are created owner-only and must never be regenerated for an
 existing participant identity. Validator key creation rejects existing paths,
@@ -281,7 +360,8 @@ genesis record alongside finalized history is rejected. Restore a complete compa
   | `block_duration_seconds` | 14400 | Time a peer blocked for invalid data stays refused |
 
   The recommended values are read from the Commonware release the node is
-  built with (commonware-p2p 2026.10.0 for this table), not copied into Vera.
+  built with (the pinned commonware-p2p revision, unchanged from 2026.10.0 for
+  this table), not copied into Vera.
 
   State a setting when the deployment needs it:
   - Validators that reach each other on RFC 1918 or other non-global

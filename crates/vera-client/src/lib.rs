@@ -56,6 +56,18 @@ pub mod relationships;
 pub mod relays;
 /// Threshold-service ring commands and certified state.
 pub mod rings;
+#[cfg(feature = "post-quantum")]
+pub use vera_permission::{HybridTermEvidence, HybridTermProofError};
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+mod rpc_endpoint;
+#[cfg(feature = "post-quantum")]
+pub use rpc_endpoint::{HybridRpcEndpoint, hybrid_rpc_url};
+
+#[cfg(all(test, feature = "post-quantum"))]
+mod hybrid_term_tests;
+
 /// Term certificates: approving and verifying a switch of the active device.
 pub mod term;
 /// Encrypted documents and signing derivations.

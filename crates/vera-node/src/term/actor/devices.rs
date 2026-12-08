@@ -28,9 +28,9 @@ where
         let kept =
             |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
         if let Some(certificate) = self.record.deciding()
-            && !kept(&certificate.change.holder)
+            && !kept(&certificate.change().holder)
         {
-            return Err(DeviceRefusal::Holder(certificate.change.holder));
+            return Err(DeviceRefusal::Holder(certificate.change().holder));
         }
         if let Some(change) = &self.record.handed_over
             && !kept(&change.holder)
@@ -70,6 +70,15 @@ where
     /// Verify `certificate` against the operator policy and the device list
     /// of this node's finalized state, read in the term of its newest block.
     pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
+        if self
+            .record
+            .deciding()
+            .is_some_and(|held| held.classical().is_none())
+        {
+            return Err(TermRefusal::Policy(
+                "a hybrid term cannot revert to classical authorization".into(),
+            ));
+        }
         let (operators, devices) = {
             let modules = self
                 .modules

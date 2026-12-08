@@ -17,10 +17,13 @@ fn network_config(
     max_peers_per_set: NonZeroUsize,
 ) -> discovery::Config<Cups<Sake<ed25519::PrivateKey>, ChaCha20Poly1305>> {
     let address = ([127, 0, 0, 1], 7000).into();
+    let signer = ed25519::PrivateKey::from_seed(u64::MAX);
     discovery::Config::local(
         Cups::new(
             Sake {
-                signer: ed25519::PrivateKey::from_seed(u64::MAX),
+                name: signer.public_key(),
+                signer,
+                kem: sake::X25519,
                 synchrony_bound: Duration::from_secs(5),
                 max_handshake_age: Duration::from_secs(10),
                 version: sake::Version::V1,

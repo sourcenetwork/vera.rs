@@ -2,23 +2,22 @@
 
 use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
 
-use commonware_cryptography::{ChaCha20Poly1305, ed25519::PrivateKey};
+#[cfg(test)]
+use commonware_cryptography::ed25519::PrivateKey;
 use commonware_p2p::authenticated::discovery::{Bootstrapper, Config};
 use commonware_runtime::Quota;
-use commonware_stream::{
-    SakeCups,
-    cups::{self, Cups},
-    sake::{self, Sake},
-};
 use vera_config::{DiscoveryConfig, DiscoveryConfigError, HandshakeRate};
 use vera_domain::PublicKey;
 
-use crate::{MAILBOX_SIZE, MAX_MESSAGE_SIZE, NAMESPACE, P2P_SUFFIX};
+use crate::{
+    MAILBOX_SIZE, MAX_MESSAGE_SIZE, NAMESPACE, P2P_SUFFIX, validator_transport::ValidatorUpgrader,
+};
 
 /// Handshake and discovery configuration of a validator's listener.
-pub(crate) type PeerDiscovery = Config<SakeCups<PrivateKey, ChaCha20Poly1305>>;
+pub(crate) type PeerDiscovery = Config<ValidatorUpgrader>;
 
 /// Commonware's recommended profile with the settings the node states applied.
+#[cfg(test)]
 pub(crate) fn config(
     signer: PrivateKey,
     listen: SocketAddr,
@@ -27,16 +26,26 @@ pub(crate) fn config(
     max_peers_per_set: NonZeroUsize,
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {
+    with_upgrader(
+        ValidatorUpgrader::new(signer),
+        listen,
+        dialable,
+        bootstrappers,
+        max_peers_per_set,
+        stated,
+    )
+}
+
+pub(crate) fn with_upgrader(
+    upgrader: ValidatorUpgrader,
+    listen: SocketAddr,
+    dialable: SocketAddr,
+    bootstrappers: Vec<Bootstrapper<PublicKey>>,
+    max_peers_per_set: NonZeroUsize,
+    stated: &DiscoveryConfig,
+) -> Result<PeerDiscovery, DiscoveryConfigError> {
     let mut config = Config::recommended(
-        Cups::<_, ChaCha20Poly1305>::new(
-            Sake {
-                signer,
-                synchrony_bound: Duration::from_secs(5),
-                max_handshake_age: Duration::from_secs(10),
-                version: sake::Version::V1,
-            },
-            cups::Version::V1,
-        ),
+        upgrader,
         &[NAMESPACE, P2P_SUFFIX].concat(),
         listen,
         dialable,

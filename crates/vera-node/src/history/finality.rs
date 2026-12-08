@@ -6,16 +6,23 @@ use vera_domain::{Block, ConsensusPublicKey, LightBlock, verify_finalized_block}
 use super::FinalizedHistory;
 
 #[cfg(feature = "post-quantum")]
-use {
-    alloy_primitives::B256,
-    vera_domain::{FinalityTrust as _, Mldsa65TransitionTrust},
-};
+use {alloy_primitives::B256, vera_domain::Mldsa65TransitionTrust};
 
 #[cfg(feature = "post-quantum")]
-#[derive(Debug)]
 pub(super) struct Transition {
-    trust: Mldsa65TransitionTrust,
+    trust: std::sync::Arc<dyn vera_domain::FinalityTrust + Send + Sync>,
+    activation_epoch: u64,
     commitment: B256,
+}
+
+#[cfg(feature = "post-quantum")]
+impl std::fmt::Debug for Transition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transition")
+            .field("activation_epoch", &self.activation_epoch)
+            .field("commitment", &self.commitment)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FinalizedHistory {
@@ -24,25 +31,41 @@ impl FinalizedHistory {
     /// Install the same policy after restart before resuming imports or backfill.
     #[cfg(feature = "post-quantum")]
     pub fn with_transition_finality(
+        self,
+        trust: impl Into<std::sync::Arc<Mldsa65TransitionTrust>>,
+    ) -> Result<Self, HistoryFinalityError> {
+        let trust = trust.into();
+        self.with_following_finality(&trust.clone(), trust)
+    }
+
+    /// Verify history under `live`, a policy rooted in `root` that may follow later epochs.
+    ///
+    /// Recovery cursors bind to the root, so they stay valid as `live` gains committees.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn with_following_finality(
         mut self,
-        trust: Mldsa65TransitionTrust,
+        root: &Mldsa65TransitionTrust,
+        live: std::sync::Arc<dyn vera_domain::FinalityTrust + Send + Sync>,
     ) -> Result<Self, HistoryFinalityError> {
         let genesis = self
             .db
             .get(super::GENESIS)?
             .ok_or(HistoryFinalityError::Deployment)?;
-        if genesis.as_slice() != trust.genesis().0.as_slice() {
+        if genesis.as_slice() != root.genesis().0.as_slice() {
             return Err(HistoryFinalityError::Deployment);
         }
-        let commitment = trust.commitment();
-        self.transition = Some(Transition { trust, commitment });
+        self.transition = Some(Transition {
+            trust: live,
+            activation_epoch: root.activation_epoch(),
+            commitment: root.root_commitment(),
+        });
         Ok(self)
     }
 
     pub(super) const fn needs_bls_epoch_material(&self, epoch: u64) -> bool {
         #[cfg(feature = "post-quantum")]
         if let Some(transition) = &self.transition {
-            return epoch < transition.trust.activation_epoch();
+            return epoch < transition.activation_epoch;
         }
         #[cfg(not(feature = "post-quantum"))]
         let _ = epoch;

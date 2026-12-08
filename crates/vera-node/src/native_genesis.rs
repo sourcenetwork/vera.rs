@@ -19,6 +19,15 @@ pub(super) fn fingerprint(genesis: &VeraGenesis) -> anyhow::Result<alloy_primiti
     Ok(keccak256(bytes))
 }
 
+/// Bind a bootstrap connection to the launch configuration before DKG output exists.
+pub(super) fn bootstrap_transport_id(
+    genesis: &VeraGenesis,
+) -> anyhow::Result<alloy_primitives::B256> {
+    let mut launch = genesis.clone();
+    launch.epoch_info = None;
+    fingerprint(&launch)
+}
+
 /// Leading bytes of the genesis record and the whole of the initialization
 /// intent: the state layout version, then the fingerprint.
 pub(super) fn layout_identity(fingerprint: &alloy_primitives::B256) -> Vec<u8> {
@@ -84,6 +93,20 @@ pub(super) async fn load_or_create(
     modules.vera.seed_validators(genesis.registry_members()?)?;
     modules.vera.seed_devices(genesis.device_keys()?)?;
     modules.vera.seed_command_keys(command_keys)?;
+    if let Some(directory) = genesis.validator_transport_keys()? {
+        let keys = directory.into_iter().map(|(identity, key)| {
+            (
+                identity
+                    .as_ref()
+                    .try_into()
+                    .expect("32-byte Ed25519 identity"),
+                key.as_ref()
+                    .try_into()
+                    .expect("fixed-width ML-DSA-65 public key"),
+            )
+        });
+        modules.vera.seed_validator_transport_keys(keys)?;
+    }
     if genesis.sealed_bulletin {
         modules.bulletin.seed_sealed_bulletin();
     }
@@ -214,3 +237,21 @@ mod tests;
 #[cfg(test)]
 #[path = "node/genesis_device_tests.rs"]
 mod device_tests;
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_id_binds_launch_settings_and_excludes_dkg_output() {
+        let mut genesis = VeraGenesis::devnet();
+        genesis.timestamp = 10;
+        let bootstrap = bootstrap_transport_id(&genesis).unwrap();
+
+        genesis.epoch_info = Some("completed ceremony".to_owned());
+        assert_eq!(bootstrap_transport_id(&genesis).unwrap(), bootstrap);
+        assert_ne!(fingerprint(&genesis).unwrap(), bootstrap);
+        genesis.timestamp += 1;
+        assert_ne!(bootstrap_transport_id(&genesis).unwrap(), bootstrap);
+    }
+}

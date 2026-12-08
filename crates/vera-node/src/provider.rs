@@ -136,6 +136,7 @@ pub struct Registrar {
     provider: DynamicProvider,
     local: ed25519::PublicKey,
     held: Option<Share>,
+    runtime: Option<crate::runtime_scheme::RuntimeSchedule>,
 }
 
 impl Registrar {
@@ -145,7 +146,13 @@ impl Registrar {
             provider,
             local,
             held: None,
+            runtime: None,
         }
+    }
+
+    pub(crate) fn with_runtime(mut self, runtime: crate::runtime_scheme::RuntimeSchedule) -> Self {
+        self.runtime = Some(runtime);
+        self
     }
 
     /// Sign with `share` in an epoch whose ceremony this node finished
@@ -167,6 +174,12 @@ impl RegistrarTrait for Registrar {
     type PublicKey = ed25519::PublicKey;
 
     async fn register(&self, epoch: Epoch, info: SchemeInfo<Self::Variant, Self::PublicKey>) {
+        if let Some(runtime) = &self.runtime
+            && runtime.is_post_quantum(epoch)
+        {
+            runtime.wait_for_epoch(epoch).await;
+            return;
+        }
         let scheme = match info {
             SchemeInfo::Verifier {
                 participants,
@@ -210,3 +223,7 @@ mod tests;
 #[cfg(test)]
 #[path = "provider_retention_tests.rs"]
 mod retention_tests;
+
+#[cfg(test)]
+#[path = "activation_archive_tests.rs"]
+mod activation_archive_tests;

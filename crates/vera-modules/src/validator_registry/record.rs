@@ -31,7 +31,8 @@ pub struct MemberRecord {
     pub address_sequence: u64,
 }
 
-fn member_key(address: Address) -> Vec<u8> {
+/// Native Vera module record key for the validator at `address`.
+pub fn member_key(address: Address) -> Vec<u8> {
     [MEMBER_PREFIX, address.as_slice()].concat()
 }
 

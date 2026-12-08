@@ -5,8 +5,8 @@ use std::num::NonZeroU64;
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
 use vera_domain::{
-    BlockId, ConsensusPublicKey, LightBlockError, Mldsa65Checkpoint, Mldsa65EpochTrust,
-    Mldsa65TransitionTrust, ModuleId, PublicKey,
+    BlockId, CommitteeScheme, ConsensusPublicKey, LightBlockError, Mldsa65Checkpoint,
+    Mldsa65EpochTrust, Mldsa65TransitionTrust, ModuleId, PublicKey, UnknownCommitteeScheme,
 };
 use vera_modules::vera::mldsa65::{
     CHECKPOINT_KEY, PublishedCheckpoint, ValidatorKey, successor_checkpoint_key,
@@ -26,6 +26,9 @@ pub enum EvidenceError {
     /// The finalization certificate failed verification.
     #[error(transparent)]
     Finalization(#[from] LightBlockError),
+    /// The record names a committee signature scheme this build does not verify.
+    #[error(transparent)]
+    Scheme(#[from] UnknownCommitteeScheme),
     /// The record is missing, malformed, or disagrees with trusted configuration.
     #[error("{0}")]
     Invalid(&'static str),
@@ -33,6 +36,9 @@ pub enum EvidenceError {
 
 /// Decode a native checkpoint record before checking an independently trusted commitment.
 pub fn decode_mldsa65_checkpoint(bytes: &[u8]) -> Result<Mldsa65Checkpoint, EvidenceError> {
+    if let Some(&scheme) = bytes.get(40) {
+        CommitteeScheme::try_from(scheme)?;
+    }
     let checkpoint = PublishedCheckpoint::decode(bytes)
         .map_err(|_| EvidenceError::Invalid("invalid ML-DSA checkpoint record"))?;
     let validators = checkpoint
@@ -47,6 +53,7 @@ pub fn decode_mldsa65_checkpoint(bytes: &[u8]) -> Result<Mldsa65Checkpoint, Evid
     Ok(Mldsa65Checkpoint {
         genesis: BlockId(checkpoint.genesis_id.into()),
         epoch: checkpoint.epoch,
+        scheme: checkpoint.scheme,
         validators,
     })
 }
@@ -121,6 +128,7 @@ pub fn verify_mldsa65_successor(
         let unchanged = PublishedCheckpoint {
             genesis_id: policy.genesis().0.0,
             epoch,
+            scheme: previous.scheme,
             validators: previous
                 .validators
                 .iter()
@@ -146,6 +154,7 @@ pub fn verify_mldsa65_successor(
         Mldsa65Checkpoint {
             genesis: previous.genesis,
             epoch,
+            scheme: previous.scheme,
             validators: previous.validators.clone(),
         }
     } else {
@@ -165,4 +174,45 @@ fn decode_checkpoint_evidence(evidence: &[u8]) -> Result<RecordResponse, Evidenc
         return Err(PermissionError::Limit.into());
     }
     Ok(serde_json::from_slice(evidence)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use vera_crypto::mldsa65::PUBLIC_KEY_BYTES;
+
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_of_an_unknown_scheme_is_refused_by_its_byte() {
+        let checkpoint = PublishedCheckpoint {
+            genesis_id: [7; 32],
+            epoch: 3,
+            scheme: CommitteeScheme::MlDsa65,
+            validators: vec![ValidatorKey {
+                identity: {
+                    use commonware_cryptography::Signer as _;
+                    commonware_cryptography::ed25519::PrivateKey::from_seed(5)
+                        .public_key()
+                        .as_ref()
+                        .try_into()
+                        .unwrap()
+                },
+                public_key: [9; PUBLIC_KEY_BYTES],
+            }],
+        };
+        let mut bytes = borsh::to_vec(&checkpoint).unwrap();
+        assert_eq!(bytes[40], CommitteeScheme::MlDsa65.byte());
+        assert_eq!(
+            decode_mldsa65_checkpoint(&bytes).unwrap().scheme,
+            CommitteeScheme::MlDsa65
+        );
+        for unknown in [0, 2, u8::MAX] {
+            bytes[40] = unknown;
+            assert!(matches!(
+                decode_mldsa65_checkpoint(&bytes),
+                Err(EvidenceError::Scheme(UnknownCommitteeScheme(found))) if found == unknown
+            ));
+            assert!(PublishedCheckpoint::decode(&bytes).is_err());
+        }
+    }
 }

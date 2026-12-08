@@ -11,8 +11,11 @@ use std::{
 use commonware_codec::{Decode, DecodeExt as _, Encode as _};
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
-    PublicKey,
-    bls12381::{dkg::feldman_desmedt::DealerPrivMsg, primitives::group::Share},
+    Hasher as _, PublicKey, Sha256,
+    bls12381::{
+        dkg::feldman_desmedt::{DealerPrivMsg, DealerPubMsg},
+        primitives::{group::Share, variant::Variant},
+    },
     transcript::Summary,
 };
 use commonware_glue::dkg;
@@ -23,8 +26,6 @@ mod held;
 mod observer;
 mod source;
 
-pub(crate) use held::HeldSecretStore;
-pub(crate) use observer::ObserverSecretStore;
 pub(crate) use source::NodeSecretStore;
 
 /// JSON-file-backed [`dkg::SecretStore`] holding shares, dealer seeds, and dealings.
@@ -82,13 +83,22 @@ impl FileSecretStore {
             decode_secret::<Summary>(raw)?;
         }
         for (key, raw) in &inner.dealings {
-            let valid_key = key.split_once(':').is_some_and(|(epoch, dealer)| {
-                epoch
-                    .parse::<u64>()
-                    .is_ok_and(|value| value.to_string() == epoch)
-                    && hex::decode(dealer)
-                        .is_ok_and(|bytes| !bytes.is_empty() && hex::encode(bytes) == dealer)
-            });
+            let valid_key = key
+                .split_once(':')
+                .and_then(|(epoch, rest)| {
+                    let (dealer, commitment) = rest.split_once(':')?;
+                    Some((epoch, dealer, commitment))
+                })
+                .is_some_and(|(epoch, dealer, commitment)| {
+                    epoch
+                        .parse::<u64>()
+                        .is_ok_and(|value| value.to_string() == epoch)
+                        && hex::decode(dealer)
+                            .is_ok_and(|bytes| !bytes.is_empty() && hex::encode(bytes) == dealer)
+                        && hex::decode(commitment).is_ok_and(|bytes| {
+                            bytes.len() == 32 && hex::encode(bytes) == commitment
+                        })
+                });
             anyhow::ensure!(valid_key, "invalid stored DKG dealing key");
             decode_secret::<DealerPrivMsg>(raw)?;
         }
@@ -109,6 +119,42 @@ impl FileSecretStore {
     pub(crate) fn latest_share(&self) -> Option<Share> {
         let raw = self.inner.lock().shares.values().next_back().cloned()?;
         Some(decode_secret(&raw).expect("validated stored DKG share"))
+    }
+
+    /// Check that every legacy persisted secret is compatible with the
+    /// single-share store used by a host-held solo validator.
+    pub(crate) fn solo_custody_share(&self, local: &impl PublicKey) -> anyhow::Result<Share> {
+        use commonware_cryptography::bls12381::primitives::variant::MinSig;
+        use commonware_math::algebra::CryptoGroup as _;
+
+        let data = self.inner.lock();
+        let Some(latest) = data.shares.values().next_back() else {
+            anyhow::bail!("consensus share is missing");
+        };
+        let share = decode_secret::<Share>(latest)?;
+        for raw in data.shares.values() {
+            anyhow::ensure!(
+                decode_secret::<Share>(raw)? == share,
+                "solo consensus shares differ"
+            );
+        }
+        let dealer = hex::encode(local.encode());
+        let (commitment, private) = share.private.expose(|scalar| {
+            let point = <MinSig as Variant>::Public::generator() * scalar;
+            let commitment = Sha256::hash(&[&vec![point].encode()]);
+            let private =
+                zeroize::Zeroizing::new(DealerPrivMsg::new(scalar.clone()).encode().to_vec());
+            (hex::encode(commitment.0), private)
+        });
+        let suffix = format!(":{dealer}:{commitment}");
+        for (key, raw) in &data.dealings {
+            let value = zeroize::Zeroizing::new(hex::decode(raw)?);
+            anyhow::ensure!(
+                key.ends_with(&suffix) && value.as_slice() == private.as_slice(),
+                "legacy DKG dealing cannot be reconstructed from the solo share",
+            );
+        }
+        Ok(share)
     }
 
     /// Seed the store with a trusted-setup share for `epoch`.
@@ -156,8 +202,18 @@ impl FileSecretStore {
         Ok(())
     }
 
-    fn dealing_key<P: PublicKey>(epoch: Epoch, dealer: &P) -> String {
-        format!("{}:{}", epoch.get(), hex::encode(dealer.encode()))
+    fn dealing_key<V: Variant, P: PublicKey>(
+        epoch: Epoch,
+        dealer: &P,
+        public: &DealerPubMsg<V>,
+    ) -> String {
+        let commitment = Sha256::hash(&[&public.encode()]);
+        format!(
+            "{}:{}:{}",
+            epoch.get(),
+            hex::encode(dealer.encode()),
+            hex::encode(commitment.0)
+        )
     }
 }
 
@@ -207,20 +263,29 @@ impl dkg::SecretStore for FileSecretStore {
         Some(decode_secret(&raw).expect("validated stored DKG seed"))
     }
 
-    async fn put_dealing<P: PublicKey>(&mut self, epoch: Epoch, dealer: P, private: DealerPrivMsg) {
-        let key = Self::dealing_key(epoch, &dealer);
+    async fn put_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        epoch: Epoch,
+        dealer: P,
+        public: &DealerPubMsg<V>,
+        private: DealerPrivMsg,
+    ) {
+        let key = Self::dealing_key(epoch, &dealer, public);
         self.persist(move |data| {
-            data.dealings.insert(key, hex::encode(private.encode()));
+            let encoded = hex::encode(private.encode());
+            let stored = data.dealings.entry(key).or_insert_with(|| encoded.clone());
+            assert!(stored == &encoded, "stored private dealing must not change");
         })
         .await;
     }
 
-    async fn get_dealing<P: PublicKey>(
+    async fn get_dealing<V: Variant, P: PublicKey>(
         &mut self,
         epoch: Epoch,
         dealer: &P,
+        public: &DealerPubMsg<V>,
     ) -> Option<DealerPrivMsg> {
-        let key = Self::dealing_key(epoch, dealer);
+        let key = Self::dealing_key(epoch, dealer, public);
         let raw = self.inner.lock().dealings.get(&key).cloned()?;
         Some(decode_secret(&raw).expect("validated stored DKG dealing"))
     }
@@ -237,6 +302,21 @@ impl dkg::SecretStore for FileSecretStore {
         })
         .await;
     }
+}
+
+#[cfg(test)]
+fn test_commitment(
+    scalar: &commonware_cryptography::bls12381::primitives::group::Scalar,
+) -> DealerPubMsg<commonware_cryptography::bls12381::primitives::variant::MinSig> {
+    use commonware_cryptography::bls12381::primitives::variant::MinSig;
+    use commonware_math::algebra::CryptoGroup;
+    let point = <MinSig as Variant>::Public::generator() * scalar;
+    let encoded = vec![point].encode();
+    DealerPubMsg::decode_cfg(
+        commonware_codec::Copying(&encoded),
+        &commonware_utils::NZU32!(1),
+    )
+    .unwrap()
 }
 
 #[cfg(test)]

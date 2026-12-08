@@ -19,10 +19,14 @@ mod follow;
 mod keys;
 mod record;
 
+pub(crate) const CUSTODY_MARKER: &str = "solo-custody-migration.json";
+
 pub(crate) use adopt::{adopt_solo, export_solo};
 pub use deployment::SoloDeployment;
 pub use device_key::DeviceKey;
 pub(crate) use follow::follow_solo;
+#[cfg(feature = "post-quantum")]
+pub(crate) use follow::verify_solo_backup;
 pub use keys::SoloKeys;
 pub(crate) use record::record_identity;
 
@@ -99,6 +103,61 @@ pub enum SoloError {
     ShareMismatch,
 }
 
+/// Public bootstrap material read from an initialized embedded deployment.
+#[derive(Debug)]
+pub struct SoloPublicGenesis {
+    /// Genesis record as stored by the validator.
+    pub record: Vec<u8>,
+    /// Native genesis block identifier.
+    pub genesis_id: [u8; 32],
+    /// Deployed chain identifier.
+    pub chain_id: u64,
+    /// Number of blocks in each epoch, as recorded in genesis.
+    pub blocks_per_epoch: std::num::NonZeroU64,
+    /// Historical finality key.
+    pub consensus_key: vera_domain::ConsensusPublicKey,
+}
+
+impl SoloPublicGenesis {
+    /// Read the deployment configuration without opening any validator credentials.
+    pub fn identity(&self) -> Result<SoloGenesis, SoloError> {
+        record_identity(&self.record)
+    }
+}
+
+/// Read and verify the installed solo genesis without opening its consensus secrets.
+pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, SoloError> {
+    let path = directory.join(GENESIS_FILE);
+    let record = std::fs::read(&path).map_err(|source| io(&path, source))?;
+    let genesis = record::decode(&record)?;
+    let epoch = genesis
+        .decode_epoch_info()
+        .map_err(|error| SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| SoloError::Genesis("genesis record is missing epoch info".into()))?;
+    let genesis_id = crate::native_genesis::stored_id(directory, &genesis)
+        .map_err(|error| SoloError::Genesis(error.to_string()))?;
+    Ok(SoloPublicGenesis {
+        record,
+        genesis_id: genesis_id.0,
+        chain_id: genesis.chain_id,
+        blocks_per_epoch: std::num::NonZeroU64::new(genesis.blocks_per_epoch)
+            .ok_or_else(|| SoloError::Genesis("genesis epoch length is zero".into()))?,
+        consensus_key: *epoch.output.public().public(),
+    })
+}
+
+/// Check host-held keys against the only validator and its genesis share.
+pub(crate) fn verify_solo_custody(record: &[u8], keys: &SoloKeys) -> Result<(), SoloError> {
+    let genesis = record::decode(record)?;
+    let public = keys.public_key();
+    if !matches!(genesis.validators.as_slice(), [only]
+        if only.consensus_pubkey == consensus_pubkey(&public) && only.address == address(&public))
+    {
+        return Err(SoloError::Mismatch("validator key"));
+    }
+    adopt::check_share(&genesis, keys)
+}
+
 /// Create the deployment in `config.data_dir`, or reopen the one already there.
 ///
 /// The first call deals the consensus share from operating-system randomness and
@@ -108,7 +167,16 @@ pub fn prepare_solo(
     config: &NodeConfig,
     identity: &SoloGenesis,
 ) -> Result<(VeraGenesis, PeerSet), SoloError> {
+    prepare_solo_with_transport(config, identity, None)
+}
+
+pub(crate) fn prepare_solo_with_transport(
+    config: &NodeConfig,
+    identity: &SoloGenesis,
+    transport: Option<&crate::TransportSeed>,
+) -> Result<(VeraGenesis, PeerSet), SoloError> {
     let directory = &config.data_dir;
+    require_file_custody(directory)?;
     std::fs::create_dir_all(directory).map_err(|source| io(directory, source))?;
     let key = config.validator_key()?;
     let local = key.public_key();
@@ -116,8 +184,9 @@ pub fn prepare_solo(
     let store = FileSecretStore::load(directory.join("secrets.json"))
         .map_err(|error| SoloError::Share(format!("{error:#}")))?;
     let stored = directory.join(GENESIS_FILE);
-    if !stored.exists() {
-        let pending = directory.join(PENDING_FILE);
+    let publish = !stored.exists();
+    let pending = directory.join(PENDING_FILE);
+    if publish {
         if store.has_shares() {
             if !pending.exists() {
                 return Err(SoloError::Incomplete(
@@ -125,23 +194,39 @@ pub fn prepare_solo(
                 ));
             }
         } else {
-            create(config, identity, &local, &store, &pending)?;
+            create(config, identity, &local, &store, &pending, transport)?;
             #[cfg(feature = "fault-injection")]
             crate::crash::point(directory, "solo-dealt");
         }
-        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
-        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
     }
+    let record = if publish { &pending } else { &stored };
     let genesis =
-        VeraGenesis::load(&stored).map_err(|error| SoloError::Genesis(error.to_string()))?;
+        VeraGenesis::load(record).map_err(|error| SoloError::Genesis(error.to_string()))?;
     check_identity(&genesis, identity, &local)?;
+    check_transport(&genesis, &local, transport)?;
     if !store.has_shares() {
         return Err(SoloError::Incomplete("consensus share is missing"));
     }
     genesis
         .validate_timestamp()
         .map_err(|error| SoloError::Genesis(error.to_string()))?;
+    if publish {
+        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
+        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
+    }
     Ok((genesis, lone_peer(local, listen)))
+}
+
+/// A committed custody marker fences the old file-backed validator path.
+pub(crate) fn require_file_custody(directory: &Path) -> Result<(), SoloError> {
+    let marker = directory.join(CUSTODY_MARKER);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Err(SoloError::Incomplete(
+            "validator keys have moved to protected host custody",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io(&marker, error)),
+    }
 }
 
 /// Refuse a genesis that is not `identity`'s deployment validated by `local`.
@@ -174,6 +259,28 @@ fn check_identity(
     Ok(())
 }
 
+fn check_transport(
+    genesis: &VeraGenesis,
+    local: &PublicKey,
+    transport: Option<&crate::TransportSeed>,
+) -> Result<(), SoloError> {
+    let expected = transport.map(|seed| vec![transport_key(local, seed)]);
+    if genesis.validator_transport != expected {
+        return Err(SoloError::Mismatch("validator transport key"));
+    }
+    Ok(())
+}
+
+fn transport_key(
+    local: &PublicKey,
+    seed: &crate::TransportSeed,
+) -> vera_genesis::GenesisTransportKey {
+    vera_genesis::GenesisTransportKey {
+        consensus_pubkey: consensus_pubkey(local),
+        mldsa65_public_key: hex::encode(seed.public_key()),
+    }
+}
+
 fn lone_peer(local: PublicKey, listen: std::net::SocketAddr) -> PeerSet {
     PeerSet {
         participants: vec![local.clone()],
@@ -200,8 +307,9 @@ fn create(
     local: &PublicKey,
     store: &FileSecretStore,
     pending: &Path,
+    transport: Option<&crate::TransportSeed>,
 ) -> Result<(), SoloError> {
-    let (genesis, share) = deal(identity, local, &config.network.listen_addr)?;
+    let (genesis, share) = deal(identity, local, &config.network.listen_addr, transport)?;
     vera_cli::write_durable(pending, &encode(&genesis)?).map_err(|source| io(pending, source))?;
     store
         .put_initial_share(Epoch::zero(), share)
@@ -213,6 +321,7 @@ fn deal(
     identity: &SoloGenesis,
     local: &PublicKey,
     listen_addr: &str,
+    transport: Option<&crate::TransportSeed>,
 ) -> Result<(VeraGenesis, Share), SoloError> {
     identity
         .operators
@@ -237,6 +346,7 @@ fn deal(
         devices: record::device_keys(&identity.devices),
         sealed_bulletin: identity.sealed_bulletin,
         hybrid_command_keys: Vec::new(),
+        validator_transport: transport.map(|seed| vec![transport_key(local, seed)]),
         validators: vec![validator(local, listen_addr)],
         policies: Vec::new(),
         placed_policies: identity.policies.clone(),

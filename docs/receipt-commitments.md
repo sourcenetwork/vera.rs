@@ -223,7 +223,7 @@ version's rules, and none falls back to a default.
 | Format | Marker | Current | Refusal |
 |--------|--------|---------|---------|
 | Block encoding | First byte, `vera_domain::BLOCK_FORMAT_VERSION` | 2 | `UnsupportedVersion`, the source of the codec error |
-| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 2 | `UnsupportedVersion`; the marker and journals are left unchanged |
+| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 3 | `UnsupportedVersion` (`EmbedError::UnsupportedVersion` for an embedded node), before any journal is opened; the marker and journals are left unchanged |
 | Native request | First byte, `vera_domain::NATIVE_TX_TYPE` | `0x45` | `NativeTxDecodeError::UnsupportedType` |
 | Receipt commitment | Hash domain | `vera/receipts/v3` | Re-execution and history reject the block's commitment |
 | Genesis fingerprint | Hash domain | `vera/native-genesis/v3` | The genesis record does not match the node's configuration |
@@ -234,8 +234,16 @@ Light blocks, history records, block backfill and snapshot handoffs carry
 encoded blocks and take the block's version with them. A finality certificate
 signs the block identifier, so it binds the version as well.
 
-State layout 2 is four ordered current-QMDB partitions, `acp`, `bulletin`,
-`vera` and `nonces`, sealed into each block in that order. The `vera`
+State layout 3 is four ordered current-QMDB partitions, `acp`, `bulletin`,
+`vera` and `nonces`, sealed into each block in that order, in the storage
+format of the pinned Commonware post-quantum stack. Layout 2 was the same
+partitions under Commonware 2026.10, whose QMDB operations used another tag
+table and whose authenticated journal stored Merkle digests; a directory of
+that layout is refused by its marker instead of failing inside Commonware's
+decoding. Finalized history keeps its markers: its records hold Vera's block
+encoding and the certificates' own encodings, which the stack did not change,
+and its genesis binding already differs because the fingerprint hashes the
+layout version. The `vera`
 partition holds the
 [device records](consensus-membership.md#device-records), which
 administrative commands change, and an anchored deployment's registration
@@ -262,6 +270,8 @@ is kept.
   operation-log target joins the block's targets, which raises the block
   version too.
 - Records placed differently within the partitions raise
+  `STATE_LAYOUT_VERSION` alone.
+- A Commonware storage format that changes under the partitions raises
   `STATE_LAYOUT_VERSION` alone.
 - A second signing scheme or request layout takes its own request type byte
   beside `0x45`.

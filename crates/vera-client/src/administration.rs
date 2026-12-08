@@ -18,6 +18,8 @@ pub use vera_modules::vera::administration::{
 #[cfg(feature = "post-quantum")]
 pub use vera_modules::vera::command_keys::{CommandKeyChange, CommandKeyRecord};
 #[cfg(feature = "post-quantum")]
+pub use vera_modules::vera::devices::DeviceTransportEnrollment;
+#[cfg(feature = "post-quantum")]
 pub use vera_modules::vera::mldsa65::{PublishedCheckpoint, ValidatorKey, ValidatorKeyEnrollment};
 
 use crate::{BlsSigner, ClientError, TransactionReceipt, VERA_ADDRESS, VeraClient};
@@ -162,7 +164,13 @@ pub fn decode_mldsa65_checkpoint(
     Ok(vera_permission::mldsa65::decode_mldsa65_checkpoint(bytes)?)
 }
 
-/// Verify a pre-activation BLS certificate and native record against a trusted pin.
+/// Authenticate an offline ML-DSA-65 activation record against deployment trust.
+///
+/// `evidence` is a JSON-encoded [`vera_permission::RecordResponse`]. Inputs over
+/// [`vera_permission::RECORD_RESPONSE_BYTES`] are rejected before parsing.
+/// This requires the exact directory to have been certified by the BLS quorum
+/// before activation. Obtain the commitment, deployment, and epoch length from
+/// trusted configuration. Update them only by an authenticated operator action.
 #[cfg(feature = "post-quantum")]
 pub fn verify_mldsa65_activation(
     evidence: &[u8],
@@ -181,6 +189,9 @@ pub fn verify_mldsa65_activation(
 }
 
 /// Authenticate a successor directory under the immediately preceding ML-DSA committee.
+///
+/// `evidence` is a JSON-encoded native record response captured before the successor
+/// epoch starts. The caller supplies a trusted verification policy for its predecessor.
 #[cfg(feature = "post-quantum")]
 pub fn verify_mldsa65_successor(
     evidence: &[u8],
@@ -477,11 +488,13 @@ mod certified_tests {
         let independently_known = Mldsa65Checkpoint {
             genesis: BlockId([7; 32].into()),
             epoch: 4,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![(identity, public_key)],
         };
         let published = PublishedCheckpoint {
             genesis_id: [7; 32],
             epoch: 4,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
             validators: vec![ValidatorKey {
                 identity: identity_bytes,
                 public_key,

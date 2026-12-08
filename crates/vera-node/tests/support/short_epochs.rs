@@ -50,6 +50,7 @@ pub(crate) fn deployment_under(
         devices: Vec::new(),
         sealed_bulletin: false,
         hybrid_command_keys: Vec::new(),
+        validator_transport: None,
         validators: vec![ValidatorConfig {
             address: format!("{:?}", vera_node::validator_address(&local)),
             consensus_pubkey: hex::encode(local.encode()),

@@ -1,0 +1,177 @@
+# Post-quantum finality and transport
+
+The `post-quantum` feature (on by default in `vera-node`) adds ML-DSA-65
+finality from an operator-approved epoch, hybrid validator and device
+transport, certified device credentials and the device-approved hybrid term.
+Hybrid native commands are described in
+[hybrid native commands](hybrid-native-commands.md); sealed bulletin posts in
+[sealed bulletin](sealed-bulletin.md).
+
+This is a preview line. It runs on a temporary Commonware fork pin (see
+[Commonware pin](#commonware-pin)); a release depends only on a published
+Commonware.
+
+## Finality schedule
+
+A deployment finalizes with the BLS threshold certificate until an
+activation epoch, and with ML-DSA-65 attributable certificates (one
+signature per voter, Commonware `simplex::scheme::ml_dsa`) from that epoch
+on. The scheme is chosen per epoch: marshal holds both under
+`simplex::scheme::either`, and each epoch's Simplex engine runs on that
+epoch's scheme (`runtime_scheme.rs`, `runtime_engine.rs`). Nullifications
+and finalizations are lifted into the marshal's certificate type.
+
+Activation is operator-approved and authenticated end to end:
+
+1. Each validator stages its voting key on the destination with
+   `verad stage-voter-key` and sends the possession proof; operators approve
+   `EnrollMldsa65ValidatorKey`.
+2. Operators publish the directory of the newest frozen roster with
+   `PublishMldsa65Checkpoint` (digest of the exact directory), certified by
+   the BLS quorum before activation.
+3. Every node and verifier holds an `Mldsa65ActivationPin` (activation epoch,
+   committee scheme and the checkpoint commitment) from an independent
+   channel, as
+   `mldsa65-activation.json` in the data directory or
+   `EmbeddedConfig::finality_pin`. A pin that differs from the one on disk
+   stops startup; evidence on disk without a pin stops it too.
+4. Each later committee is published with `PublishMldsa65Successor` and
+   verified under the committee before it, so a verifier extends trust one
+   epoch at a time (`Mldsa65TransitionTrust`).
+
+A joining or restarting node that needs committees it has not executed
+fetches the checkpoint evidence from the pin's `archive` RPC source and
+verifies it against the pin; the source establishes no trust. The pin's
+`through_epoch` is only the minimum fetched at startup: a node that meets
+evidence certified in a later epoch (a backup's device proof, a snapshot
+taken after the deployment moved on, a snapshot of an epoch's last block)
+fetches the missing committees from the archive source, or a backup's proof
+RPC, and retries. It waits up to 30 seconds for a source that has not
+archived the epoch yet, and stops only when the committee cannot be obtained
+or does not verify, with an error naming the epoch. History recovery binds
+its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
+so it stays valid as later committees are added. Retirement of
+an outgoing voter is armed explicitly and takes effect at a certified
+successor boundary (`voter_retirement.rs`).
+
+Every checkpoint names the signature scheme of its committee
+(`CommitteeScheme`, one byte in the checkpoint and successor records and in
+the committee commitment; `"scheme": "ml-dsa-65"` in the pin). ML-DSA-65 is
+the only value this release knows; a record, pin or certificate of another
+value is refused (`UnknownCommitteeScheme`). An unchanged successor (a
+32-byte digest) keeps its predecessor's scheme, so a later scheme such as
+Falcon-512 is activated by a full successor directory naming it, without
+another format change. The portable verifier and the node's per-epoch engine
+both dispatch on the checkpoint's scheme.
+
+ML-DSA epochs keep the epoch's DKG and resharing: the BLS share still exists
+but no longer signs finality. Certificates grow with the committee (3,309
+bytes per signature plus the signer bitmap).
+
+## Verification
+
+`vera_domain::Mldsa65Checkpoint`, `Mldsa65EpochTrust` and
+`Mldsa65TransitionTrust` verify ML-DSA certificates;
+`verify_before_mldsa65_activation` keeps BLS verification for earlier
+revisions. `vera_permission::mldsa65` verifies the activation record and each
+successor from record evidence; the client and light client
+(`ProofClient::with_transition`, `with_live_finality`) use it. `vera-domain`
+and `vera-permission` build for `wasm32-unknown-unknown` with the feature, so
+a browser verifies both schemes; CI checks that build. The browser
+application enables `getrandom`'s `wasm_js` feature itself.
+
+## Validator transport
+
+Peers authenticate with SAKE V2 over Commonware's `sake::Multi`. Two suites:
+
+| Suite | Key exchange | Identity | SAKE V2 scheme byte |
+| --- | --- | --- | --- |
+| Classical | X25519 | Ed25519 validator key | 0 |
+| Hybrid | X-Wing (X25519 + ML-KEM-768) | dedicated ML-DSA-65 transport key | 1 |
+
+X-Wing (`peer_kem.rs`) keeps a session secret while either X25519 or
+ML-KEM-768 holds; Commonware ships ML-KEM-768 alone and no combiner. The
+transport key is separate from the finality and command keys. Discovery
+records stay signed by the Ed25519 identity, so a peer set can name a peer
+before its transport key is certified.
+
+A fresh deployment selects hybrid transport from genesis: each validator runs
+`verad generate-transport-key`, and the public bindings go into genesis
+`validator_transport`. The bootstrap handshake binds the launch
+configuration; runtime handshakes bind the genesis block ID under
+`/xwing-mldsa65/v1/`. Without the field the deployment stays classical. A
+running deployment moves to hybrid by operator commands:
+`EnrollMldsa65TransportKey`, then `PublishMldsa65TransportCheckpoint` for a
+frozen epoch, with `PublishMldsa65TransportSuccessor` for replacements. Each
+node picks a peer's suite from the certified directory of the epoch. See
+[operating](operating.md#hybrid-transport-from-genesis).
+
+## Device credentials
+
+An embedded backup or switching device authenticates with its own ML-DSA-65
+transport key, enrolled per admission with `EnrollDeviceTransportKey` (a
+possession proof binding deployment, operator sequence, Ed25519 device
+identity and admission). Removal deletes the active record and keeps a key
+assignment, so a retired key is not enrolled again. A backup verifies its
+`device-transport-proof.json` under the deployment's finality before its
+first connection, and a removed or rotated binding closes the device's
+sessions. Wake and ancestry probes authenticate with the device's key.
+
+## Hybrid term certificate
+
+`HybridTermCertificate` approves a term change with each listed device's
+Ed25519 and ML-DSA-65 signatures under its admission, at most
+`MAX_HYBRID_APPROVALS` (4) approvals. Nodes serve the certified certificate
+and the holder's evidence over `vera_getHybridTermCertificate`,
+`vera_getHybridTermEvidence` and `vera_answerHybridTermQuery`;
+`HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.
+See [active term](active-term.md#hybrid-term-certificates).
+
+## Validator custody
+
+This line carries the custody steps of the preview: migrating a stopped solo
+home's plaintext key files into host custody, staging a successor's voting key
+on the destination (`StageSoloSuccessor`), planned retirement of the
+incumbent, a retired incumbent following its certified successor, recovery of
+a promoted home after a cold restart, and installing a transport pin on a
+stopped home. A replacement validator starts on its own keys; the keyless
+handoff is not complete (see [limits](#limits)).
+
+## Commonware pin
+
+Every `commonware-*` crate pins `https://github.com/iverc/commonware-upstream`
+branch `vera/pq-glue` by revision `1b679f7cbf`. That is Commonware's
+post-quantum stack (`commonwarexyz/monorepo` #5914 to #5999, head
+`27b5591cfd`, package version 2026.11.0) plus seven Glue commits Vera needs
+and upstream does not carry yet:
+
+| Upstream stack | Fork commits (Glue only) |
+| --- | --- |
+| SAKE V2, `sake::Multi`, per-peer suites, connection replacement, discovery on `sake::Multi` | each epoch's engine started by an application function |
+| ML-DSA and Falcon certificate schemes, aws-lc with a RustCrypto fallback | probe finalizations verified under their epoch's scheme |
+| `either` marshal across two schemes, scoped certificate decoding | state-sync plans opened with a supplied certificate codec |
+| | a boundary served from marshal while the plan never reached it |
+
+The fork changes no wire or storage format. `deny.toml` allows only this git
+source.
+
+The stack's storage formats differ from Commonware 2026.10: QMDB operations
+share one tag table, the authenticated journal no longer stores Merkle
+digests, and SAKE V2 commits both names and the scheme byte. A directory,
+an operation-log or state proof, or a peer of a 2026.10 build is not
+readable by this one and the reverse. `verad`, embedded nodes and every
+consumer that verifies Vera proofs (`vera-backend`, `vera-permission`,
+`vera-light-client`, Backbone, DefraDB, Orbis, Gents) move to the same
+revision together, on fresh state.
+
+## Limits
+
+- A peer's suite is chosen inside Vera's upgrader; Commonware's per-peer
+  suites and connection replacement are not used yet, so there is no staged
+  classical-to-hybrid upgrade test on a running cluster.
+- Falcon-512 is not selectable: records and pins carry the scheme byte, but
+  enrollment, staging and verification exist for ML-DSA-65 only.
+- The keyless handoff (nomination to live committee publication, start on
+  local keys) is not complete.
+- A device-approved term change needs any two listed devices, not a
+  majority.

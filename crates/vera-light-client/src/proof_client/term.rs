@@ -8,6 +8,7 @@ use vera_permission::{RECORD_PROOF_BYTES, TermDevices, TermPolicy};
 
 use super::{ProofClient, revision_state};
 use crate::rpc;
+use crate::term::CertifiedTerm;
 use crate::types::ModuleId;
 
 /// The device list at a certified revision, with the term of its block.
@@ -35,12 +36,70 @@ impl ProofClient {
         term: u64,
         minimum_height: u64,
     ) -> eyre::Result<TermCertificate> {
-        let genesis = self.genesis().ok_or_else(|| {
-            eyre::eyre!("term {term} cannot be checked: no deployment identifier is configured")
-        })?;
+        self.term_genesis(term)?;
         let certificate = rpc::term_certificate(self.transport.as_ref())
             .await?
             .ok_or_else(|| eyre::eyre!("node holds no certificate of term {term}"))?;
+        self.verify_classical_term(certificate, term, minimum_height)
+            .await
+    }
+
+    pub(crate) async fn verify_term(
+        &self,
+        term: u64,
+        minimum_height: u64,
+    ) -> eyre::Result<CertifiedTerm> {
+        self.term_genesis(term)?;
+        match rpc::term_certificate(self.transport.as_ref()).await {
+            Ok(Some(certificate)) => {
+                let certificate = self
+                    .verify_classical_term(certificate, term, minimum_height)
+                    .await?;
+                return Ok(CertifiedTerm::from(certificate));
+            }
+            Ok(None) => {}
+            #[cfg(feature = "post-quantum")]
+            Err(error) if rpc::is_method_not_found(&error) => {}
+            Err(error) => return Err(error),
+        }
+        #[cfg(feature = "post-quantum")]
+        if let Some(change) = self.verify_hybrid_term(term).await? {
+            return Ok(CertifiedTerm::Hybrid(change));
+        }
+        Err(eyre::eyre!("node holds no certificate of term {term}"))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn verify_hybrid_term(&self, term: u64) -> eyre::Result<Option<vera_domain::TermChange>> {
+        let genesis = self.term_genesis(term)?;
+        let certified = match rpc::hybrid_term_certificate(self.transport.as_ref()).await {
+            Ok(Some(certified)) => certified,
+            Ok(None) => return Ok(None),
+            Err(error) if rpc::is_method_not_found(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let change = certified.certificate.change;
+        ensure!(
+            change.term == term,
+            "node holds the hybrid certificate of term {}, not of term {term}",
+            change.term
+        );
+        self.following(&certified.evidence.revision, |finality| {
+            certified
+                .evidence
+                .verify(&certified.certificate, &genesis, finality)
+        })
+        .await??;
+        Ok(Some(change))
+    }
+
+    async fn verify_classical_term(
+        &self,
+        certificate: TermCertificate,
+        term: u64,
+        minimum_height: u64,
+    ) -> eyre::Result<TermCertificate> {
+        let genesis = self.term_genesis(term)?;
         ensure!(
             certificate.change.term == term,
             "node holds the certificate of term {}, not of term {term}",
@@ -69,6 +128,12 @@ impl ProofClient {
             },
         )?;
         Ok(certificate)
+    }
+
+    fn term_genesis(&self, term: u64) -> eyre::Result<alloy_primitives::B256> {
+        self.genesis().ok_or_else(|| {
+            eyre::eyre!("term {term} cannot be checked: no deployment identifier is configured")
+        })
     }
 
     /// Read every device record at a certified revision of at least `minimum_height`.

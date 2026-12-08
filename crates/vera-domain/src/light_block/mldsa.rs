@@ -17,7 +17,7 @@ use super::{
     CertificationTarget, FinalityTrust, FinalizedArtifacts, LIGHT_BLOCK_MAX_PARTICIPANTS,
     LightBlock, LightBlockError, decode_block, decode_light_block, verify_bls_certificate,
 };
-use crate::{Block, BlockId, ConsensusDigest, ConsensusPublicKey, PublicKey};
+use crate::{Block, BlockId, CommitteeScheme, ConsensusDigest, ConsensusPublicKey, PublicKey};
 
 /// One ML-DSA-65 committee, scoped to an epoch of a specific deployment.
 #[derive(Debug)]
@@ -26,6 +26,8 @@ pub struct Mldsa65Checkpoint {
     pub genesis: BlockId,
     /// Epoch the committee may finalize.
     pub epoch: u64,
+    /// Signature scheme of the committee's keys and of the epoch's certificates.
+    pub scheme: CommitteeScheme,
     /// Validator identities and their signing keys in ascending identity order.
     pub validators: Vec<(PublicKey, [u8; PUBLIC_KEY_BYTES])>,
 }
@@ -38,15 +40,23 @@ impl Mldsa65Checkpoint {
     #[must_use]
     pub fn commitment(&self) -> B256 {
         let mut hasher = Keccak256::new();
-        hasher.update(b"vera/ml-dsa-65-finality-checkpoint/v1");
+        hasher.update(b"vera/pq-finality-checkpoint/v2");
         hasher.update(self.genesis.0);
         hasher.update(self.epoch.to_be_bytes());
+        hasher.update([self.scheme.byte()]);
         hasher.update((self.validators.len() as u64).to_be_bytes());
         for (identity, signing_key) in &self.validators {
             hasher.update(identity.as_ref());
             hasher.update(signing_key);
         }
         hasher.finalize()
+    }
+
+    fn validator_key(&self, identity: &PublicKey) -> Option<&[u8; PUBLIC_KEY_BYTES]> {
+        self.validators
+            .binary_search_by(|(candidate, _)| candidate.cmp(identity))
+            .ok()
+            .map(|index| &self.validators[index].1)
     }
 
     /// Simplex signing namespace for this deployment's ML-DSA-65 certificates.
@@ -88,6 +98,15 @@ pub enum Mldsa65CheckpointError {
     /// An epoch already has a pinned committee.
     #[error("ML-DSA-65 finality committee for epoch {0} is already pinned")]
     DuplicateEpoch(u64),
+    /// The validator replacement needs an authenticated committee for this epoch.
+    #[error("validator replacement requires an authenticated committee for epoch {0}")]
+    MissingReplacementCommittee(u64),
+    /// The predecessor and successor do not assign the two named identities exclusively.
+    #[error("the outgoing and replacement identities do not match the adjacent committees")]
+    InvalidValidatorReplacement,
+    /// A current or outgoing voter key was carried across the identity replacement.
+    #[error("validator replacement reuses a voter key across identities")]
+    ReusedReplacementKey,
 }
 
 /// Verify finality against a checkpoint that matches an independently trusted commitment.
@@ -192,7 +211,18 @@ impl Mldsa65EpochTrust {
                 "ML-DSA-65 finality uses the trusted checkpoint's committee".into(),
             ));
         }
+        match self.checkpoint.scheme {
+            CommitteeScheme::MlDsa65 => self.verify_mldsa65_certificate(target, artifacts),
+        }
+    }
 
+    /// Decode and verify an ML-DSA-65 certificate: the signer bitmap and one
+    /// signature per signer over the finalize message.
+    fn verify_mldsa65_certificate(
+        &self,
+        target: &CertificationTarget,
+        artifacts: &FinalizedArtifacts,
+    ) -> Result<(), LightBlockError> {
         let mut input = Copying(&artifacts.finalization);
         let proposal = Proposal::<ConsensusDigest>::read(&mut input)?;
         target.bind_proposal(&proposal)?;
@@ -345,6 +375,56 @@ impl Mldsa65TransitionTrust {
             .map(Mldsa65EpochTrust::checkpoint)
     }
 
+    /// Verify that adjacent authenticated ML-DSA committees replace one validator identity.
+    ///
+    /// The outgoing identity must leave and the replacement identity must join at
+    /// `successor_epoch`. The replacement's voter key must be new to the previous
+    /// committee, and no successor may vote with the outgoing validator's key.
+    pub fn verify_validator_replacement(
+        &self,
+        successor_epoch: u64,
+        outgoing: &PublicKey,
+        replacement: &PublicKey,
+    ) -> Result<(), Mldsa65CheckpointError> {
+        use Mldsa65CheckpointError::{
+            InvalidValidatorReplacement, MissingReplacementCommittee, ReusedReplacementKey,
+        };
+
+        let predecessor_epoch = successor_epoch
+            .checked_sub(1)
+            .ok_or(InvalidValidatorReplacement)?;
+        let previous = self
+            .checkpoint_at(predecessor_epoch)
+            .ok_or(MissingReplacementCommittee(predecessor_epoch))?;
+        let successor = self
+            .checkpoint_at(successor_epoch)
+            .ok_or(MissingReplacementCommittee(successor_epoch))?;
+
+        let Some(outgoing_key) = previous.validator_key(outgoing) else {
+            return Err(InvalidValidatorReplacement);
+        };
+        let Some(replacement_key) = successor.validator_key(replacement) else {
+            return Err(InvalidValidatorReplacement);
+        };
+        if previous.validator_key(replacement).is_some()
+            || successor.validator_key(outgoing).is_some()
+        {
+            return Err(InvalidValidatorReplacement);
+        }
+        if previous
+            .validators
+            .iter()
+            .any(|(_, key)| key == replacement_key)
+            || successor
+                .validators
+                .iter()
+                .any(|(_, key)| key == outgoing_key)
+        {
+            return Err(ReusedReplacementKey);
+        }
+        Ok(())
+    }
+
     /// Stable identifier of the complete verification policy.
     ///
     /// Durable recovery cursors can bind to this value before reusing records
@@ -365,6 +445,27 @@ impl Mldsa65TransitionTrust {
         for successor in self.successors.values() {
             hasher.update(successor.checkpoint.commitment());
         }
+        hasher.finalize()
+    }
+
+    /// Stable identifier of the policy's root: the epoch length, the historical
+    /// key and the activation committee.
+    ///
+    /// Successors authenticated from the root leave it unchanged, so a durable
+    /// cursor bound to it survives a schedule that follows later epochs.
+    #[must_use]
+    pub fn root_commitment(&self) -> B256 {
+        let mut hasher = Keccak256::new();
+        hasher.update(b"vera/ml-dsa-65-finality-root/v1");
+        hasher.update(self.epoch_length.get().to_be_bytes());
+        match &self.historical_key {
+            Some(key) => {
+                hasher.update([1]);
+                hasher.update(key.encode());
+            }
+            None => hasher.update([0]),
+        }
+        hasher.update(self.activation.checkpoint.commitment());
         hasher.finalize()
     }
 
@@ -428,6 +529,24 @@ impl Mldsa65TransitionTrust {
                 .verify_certificate(&target, artifacts)
         }
     }
+}
+
+/// Verify historical finality while a pinned activation is awaiting its checkpoint.
+/// A descendant certificate at or after activation always requires ML-DSA evidence.
+pub fn verify_before_mldsa65_activation(
+    light: &LightBlock,
+    key: &ConsensusPublicKey,
+    epoch_length: NonZeroU64,
+    activation_epoch: u64,
+) -> Result<Block, LightBlockError> {
+    let (block, hash, artifacts) = decode_light_block(light)?;
+    let target = checked_epoch_target(&block, hash, &artifacts, epoch_length)?;
+    let epoch = target.proposal.round.epoch().get();
+    if epoch >= activation_epoch {
+        return Err(LightBlockError::UntrustedFinalityEpoch(epoch));
+    }
+    verify_bls_certificate(&target, &artifacts, key)?;
+    Ok(block)
 }
 
 impl FinalityTrust for Mldsa65TransitionTrust {

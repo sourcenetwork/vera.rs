@@ -12,10 +12,13 @@ mod record;
 mod set;
 #[cfg(test)]
 mod tests;
+mod transport;
+pub(in crate::vera) use transport::DEVICE_TRANSPORT_KEY_TAG;
 
 pub use error::DeviceError;
 pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};
 pub use set::{DeviceEntry, DeviceSet};
+pub use transport::{DeviceTransportEnrollment, DeviceTransportKey, device_transport_key};
 
 /// Most devices listed at once.
 pub const MAX_DEVICES: usize = 16;

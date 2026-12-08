@@ -7,6 +7,7 @@
 mod actor;
 mod announcement;
 mod archive;
+mod authorization;
 mod contest;
 mod control;
 #[cfg(feature = "fault-injection")]
@@ -26,6 +27,9 @@ mod wire;
 
 pub(crate) use actor::{Parts, run};
 pub(crate) use archive::{Archived, archived};
+pub(crate) use authorization::Authorization;
+#[cfg(feature = "post-quantum")]
+pub use authorization::{HybridFollowRoute, HybridTermAuthorization};
 pub use contest::Contest;
 pub use control::TermSeat;
 pub(crate) use control::{Accept, TermControl};

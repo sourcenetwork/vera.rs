@@ -511,6 +511,7 @@ async fn transition_import_resumes_only_under_its_pinned_policy() {
     let checkpoint = |genesis, signing_key: &SigningKey| Mldsa65Checkpoint {
         genesis,
         epoch: 1,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
         validators: vec![(identity.clone(), signing_key.public_key())],
     };
     let make_trust = |genesis, signing_key: &SigningKey| {

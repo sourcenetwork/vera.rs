@@ -145,10 +145,23 @@ impl HeaderChain {
         self.state.read().head.as_ref().map(|s| s.revision.clone())
     }
 
-    /// Certificate of the newest term this client verified, or `None` while
-    /// every accepted revision is in term 0.
+    /// Classical certificate of the newest term, when that term has one.
+    /// Use [Self::certified_term_change] to include hybrid terms.
     pub fn term_certificate(&self) -> Option<Arc<TermCertificate>> {
-        self.state.read().certificate.clone()
+        self.state
+            .read()
+            .certificate
+            .as_ref()
+            .and_then(term::CertifiedTerm::classical)
+    }
+
+    /// The newest verified term change, whether classical or hybrid.
+    pub fn certified_term_change(&self) -> Option<vera_domain::TermChange> {
+        self.state
+            .read()
+            .certificate
+            .as_ref()
+            .map(term::CertifiedTerm::change)
     }
 
     /// The last accepted revision that a later term voided, if any.

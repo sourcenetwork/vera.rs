@@ -144,8 +144,8 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> 
         self
     }
 
-    const fn block_context(&self, height: u64, timestamp: u64) -> BlockContext {
-        BlockContext::new(height, timestamp, self.gas_limit)
+    const fn block_context(&self, height: u64, timestamp: u64, term: u64) -> BlockContext {
+        BlockContext::new(height, timestamp, self.gas_limit).with_term(term)
     }
 
     async fn re_execute(
@@ -157,7 +157,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> 
             return Err(AppError::RootMismatch("storage layout"));
         }
         let context = self
-            .block_context(block.height, block.timestamp)
+            .block_context(block.height, block.timestamp, block.term)
             .with_verification()
             .with_expected_module_state_root(block.module_state_root);
         let executed = Box::pin(D::execute(&self.executor, batches, &context, &block.txs)).await?;
@@ -291,7 +291,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
         let timestamp = now_secs()
             .max(parent.timestamp)
             .min(parent.timestamp.saturating_add(self.timestamp_step));
-        let block_context = self.block_context(height, timestamp);
+        let block_context = self.block_context(height, timestamp, term);
         let exec_start = Instant::now();
         let executed =
             match Box::pin(D::execute(&self.executor, batches, &block_context, &txs)).await {
@@ -484,12 +484,20 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
         _context: (Ctx, Self::Context),
         block: &Self::Block,
         captured: Self::Captured,
-        _readers: D::Readers,
+        readers: D::Readers,
     ) {
+        let requests = self.sink.records_to_capture(block);
+        let records = if requests.is_empty() {
+            Vec::new()
+        } else {
+            D::finalized_records(readers, block, requests)
+                .await
+                .expect("capture the requested records at the finalized revision")
+        };
         let ids: Vec<TxId> = block.txs.iter().map(vera_domain::Tx::id).collect();
         self.mempool.prune(&ids);
         self.term.observe(block.height, block.term);
-        self.sink.finalized(block, captured).await;
+        self.sink.finalized(block, captured, records).await;
     }
 }
 

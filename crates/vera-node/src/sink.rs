@@ -8,13 +8,15 @@ use tokio::sync::broadcast;
 use tracing::trace;
 use vera_app::FinalizedSink;
 use vera_consensus::components::InMemoryMempool;
-use vera_domain::{Block, GossipHeader};
+use vera_domain::{Block, GossipHeader, ModuleId};
 use vera_executor::{ExecutionReceipt, VeraExecutor};
 use vera_indexer::{BlockIndex, LightBlockIndex, StoredFinalization};
 use vera_jsonrpc::NodeState;
+use vera_permission::RecordProof;
 
 use crate::{
     FinalizedHistory,
+    checkpoint_capture::CheckpointCapture,
     finalize::index_finalized_block,
     history::{HistoryRetention, restore_epoch},
     tx_gossip::{SharedValidator, recheck},
@@ -56,6 +58,9 @@ pub struct NodeSink {
     metrics: Option<Arc<crate::finalization_metrics::FinalizationMetrics>>,
     retention: Option<HistoryRetention>,
     devices: Option<crate::DeviceRoster>,
+    checkpoint_capture: Option<CheckpointCapture>,
+    transport_archive: Option<crate::validator_transport::TransportArchive>,
+    device_transport: Option<crate::validator_transport::ValidatorUpgrader>,
     #[cfg(feature = "fault-injection")]
     crash_directory: Option<std::path::PathBuf>,
 }
@@ -108,6 +113,27 @@ impl NodeSink {
         self
     }
 
+    pub(crate) fn with_checkpoint_capture(mut self, capture: Option<CheckpointCapture>) -> Self {
+        self.checkpoint_capture = capture;
+        self
+    }
+
+    pub(crate) fn with_transport_archive(
+        mut self,
+        archive: Option<crate::validator_transport::TransportArchive>,
+    ) -> Self {
+        self.transport_archive = archive;
+        self
+    }
+
+    pub(crate) fn with_device_transport(
+        mut self,
+        upgrader: Option<crate::validator_transport::ValidatorUpgrader>,
+    ) -> Self {
+        self.device_transport = upgrader;
+        self
+    }
+
     pub(crate) fn with_metrics(
         mut self,
         metrics: Option<Arc<crate::finalization_metrics::FinalizationMetrics>>,
@@ -151,6 +177,9 @@ impl NodeSink {
             metrics: None,
             retention: None,
             devices: None,
+            checkpoint_capture: None,
+            transport_archive: None,
+            device_transport: None,
             #[cfg(feature = "fault-injection")]
             crash_directory: None,
         }
@@ -166,7 +195,30 @@ impl FinalizedSink for NodeSink {
         self.node_state.inc_proposed();
     }
 
-    async fn finalized(&self, block: &Block, receipts: Vec<ExecutionReceipt>) {
+    fn records_to_capture(&self, block: &Block) -> Vec<(ModuleId, Vec<u8>)> {
+        [
+            self.checkpoint_capture
+                .as_ref()
+                .and_then(|capture| capture.record_key(block)),
+            self.checkpoint_capture
+                .as_ref()
+                .and_then(|capture| capture.backup_device_record_key(block)),
+            self.transport_archive
+                .as_ref()
+                .and_then(|archive| archive.record_key(block)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|key| (ModuleId::Vera, key))
+        .collect()
+    }
+
+    async fn finalized(
+        &self,
+        block: &Block,
+        receipts: Vec<ExecutionReceipt>,
+        records: Vec<RecordProof>,
+    ) {
         let started = (tracing::enabled!(target: "vera_diagnostics", tracing::Level::DEBUG)
             || tracing::enabled!(target: "vera_publication_diagnostics", tracing::Level::DEBUG)
             || self.metrics.is_some())
@@ -188,6 +240,64 @@ impl FinalizedSink for NodeSink {
         };
         // Marshal serves lookups independently of the stateful callback.
         let artifacts = (self.finalization_lookup)(block.height).await;
+        let mut records = records.into_iter();
+        if let Some(capture) = &self.checkpoint_capture
+            && capture.record_key(block).is_some()
+        {
+            let record = records
+                .next()
+                .expect("checkpoint boundary has a captured record");
+            let backup_device = capture.backup_device_record_key(block).map(|_| {
+                records
+                    .next()
+                    .expect("successor boundary has a captured backup device record")
+            });
+            let artifacts = artifacts
+                .as_ref()
+                .expect("checkpoint boundary must have a direct finalization");
+            let material = self.light_index.get_epoch_material(artifacts.epoch);
+            capture
+                .persist(
+                    block,
+                    &artifacts.finalization,
+                    material.as_ref(),
+                    record,
+                    backup_device,
+                    self.executor.modules().clone(),
+                )
+                .await
+                .expect("save authenticated committee evidence before acknowledging its boundary");
+        }
+        if let (Some(archive), Some(record)) = (&self.transport_archive, records.next()) {
+            if let Some(artifacts) = &artifacts {
+                let material = if self
+                    .checkpoint_capture
+                    .as_ref()
+                    .is_some_and(|capture| artifacts.epoch >= capture.activation_epoch().get())
+                {
+                    None
+                } else {
+                    self.light_index.get_epoch_material(artifacts.epoch)
+                };
+                let epoch_material = material
+                    .as_ref()
+                    .map_or(&[][..], |entry| entry.bytes.as_ref());
+                let revision = vera_domain::LightBlock::from_parts(
+                    block,
+                    &artifacts.finalization,
+                    epoch_material,
+                );
+                if let Err(error) = archive.persist(revision, record).await {
+                    tracing::warn!(%error, height = block.height, "cannot retain transport proof");
+                }
+            } else {
+                archive.reject_uncertified_boundary(block.height);
+                tracing::warn!(
+                    height = block.height,
+                    "transport boundary has no finalization proof"
+                );
+            }
+        }
         let lookup_elapsed = started.map(|started| started.elapsed());
         if let Some((metrics, lookup_elapsed)) = self.metrics.as_ref().zip(lookup_elapsed) {
             metrics.lookup.observe(lookup_elapsed.as_secs_f64());
@@ -225,8 +335,14 @@ impl FinalizedSink for NodeSink {
         self.node_state.inc_finalized();
         // Before the receipt is served: a host that saw a device change
         // finalize finds it applied.
-        if let Some(devices) = &self.devices
-            && !block.txs.is_empty()
+        if let Some(upgrader) = &self.device_transport
+            && (!block.txs.is_empty()
+                || upgrader.device_transport_proof_height() == Some(block.height))
+        {
+            upgrader.refresh_device_transports(self.executor.modules(), block.height);
+        }
+        if !block.txs.is_empty()
+            && let Some(devices) = &self.devices
         {
             devices.read(self.executor.modules());
         }
@@ -304,5 +420,10 @@ impl FinalizedSink for NodeSink {
             .unwrap_or_default();
         recheck(&self.mempool, &self.validator, nonces).await;
         completed();
+        if let Some(capture) = &self.checkpoint_capture {
+            capture
+                .finish_retirement(block)
+                .expect("signal retirement after finalized boundary");
+        }
     }
 }

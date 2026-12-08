@@ -510,7 +510,7 @@ dropped and opened again.
 
 A forwarded address that changes takes a restart. A device learns another
 device's address from that device once they connect and keeps it until it
-restarts, and Commonware 2026.10's discovery network has no call that
+restarts, and Commonware's discovery network has no call that
 replaces a known peer's address while it runs. A new address therefore needs
 a restart of the device that announces it, with the new `p2p_dialable`. A
 backup whose address the active device's host names is then
@@ -688,6 +688,24 @@ on any node, against its own state.
   whichever device holding the validator key reaches it first; see
   [An active device that moved](#an-active-device-that-moved).
 
+## Post-quantum finality and credentials
+
+`EmbeddedConfig::finality_pin` carries the deployment's
+`Mldsa65ActivationPin`; a node started with one verifies finality across the
+ML-DSA-65 activation and stores the pin beside its evidence.
+`EmbeddedConfig::transport` (`HostTransport`) hands the node its validator
+and device transport seeds in memory, the anchor of its certified device
+binding and the RPC source a backup refreshes that binding from. The source
+establishes no trust: the node verifies what it fetches under the
+deployment's finality.
+
+The custody steps of a stopped home run without starting the node:
+`migrate_legacy_solo_custody` and `migrate_legacy_mldsa65_solo_custody` move
+plaintext key files into host custody, `prepare_solo_transport_pin`,
+`install_solo_transport_pin` and `export_retired_solo_transport_proof`
+carry the transport evidence of a planned switch, and `RetirementWatch`
+reports the outgoing voter's certified retirement (`PlannedVoterRetirement`). See [post-quantum](post-quantum.md).
+
 ## Calling the node
 
 `EmbeddedNode::rpc()` returns a `vera_jsonrpc::LocalRpc`. It dispatches into the
@@ -741,8 +759,9 @@ parallelism, at most four, which is what the daemon uses. The field holds the
 resolved number, so the count does not change if the host later narrows the
 CPUs the node may use.
 
-The node starts no Commonware dedicated thread. In Commonware 2026.10 only the
-partitioned QMDB index build spawns them, and Vera's stores build their indexes
+The node starts no Commonware dedicated thread. In the pinned Commonware only
+QMDB recovery on more than one task (the partitioned index build and the
+authenticated journal's replay) spawns them, and Vera's stores recover
 serially. Storage operations, name resolution, history reads and the reshare
 verification task use the blocking threads, and so does the replacement worker
 that the runtime starts when a worker blocks in place. The node uses no
@@ -894,8 +913,15 @@ The first two are absent when
 holds that key too. The directory must not be shared with another store; a host
 that also embeds DefraDB gives each its own directory.
 
+With the `post-quantum` feature the directory may also hold
+`mldsa65-activation.json` and `committee-evidence/` (the finality pin and the
+committees verified under it), `mldsa65-voters/` and `mldsa65-transport/`
+(owner-only ML-DSA-65 seeds the host did not supply in memory) and
+`device-transport-proof.json` (a backup's certified transport binding); see
+[Post-quantum finality and credentials](#post-quantum-finality-and-credentials).
+
 A single validator dials no peers, but the consensus network still binds
-`p2p_listen`. The listener cannot be switched off: Commonware 2026.10's
+`p2p_listen`. The listener cannot be switched off: Commonware's
 `authenticated::discovery` network takes a required listen address, always
 starts its listener actor, treats a failed bind as fatal and stops when the
 listener stops. The node's other actors are wired to that network, so it

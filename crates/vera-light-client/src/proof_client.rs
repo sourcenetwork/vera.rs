@@ -9,7 +9,7 @@ use std::sync::Arc;
 use alloy_primitives::B256;
 use commonware_codec::DecodeExt as _;
 use eyre::{WrapErr, ensure};
-use vera_domain::{Block, FinalityTrust, LightBlockError};
+use vera_domain::{Block, ExecutionReceipt, FinalityTrust, LightBlockError, ReceiptResponse};
 use vera_permission::ObjectRegistration;
 
 use crate::header_sync::SyncState;
@@ -107,6 +107,29 @@ impl ProofClient {
         rpc::light_block(self.transport.as_ref(), height).await
     }
 
+    /// Verify a supplied revision, extending live trust if its committee is missing.
+    pub async fn verify_finalized_block(&self, light: &LightBlock) -> eyre::Result<Block> {
+        Ok(self
+            .following(light, |finality| finality.finalized_block(light))
+            .await??)
+    }
+
+    /// Verify a supplied receipt under the configured finality and receipt commitment.
+    ///
+    /// A live verifier can authenticate the receipt's committee before the
+    /// header stream has observed that epoch.
+    pub async fn verify_receipt_response<'a>(
+        &self,
+        submission: B256,
+        response: &'a ReceiptResponse,
+    ) -> eyre::Result<&'a ExecutionReceipt> {
+        Ok(self
+            .following(&response.revision, |finality| {
+                response.verify_with_finality(submission, finality)
+            })
+            .await??)
+    }
+
     /// Authenticate the requested revision using the configured consensus key.
     pub async fn verified_state(&self, height: u64) -> eyre::Result<SyncState> {
         let light = self
@@ -117,9 +140,7 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = self
-            .following(&light, |finality| finality.finalized_block(&light))
-            .await??;
+        let block = self.verify_finalized_block(&light).await?;
         Ok(SyncState {
             height,
             timestamp: block.timestamp,
@@ -295,10 +316,9 @@ impl ProofClient {
             return Ok(None);
         };
         let receipt = self
-            .following(&response.revision, |finality| {
-                response.verify_with_finality(submission, finality).cloned()
-            })
-            .await??;
+            .verify_receipt_response(submission, &response)
+            .await?
+            .clone();
         Ok(Some(VerifiedReceipt {
             receipt,
             revision: revision_state(&response.revision)?,

@@ -1,5 +1,11 @@
 //! Switching the account's active device between two devices.
 
+#[allow(
+    dead_code,
+    reason = "this test uses only the shared administration helpers"
+)]
+#[path = "support/device_terms.rs"]
+mod device_terms;
 #[path = "support/devices.rs"]
 mod devices;
 #[path = "support/short_epochs.rs"]
@@ -682,4 +688,123 @@ fn served_status(address: std::net::SocketAddr) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response
+}
+
+#[test]
+fn a_hybrid_device_learns_the_new_term_before_proposing() {
+    use commonware_cryptography::{Hasher as _, Sha256};
+    use serde_json::json;
+    use vera_client::{
+        administration::{AdministrativeCommand, DeviceTransportEnrollment},
+        devices::{DeviceTransportEvidence, device_transport_key},
+    };
+    use vera_crypto::mldsa65::SigningKey;
+    use vera_genesis::{GenesisTransportKey, VeraGenesis};
+    use vera_node::{DeviceKey, SoloDeployment};
+
+    let directories = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let homes = directories.each_ref().map(|dir| dir.path());
+    let chain = 9_513;
+    let base = short_epochs::deployment(chain, 137);
+    let mut genesis: VeraGenesis = serde_json::from_slice(base.record()).unwrap();
+    let provision = |home: &std::path::Path, bytes| {
+        let seed = [bytes; 32];
+        let signer = SigningKey::from_seed(&seed);
+        let id = hex::encode(Sha256::hash(&[&signer.public_key()]).0);
+        let directory = home.join("mldsa65-transport");
+        std::fs::create_dir_all(&directory).unwrap();
+        vera_cli::write_private(directory.join(format!("{id}.seed")), &seed).unwrap();
+        signer
+    };
+    let validator = provision(homes[0], 111);
+    provision(homes[1], 111);
+    genesis.validator_transport = Some(vec![GenesisTransportKey {
+        consensus_pubkey: genesis.validators[0].consensus_pubkey.clone(),
+        mldsa65_public_key: hex::encode(validator.public_key()),
+    }]);
+    let dealt = SoloDeployment::new(serde_json::to_vec(&genesis).unwrap(), base.keys().clone());
+    let keys = [(); 2].map(|()| DeviceKey::generate().unwrap());
+    let addresses = homes.map(|home| short_epochs::settings(home, &dealt, true).p2p_listen);
+    let [first, second] =
+        devices::devices_with(homes, &dealt, Duration::from_secs(2), keys, addresses);
+
+    let mut setup = first.active.clone();
+    setup.switching = None;
+    let enrolling = block_on(EmbeddedNode::start(setup)).unwrap();
+    let signer = BlsSigner::new(110u64.into(), chain).unwrap();
+    let first_write = finalize_a_write(&enrolling, &signer);
+    let genesis = block(&enrolling, 1).parent.0.0;
+    let listed =
+        [&first.key, &second.key].map(|device| device_terms::listed_key(&device.public_key()));
+    let first_seed = SigningKey::from_seed(&[112; 32]);
+    for ((sequence, device), key) in listed
+        .into_iter()
+        .enumerate()
+        .zip([first_seed, provision(homes[1], 113)])
+    {
+        let sequence = sequence as u64;
+        let enrollment = DeviceTransportEnrollment::sign(
+            &genesis,
+            sequence,
+            device,
+            sequence,
+            &key,
+            &mut commonware_utils::sys_rng(),
+        )
+        .unwrap();
+        device_terms::administer(
+            &enrolling,
+            &signer,
+            sequence,
+            AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+        );
+    }
+    let proof: DeviceTransportEvidence = block_on(enrolling.rpc().request(
+        "vera_getCurrentRecordProof",
+        vec![
+            json!(vera_domain::ModuleId::Vera),
+            json!(alloy_primitives::Bytes::from(device_transport_key(
+                &listed[1]
+            ))),
+            json!(0),
+        ],
+    ))
+    .unwrap();
+    vera_cli::write_durable(
+        homes[1].join("device-transport-proof.json"),
+        &serde_json::to_vec(&proof).unwrap(),
+    )
+    .unwrap();
+    block_on(enrolling.stop()).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+
+    let held = block_on(EmbeddedNode::start(first.active.clone())).unwrap();
+    let before = height(&held);
+    let mut backup = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    await_certified_receipt(&backup, first_write);
+    std::thread::sleep(Duration::from_millis(250));
+    let status: vera_jsonrpc::NodeStatus =
+        block_on(held.rpc().call_empty("vera_nodeStatus")).unwrap();
+    assert_eq!(status.proposed_count, 0);
+    assert_eq!(height(&held), before);
+
+    provision(homes[0], 112);
+    let before_takeover = finalize_a_write(&held, &signer);
+    await_certified_receipt(&backup, before_takeover);
+    stop_followed(held, &backup);
+
+    let certificate = certify(takeover_change(&backup));
+    block_on(backup.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    finalize_a_write(&backup, &signer);
+    std::thread::sleep(Duration::from_secs(3));
+    let replaced = block_on(EmbeddedNode::start(first.active)).unwrap();
+    assert_eq!(
+        await_demotion(&replaced, certificate.change.term),
+        certificate
+    );
+    let status: vera_jsonrpc::NodeStatus =
+        block_on(replaced.rpc().call_empty("vera_nodeStatus")).unwrap();
+    assert_eq!(status.proposed_count, 0);
+    block_on(replaced.stop()).unwrap();
+    block_on(backup.stop()).unwrap();
 }

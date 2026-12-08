@@ -1,11 +1,15 @@
 //! Operator-approved ML-DSA-65 finality and transport directories.
 
+mod current;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use alloy_primitives::Address;
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha2::{Digest as _, Sha256};
 use vera_crypto::mldsa65::{self, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, SigningKey, TryCryptoRng};
+
+pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
 
 use super::{Result, VeraError, VeraModule};
 use crate::{kv_store::ModuleKvStore as _, validator_registry::error::ValidatorRegistryError};
@@ -27,6 +31,11 @@ const SUCCESSOR_PREFIX: &[u8] = b"consensus-mldsa65-successor/v1/";
 pub const TRANSPORT_CHECKPOINT_KEY: &[u8] = b"transport-mldsa65-checkpoint/v1";
 
 const KEY_PURPOSE_PREFIX: &[u8] = b"mldsa65-validator-key-purpose/v1/";
+
+fn mldsa65_key_binding(key: &[u8; PUBLIC_KEY_BYTES]) -> Vec<u8> {
+    let digest = Sha256::digest(key);
+    [KEY_PURPOSE_PREFIX, digest.as_slice()].concat()
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum KeyPurpose {
@@ -127,6 +136,9 @@ pub struct PublishedCheckpoint {
     pub genesis_id: [u8; 32],
     /// Frozen epoch whose identities the directory follows.
     pub epoch: u64,
+    /// Signature scheme of the validator keys, one byte that a reader refuses
+    /// when it does not know it.
+    pub scheme: CommitteeScheme,
     /// Validator keys in ascending consensus-identity order.
     pub validators: Vec<ValidatorKey>,
 }
@@ -134,14 +146,18 @@ pub struct PublishedCheckpoint {
 impl PublishedCheckpoint {
     /// Decode a published record with the same bounds and ordering used on write.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let scheme = bytes
+            .get(40)
+            .ok_or_else(|| invalid("invalid ML-DSA checkpoint length"))?;
+        CommitteeScheme::try_from(*scheme).map_err(invalid)?;
         let count = bytes
-            .get(40..44)
+            .get(41..45)
             .and_then(|bytes| bytes.try_into().ok())
             .map(u32::from_le_bytes)
             .filter(|&count| (1..=MAX_VALIDATORS as u32).contains(&count))
             .ok_or_else(|| invalid("invalid ML-DSA checkpoint committee size"))?
             as usize;
-        if bytes.len() != 44 + count * (32 + PUBLIC_KEY_BYTES) {
+        if bytes.len() != 45 + count * (32 + PUBLIC_KEY_BYTES) {
             return Err(invalid("invalid ML-DSA checkpoint length"));
         }
         let record: Self = borsh::from_slice(bytes).map_err(invalid)?;
@@ -342,19 +358,10 @@ impl VeraModule {
         )
         .map_err(invalid)?;
 
-        let digest = Sha256::digest(enrollment.public_key);
-        let purpose_key = [KEY_PURPOSE_PREFIX, digest.as_slice()].concat();
         let mut binding = [0; 33];
         binding[0] = purpose.tag();
         binding[1..].copy_from_slice(&enrollment.identity);
-        if let Some(assigned) = self.store.get_ref(&purpose_key)
-            && assigned != binding
-        {
-            return Err(invalid(
-                "ML-DSA key is already assigned to another identity or purpose",
-            ));
-        }
-        self.store.put(&purpose_key, binding.to_vec());
+        self.claim_mldsa65_key(&enrollment.public_key, &binding)?;
 
         let record = StagedKey {
             admission: enrollment.admission,
@@ -368,6 +375,45 @@ impl VeraModule {
             borsh::to_vec(&record).map_err(invalid)?,
         );
         Ok(())
+    }
+
+    /// Reserve genesis validator transport keys before device enrollment is possible.
+    pub fn seed_validator_transport_keys(
+        &mut self,
+        keys: impl IntoIterator<Item = ([u8; 32], [u8; PUBLIC_KEY_BYTES])>,
+    ) -> Result<()> {
+        for (identity, key) in keys {
+            let mut binding = [0; 33];
+            binding[0] = KeyPurpose::Transport.tag();
+            binding[1..].copy_from_slice(&identity);
+            self.claim_mldsa65_key(&key, &binding)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::vera) fn claim_mldsa65_key(
+        &mut self,
+        key: &[u8; PUBLIC_KEY_BYTES],
+        binding: &[u8],
+    ) -> Result<bool> {
+        let storage_key = mldsa65_key_binding(key);
+        if let Some(assigned) = self.store.get_ref(&storage_key) {
+            if assigned != binding {
+                return Err(invalid(
+                    "ML-DSA key is already assigned to another identity or purpose",
+                ));
+            }
+            return Ok(false);
+        }
+        self.store.put(&storage_key, binding.to_vec());
+        Ok(true)
+    }
+
+    pub(in crate::vera) fn mldsa65_key_binding(
+        &self,
+        key: &[u8; PUBLIC_KEY_BYTES],
+    ) -> Option<&[u8]> {
+        self.store.get_ref(&mldsa65_key_binding(key))
     }
 
     pub(crate) fn remove_staged_mldsa65_key(&mut self, address: Address) {
@@ -586,6 +632,7 @@ impl VeraModule {
         let checkpoint = PublishedCheckpoint {
             genesis_id,
             epoch,
+            scheme: crate::vera::mldsa65::CommitteeScheme::MlDsa65,
             validators,
         };
         checkpoint.validate()?;

@@ -9,9 +9,9 @@ use commonware_glue::stateful::db::{
 use commonware_parallel::Sequential;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_storage::{
-    journal::contiguous::variable,
-    merkle::{full, mmr},
-    qmdb::current::{VariableConfig, ordered::variable::Db},
+    journal::{authenticated, contiguous::variable},
+    merkle::mmr,
+    qmdb::current::ordered::variable::{Config, Db},
     translator::{OrderedTranslator, Translator},
 };
 use commonware_utils::{NZU64, NZUsize, bitmap::Readable as _};
@@ -157,10 +157,14 @@ pub async fn read_partitions<T>(databases: [&Shared<T>; 4]) -> [ReadGuard<'_, T>
 
 /// Version of the authenticated state layout: four ordered current-QMDB
 /// partitions named `acp`, `bulletin`, `vera` and `nonces`, sealed into each
-/// block in that order. A layout with another partition set, order or record
-/// placement takes another version, and a node refuses a data directory
+/// block in that order, in the storage format of the pinned Commonware. A
+/// layout with another partition set, order, record placement or storage
+/// format takes another version, and a node refuses a data directory
 /// initialized under one it does not run.
-pub const STATE_LAYOUT_VERSION: u8 = 2;
+///
+/// Version 2 was the same partitions under Commonware 2026.10, whose QMDB
+/// operation encoding and journal differ from the post-quantum stack's.
+pub const STATE_LAYOUT_VERSION: u8 = 3;
 
 /// Configure independent journals for the four native namespaces.
 pub fn state_config(prefix: &str, cache: CacheRef) -> NativeConfig {
@@ -174,17 +178,14 @@ pub fn state_config(prefix: &str, cache: CacheRef) -> NativeConfig {
 
 fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb<Ctx>>::Config {
     let prefix = format!("{prefix}-native-{module}");
-    VariableConfig {
-        merkle_config: full::Config {
-            journal_partition: format!("{prefix}-mmr"),
-            metadata_partition: format!("{prefix}-mmr-meta"),
-            items_per_blob: NZU64!(1024),
-            write_buffer: NZUsize!(1 << 20),
+    Config {
+        merkle: authenticated::Config {
+            partition: format!("{prefix}-mmr-meta"),
             replay_buffer: NZUsize!(1 << 20),
             strategy: Sequential,
-            page_cache: cache.clone(),
+            resident_height: Default::default(),
         },
-        journal_config: variable::Config {
+        log: variable::Config {
             partition: format!("{prefix}-log"),
             items_per_section: NZU64!(1024),
             compression: None,
@@ -197,7 +198,7 @@ fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb
         translator: KeyPrefix::default(),
         init_cache: Some(NZUsize!(1024)),
         init_buffer: NZUsize!(1 << 21),
-        init_concurrency: (),
+        init_concurrency: NZUsize!(1),
     }
 }
 
@@ -292,6 +293,10 @@ pub async fn load_modules(set: &NativeStateSet) -> Result<ModuleState, BackendEr
         .vera
         .validate_restored_command_keys()
         .map_err(|error| BackendError::Storage(error.to_string()))?;
+    modules
+        .vera
+        .validate_restored_device_transport()
+        .map_err(|error| BackendError::Storage(error.to_string()))?;
     Ok(modules)
 }
 
@@ -323,7 +328,7 @@ async fn load(db: &Shared<NativeDb>) -> Result<InMemoryKvStore, BackendError> {
                     }
                     match operation {
                         Operation::Update(record) => active.push((record.key, record.value)),
-                        Operation::CommitFloor(_, _) => {}
+                        Operation::Commit(_, _) => {}
                         Operation::Delete(_) => {
                             return Err(BackendError::Storage(
                                 "active deletion in native operation log".into(),

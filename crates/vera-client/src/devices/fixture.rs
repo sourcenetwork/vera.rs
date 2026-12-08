@@ -45,10 +45,19 @@ pub(crate) struct Certified {
     root: B256,
     administration: RecordProof,
     devices: PrefixProof,
+    #[cfg(feature = "post-quantum")]
+    records: Vec<RecordProof>,
 }
 
 impl Certified {
     pub(crate) fn new(records: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
+        Self::with_record_proofs(records, vec![])
+    }
+
+    pub(crate) fn with_record_proofs(
+        records: Vec<(Vec<u8>, Vec<u8>)>,
+        targets: Vec<Vec<u8>>,
+    ) -> Self {
         let state = AdministrationState {
             policy: OperatorPolicy {
                 threshold: 1,
@@ -60,12 +69,14 @@ impl Certified {
         let mut changes = vec![(STATE_KEY.to_vec(), Some(borsh::to_vec(&state).unwrap()))];
         changes.extend(records.into_iter().map(|(key, value)| (key, Some(value))));
         changes.sort();
-        let (root, administration, devices) = proofs(changes);
+        let (root, administration, devices, _records) = proofs(changes, targets);
         Self {
             deployment: TestDeployment::new(7),
             root,
             administration,
             devices,
+            #[cfg(feature = "post-quantum")]
+            records: _records,
         }
     }
 
@@ -78,6 +89,14 @@ impl Certified {
             .deployment
             .block(height, B256::repeat_byte(0x10), term, self.root);
         self.deployment.light_block(&block)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid_term_evidence(&self, height: u64, term: u64) -> crate::HybridTermEvidence {
+        crate::HybridTermEvidence {
+            revision: self.revision(height, term),
+            credentials: self.records.clone(),
+        }
     }
 
     /// The operator policy as served at a block at `height` in `term`.
@@ -108,7 +127,10 @@ pub(crate) fn minimum(request: &Value) -> u64 {
 
 /// Commit `changes` to the identity partition and prove the administration
 /// record and the complete device prefix at the resulting root.
-fn proofs(changes: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> (B256, RecordProof, PrefixProof) {
+fn proofs(
+    changes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    targets: Vec<Vec<u8>>,
+) -> (B256, RecordProof, PrefixProof, Vec<RecordProof>) {
     std::thread::spawn(move || {
         use commonware_glue::stateful::db::DatabaseSet;
         use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
@@ -144,7 +166,15 @@ fn proofs(changes: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> (B256, RecordProof, Prefi
                     native::prefix_proof_at(databases, root, ModuleId::Vera, DEVICE_PREFIX)
                         .await
                         .unwrap();
-                (root, administration, devices)
+                let mut records = Vec::with_capacity(targets.len());
+                for key in targets {
+                    records.push(
+                        native::record_proof_at(databases, root, ModuleId::Vera, &key)
+                            .await
+                            .unwrap(),
+                    );
+                }
+                (root, administration, devices, records)
             },
         )
     })

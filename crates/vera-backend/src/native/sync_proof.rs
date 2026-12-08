@@ -1,6 +1,6 @@
 use super::*;
 use alloy_primitives::B256;
-use commonware_codec::{EncodeSize, Error, Read, ReadExt as _, Write};
+use commonware_codec::{Encode as _, EncodeSize, Error, Read, ReadExt as _, Write};
 use commonware_cryptography::sha256::Digest;
 use commonware_storage::{
     merkle::{Location, MAX_PROOF_DIGESTS_PER_ELEMENT, Proof},
@@ -65,10 +65,7 @@ impl PartitionProof {
         let last = tip
             .checked_sub(1)
             .ok_or(BackendError::InvalidSyncProof("missing commit"))?;
-        let witness = db
-            .ops_root_witness()
-            .await
-            .map_err(|e| BackendError::Storage(e.to_string()))?;
+        let witness = db.ops_root_witness().clone();
         let (proof, mut operations) = db
             .ops_historical_proof(tip, last, NZU64!(1))
             .await
@@ -89,15 +86,15 @@ impl PartitionProof {
         let last = tip
             .checked_sub(1)
             .ok_or(BackendError::InvalidSyncProof("missing commit"))?;
-        if !qmdb::verify_proof::<Sha256, _, _>(
-            &self.proof,
+        if !self.proof.verify_range_inclusion(
+            &qmdb::hasher::<Sha256>(),
             last,
-            std::slice::from_ref(&self.commit.0),
+            [self.commit.0.encode()],
             &self.ops_root,
         ) {
             return Err(BackendError::InvalidSyncProof("terminal commit proof"));
         }
-        let Operation::CommitFloor(_, floor) = &self.commit.0 else {
+        let Operation::Commit(_, floor) = &self.commit.0 else {
             return Err(BackendError::InvalidSyncProof(
                 "log does not end in a commit",
             ));
@@ -108,7 +105,10 @@ impl PartitionProof {
         // MMR sync starts at the inactivity floor rounded down to a whole bitmap chunk.
         let chunk = Prunable::<32>::CHUNK_SIZE_BITS;
         let start = Location::new(**floor / chunk * chunk);
-        Ok(Target::new(self.ops_root, non_empty_range!(start, tip)))
+        Ok(Target {
+            root: self.ops_root,
+            range: non_empty_range!(start, tip),
+        })
     }
 }
 

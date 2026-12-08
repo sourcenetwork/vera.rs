@@ -44,6 +44,19 @@ pub use term_certificate::{
     TermPasskeyAssertion,
 };
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_route;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_route::{HybridRpcRequest, HybridRpcRoute, HybridRpcRouteError, HybridTermQuery};
+
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};
+
+/// Largest hybrid approval list that fits the term certificate budget.
+pub const MAX_HYBRID_APPROVALS: usize = 4;
+
 mod term_device;
 pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};
 
@@ -77,7 +90,9 @@ pub use light_block::{
 #[cfg(feature = "post-quantum")]
 pub use light_block::{
     Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+    verify_before_mldsa65_activation,
 };
+pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

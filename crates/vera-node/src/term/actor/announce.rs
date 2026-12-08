@@ -266,7 +266,12 @@ where
     /// above its cut.
     fn note_follower(&mut self, device: &PublicKey, status: &Status) {
         let follows = self.record.certificate.as_ref().is_none_or(|mine| {
-            status.certificate.as_ref() == Some(mine) || status.height > mine.change.cut.height
+            status
+                .certificate
+                .as_ref()
+                .zip(mine.classical())
+                .is_some_and(|(received, held)| received == held)
+                || status.height > mine.change().cut.height
         });
         if !follows || self.view.demoted.borrow().is_some() {
             return;

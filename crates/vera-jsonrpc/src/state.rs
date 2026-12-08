@@ -34,7 +34,14 @@ struct NodeStateInner {
     permission_reads: Arc<tokio::sync::Semaphore>,
     light_lookups: Arc<tokio::sync::Semaphore>,
     proof_progress: tokio::sync::watch::Sender<()>,
-    term_certificate: RwLock<Option<vera_domain::TermCertificate>>,
+    term_certificate: RwLock<Option<PublishedTermCertificate>>,
+}
+
+#[derive(Debug)]
+enum PublishedTermCertificate {
+    Classical(vera_domain::TermCertificate),
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<vera_permission::CertifiedHybridTerm>),
 }
 
 const PEERS_UNKNOWN: u64 = u64::MAX;
@@ -188,16 +195,44 @@ impl NodeState {
         (count != PEERS_UNKNOWN).then_some(count)
     }
 
-    /// Publish the certificate of the newest term this node holds.
+    /// Publish an accepted classical certificate in the shared term view.
     pub fn set_term_certificate(&self, certificate: vera_domain::TermCertificate) {
-        *self.inner.term_certificate.write() = Some(certificate);
+        self.replace_term_certificate(Some(certificate));
     }
 
-    /// The certificate of the newest term this node holds, or `None` in a
-    /// deployment whose active device never changed.
+    /// Replace the shared accepted term with a classical certificate or clear it.
+    pub fn replace_term_certificate(&self, certificate: Option<vera_domain::TermCertificate>) {
+        *self.inner.term_certificate.write() = certificate.map(PublishedTermCertificate::Classical);
+    }
+
+    /// The classical certificate when the newest accepted term is classical.
     #[must_use]
     pub fn term_certificate(&self) -> Option<vera_domain::TermCertificate> {
-        self.inner.term_certificate.read().clone()
+        match self.inner.term_certificate.read().as_ref()? {
+            PublishedTermCertificate::Classical(certificate) => Some(certificate.clone()),
+            #[cfg(feature = "post-quantum")]
+            PublishedTermCertificate::Hybrid(_) => None,
+        }
+    }
+
+    /// Publish an accepted hybrid certificate and its cut evidence together.
+    #[cfg(feature = "post-quantum")]
+    pub fn replace_hybrid_term_certificate(
+        &self,
+        certificate: vera_permission::CertifiedHybridTerm,
+    ) {
+        *self.inner.term_certificate.write() =
+            Some(PublishedTermCertificate::Hybrid(Box::new(certificate)));
+    }
+
+    /// The hybrid certificate and evidence when the newest accepted term is hybrid.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn hybrid_term_certificate(&self) -> Option<vera_permission::CertifiedHybridTerm> {
+        match self.inner.term_certificate.read().as_ref()? {
+            PublishedTermCertificate::Classical(_) => None,
+            PublishedTermCertificate::Hybrid(certificate) => Some(certificate.as_ref().clone()),
+        }
     }
 
     /// Get current node status.

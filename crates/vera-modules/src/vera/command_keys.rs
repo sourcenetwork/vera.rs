@@ -69,7 +69,13 @@ impl CommandKeyChange {
         borsh::to_vec(self).expect("fixed command key change fields always encode")
     }
 
-    fn verify(&self, genesis: &[u8; 32]) -> Result<()> {
+    /// Decode a complete command-key possession proof.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::try_from_slice(bytes).map_err(invalid)
+    }
+
+    /// Verify possession for this signer, generation, and deployment.
+    pub fn verify(&self, genesis: &[u8; 32]) -> Result<()> {
         if genesis == &[0; 32] || self.public_key == [0; PUBLIC_KEY_BYTES] {
             return Err(invalid("invalid genesis or hybrid command key"));
         }
@@ -193,6 +199,18 @@ impl VeraModule {
         Ok(())
     }
 
+    pub(in crate::vera) fn has_command_public_key(
+        &self,
+        key: &[u8; PUBLIC_KEY_BYTES],
+    ) -> Result<bool> {
+        for (_, bytes) in self.store.prefix_iter(PREFIX) {
+            if CommandKeyRecord::decode(bytes)?.public_key == *key {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn put_command_key(
         &mut self,
         signer: &[u8; 48],
@@ -200,6 +218,13 @@ impl VeraModule {
         generation: u64,
         changed_at: u64,
     ) -> Result<()> {
+        if self
+            .mldsa65_key_binding(&public_key)
+            .and_then(|binding| binding.first())
+            == Some(&super::devices::DEVICE_TRANSPORT_KEY_TAG)
+        {
+            return Err(invalid("hybrid command signing must use a dedicated key"));
+        }
         let record = CommandKeyRecord {
             public_key,
             generation,

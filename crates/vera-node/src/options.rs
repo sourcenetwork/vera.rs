@@ -58,6 +58,10 @@ pub struct NodeOptions {
     /// The account's devices, for a node that may hand the deployment over
     /// or take it over.
     pub switching: Option<crate::Switching>,
+    /// In-memory hybrid keys and the endpoint for refreshing backup evidence.
+    pub transport: crate::HostTransport,
+    /// The host's authenticated finality configuration for this deployment.
+    pub finality_pin: Option<crate::Mldsa65ActivationPin>,
     /// Where the host reads the node's term and asks it to change.
     pub term: Option<crate::term::TermSeat>,
 }
@@ -117,6 +121,8 @@ impl NodeOptions {
             devices: crate::devices::DeviceList::new(Vec::new()),
             roster: None,
             switching: None,
+            transport: crate::HostTransport::default(),
+            finality_pin: None,
             term: None,
         }
     }

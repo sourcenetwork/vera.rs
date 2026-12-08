@@ -6,17 +6,29 @@
 
 mod active_address;
 mod approval;
+#[cfg(feature = "post-quantum")]
+mod backup_device_proof;
 mod config;
+mod custody;
 mod device_set;
 mod directory;
 mod error;
 mod launch;
 mod p2p_socket;
+#[cfg(feature = "post-quantum")]
+mod promoted_recovery;
+#[cfg(feature = "post-quantum")]
+mod retired_follow;
+mod retirement;
 mod role;
 mod rpc_socket;
 mod thread;
 mod thread_budget;
 mod thread_setup;
+#[cfg(feature = "post-quantum")]
+mod transport_pin;
+#[cfg(feature = "post-quantum")]
+mod validator_replacement;
 
 use std::net::SocketAddr;
 
@@ -27,15 +39,23 @@ use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
 pub use config::EmbeddedConfig;
+#[cfg(feature = "post-quantum")]
+pub use custody::migrate_legacy_mldsa65_solo_custody;
+pub use custody::{has_migrated_legacy_solo_custody, migrate_legacy_solo_custody};
 pub use error::EmbedError;
+pub use retirement::{PlannedVoterRetirement, RetirementWatch};
 pub use role::{Backup, DeviceRole};
 use rpc_socket::RpcSocket;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
+#[cfg(feature = "post-quantum")]
+pub use transport_pin::{
+    export_retired_solo_transport_proof, install_solo_transport_pin, prepare_solo_transport_pin,
+};
 
 use crate::{
     DiscardedSubmission, SoloDeployment, SoloError, SoloKeys, TermRefusal,
-    term::{Accept, TermRecord, device_id},
+    term::{Accept, Authorization, TermRecord, device_id},
 };
 
 /// A running embedded node.
@@ -46,6 +66,9 @@ pub struct EmbeddedNode {
     genesis_id: B256,
     /// Set while a switch runs, and left set by one that failed or was dropped.
     interrupted: bool,
+    // Follow may replace the thread before its new term view has started.
+    #[cfg(feature = "post-quantum")]
+    committed_retired_follow: Option<TermChange>,
 }
 
 impl EmbeddedNode {
@@ -68,6 +91,8 @@ impl EmbeddedNode {
             node,
             genesis_id,
             interrupted: false,
+            #[cfg(feature = "post-quantum")]
+            committed_retired_follow: None,
         })
     }
 
@@ -127,6 +152,12 @@ impl EmbeddedNode {
         &self.node.identity
     }
 
+    /// Whether this node was launched in the backup role.
+    #[must_use]
+    pub const fn is_backup(&self) -> bool {
+        self.node.backup
+    }
+
     /// The deployment's genesis record and current key material, as
     /// [`EmbeddedConfig::adopt`] accepts them on another device.
     ///
@@ -166,9 +197,9 @@ impl EmbeddedNode {
             .ok_or(TermRefusal::NotConfigured)?;
         let mut record = TermRecord::load(&config.data_dir)?;
         if let Some(certificate) = record.deciding()
-            && certificate.change.holder != this
+            && certificate.change().holder != this
         {
-            return Err(TermRefusal::Superseded(Box::new(certificate.clone())).into());
+            return Err(certificate.superseded().into());
         }
         // The device is still the holder of its term, also if it started to
         // follow the successor meanwhile. If the successor did take over, the
@@ -263,8 +294,394 @@ impl EmbeddedNode {
     ) -> Result<(), EmbedError> {
         self.running()?;
         let config = self.node.config.activated(keys)?;
-        self.node.term.accept(certificate, Accept::TakeOver).await?;
+        self.node
+            .term
+            .accept(Authorization::Classical(certificate), Accept::TakeOver)
+            .await?;
         self.restart(config).await
+    }
+
+    /// Activate this device using a hybrid certificate and its finalized cut.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<(), EmbedError> {
+        self.take_over_hybrid_with_rpc(keys, authorization, None)
+            .await
+    }
+
+    /// Promote and authenticate the new active listener for shared host clients.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_with_rpc(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        if endpoint.is_some() && self.rpc_addr().is_none() {
+            return Err(
+                TermRefusal::Policy("the active device needs an RPC listener".into()).into(),
+            );
+        }
+        let config = self.node.config.activated(keys)?;
+        self.node
+            .term
+            .accept(
+                Authorization::Hybrid(Box::new(authorization)),
+                Accept::TakeOver,
+            )
+            .await?;
+        self.restart_routed(config, endpoint).await
+    }
+
+    /// Arm this active validator to retire at its certified successor boundary
+    /// when transport has no activation pin.
+    ///
+    /// The successor publication proof must be certified by the currently active
+    /// ML-DSA committee. The destination is a different admitted device.
+    #[cfg(feature = "post-quantum")]
+    pub async fn arm_planned_voter_retirement(
+        &mut self,
+        destination: &PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+    ) -> Result<(), EmbedError> {
+        self.arm_planned_voter_retirement_with_transport(
+            destination,
+            successor_epoch,
+            publication_evidence,
+            None,
+        )
+        .await
+    }
+
+    /// Arm a retirement with both the finality and transport successor proofs.
+    /// A deployment with a transport pin must prove its transport rotation before
+    /// the retirement becomes durable.
+    #[cfg(feature = "post-quantum")]
+    pub async fn arm_planned_voter_retirement_with_transport(
+        &mut self,
+        destination: &vera_domain::PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+        transport_evidence: Option<Vec<u8>>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        if self.node.backup {
+            return Err(TermRefusal::Backup.into());
+        }
+        let switching = self
+            .node
+            .config
+            .switching
+            .as_ref()
+            .ok_or(TermRefusal::NotConfigured)?;
+        let from = device_id(&switching.device_key.public_key());
+        let to = device_id(destination);
+        let devices = self.devices()?;
+        let status: vera_jsonrpc::NodeStatus = self
+            .rpc
+            .request("vera_nodeStatus", vec![])
+            .await
+            .map_err(|error| {
+                TermRefusal::Policy(format!("cannot read retirement head: {error}"))
+            })?;
+        let epoch_length = std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+            .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
+        if status
+            .finalized_height
+            .map(|height| height / epoch_length.get())
+            != successor_epoch.checked_sub(1)
+            || status
+                .finalized_height
+                .and_then(|height| height.checked_add(1))
+                == successor_epoch.checked_mul(epoch_length.get())
+        {
+            return Err(TermRefusal::Policy(
+                "retirement must be armed in the predecessor epoch before its boundary".into(),
+            )
+            .into());
+        }
+        let home = self.node.data_dir.clone();
+        let genesis = vera_domain::BlockId(self.genesis_id);
+        let consensus_key = self.node.consensus_key;
+        let pin = self.node.config.finality_pin.clone();
+        let identity = self.node.identity.clone();
+        let term = self.term();
+        let arming = self.node.term.retirement_arming();
+        tokio::task::spawn_blocking(move || {
+            let _arming = arming.lock();
+            let capture = crate::checkpoint_capture::CheckpointCapture::load(
+                &home,
+                genesis,
+                epoch_length,
+                consensus_key,
+                pin,
+            )?
+            .ok_or_else(|| anyhow::anyhow!("retirement requires a pinned ML-DSA schedule"))?;
+            capture.arm_retirement(
+                identity,
+                (&devices, from, to),
+                term,
+                successor_epoch,
+                &publication_evidence,
+                transport_evidence.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| TermRefusal::Policy(format!("arming retirement stopped: {error}")))?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("cannot arm planned voter retirement: {error:#}"))
+        })?;
+        Ok(())
+    }
+
+    /// Install the public transport proof for a live backup's exact takeover cut.
+    /// The proof updates the archive only. An authenticated term certificate
+    /// and the replacement keys are still required to promote.
+    #[cfg(feature = "post-quantum")]
+    pub async fn install_transport_proof_for_takeover(
+        &mut self,
+        evidence: Vec<u8>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        let DeviceRole::Backup(backup) = &self.node.config.role else {
+            return Err(
+                TermRefusal::Policy("transport proof import requires a backup".into()).into(),
+            );
+        };
+        let (_, participant) = crate::solo::verify_solo_backup(
+            &self.node.data_dir,
+            &self.node.config.genesis,
+            &backup.record,
+        )?;
+        let change = self.takeover_change().await?;
+        let home = self.node.data_dir.clone();
+        let anchor = (
+            vera_domain::BlockId(self.genesis_id),
+            std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+                .ok_or(EmbedError::Config("epoch length must be nonzero"))?,
+            self.node.consensus_key,
+        );
+        let pin = self.node.config.finality_pin.clone();
+        tokio::task::spawn_blocking(move || {
+            let capture = crate::checkpoint_capture::CheckpointCapture::load(
+                &home, anchor.0, anchor.1, anchor.2, pin,
+            )?
+            .ok_or_else(|| anyhow::anyhow!("transport proof import requires pinned finality"))?;
+            let (trust, epoch) = capture.planned_transition(change.cut, &participant)?;
+            crate::validator_transport::install_takeover_boundary_proof(
+                &home,
+                (anchor.0, anchor.1),
+                epoch.get(),
+                change.cut,
+                &evidence,
+                &trust,
+            )
+        })
+        .await
+        .map_err(|error| TermRefusal::Policy(format!("transport proof import stopped: {error}")))?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("transport proof import refused: {error:#}"))
+        })?;
+        Ok(())
+    }
+
+    /// Promote at a certified ML-DSA successor boundary using a rotated local voter key.
+    ///
+    /// The destination must already hold the successor evidence and the certified
+    /// seed in its local voter directory. The predecessor and successor retain the
+    /// stable validator identity in `keys`. The supplied term authorization must
+    /// name the exact boundary block. Preflight runs before accepting the term.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_planned(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<(), EmbedError> {
+        self.take_over_hybrid_planned_with_rpc(keys, authorization, None)
+            .await
+    }
+
+    /// Promote at the planned boundary and authenticate the new RPC listener.
+    #[cfg(feature = "post-quantum")]
+    pub async fn take_over_hybrid_planned_with_rpc(
+        &mut self,
+        keys: SoloKeys,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        let change = authorization.certificate.change;
+        if change.genesis_id != self.genesis_id {
+            return Err(TermRefusal::Policy(
+                "planned takeover belongs to another deployment".into(),
+            )
+            .into());
+        }
+        let epoch_length = std::num::NonZeroU64::new(self.node.genesis.blocks_per_epoch)
+            .ok_or(EmbedError::Config("epoch length must be nonzero"))?;
+        let anchor = (
+            vera_domain::BlockId(self.genesis_id),
+            epoch_length,
+            self.node.consensus_key,
+        );
+        let directory = self.node.data_dir.clone();
+        let pin = self.node.config.finality_pin.clone();
+        let identity = keys.public_key();
+        let transport_seed = self.node.config.transport.validator.clone();
+        let genesis_key = self
+            .node
+            .genesis
+            .validator_transport_keys()
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?
+            .and_then(|mut directory| directory.remove(&identity));
+        tokio::task::spawn_blocking(move || {
+            let trust = crate::checkpoint_capture::CheckpointCapture::verify_planned_voter(
+                &directory, anchor, pin, change.cut, &identity,
+            )?;
+            crate::validator_transport::verify_planned_promotion(
+                &directory,
+                (anchor.0, epoch_length),
+                change.cut,
+                &identity,
+                genesis_key.as_ref(),
+                transport_seed.as_ref(),
+                &trust,
+            )
+        })
+        .await
+        .map_err(|error| {
+            TermRefusal::Policy(format!("planned takeover preflight stopped: {error}"))
+        })?
+        .map_err(|error| {
+            TermRefusal::Policy(format!("planned takeover preflight failed: {error:#}"))
+        })?;
+        self.take_over_hybrid_with_rpc(keys, authorization, endpoint)
+            .await
+    }
+
+    /// Follow the holder under a hybrid certificate and its finalized cut.
+    #[cfg(feature = "post-quantum")]
+    pub async fn follow_hybrid(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.follow_hybrid_to(authorization, None).await
+    }
+
+    /// Follow a certified hybrid holder and migrate the host's shared clients.
+    #[cfg(feature = "post-quantum")]
+    pub async fn follow_hybrid_routed(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.running()?;
+        let rpc = authorization.rpc.as_ref().ok_or_else(|| {
+            TermRefusal::Policy("hybrid follower requires a signed RPC endpoint".into())
+        })?;
+        endpoint
+            .claim(&rpc.challenge)
+            .map_err(|error| TermRefusal::Policy(error.to_string()))?;
+        self.follow_hybrid_to(authorization, Some(endpoint)).await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn follow_hybrid_to(
+        &mut self,
+        authorization: crate::HybridTermAuthorization,
+        endpoint: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.running()?;
+        let holder = self.followed(&authorization.certificate.change)?;
+        let config = self.node.config.following(&holder.key)?;
+        self.node
+            .term
+            .accept(
+                Authorization::Hybrid(Box::new(authorization)),
+                Accept::Follow,
+            )
+            .await?;
+        self.restart_routed(config, endpoint).await?;
+        self.discarded()
+    }
+
+    /// Rebind host clients to the authenticated route for the local term.
+    #[cfg(feature = "post-quantum")]
+    pub async fn restore_hybrid_rpc(
+        &self,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        Ok(self
+            .node
+            .term
+            .restore_rpc_route(endpoint, self.rpc_addr())
+            .await?)
+    }
+
+    /// The newest accepted term change, irrespective of its signature suite.
+    #[must_use]
+    pub fn accepted_term_change(&self) -> Option<TermChange> {
+        #[cfg(feature = "post-quantum")]
+        if let Some(change) = self.committed_retired_follow {
+            return Some(change);
+        }
+        self.node.term.accepted_change()
+    }
+
+    /// Authenticate the current listener for another device’s fresh challenge.
+    #[cfg(feature = "post-quantum")]
+    pub async fn announce_hybrid_rpc(
+        &self,
+        challenge: alloy_primitives::B256,
+    ) -> Result<vera_domain::HybridRpcRoute, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self.node.term.rpc_route(address, challenge, None).await?)
+    }
+
+    /// Answer a route request only from a device with an active hybrid credential.
+    #[cfg(feature = "post-quantum")]
+    pub async fn answer_hybrid_rpc(
+        &self,
+        request: vera_domain::HybridRpcRequest,
+    ) -> Result<vera_domain::HybridRpcRoute, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self
+            .node
+            .term
+            .rpc_route(address, request.challenge, Some(Box::new(request)))
+            .await?)
+    }
+
+    /// Answer an enrolled device with a newer term and a challenge-bound listener.
+    #[cfg(feature = "post-quantum")]
+    pub async fn discover_hybrid_term(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> Result<crate::HybridTermAuthorization, EmbedError> {
+        self.running()?;
+        let address = self
+            .rpc_addr()
+            .ok_or_else(|| TermRefusal::Policy("the active device has no RPC listener".into()))?;
+        Ok(self.node.term.discover_hybrid_term(address, query).await?)
+    }
+
+    /// The newest accepted hybrid term and the evidence retained with it.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn hybrid_term_authorization(&self) -> Option<crate::HybridTermAuthorization> {
+        self.node.term.hybrid_authorization()
     }
 
     /// Follow the device that holds the term `certificate` starts.
@@ -293,9 +710,12 @@ impl EmbeddedNode {
         if self.node.config.switching.is_none() {
             return Err(TermRefusal::NotConfigured.into());
         }
-        let holder = self.followed(&certificate)?;
+        let holder = self.followed(&certificate.change)?;
         let config = self.node.config.following(&holder.key)?;
-        self.node.term.accept(certificate, Accept::Follow).await?;
+        self.node
+            .term
+            .accept(Authorization::Classical(certificate), Accept::Follow)
+            .await?;
         self.restart(config).await?;
         self.discarded()
     }
@@ -304,8 +724,7 @@ impl EmbeddedNode {
     /// gave an address for it and state does not hold it as removed at or
     /// below the cut. A holder this device cannot switch with is refused as
     /// [`Self::hand_over`] refuses such a successor.
-    fn followed(&self, certificate: &TermCertificate) -> Result<crate::Device, TermRefusal> {
-        let change = &certificate.change;
+    fn followed(&self, change: &TermChange) -> Result<crate::Device, TermRefusal> {
         if let Some(holder) = self.node.roster.holder(change) {
             return Ok(holder);
         }
@@ -366,6 +785,19 @@ impl EmbeddedNode {
     /// waits for either, so a caller dropped during a wait leaves both to
     /// [`Self::stop`].
     async fn restart(&mut self, config: EmbeddedConfig) -> Result<(), EmbedError> {
+        self.restart_routed(
+            config,
+            #[cfg(feature = "post-quantum")]
+            None,
+        )
+        .await
+    }
+
+    async fn restart_routed(
+        &mut self,
+        config: EmbeddedConfig,
+        #[cfg(feature = "post-quantum")] route: Option<vera_client::HybridRpcEndpoint>,
+    ) -> Result<(), EmbedError> {
         self.interrupted = true;
         let switch = Switch(self);
         switch.0.node.thread.halt().await?;
@@ -373,16 +805,36 @@ impl EmbeddedNode {
         let (node, mut ready) = launch::launch(config, rpc_socket)?;
         switch.0.node = node;
         switch.0.rpc = switch.0.node.thread.started(&mut ready).await?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(endpoint) = route {
+            switch
+                .0
+                .node
+                .term
+                .restore_rpc_route(endpoint, switch.0.rpc_addr())
+                .await?;
+        }
         switch.0.interrupted = false;
         Ok(())
     }
 
     /// Refuse a call on a node that a switch stopped and did not start again.
-    const fn running(&self) -> Result<(), EmbedError> {
+    fn running(&self) -> Result<(), EmbedError> {
         if self.interrupted {
             return Err(EmbedError::Interrupted);
         }
+        if let Some(retirement) = self.node.retirement.current() {
+            return Err(EmbedError::Term(retirement.refusal()));
+        }
         Ok(())
+    }
+
+    /// Watch the authenticated result of a planned local voter retirement.
+    ///
+    /// This does not consume the thread result or borrow the node during a wait.
+    #[must_use]
+    pub fn retirement_watch(&self) -> RetirementWatch {
+        self.node.retirement.clone()
     }
 
     /// Wait until the node stops on its own, which is always an error.
@@ -447,7 +899,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         .switching
         .as_ref()
         .map(|switching| device_id(&switching.device_key.public_key()));
-    let named = |certificate: &TermCertificate| this == Some(certificate.change.holder);
+    let named = |certificate: &Authorization| this == Some(certificate.change().holder);
     // A takeover this device accepted is later than a handover it announced.
     if record.taking_over.as_ref().is_some_and(named) {
         return Ok(());
@@ -456,9 +908,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         return Err(TermRefusal::HandedOver(Box::new(change)).into());
     }
     match record.deciding() {
-        Some(certificate) if !named(certificate) => {
-            Err(TermRefusal::Superseded(Box::new(certificate.clone())).into())
-        }
+        Some(certificate) if !named(certificate) => Err(certificate.superseded().into()),
         _ if record.followed => Err(TermRefusal::NotCertified.into()),
         _ => Ok(()),
     }
@@ -529,10 +979,13 @@ mod tests {
             refuse_role(&config),
             Err(EmbedError::Term(TermRefusal::HandedOver(_)))
         ));
-        record.taking_over = Some(certificate(2, this));
+        record.taking_over = Some(Authorization::Classical(certificate(2, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
-        record.taking_over = Some(certificate(2, B256::repeat_byte(8)));
+        record.taking_over = Some(Authorization::Classical(certificate(
+            2,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             refuse_role(&config),
@@ -559,13 +1012,16 @@ mod tests {
         refuse_role(&config).unwrap();
         record.followed = false;
 
-        record.certificate = Some(certificate(1, B256::repeat_byte(8)));
+        record.certificate = Some(Authorization::Classical(certificate(
+            1,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             EmbeddedNode::resume_stopped(&config),
             Err(EmbedError::Term(TermRefusal::Superseded(_)))
         ));
-        record.certificate = Some(certificate(1, this));
+        record.certificate = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         EmbeddedNode::resume_stopped(&config).unwrap();
         refuse_role(&config).unwrap();
@@ -590,7 +1046,7 @@ mod tests {
             Err(EmbedError::Term(TermRefusal::NotCertified))
         ));
         let mut record = TermRecord::load(directory.path()).unwrap();
-        record.taking_over = Some(certificate(1, this));
+        record.taking_over = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
     }
@@ -600,7 +1056,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (config, this) = switching(directory.path());
         TermRecord {
-            certificate: Some(certificate(1, this)),
+            certificate: Some(Authorization::Classical(certificate(1, this))),
             ..TermRecord::default()
         }
         .store(directory.path())

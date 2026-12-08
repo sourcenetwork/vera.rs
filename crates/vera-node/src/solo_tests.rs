@@ -155,3 +155,111 @@ fn a_resumed_start_still_rejects_a_different_identity() {
         Err(SoloError::Mismatch("chain identifier"))
     ));
 }
+
+#[test]
+fn hybrid_genesis_reopens_only_with_its_transport_seed_after_interruption() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config(directory.path());
+    let identity = identity();
+    let seed = crate::TransportSeed::new(zeroize::Zeroizing::new([17; 32]));
+    let wrong = crate::TransportSeed::new(zeroize::Zeroizing::new([18; 32]));
+    let (created, _) = super::prepare_solo_with_transport(&config, &identity, Some(&seed)).unwrap();
+    let directory_keys = created.validator_transport_keys().unwrap().unwrap();
+    assert_eq!(directory_keys.len(), 1);
+    let genesis = directory.path().join(GENESIS_FILE);
+    let pending = directory.path().join(PENDING_FILE);
+    let record = std::fs::read(&genesis).unwrap();
+    std::fs::rename(&genesis, &pending).unwrap();
+    for refused in [None, Some(&wrong)] {
+        assert!(matches!(
+            super::prepare_solo_with_transport(&config, &identity, refused),
+            Err(SoloError::Mismatch("validator transport key"))
+        ));
+        assert!(!genesis.exists());
+        assert_eq!(std::fs::read(&pending).unwrap(), record);
+    }
+    super::prepare_solo_with_transport(&config, &identity, Some(&seed)).unwrap();
+    assert_eq!(std::fs::read(&genesis).unwrap(), record);
+}
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn transport_capture_preparation_checks_the_stopped_home_and_boundary() {
+    use alloy_primitives::B256;
+    use commonware_glue::dkg::types::Payload;
+    use commonware_runtime::{Runner as _, buffer::paged::CacheRef, tokio};
+    use commonware_utils::{NZU16, NZU64, NZUsize};
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let seed = crate::TransportSeed::new(zeroize::Zeroizing::new([21; 32]));
+    let (mut genesis, _) =
+        super::prepare_solo_with_transport(&config(home), &identity(), Some(&seed)).unwrap();
+    genesis.blocks_per_epoch = 4;
+    std::fs::write(
+        home.join(GENESIS_FILE),
+        serde_json::to_vec(&genesis).unwrap(),
+    )
+    .unwrap();
+    let epoch = genesis.decode_epoch_info().unwrap().unwrap();
+    let block =
+        tokio::Runner::new(tokio::Config::new().with_storage_directory(home.join("commonware")))
+            .start(|context| async move {
+                let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
+                crate::native_genesis::load_or_create(&context, home, &genesis, &cache)
+                    .await
+                    .unwrap()
+            })
+            .with_payload(Payload::EpochInfo(epoch));
+    let genesis_id = block.id().0;
+    let expected_commitment = B256::repeat_byte(8);
+    let prepare = |genesis, commitment| {
+        crate::prepare_solo_transport_pin(home, genesis, NZU64!(1), commitment)
+    };
+    let pin = home.join("transport-activation.json");
+    let history_path = home.join("history");
+    std::fs::create_dir(&history_path).unwrap();
+    assert!(prepare(genesis_id, expected_commitment).is_err());
+    assert!(!history_path.join("regolith").exists());
+    assert!(!pin.exists());
+    drop(crate::FinalizedHistory::open(&history_path, &block).unwrap());
+
+    assert!(
+        prepare(B256::repeat_byte(9), expected_commitment)
+            .unwrap_err()
+            .to_string()
+            .contains("another solo deployment")
+    );
+    assert!(prepare(genesis_id, B256::ZERO).is_err());
+    assert!(!pin.exists());
+    prepare(genesis_id, expected_commitment).unwrap();
+    let installed = std::fs::read(&pin).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&installed).unwrap();
+    assert!(json["through_epoch"].is_null());
+    assert!(json["archive_url"].is_null());
+    assert_eq!(json["capture_only"], false);
+    assert!(!home.join("transport-evidence").exists());
+    prepare(genesis_id, expected_commitment).unwrap();
+    assert!(prepare(genesis_id, B256::repeat_byte(10)).is_err());
+    assert_eq!(std::fs::read(&pin).unwrap(), installed);
+
+    let history = crate::FinalizedHistory::open(&history_path, &block).unwrap();
+    let mut parent = genesis_id;
+    for height in 1..=2 {
+        let mut next =
+            vera_domain::testing::TestDeployment::new(55).block(height, parent, 0, B256::ZERO);
+        next.txs.clear();
+        next.receipt_commitment = vera_executor::receipt_commitment(100, &[]);
+        history.append_finalized(&next, &[], 100, None).unwrap();
+        parent = next.id().0;
+    }
+    drop(history);
+    std::fs::remove_file(&pin).unwrap();
+    assert!(
+        prepare(genesis_id, expected_commitment)
+            .unwrap_err()
+            .to_string()
+            .contains("activation boundary is already due")
+    );
+    assert!(!pin.exists());
+}

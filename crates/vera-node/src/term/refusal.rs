@@ -7,9 +7,16 @@ use vera_domain::{PublicKey, TermCertificate, TermChange, TermError};
 /// Why a device refuses to hand over, take over, follow or start in a term.
 #[derive(Debug, thiserror::Error)]
 pub enum TermRefusal {
+    /// The hybrid term query mailbox is at capacity.
+    #[cfg(feature = "post-quantum")]
+    #[error("hybrid term query service busy; retry later")]
+    HybridTermQueryBusy,
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,
+    /// A device could not authenticate its term probe.
+    #[error("cannot authenticate term probe: {0}")]
+    Transport(String),
     /// The key is not a device this one may switch with: the host gave no
     /// address for it, or the device list in state does not list it.
     #[error("device {0} is not one of the account's devices")]
@@ -47,6 +54,9 @@ pub enum TermRefusal {
         /// The newest term this device holds or has seen in a block.
         held: u64,
     },
+    /// No higher term can be represented.
+    #[error("the deployment has exhausted its term numbers")]
+    TermExhausted,
     /// This device approved another change for the term, or a change for a
     /// later term. It approves one change per term, and none below a term it
     /// approved a change for.
@@ -66,6 +76,20 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
+    /// The active voter completed an explicitly planned retirement.
+    #[error("planned ML-DSA voter retired at block {} before epoch {epoch}", cut.height)]
+    PlannedVoterRetirement {
+        /// Term of the certified final predecessor block.
+        term: u64,
+        /// Final predecessor block.
+        cut: vera_domain::TermCut,
+        /// First epoch the outgoing participant does not enter.
+        epoch: u64,
+    },
+    /// Another device holds a later hybrid-authorized term.
+    #[cfg(feature = "post-quantum")]
+    #[error("another device holds hybrid term {0}")]
+    SupersededHybrid(u64),
     /// This device followed the deployment as a backup and has accepted no
     /// certificate naming it since. It becomes active through a term
     /// certificate, or by resuming as the holder of its term

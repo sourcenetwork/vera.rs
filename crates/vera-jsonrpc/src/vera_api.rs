@@ -57,6 +57,70 @@ pub type ReceiptProofLookup = Arc<
         + Sync,
 >;
 
+/// Answer a signed term query using the server's bound listener address.
+#[cfg(feature = "post-quantum")]
+pub type HybridTermQueryCallback = Arc<
+    dyn Fn(
+            std::net::SocketAddr,
+            vera_domain::HybridTermQuery,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<serde_json::Value, RpcError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(feature = "post-quantum")]
+pub(crate) struct HybridTermApiImpl {
+    pub(crate) state: NodeState,
+    pub(crate) query: Option<(std::net::SocketAddr, HybridTermQueryCallback)>,
+}
+
+/// Public evidence for independently verifying an accepted hybrid term.
+#[cfg(feature = "post-quantum")]
+#[rpc(server, namespace = "vera")]
+pub(crate) trait HybridTermApi {
+    /// Return the latest accepted hybrid term and its exact-cut credentials.
+    #[method(name = "getHybridTermCertificate")]
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>>;
+
+    /// Return the active holder's authorization and a challenge-bound RPC route.
+    #[method(name = "answerHybridTermQuery")]
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value>;
+}
+
+#[cfg(feature = "post-quantum")]
+#[jsonrpsee::core::async_trait]
+impl HybridTermApiServer for HybridTermApiImpl {
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>> {
+        let certificate = self.state.hybrid_term_certificate();
+        if let Some(certificate) = &certificate {
+            vera_permission::encoded_size(
+                certificate,
+                vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES - 1024,
+            )
+            .map_err(permission::request_error)?;
+        }
+        Ok(certificate)
+    }
+
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value> {
+        let (address, answer) = self.query.as_ref().ok_or_else(|| {
+            jsonrpsee::types::ErrorObjectOwned::owned(
+                crate::error_codes::RESOURCE_UNAVAILABLE,
+                "hybrid term query requires a dialable RPC listener",
+                None::<()>,
+            )
+        })?;
+        Ok(answer(*address, query).await?)
+    }
+}
+
 /// Vera-specific JSON-RPC API trait.
 ///
 /// Provides methods specific to vera node operations.
@@ -168,11 +232,19 @@ pub trait VeraApi {
         minimum_height: U64,
     ) -> RpcResult<RecordResponse>;
 
+    /// Capture a device credential batch at the exact current finalized cut.
+    #[method(name = "getHybridTermEvidence")]
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence>;
+
     /// Return a retained ML-DSA proof for an exact committee epoch.
     ///
     /// Answers null when the node holds no proof for the epoch or serves no
-    /// committee evidence. `verad` installs no committee evidence lookup, so its
-    /// answer is always null.
+    /// committee evidence. `verad` serves the committee evidence it retains once
+    /// it runs ML-DSA-65 finality.
     #[method(name = "getMldsa65CommitteeEvidence")]
     async fn get_mldsa65_committee_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;
@@ -180,8 +252,8 @@ pub trait VeraApi {
     /// Return a retained proof for the exact validator transport epoch.
     ///
     /// Answers null when the node holds no proof for the epoch or serves no
-    /// transport evidence. `verad` installs no transport evidence lookup, so its
-    /// answer is always null.
+    /// transport evidence. `verad` serves the transport evidence it retains once
+    /// it runs ML-DSA-65 finality.
     #[method(name = "getMldsa65TransportEvidence")]
     async fn get_mldsa65_transport_evidence(&self, epoch: U64)
     -> RpcResult<Option<RecordResponse>>;
@@ -570,6 +642,15 @@ impl VeraApiServer for VeraApiImpl {
         let _request = self.state.permission_read_permit()?;
         self.current_record_proof(module, &key, minimum_height.to())
             .await
+    }
+
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence> {
+        let _request = self.state.permission_read_permit()?;
+        self.current_hybrid_term_evidence(cut, devices).await
     }
 
     async fn get_mldsa65_committee_evidence(

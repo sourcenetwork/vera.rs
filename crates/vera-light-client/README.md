@@ -3,7 +3,8 @@
 Proof-validated ACP reads for applications that gate on Vera state, such as
 DefraDB's query gate and Orbis's signing gate. It follows finalized headers,
 bounds revision freshness, tracks the active term and caches verified records.
-The crate was previously available from Backbone as `acp-light-client`.
+Consumers previously took this crate from the Backbone repository as
+`acp-light-client`; the API is unchanged apart from the crate name.
 
 ## Installation
 
@@ -86,11 +87,11 @@ verification before they can advance cached state.
 Build the client with the `post-quantum` feature for deployments that
 activate ML-DSA-65 finality. Provision the genesis identifier, epoch length,
 historical consensus key, activation epoch and initial checkpoint commitment
-from operator configuration. An RPC endpoint that serves committee evidence
-supplies the proofs for those pins through `vera_getMldsa65CommitteeEvidence`.
-`verad` does not serve it: the method answers null, and restoring from it fails
-with `Mldsa65EvidenceError::MissingArchivedEpoch`. Use a client and daemon built
-for the same Commonware state-proof format.
+from operator configuration. A node that runs ML-DSA-65 finality supplies the
+proofs for those pins through `vera_getMldsa65CommitteeEvidence` from the
+committee evidence it retains. A node without ML-DSA finality answers null, and
+restoring from it fails with `Mldsa65EvidenceError::MissingArchivedEpoch`. Use a
+client and daemon built for the same Commonware state-proof format.
 
 Use `VeraClient::restore_mldsa65_from_archive` to verify and persist the
 activation and any required successor committees in an `Mldsa65EvidenceStore`.

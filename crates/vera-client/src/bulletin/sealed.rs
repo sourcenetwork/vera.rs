@@ -101,8 +101,12 @@ impl crate::VeraClient {
         .await
     }
 
-    /// Seal a body for recipient bindings certified under deployment trust.
-    /// The publication's deployment and genesis must match the supplied trust.
+    /// Seal for readers whose key, device admission, and permission all verify at
+    /// one certified state root at or above the caller's minimum revision.
+    ///
+    /// The caller supplies deployment and genesis context, finality trust for
+    /// that deployment, and an authenticated freshness floor. A verified proof
+    /// can predate a later revocation. Retry if the proofs select different roots.
     pub async fn prepare_sealed_bulletin_post_with_trust(
         &self,
         publication: Publication<'_>,

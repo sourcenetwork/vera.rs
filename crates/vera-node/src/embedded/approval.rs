@@ -34,3 +34,20 @@ impl EmbeddedNode {
         Ok(self.node.term.approve(*change).await?)
     }
 }
+
+#[cfg(feature = "post-quantum")]
+impl EmbeddedNode {
+    /// Approve an exact finalized cut with the device's enrolled hybrid keys.
+    ///
+    /// Supply credential proofs for this device and the nominated holder in
+    /// ascending device order. If this device is the holder, supply one proof.
+    /// Classical and hybrid approvals share the same durable term journal.
+    pub async fn approve_hybrid_term(
+        &self,
+        change: &TermChange,
+        evidence: vera_permission::HybridTermEvidence,
+    ) -> Result<vera_domain::HybridDeviceApproval, EmbedError> {
+        self.running()?;
+        Ok(self.node.term.approve_hybrid(*change, evidence).await?)
+    }
+}

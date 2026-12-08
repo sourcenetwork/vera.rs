@@ -300,6 +300,8 @@ async fn an_interrupted_append_never_leaves_the_validated_head_ahead_of_the_reco
         head: Mutex::new((head.height, head.id())),
         #[cfg(feature = "post-quantum")]
         transition: None,
+        #[cfg(feature = "post-quantum")]
+        takeover_cut: None,
         metrics: None,
     };
     let next = next_heartbeat(&head);

@@ -41,7 +41,8 @@ Related repositories are independent checkouts; discover their paths rather than
 
 The development toolchain is pinned to Rust 1.99.1 in `rust-toolchain.toml`.
 Linux native-service CI covers module/storage checks, native lifecycle and
-recovery, crash injection, and a normal release build.
+recovery, the four-validator post-quantum scenarios (serially), crash
+injection, and a normal release build.
 A hosted macOS arm64 job runs the embedded node's test targets.
 
 ## Architecture
@@ -774,6 +775,39 @@ lower term reports their submissions (`EmbeddedNode::discarded`,
 cut. A device whose history left the holder's below the cut stops with
 `TermRefusal::Diverged`. Blocks carry no certificate, so re-execution alone accepts any term at or
 above the parent's. See `docs/active-term.md`.
+
+### Post-quantum (`post-quantum` feature, default in `vera-node`)
+
+Finality is BLS threshold until an operator-approved activation epoch and
+ML-DSA-65 attributable certificates after it: marshal holds both under
+Commonware's `simplex::scheme::either` (`RuntimeScheme`), and
+`runtime_engine::start` runs each epoch's Simplex on that epoch's scheme and
+lifts its notarizations, finalizations and nullifications. Activation needs
+enrolled voter keys (`verad stage-voter-key`), a BLS-certified
+`PublishMldsa65Checkpoint` and an independently provisioned
+`Mldsa65ActivationPin` (`mldsa65-activation.json`,
+`EmbeddedConfig::finality_pin`); later committees are published with
+`PublishMldsa65Successor` and verified one epoch at a time
+(`Mldsa65TransitionTrust`). `vera_permission::mldsa65` verifies that
+evidence, and `vera-domain` and `vera-permission` build for
+`wasm32-unknown-unknown` (checked in CI). Peers use SAKE V2 on
+`sake::Multi`: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
+(X25519 + ML-KEM-768) with a dedicated ML-DSA-65 transport key at scheme
+byte 1, chosen per peer from the certified transport directory or from
+genesis `validator_transport`; discovery records stay Ed25519-signed.
+Devices enroll their own ML-DSA-65 transport key per admission
+(`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
+signatures, at most four approvals. See docs/post-quantum.md.
+
+Commonware is pinned by revision to the temporary fork branch `vera/pq-glue`
+of `iverc/commonware-upstream` (the post-quantum stack, head of
+commonwarexyz/monorepo#5999, plus seven Glue commits: per-epoch engine,
+per-epoch probe verification, plan certificate codecs, boundary from
+marshal). `deny.toml` allows only that git source. Its storage, proof and
+handshake formats differ from Commonware 2026.10, so the daemon and every
+consumer move together on fresh state. A release depends only on a published
+Commonware. Per-peer upstream suites (`track_suites`), Falcon-512, the
+keyless handoff and majority term quorum are not on this line.
 
 ## Crate Structure
 

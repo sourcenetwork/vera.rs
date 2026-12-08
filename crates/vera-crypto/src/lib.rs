@@ -9,6 +9,7 @@ mod did_key;
 
 pub mod actor;
 pub mod bls;
+pub mod committee_scheme;
 pub mod jwt;
 #[cfg(feature = "post-quantum")]
 pub mod mldsa65;

@@ -144,6 +144,10 @@ pub enum ClientError {
     #[error(transparent)]
     Finalization(#[from] vera_domain::LightBlockError),
 
+    /// A committee record names a signature scheme this build does not verify.
+    #[error(transparent)]
+    CommitteeScheme(#[from] vera_domain::UnknownCommitteeScheme),
+
     /// Receipt evidence did not match finalized execution.
     #[error(transparent)]
     Receipt(#[from] vera_domain::ReceiptResponseError),
@@ -193,6 +197,20 @@ impl ClientError {
             Self::HistoryPruned { floor, message }
         } else {
             Self::Rpc { code, message }
+        }
+    }
+}
+
+#[cfg(feature = "post-quantum")]
+impl From<vera_permission::mldsa65::EvidenceError> for ClientError {
+    fn from(error: vera_permission::mldsa65::EvidenceError) -> Self {
+        use vera_permission::mldsa65::EvidenceError;
+        match error {
+            EvidenceError::Json(error) => error.into(),
+            EvidenceError::Proof(error) => error.into(),
+            EvidenceError::Finalization(error) => error.into(),
+            EvidenceError::Scheme(error) => error.into(),
+            EvidenceError::Invalid(message) => Self::InvalidResponse(message),
         }
     }
 }
@@ -320,18 +338,5 @@ mod tests {
     fn bls_error_display() {
         let err = ClientError::Bls("invalid key".into());
         assert_eq!(err.to_string(), "BLS error: invalid key");
-    }
-}
-
-#[cfg(feature = "post-quantum")]
-impl From<vera_permission::mldsa65::EvidenceError> for ClientError {
-    fn from(error: vera_permission::mldsa65::EvidenceError) -> Self {
-        use vera_permission::mldsa65::EvidenceError;
-        match error {
-            EvidenceError::Json(error) => error.into(),
-            EvidenceError::Proof(error) => error.into(),
-            EvidenceError::Finalization(error) => error.into(),
-            EvidenceError::Invalid(message) => Self::InvalidResponse(message),
-        }
     }
 }

@@ -6,6 +6,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::devices::DeviceError;
 pub use super::passkey_approval::PasskeyAssertion;
+use super::solo_successor::{
+    SoloSuccessor, SoloSuccessorContext, SoloSuccessorScope, staged_solo_successor_key,
+};
 use super::{Result, VeraError, VeraModule, operator_key};
 use crate::acp::{AcpModule, types::AcpParams};
 use crate::kv_store::ModuleKvStore;
@@ -189,6 +192,10 @@ pub enum AdministrativeCommand {
         /// Transport-domain commitment to the exact directory.
         checkpoint_digest: [u8; 32],
     },
+    /// Enroll or rotate a listed device's hybrid transport key using a possession proof.
+    EnrollDeviceTransportKey(Vec<u8>),
+    /// Stage the exact device-bound nomination for a future solo ML-DSA epoch.
+    StageSoloSuccessor(#[serde(with = "super::solo_successor::encoded")] Vec<u8>),
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -208,6 +215,11 @@ pub struct AdministrativeRequest {
 impl AdministrativeRequest {
     /// SHA-256 of the signing namespace followed by the Borsh-encoded request.
     pub fn signing_digest(&self) -> Result<[u8; 32]> {
+        if let AdministrativeCommand::StageSoloSuccessor(bytes) = &self.command
+            && bytes.len() != SoloSuccessor::ENCODED_BYTES
+        {
+            return Err(invalid("invalid solo successor length"));
+        }
         let mut hash = Sha256::new();
         hash.update(SIGNING_NAMESPACE);
         hash.update(borsh::to_vec(self).map_err(invalid)?);
@@ -284,6 +296,20 @@ impl VeraModule {
         genesis_id: [u8; 32],
         block: &Timestamp,
         signed: &SignedAdministrativeRequest,
+    ) -> Result<()> {
+        self.apply_administrative_request_with_solo_context(acp, genesis_id, block, signed, None)
+    }
+
+    /// Apply a signed administrative change with the authenticated solo context
+    /// of this block, if any. Derive the context from consensus and deployment
+    /// configuration before dispatching the request.
+    pub fn apply_administrative_request_with_solo_context(
+        &mut self,
+        acp: &mut AcpModule,
+        genesis_id: [u8; 32],
+        block: &Timestamp,
+        signed: &SignedAdministrativeRequest,
+        solo: Option<&SoloSuccessorContext>,
     ) -> Result<()> {
         let now = block.seconds;
         let mut state = self
@@ -427,9 +453,77 @@ impl VeraModule {
                 };
                 self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest, purpose)?;
             }
+            AdministrativeCommand::EnrollDeviceTransportKey(bytes) => {
+                self.enroll_device_transport(bytes, &genesis_id, request.sequence)?;
+            }
+            AdministrativeCommand::StageSoloSuccessor(bytes) => {
+                let solo =
+                    solo.ok_or_else(|| invalid("solo successor staging has no consensus context"))?;
+                self.stage_solo_successor(bytes, genesis_id, request.sequence, block, solo)?;
+            }
             _ => {}
         }
         self.store.put(STATE_KEY, encoded_state);
+        Ok(())
+    }
+
+    /// Read the exact nomination previously staged for an epoch.
+    pub fn staged_solo_successor(&self, epoch: u64) -> Result<Option<SoloSuccessor>> {
+        let Some(bytes) = self.store.get_ref(&staged_solo_successor_key(epoch)) else {
+            return Ok(None);
+        };
+        let nomination =
+            SoloSuccessor::decode(bytes).map_err(|error| VeraError::Corrupt(error.to_string()))?;
+        if nomination.binding.scope.successor_epoch != epoch {
+            return Err(VeraError::Corrupt(
+                "staged solo successor epoch differs from its record".into(),
+            ));
+        }
+        Ok(Some(nomination))
+    }
+
+    fn stage_solo_successor(
+        &mut self,
+        bytes: &[u8],
+        genesis_id: [u8; 32],
+        sequence: u64,
+        block: &Timestamp,
+        context: &SoloSuccessorContext,
+    ) -> Result<()> {
+        let nomination = SoloSuccessor::decode(bytes).map_err(invalid)?;
+        let scope = &nomination.binding.scope;
+        let epoch_length = context.blocks_per_epoch.get();
+        let epoch = scope.successor_epoch;
+        if epoch <= block.block_height / epoch_length || epoch.checked_mul(epoch_length).is_none() {
+            return Err(invalid(
+                "solo successor epoch must be a reachable future epoch",
+            ));
+        }
+        let key = staged_solo_successor_key(epoch);
+        if self.store.has(&key) {
+            return Err(invalid("a solo successor is already staged for this epoch"));
+        }
+        let device = self
+            .device_transport(&scope.nominated_device)
+            .map_err(device_refusal)?
+            .ok_or_else(|| {
+                invalid("the nominated device has no current certified transport credential")
+            })?;
+        nomination
+            .verify(
+                &SoloSuccessorScope {
+                    genesis_id,
+                    operator_sequence: sequence,
+                    nominated_device: scope.nominated_device,
+                    admission: device.admission,
+                    holder_term: context.holder_term,
+                    successor_epoch: epoch,
+                    outgoing_identity: context.outgoing_identity,
+                },
+                &device,
+            )
+            .map_err(invalid)?;
+        self.store.put(&key, bytes.to_vec());
         Ok(())
     }
 }
