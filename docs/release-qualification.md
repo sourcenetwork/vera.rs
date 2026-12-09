@@ -14,6 +14,8 @@ bulletin results. Acceptance requires a fresh two-device home, a certified
 stopped promotion using only the replacement's local keys, and verified
 post-cut history on both devices after restart. Record finality latency,
 network traffic, and certificate verification costs for the qualified build.
+Keep the existing opt-in sealed bulletin as the encrypted payload showcase.
+Its current publication, replica and readback checks remain in qualification.
 See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
 and [candidate measurements](post-quantum-measurements.md).
 
