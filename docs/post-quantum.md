@@ -280,15 +280,21 @@ for what works in a browser and what does not.
 
 ## Validator transport
 
-Peers authenticate with SAKE V2 over Commonware's `sake::Multi`. Two suites:
+The current Vera pin authenticates peers with SAKE V2 through Commonware's
+`sake::Multi`. SAKE (Simple Authenticated Key Exchange) authenticates both ends
+of a connection and establishes a shared session secret. V2 binds both peer
+names and the selected scheme to the signed handshake transcript. `sake::Multi`
+lets one node run the configurations needed for a rolling migration. Vera
+selects the permitted configuration from certified peer state.
 
 | Suite | Key exchange | Identity | SAKE V2 scheme byte |
 | --- | --- | --- | --- |
 | Classical | X25519 | Ed25519 validator key | 0 |
 | Hybrid | X-Wing (X25519 + ML-KEM-768) | dedicated ML-DSA-65 transport key | 1 |
 
-X-Wing (`peer_kem.rs`) keeps a session secret while either X25519 or
-ML-KEM-768 holds; Commonware ships ML-KEM-768 alone and no combiner. The
+Vera's `peer_kem.rs` supplies X-Wing to Commonware's generic key exchange.
+The hybrid combines X25519 and ML-KEM-768, so the key exchange can retain
+confidentiality if either component withstands attack. The
 transport key is separate from the finality and command keys. Discovery
 records stay signed by the Ed25519 identity, so a peer set can name a peer
 before its transport key is certified.
@@ -488,6 +494,27 @@ Vera needs and upstream does not carry yet:
 
 The fork changes no wire or storage format. `deny.toml` allows only this git
 source.
+
+### Upstream migration
+
+As of December 10, Commonware `main` includes
+[ML-DSA signatures and the Simplex scheme](https://github.com/commonwarexyz/monorepo/pull/6027),
+[generic SAKE key exchange](https://github.com/commonwarexyz/monorepo/pull/6030),
+and [ML-KEM](https://github.com/commonwarexyz/monorepo/pull/6031).
+[SAKE V2](https://github.com/commonwarexyz/monorepo/pull/6033) is open,
+[`sake::Multi`](https://github.com/commonwarexyz/monorepo/pull/6035) remains a
+draft, and [the migration example](https://github.com/commonwarexyz/monorepo/pull/6041)
+is also in draft. The latest published Commonware version is `2026.11.0`.
+
+1. Keep `d3966e7189` for the working 0.3.0 integration graph.
+2. When a compatible Commonware release is published, compare its handshake,
+   discovery and Glue APIs against Vera's uses. Check the four Glue changes
+   independently before dropping them. Preserve the X-Wing and certified
+   peer-suite behavior during the upgrade.
+3. Align the existing Vera, DefraDB and Gents branches in that order. Verify
+   the resolved registry dependency graph and repeat the handoff, hybrid
+   transport, recovery and measurement checks on the selected revisions.
+   See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
 
 The stack's storage formats differ from Commonware 2026.10: QMDB operations
 share one tag table, the authenticated journal no longer stores Merkle
