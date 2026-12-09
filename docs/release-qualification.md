@@ -56,6 +56,15 @@ shared accessor and carry the committee-history verification and hosted
 recovery APIs used by Gents. Qualify the final registry-only graph using the
 procedure below.
 
+The same acceptance test passed again in 161.39 seconds with DefraDB
+`07d82a12872795e868fddde490790b00c3e3ec8a` (tree
+`1633bbd36f32285e3c7a25257b41f1097c4dd841`). This is the #4005 head
+`57127d50a` plus the account-recovery alignment and a Regolith first-open
+fix for data directories that already contain host metadata. Vera, Gents
+and Commonware revisions stayed as listed above. The SHA-256 of the
+resolved Gents lockfile was
+`a707d1b24e7e7896b91aa56e18d84d76f21f3f94df1d07996e813153de56f768`.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
