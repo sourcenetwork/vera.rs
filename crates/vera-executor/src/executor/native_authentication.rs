@@ -58,6 +58,19 @@ pub(crate) fn command_key(
         .map_err(|error| ExecutionError::TxExecution(error.to_string()))
 }
 
+pub(crate) fn check_command_binding(
+    module: &VeraModule,
+    signer: &[u8; 48],
+    authenticated: Option<(u64, alloy_primitives::B256)>,
+) -> Result<(), ExecutionError> {
+    if command_key(module, signer)?.as_ref().map(binding) != authenticated {
+        return Err(ExecutionError::InvalidTx(
+            "native command key generation changed".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Authenticate against the command keys in the proposal's parent state.
 pub(crate) fn authenticate_native_tx(
     config: &ExecutionConfig,

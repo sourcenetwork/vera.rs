@@ -12,7 +12,9 @@ use vera_modules::native_account::NativeNonceStore;
 use vera_modules::vera::anchors::AnchorError;
 
 use crate::dispatch::{ANCHOR_ADDRESS, anchor::named_deployment};
-use crate::executor::native_authentication::{authenticate_native_tx, binding, command_key};
+use crate::executor::native_authentication::{
+    authenticate_native_tx, check_command_binding, command_key,
+};
 use crate::{ExecutionConfig, ExecutionError};
 
 /// Result of validating a request for mempool admission.
@@ -185,17 +187,11 @@ impl MempoolValidator {
         pre: &PreValidatedNativeTx,
     ) -> Result<TxValidationResult, ExecutionError> {
         if let Some(committed) = &self.committed {
-            let current = command_key(
+            check_command_binding(
                 &committed.read().expect("module state lock poisoned").vera,
                 &pre.command_signer,
-            )?
-            .as_ref()
-            .map(binding);
-            if current != pre.command_key {
-                return Err(ExecutionError::InvalidTx(
-                    "native command key generation changed".into(),
-                ));
-            }
+                pre.command_key,
+            )?;
         }
         let anchor = self.admit_anchor(pre)?;
         self.native_nonces

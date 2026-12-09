@@ -27,7 +27,9 @@ pub(crate) mod native_dispatch;
 pub(crate) mod native_outcome;
 
 use gas_budget::BlockGasBudget;
-use native_authentication::{AuthenticatedNativeTx, authenticate_native_tx, command_key};
+use native_authentication::{
+    AuthenticatedNativeTx, authenticate_native_tx, check_command_binding, command_key,
+};
 use native_dispatch::{NATIVE_TX_GAS_LIMIT, NativeCall, dispatch_native_call};
 use native_outcome::native_outcome;
 
@@ -182,8 +184,9 @@ impl VeraExecutor {
         let AuthenticatedNativeTx {
             native_tx,
             signer_did,
-            ..
+            command_key,
         } = authenticated;
+        check_command_binding(vera, &native_tx.bls_pubkey.0, command_key)?;
         nonce_store.check_and_increment(&signer_did, native_tx.nonce)?;
 
         let tx_hash = native_tx.tx_id().0;
@@ -650,6 +653,100 @@ mod tests {
             Err(ExecutionError::NonceMismatch { .. })
         ));
         assert_eq!(parallel.snapshot().modules.serialize_stores(), before);
+    }
+
+    #[test]
+    fn command_key_enrollment_invalidates_an_earlier_authentication() {
+        let executor = test_executor();
+        let (secret, public) = test_bls_keypair();
+        let bytes = signed_native_tx(&secret, &public, 0);
+        let mut vera = VeraModule::new();
+        let authenticated = authenticate_native_tx(&executor.config, &bytes, |signer| {
+            command_key(&vera, signer)
+        })
+        .unwrap();
+        let signer = authenticated.signer_did.clone();
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(&[19; 32]);
+        vera.seed_command_keys([(authenticated.native_tx.bls_pubkey.0, key.public_key())])
+            .unwrap();
+
+        let mut nonces = NativeNonceStore::default();
+        let result = executor.execute_authenticated_native_tx(
+            authenticated,
+            None,
+            &test_block_ctx(),
+            &mut AcpModule::new(),
+            &mut BulletinModule::new(),
+            &mut vera,
+            &mut nonces,
+        );
+        assert!(matches!(result, Err(ExecutionError::InvalidTx(message))
+            if message == "native command key generation changed"));
+        assert_eq!(nonces.get_nonce(&signer).unwrap(), 0);
+    }
+
+    #[test]
+    fn command_key_rotation_invalidates_an_earlier_authentication() {
+        use rand10::{SeedableRng as _, rngs::StdRng};
+        use vera_crypto::mldsa65::SigningKey;
+        use vera_domain::{HybridNativeTx, HybridSigningContext};
+        use vera_modules::vera::command_keys::CommandKeyChange;
+
+        let executor = test_executor().with_genesis_id([11; 32]);
+        let (secret, public) = test_bls_keypair();
+        let native = NativeTx::decode_wire(&signed_native_tx(&secret, &public, 0)).unwrap();
+        let worker = native.bls_pubkey.0;
+        let old_key = SigningKey::from_seed(&[19; 32]);
+        let new_key = SigningKey::from_seed(&[20; 32]);
+        let mut rng = StdRng::from_seed([21; 32]);
+        let mut vera = VeraModule::new();
+        vera.seed_command_keys([(worker, old_key.public_key())])
+            .unwrap();
+        let signed = HybridNativeTx::sign(
+            native,
+            &HybridSigningContext {
+                genesis_id: executor.config.genesis_id,
+                generation: 1,
+            },
+            |message| bls::sign(&secret, message),
+            &old_key,
+            &mut rng,
+        )
+        .unwrap()
+        .encode_wire()
+        .unwrap();
+        let authenticated = authenticate_native_tx(&executor.config, &signed, |signer| {
+            command_key(&vera, signer)
+        })
+        .unwrap();
+        let signer = authenticated.signer_did.clone();
+        let block = BlockExecCtx {
+            genesis_id: executor.config.genesis_id,
+            ..test_block_ctx()
+        };
+        let rotation =
+            CommandKeyChange::sign(&block.genesis_id, worker, 1, &new_key, &mut rng).unwrap();
+        vera.rotate_command_key(
+            &rotation,
+            &block.genesis_id,
+            block.timestamp.block_height,
+            &signer,
+        )
+        .unwrap();
+
+        let mut nonces = NativeNonceStore::default();
+        let result = executor.execute_authenticated_native_tx(
+            authenticated,
+            None,
+            &block,
+            &mut AcpModule::new(),
+            &mut BulletinModule::new(),
+            &mut vera,
+            &mut nonces,
+        );
+        assert!(matches!(result, Err(ExecutionError::InvalidTx(message))
+            if message == "native command key generation changed"));
+        assert_eq!(nonces.get_nonce(&signer).unwrap(), 0);
     }
 
     #[test]
