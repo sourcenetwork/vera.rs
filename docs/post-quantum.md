@@ -449,6 +449,21 @@ admission and the local transport key before connecting.
    home with sealed bulletin enabled, also verify encrypted publication and
    readback under the current authorization.
 
+For an account-approved recovery with the Gents app stopped on the backup,
+run this from the machine holding that backup and the account signer:
+
+```sh
+gents p2p recover-device --offline --home "$BACKUP_HOME" \
+  --expected-genesis "$VERA_GENESIS" --expected-holder "$BACKUP_DEVICE" \
+  --confirm-data-loss
+```
+
+Use the backup's registered Vera transport key for `BACKUP_DEVICE`. The
+command opens the local store, verifies the selected cut, and prints the
+recovery receipt. Compare the receipt's genesis and holder before reopening
+the app. Writes the backup never received can be lost with the outgoing
+holder, so confirm the chosen cut before running recovery.
+
 ### Liveness
 
 The account key certifies a takeover without the active device; a majority
