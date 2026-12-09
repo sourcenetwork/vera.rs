@@ -431,3 +431,24 @@ measurement output outside the checkout so it can record source cleanliness.
   coded proposal dissemination candidates (not built), preverification CPU,
   queue pressure, recovery time, and the fault exercises (unavailable
   providers, conflicting or malformed data, pruning and failover).
+
+
+### Development benchmark after command-binding validation
+
+[Run 48282938432](https://github.com/sourcenetwork/vera.rs/actions/runs/48282938432)
+measured merge checkout `9ac3cd4638f2685516de3d01717594f906e81497` on a shared
+hosted runner. Both phases used 32 hybrid request signers and four validators.
+
+| Measurement | BLS finality | ML-DSA-65 finality |
+| --- | ---: | ---: |
+| Committed requests/s, offered 40/s | 39.9 | 39.6 |
+| Write confirmation p95, offered 40/s | 246 ms | 266 ms |
+| Committed requests/s, 1,024-command burst | 126.6 | 95.8 |
+| Write confirmation p95, 1,024-command burst | 3,525 ms | 8,531 ms |
+| Loaded outbound bytes/block across all validators | 126,278 | 428,964 |
+| Median certificate verification | 917.9 µs | 116.4 µs |
+
+The burst offered 1,000 requests/s and all 1,024 finalized in each phase.
+One-minute host load during the burst was 3.56 for BLS and 5.28 for
+ML-DSA-65. These are development measurements on the pinned Git dependency.
+Repeat them with the release binary and the registry dependency graph.

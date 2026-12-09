@@ -31,6 +31,27 @@ successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
 digest of the daemon used for the measurements.
 
+### Development qualification on the pinned source
+
+The two-device Gents acceptance test
+`a_stale_stopped_backup_recovers_after_an_uncertified_attempt` passed in
+157.76 seconds with the following graph:
+
+| Component | Revision |
+| --- | --- |
+| Vera | `20b3b58b89` |
+| DefraDB | `c356c7d6e3` |
+| Gents | `080a2b3abc865404366c664fbbe824eb090fa301` |
+| Commonware | `d3966e7189e9043e3a012eeed133c6c0f32538d4` |
+
+This locked development run used local Vera and DefraDB source overrides.
+It exercised stopped promotion using the replacement's keys, restart of the
+former holder, agreement on the new history, settlement of a pending signed
+request once, new ACP grants and revocations, and sealed bulletin readback.
+The later DefraDB merge in [#4005](https://github.com/sourcenetwork/defradb.rs/pull/4005)
+is outside this result. Qualify the final registry-only graph using the
+procedure below.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
