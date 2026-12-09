@@ -245,14 +245,18 @@ fn a_handover_needs_a_current_successor_and_is_undone_by_resuming() {
     run_until(&laptop, |reached| reached > change.cut.height + 2);
     assert_eq!(laptop.term(), 0);
 
-    // A device that announced a handover may follow the successor before
-    // the certificate reaches it.
+    // The former holder cannot serve RPC while its announced handover is
+    // still uncertified. The timeout must leave the announcement resumable.
     let change = hand_over(&laptop, &second.key.public_key());
     block_on(laptop.stop()).unwrap();
-    let following = first.active.following(&second.key.public_key()).unwrap();
-    let laptop = block_on(EmbeddedNode::start(following)).unwrap();
-    assert_eq!(height(&laptop), change.cut.height);
-    block_on(laptop.stop()).unwrap();
+    let mut following = first.active.following(&second.key.public_key()).unwrap();
+    following.catch_up_timeout = Duration::from_secs(2);
+    let refused = block_on(EmbeddedNode::start(following))
+        .expect_err("an uncertified handover must not publish RPC readiness");
+    assert!(
+        matches!(&refused, EmbedError::Stopped(reason) if reason.contains("successor certificate did not arrive")),
+        "{refused}"
+    );
     assert_eq!(height(&phone), change.cut.height);
     // Nobody produced a block meanwhile. The device takes the handover back
     // and validates again on its newest block.
@@ -528,15 +532,16 @@ fn a_backup_that_holds_a_term_refuses_a_block_of_a_lower_one() {
         ),
         "{refused}"
     );
-    // The refused block stays behind in the stores, and the device refuses its source again.
-    assert!(matches!(
-        block_on(EmbeddedNode::start(second.backup)),
-        Err(EmbedError::Term(TermRefusal::LowerTerm {
-            term: 0,
-            held: 1,
-            ..
-        }))
-    ));
+    // After restart the old holder cannot supply an eligible bootstrap view.
+    // The backup must remain unavailable without a peer serving its held term.
+    let mut backup = second.backup;
+    backup.catch_up_timeout = Duration::from_secs(5);
+    let refused = block_on(EmbeddedNode::start(backup))
+        .expect_err("a backup must not start from a lower-term peer");
+    assert!(
+        matches!(&refused, EmbedError::Stopped(reason) if reason.contains("no peers answered the epoch probe")),
+        "{refused}"
+    );
     assert!(height(&laptop) > certificate.change.cut.height);
     block_on(laptop.stop()).unwrap();
 }

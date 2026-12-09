@@ -502,6 +502,11 @@ backup.take_over(certificate.clone()).await?;            // on the successor
 active.follow(certificate).await?;                       // on the device that handed over
 ```
 
+After an announced handover, a restart as a backup waits for the successor's
+certificate before exposing RPC. The startup deadline leaves the announcement
+in place. If no successor took over, `EmbeddedNode::resume_stopped` can undo the
+announcement and let the former holder validate again.
+
 The successor must be a device the host gave an address for
 (`Switching::devices`) and that state lists; any other key fails the call
 with `TermRefusal::UnknownDevice`, also when the account key is to approve
