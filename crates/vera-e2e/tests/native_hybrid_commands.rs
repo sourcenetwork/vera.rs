@@ -1803,13 +1803,12 @@ resources:
         let device_key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
         let device = device_key.verifying_key().to_bytes();
         let key = DeviceEncryptionKey::from_seed(&[9; 32]);
-        let sequence = joined
-            .read_administration_with_trust(next, &recovered)
-            .await
-            .unwrap()
-            .value
-            .unwrap()
-            .sequence;
+        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+        let (_, administration) = at_head(&joined, &store, &anchor, async |current, trust| {
+            joined.read_administration_with_trust(current, trust).await
+        })
+        .await;
+        let sequence = administration.value.unwrap().sequence;
         let add_device =
             administration::approve(&joined, AdministrativeCommand::AddDevice(device), sequence)
                 .await;
@@ -1833,7 +1832,6 @@ resources:
                     .success
             );
         };
-        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
         let (_, reader_key) = at_head(&joined, &store, &anchor, async |current, trust| {
             joined
                 .prepare_sealed_reader_with_trust(
