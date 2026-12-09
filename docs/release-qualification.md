@@ -25,6 +25,54 @@ successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
 digest of the daemon used for the measurements.
 
+### Final integration run
+
+Use the locked dependencies in three clean checkouts, with no local Cargo
+patches or unpublished Commonware sources. Record `git rev-parse HEAD` and
+the `Cargo.lock` SHA-256 in each checkout. Confirm the resolver selects one
+Commonware codec version from the registry across the three graphs.
+
+Run each command from the named repository. Save its output with the revision
+and lockfile digest for that checkout.
+
+**Vera**
+
+```sh
+cargo test --frozen -p vera-node --features fault-injection --test embedded_crash_term -- --test-threads=1
+RUST_LOG=warn,vera_storage=info VERAD_BINARY="$RELEASE_VERAD" \
+  cargo test --frozen -p vera-e2e --features sealed-bulletin,post-quantum \
+  --test native_hybrid_commands hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin -- --exact
+```
+
+Use the selected daemon binary for the four-validator case. It verifies the
+historical-to-ML-DSA transition, snapshot recovery and delivery of the same
+sealed envelope to the submitting node and a replica.
+
+**DefraDB**
+
+```sh
+cargo test --frozen -p defra-node --features embedded-vera --test embedded_vera offline_recovery_ -- --test-threads=1
+cargo test --frozen -p vera-embedded --features node --test hosted_node \
+  a_cold_host_verifies_committee_history_before_its_first_device_change -- --ignored --exact
+```
+
+These cases check backup recovery and cold committee verification through the
+first device change. The second test deliberately runs across 65 short epochs.
+
+**Gents**
+
+```sh
+cargo test --frozen -p gents-store --features vera --lib \
+  local::document_acp::offline_recovery::tests::a_stale_stopped_backup_recovers_after_an_uncertified_attempt -- --exact
+```
+
+Record both devices' certified term, holder, cut height and cut block. Record
+that the replacement had no historical validator key files after pairing,
+after stopped promotion and after restart. Include the exact-once signed
+request result, the fresh ACP write, and the bulletin fence independently
+verified by both devices. Save the wrong-fence and revoked-reader results
+alongside the successful readback.
+
 ## First release: crates and daemon artifacts
 
 The initial release targets native ACP v1, bulletin, identity, operator-managed
