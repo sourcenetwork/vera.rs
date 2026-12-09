@@ -39,7 +39,8 @@ the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
 --locked --format-version 1` output as `vera.json`, `defra.json`, and
 `gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
 for Gents. Verify that all resolved Commonware packages come from crates.io
-and that all three graphs use the same codec version.
+that each graph has one version per Commonware crate, and that the graphs
+agree on versions for every Commonware crate they share.
 
 ```sh
 jq -es '
@@ -48,7 +49,8 @@ jq -es '
   | ($graphs | length == 3)
     and ($graphs | all(all(.source == registry)))
     and ($graphs | all(map(select(.name == "commonware-codec")) | length == 1))
-    and ($graphs | flatten | map(select(.name == "commonware-codec") | .version) | unique | length == 1)
+    and ($graphs | all(group_by(.name) | all(length == 1)))
+    and ($graphs | flatten | group_by(.name) | all(map(.version) | unique | length == 1))
 ' vera.json defra.json gents.json
 ```
 
