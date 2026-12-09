@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rand::RngCore as _;
 use vera_crypto::mldsa65::{self, SigningKey};
-use vera_modules::vera::devices::DeviceTransportEnrollment;
+use vera_modules::vera::{devices::DeviceTransportEnrollment, mldsa65::ValidatorKeyEnrollment};
 use zeroize::Zeroizing;
 
 /// ML-DSA-65 transport seed owned by the host and shared with the node in memory.
@@ -93,6 +93,26 @@ impl TransportSeed {
             challenge,
             admission,
             seed,
+            &SigningKey::from_seed(self.bytes()),
+            &mut commonware_utils::sys_rng(),
+        )
+    }
+
+    /// Prove possession of the validator transport key from its protected seed.
+    pub fn validator_enrollment(
+        &self,
+        genesis: &[u8; 32],
+        sequence: u64,
+        address: [u8; 20],
+        identity: [u8; 32],
+        admission: u64,
+    ) -> Result<ValidatorKeyEnrollment, mldsa65::SignatureError> {
+        ValidatorKeyEnrollment::sign_transport(
+            genesis,
+            sequence,
+            address,
+            identity,
+            admission,
             &SigningKey::from_seed(self.bytes()),
             &mut commonware_utils::sys_rng(),
         )
