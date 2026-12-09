@@ -355,6 +355,46 @@ mod read_tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn native_reload_rejects_corrupt_sealed_reader() {
+        use commonware_runtime::{Runner as _, Supervisor as _, tokio as runtime};
+        use commonware_utils::NZU16;
+        use vera_modules::bulletin::keys::sealed_reader_key;
+
+        let directory = tempfile::tempdir().unwrap();
+        runtime::Runner::new(runtime::Config::new().with_storage_directory(directory.path()))
+            .start(|context| async move {
+                let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
+                let set = NativeStateSet::init(
+                    context.child("reload"),
+                    state_config("reload", cache),
+                    None,
+                )
+                .await;
+                assert!(load_modules(&set).await.is_ok());
+                let changes = [
+                    vec![],
+                    vec![(
+                        sealed_reader_key("bulletin/team", &[1; 32]),
+                        Some(vec![255]),
+                    )],
+                    vec![],
+                    vec![],
+                ];
+                set.apply(prepare(set.new_batches().await, changes).await.unwrap())
+                    .await;
+                assert!(set.finalize().await.durable().await);
+                let Err(error) = load_modules(&set).await else {
+                    panic!("native reload accepted a corrupt sealed reader");
+                };
+                assert!(
+                    matches!(&error, BackendError::Storage(message)
+                        if message.contains("sealed reader state is unreadable")),
+                    "{error}"
+                );
+            });
+    }
+
     #[tokio::test]
     async fn partial_partition_reads_never_hold_up_other_writers() {
         let databases = std::array::from_fn::<_, 4, _>(|_| Shared::new("query-test", ()));
