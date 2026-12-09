@@ -494,10 +494,13 @@ genesis record alongside finalized history is rejected. Restore a complete compa
   unlisted `Origin` is refused with `403`; clients that send no `Origin`
   (non-browser clients) are unaffected. A preflight takes no connection, call
   or proof slot, and the batch, body, subscription, connection and timeout
-  limits are unchanged. With an empty list the node sends no CORS headers
-  and answers no preflight, so a browser refuses a page's cross-origin HTTP
-  calls, and it accepts a WebSocket upgrade whatever its `Origin`. The
-  embedded node takes the same list as `EmbeddedConfig::rpc_allowed_origins`.
+  limits are unchanged. An empty list treats every origin as unlisted: no CORS
+  headers, refused preflights, and a `403` for a WebSocket upgrade that
+  carries any `Origin`. A browser sends `Origin` on every WebSocket
+  handshake, also to its own origin, so a page behind a same-origin reverse
+  proxy that opens a WebSocket needs its origin listed, or a proxy that drops
+  the header. The embedded node takes the same list as
+  `EmbeddedConfig::rpc_allowed_origins`.
 
 ## Resident memory and measured workloads
 

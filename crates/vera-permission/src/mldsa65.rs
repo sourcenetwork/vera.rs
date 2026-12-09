@@ -172,13 +172,19 @@ pub fn verify_mldsa65_activation_from_genesis(
 ///
 /// `evidence` is a JSON-encoded native record response captured before the successor
 /// epoch starts. The caller supplies a trusted verification policy for its predecessor.
+///
+/// A successor keeps its predecessor's signature scheme. In a home, where one
+/// listed device signs, the signer must be the device that holds the term of
+/// the certifying block as far as the policy's [`vera_domain::HomeTerms`] know
+/// it, and a committee that differs from its predecessor needs a known holder:
+/// a listed device that does not hold the term certifies no committee.
 pub fn verify_mldsa65_successor(
     evidence: &[u8],
     policy: &Mldsa65TransitionTrust,
     epoch: u64,
 ) -> Result<Mldsa65EpochTrust, EvidenceError> {
     let evidence = decode_checkpoint_evidence(evidence)?;
-    let block = policy.finalized_for_successor(&evidence.revision, epoch)?;
+    let (block, signer) = policy.finalized_for_successor(&evidence.revision, epoch)?;
     let key = successor_checkpoint_key(epoch);
     evidence.record.verify(
         block.module_state_root,
@@ -191,53 +197,70 @@ pub fn verify_mldsa65_successor(
         .value
         .as_deref()
         .ok_or(EvidenceError::Invalid("missing ML-DSA successor record"))?;
-    let checkpoint = if bytes.len() == 32 {
-        let previous = epoch
-            .checked_sub(1)
-            .and_then(|epoch| policy.checkpoint_at(epoch))
-            .ok_or(EvidenceError::Invalid("missing authenticated predecessor"))?;
-        let unchanged = PublishedCheckpoint {
-            genesis_id: policy.genesis().0.0,
-            epoch,
-            scheme: previous.scheme,
-            validators: previous
-                .validators
-                .iter()
-                .map(|(identity, public_key)| ValidatorKey {
-                    identity: identity
-                        .as_ref()
-                        .try_into()
-                        .expect("fixed-width Ed25519 identity"),
-                    public_key: *public_key,
-                })
-                .collect(),
-        };
-        if unchanged
-            .publication_digest()
-            .map_err(|_| EvidenceError::Invalid("invalid unchanged ML-DSA successor"))?
-            .as_slice()
-            != bytes.as_ref()
-        {
-            return Err(EvidenceError::Invalid(
-                "ML-DSA successor digest differs from predecessor",
-            ));
-        }
-        Mldsa65Checkpoint {
-            genesis: previous.genesis,
-            epoch,
-            scheme: previous.scheme,
-            validators: previous.validators.clone(),
-        }
-    } else {
-        decode_mldsa65_checkpoint(bytes)?
-    };
+    let previous = epoch
+        .checked_sub(1)
+        .and_then(|epoch| policy.checkpoint_at(epoch))
+        .ok_or(EvidenceError::Invalid("missing authenticated predecessor"))?;
+    let checkpoint = successor_checkpoint(bytes, previous, epoch)?;
     if checkpoint.genesis != policy.genesis() || checkpoint.epoch != epoch {
         return Err(EvidenceError::Invalid(
             "ML-DSA successor deployment or epoch differs",
         ));
     }
+    if checkpoint.scheme != previous.scheme {
+        return Err(LightBlockError::SchemeChange.into());
+    }
+    if let Some(signer) = &signer {
+        let changed = checkpoint.validators != previous.validators;
+        policy.home_terms().certifies(signer, changed)?;
+    }
     Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
         .map_err(|_| EvidenceError::Invalid("invalid certified ML-DSA successor"))
+}
+
+/// The committee of `epoch` that the successor record `bytes` states after
+/// `previous`: the full record, or `previous` again when the record is the
+/// 32-byte digest of an unchanged committee.
+pub fn successor_checkpoint(
+    bytes: &[u8],
+    previous: &Mldsa65Checkpoint,
+    epoch: u64,
+) -> Result<Mldsa65Checkpoint, EvidenceError> {
+    if bytes.len() != 32 {
+        return decode_mldsa65_checkpoint(bytes);
+    }
+    let unchanged = PublishedCheckpoint {
+        genesis_id: previous.genesis.0.0,
+        epoch,
+        scheme: previous.scheme,
+        validators: previous
+            .validators
+            .iter()
+            .map(|(identity, public_key)| ValidatorKey {
+                identity: identity
+                    .as_ref()
+                    .try_into()
+                    .expect("fixed-width Ed25519 identity"),
+                public_key: *public_key,
+            })
+            .collect(),
+    };
+    if unchanged
+        .publication_digest()
+        .map_err(|_| EvidenceError::Invalid("invalid unchanged ML-DSA successor"))?
+        .as_slice()
+        != bytes
+    {
+        return Err(EvidenceError::Invalid(
+            "ML-DSA successor digest differs from predecessor",
+        ));
+    }
+    Ok(Mldsa65Checkpoint {
+        genesis: previous.genesis,
+        epoch,
+        scheme: previous.scheme,
+        validators: previous.validators.clone(),
+    })
 }
 
 fn decode_checkpoint_evidence(evidence: &[u8]) -> Result<RecordResponse, EvidenceError> {

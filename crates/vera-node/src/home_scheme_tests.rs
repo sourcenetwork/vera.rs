@@ -329,6 +329,7 @@ fn the_portable_verifier_reads_the_certificate_the_node_assembles() {
         HomeSigner {
             device: home.identity(2),
             term: 5,
+            height: block.height,
         }
     );
     assert_eq!(
@@ -373,4 +374,61 @@ fn a_home_epoch_nests_under_the_committee_scheme_and_decodes_by_epoch() {
         Finalization::<Committee, ConsensusDigest>::decode_cfg(lifted.encode(), &unscheduled)
             .is_err()
     );
+}
+
+#[test]
+fn marshal_takes_a_finalization_from_the_holder_alone_past_the_cut() {
+    use commonware_consensus::simplex::types::Subject;
+    use commonware_cryptography::certificate::{Provider as _, Verifier as _};
+
+    let home = Home::new(3);
+    let removed = RemovedDevices::default();
+    let checkpoint = Mldsa65Checkpoint {
+        genesis: home.checkpoint.genesis,
+        epoch: home.checkpoint.epoch,
+        scheme: home.checkpoint.scheme,
+        validators: home.checkpoint.validators.clone(),
+    };
+    let trust = Mldsa65TransitionTrust::post_quantum_only(
+        Mldsa65EpochTrust::new(home.checkpoint.commitment(), checkpoint).unwrap(),
+        commonware_utils::NZU64!(25),
+    );
+    let epoch = Epoch::new(EPOCH);
+    let runtime = crate::runtime_scheme::RuntimeSchedule::new(Some(epoch), None);
+    runtime.install(&trust).unwrap();
+    let taken = |runtime: &crate::runtime_scheme::RuntimeSchedule, device: usize| {
+        let block = block(home.identity(device), 5);
+        let finalization = finalize(&home.signer(device, &removed), &block);
+        runtime.scoped(epoch).unwrap().verify_certificate(
+            &mut TestRng::new(6),
+            Subject::Finalize {
+                proposal: &finalization.proposal,
+            },
+            &either::Certificate::Right(finalization.certificate),
+            &Sequential,
+        )
+    };
+
+    // Before the node knows a holder, a block fetched from a peer stands on
+    // any listed key.
+    assert!(taken(&runtime, 0));
+
+    // The listed device 0 does not hold the term: what it finalized is not
+    // stored, whichever peer served it.
+    runtime.hold_term(home.identity(1), None);
+    assert!(!taken(&runtime, 0));
+    assert!(!taken(&runtime, 2));
+    assert!(taken(&runtime, 1));
+
+    // A node below the term's cut still fetches the earlier holders' blocks
+    // of the epochs through the cut; the sink judges each by its own term.
+    runtime.hold_term(home.identity(1), Some(epoch));
+    assert!(taken(&runtime, 0));
+    runtime.hold_term(home.identity(1), Some(Epoch::new(EPOCH - 1)));
+    assert!(!taken(&runtime, 0));
+
+    // A holder the committee does not list signs nothing there.
+    let unlisted = ed25519::PrivateKey::from_seed(999).public_key();
+    runtime.hold_term(unlisted, None);
+    assert!((0..3).all(|device| !taken(&runtime, device)));
 }

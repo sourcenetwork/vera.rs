@@ -11,6 +11,9 @@ pub struct BlockContext {
     pub timestamp: u64,
     /// Holder term carried by an actual consensus block. Dry runs may omit it.
     pub term: Option<u64>,
+    /// Consensus identity that proposed an actual consensus block. In a home
+    /// it is the device holding the block's term. Dry runs omit it.
+    pub proposer: Option<[u8; 32]>,
     /// Gas the block's requests may use in total.
     pub gas_limit: u64,
     /// True when re-executing a block for verification or finalization, as
@@ -30,6 +33,7 @@ impl BlockContext {
             height,
             timestamp,
             term: None,
+            proposer: None,
             gas_limit,
             is_verification: false,
             expected_module_state_root: None,
@@ -40,6 +44,13 @@ impl BlockContext {
     #[must_use]
     pub const fn with_term(mut self, term: u64) -> Self {
         self.term = Some(term);
+        self
+    }
+
+    /// Name the consensus identity that proposed the block.
+    #[must_use]
+    pub const fn with_proposer(mut self, proposer: [u8; 32]) -> Self {
+        self.proposer = Some(proposer);
         self
     }
 

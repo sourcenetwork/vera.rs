@@ -492,8 +492,8 @@ echoed, `Vary: Origin`, `POST`, `content-type`, max-age 600) and its responses
 carry `Access-Control-Allow-Origin`; credentials are never allowed. An
 unlisted origin gets no CORS header, a refused preflight and, on a WebSocket
 upgrade, a `403`; requests without `Origin` are unaffected. An empty list, the
-default, sends no CORS header and answers no preflight, and accepts a
-WebSocket upgrade whatever its `Origin`. See
+default, treats every origin as unlisted, so a WebSocket upgrade that carries
+an `Origin` is refused on it too. See
 docs/operating.md#configuration-knobs-operators-own.
 
 `vera-jsonrpc` serves HTTP + WebSocket JSON-RPC:
@@ -624,9 +624,12 @@ set beyond a tracked set's capacity leaves only the devices that were and
 remain admitted, and a node started with neither a backup nor `switching`
 admits no listed device. A device removed in state is dropped whatever the
 host lists, and readmitted only by `AddDevice`; every node refuses the
-finality signatures of a device its state holds as removed, the active
-device's included, so a home whose term holder is removed finalizes nothing
-until a term certificate names another device. A pre-admission lets a
+finality signatures of a device its state holds as removed. `RemoveDevice`
+naming the device that proposed the executing block, which in a home holds
+the block's term, is refused (`DeviceError::TermHolder`): the owner moves the
+term to another device first, with the account key when the holder is lost.
+The executor passes the block's leader to the identity module for this
+(`BlockContext::proposer`); it is not state. A pre-admission lets a
 newcomer catch up before the block that lists it, is not time-bounded and
 gives no say in a term change. `EmbeddedNode::set_devices` replaces the
 pre-admissions and the address book on a running node without storing them;
@@ -891,34 +894,71 @@ Every embedded home finalizes under the home rule
 one signature by any device voter key the epoch's certified record lists
 (`home_scheme.rs`; the signature carries the key's index). Genesis writes
 epoch 0's record, listing the creator's voter key, and each epoch's last
-block writes the next one's; a home refuses `PublishMldsa65Checkpoint` for
-finality and takes the transport one. A device is paired with `AddDevice` and then
+block writes the next one's; a home refuses `PublishMldsa65Checkpoint`,
+`PublishMldsa65Successor` and validator key enrollment for finality and
+takes the transport ones. A device is paired with `AddDevice` and then
 `EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`,
 both approved by the account key; the key counts from the epoch after the
 one that executes the enrollment and is dropped with the device. A client
 pins `home_activation_pin` or `home_trust_root` (`HomeTrustRoot`), both
 derived from the genesis record, and accepts a signature by any listed key;
-`EmbeddedNode::finality_pin` returns the same pin on every device. The
+`EmbeddedNode::finality_pin` returns the same pin on every device.
+A home's next committee is admitted on a rule every verifier shares
+(`vera_permission::verify_mldsa65_successor` over `vera_domain::HomeTerms`,
+the creator and the term changes the verifier holds): a successor never
+changes the scheme (`LightBlockError::SchemeChange`); its certifying block
+must lie where the terms held place a block of its term (not above the
+newest certificate, not at or below its own term's cut, not above a later
+term's cut); the block's signer must be the holder of its term when the
+verifier knows that holder; and a committee that differs from the one before
+needs that holder known, while an unchanged one, which the verifier holds
+already, is also taken from a listed key of a term whose holder it does not
+know. `Mldsa65EvidenceStore`,
+`Mldsa65LiveFinality` and the light client's `FollowedSchedule` take the
+terms with `with_home_terms` and `hold_term`, and the light client gives its
+schedule every certificate it verifies; a verifier without them follows a
+home only across unchanged committees of term 0. `advanceCommittee` applies
+the same rule with the creator its registration names
+(`FinalityRegistration::creator`, required for a home) and the terms the
+anchoring deployment recorded. The
 engine accepts votes only from the holder of the newest term the node knows
 (the creator in term 0, the newest stored certificate's holder later), and
 every node refuses devices its state holds as removed. Every node tracks
 that holder (a backup: the device it follows) as the only primary peer of
 every epoch and the epoch's participants and the devices as secondary peers,
-so it dials no device that only follows. A backup asks its peers on channel
-15 for the committee evidence of each epoch after the newest it verified.
+so it dials no device that only follows. A node keeps the change of every
+certificate it accepted in `term-holders.json`, so the holder of a replaced
+term stays known. A backup asks the device it follows on channel 15 for the
+committee evidence of the epoch after the newest it verified; it verifies an
+answer from that device alone, against the committee it holds and its terms,
+queues none, and after an answer that does not verify waits for its next
+ask. Committee evidence a later term voided is removed at start.
+Marshal takes a finalization from a peer only when the holder of the newest
+term the node knows signed it; in the epochs through the cut's, while the
+node's newest block is below the cut, any listed key verifies there and the
+sink decides. Before a finalized home block is acknowledged the sink
+requires the holder of its term to have certified it: its own finalization
+is signed by that holder, or, for a block marshal took as an ancestor, the
+finalization that certifies it is. A block of a term above the newest
+certificate (`LaterTerm`), of a term whose holder the node never learned
+(`HolderUnknown`), placed where the terms held allow none or whose signer
+cannot be named (`Unheld`), without a certifying finalization
+(`Uncertified`) or signed by another device (`NotTermHolder`) is refused on
+validators and backups alike. An epoch's last block without a finalization
+of its own must publish the committee the node already verified; evidence
+kept for an epoch that conflicts with the node's own finalized block is
+removed (`CommitteeConflict`, which does not mark the stores).
 A node judges the finalization it starts consensus on or synchronizes from
 (`home_floor.rs`): its epoch's committee must be certified and its signer
-listed there and the holder of the newest term the node knows, or, for the
-block the newest certificate cuts at, not another device than the holder of
-that block's term when the node knows it (term 0, the stored certificate's
-term, or the term a staged takeover replaces). A start on a refused floor
-fails; a backup offered a refused floor by a peer follows block by block
-instead of synchronizing by snapshot. A finalized home
-block signed by a device other than the holder of the block's term, when the
-node knows that holder (term 0 or its newest certificate's term), is refused
-before it is acknowledged with `TermRefusal::NotTermHolder { height, term,
-signer }`, on validators and backups alike; a block of a term between the
-two stands. A device starts as validator only as the creator with no stored
+listed there. A floor whose block the node holds is judged by that block's
+term and height. A reported floor is judged by its epoch: the holder of the
+newest term signs none below the cut's epoch, and the block the newest
+certificate cuts at lies in the cut's epoch and is not signed by another
+device than the holder of its term when the node knows it. The block a
+snapshot is taken at is judged again by term, height and signer at the
+handoff. A start on a refused floor fails; a backup offered a refused floor
+by a peer follows block by block instead of synchronizing by snapshot.
+A device starts as validator only as the creator with no stored
 certificate or as the holder its newest stored certificate names
 (`TermRefusal::NotCertified`). `take_over` and `follow` take a
 `TermAuthorization` (a `TermCertificate` the operator policy approved, or a

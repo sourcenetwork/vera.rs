@@ -19,7 +19,10 @@ impl HomeTrust {
             .unwrap()
             .expect("an embedded node runs a home");
         let directory = tempfile::tempdir().unwrap();
-        let store = vera_client::administration::Mldsa65EvidenceStore::new(directory.path());
+        // The tests read from the node they run, as a device reads from the
+        // one it follows.
+        let store = vera_client::administration::Mldsa65EvidenceStore::new(directory.path())
+            .with_home_terms(root.terms().from_followed_device());
         store
             .store_genesis_activation(&root.anchor, &root.committee)
             .unwrap();

@@ -94,6 +94,7 @@ fn any_listed_device_finalizes_and_is_named() {
             HomeSigner {
                 device: identities[index].clone(),
                 term: TERM,
+                height: block.height,
             }
         );
         assert_eq!(signer.check_holder(&identities[index]), Ok(()));

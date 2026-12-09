@@ -129,10 +129,14 @@ impl VeraModule {
                 term: revision.term,
             });
         }
-        if let (Some(term), Some(device)) = (&lineage.term, revision.certified_by.device())
-            && term.holder != device
+        let holder = match &lineage.term {
+            Some(term) => Some(term.holder),
+            None => registered.finality.and_then(|finality| finality.creator),
+        };
+        if let (Some(holder), Some(device)) = (holder, revision.certified_by.device())
+            && holder != device
         {
-            return Err(AnchorError::NotTermHolder { term: term.term });
+            return Err(AnchorError::NotTermHolder { term: certified });
         }
         if tip.is_some() && revision.ancestor != tip {
             return Err(AnchorError::NotDescendant {

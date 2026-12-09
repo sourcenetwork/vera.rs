@@ -111,6 +111,8 @@ impl TransportDirectory {
 
     /// Authenticate an explicit successor publication before its predecessor boundary.
     /// Boundary consumers still use [Self::verify_successor] to verify the exact cut.
+    /// In a home the publication must be certified by the device that holds the
+    /// certifying block's term, as `trust`'s [`vera_domain::HomeTerms`] know it.
     pub fn verify_successor_publication(
         &self,
         evidence: &[u8],
@@ -131,7 +133,11 @@ impl TransportDirectory {
         }
         let response: RecordResponse = serde_json::from_slice(evidence)?;
         vera_permission::encoded_size(&response.revision, vera_domain::LIGHT_BLOCK_RESPONSE_BYTES)?;
-        let block = trust.finalized_for_successor(&response.revision, epoch)?;
+        let (block, signer) = trust.finalized_for_successor(&response.revision, epoch)?;
+        // A home's listed device that does not hold the term publishes no directory.
+        if let Some(signer) = &signer {
+            trust.home_terms().certifies(signer, true)?;
+        }
         if block.height >= boundary
             || block.context.round.epoch().get().checked_add(1) != Some(epoch)
         {

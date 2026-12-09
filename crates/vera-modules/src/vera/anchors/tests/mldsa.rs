@@ -36,6 +36,8 @@ fn keyless(first: &PublishedCheckpoint) -> DeploymentRegistration {
         finality: Some(FinalityRegistration {
             epoch_length: 4,
             checkpoint: hex::encode(borsh::to_vec(first).unwrap()),
+            creator: (first.scheme == CommitteeScheme::HomeMlDsa65)
+                .then(|| first.validators[0].identity),
         }),
         ..registration(&key(1))
     }
@@ -73,6 +75,7 @@ fn a_home_is_registered_by_its_genesis_block_and_first_committee() {
             scheme: CommitteeScheme::HomeMlDsa65,
             root: B256::from(first.commitment()),
             known_epoch: 0,
+            creator: Some(B256::from(first.validators[0].identity)),
         })
     );
     assert_eq!(module.committee_at(&record, 0), Ok(first.clone()));
@@ -251,18 +254,27 @@ fn a_home_anchor_names_its_device_and_a_recorded_term_admits_only_its_holder() {
     let mut module = VeraModule::new();
     module.register_deployment(&keyless(&first), 1).unwrap();
 
-    // Without a term, any listed device's block is anchored, naming the device.
+    // Term 0 is the creator's: a block of it signed by another listed device
+    // is not anchored.
+    assert_eq!(
+        module.record_anchor(
+            &context(1),
+            &deployment,
+            &signed_by(revision(5, 0, 1), 1, 2),
+        ),
+        Err(AnchorError::NotTermHolder { term: 0 })
+    );
     let anchored = module
         .record_anchor(
             &context(1),
             &deployment,
-            &signed_by(revision(5, 0, 1), 1, 2),
+            &signed_by(revision(5, 0, 1), 1, 1),
         )
         .unwrap();
     assert_eq!(anchored.record.consensus_key, None);
     assert_eq!(
         anchored.record.certified_by.device(),
-        Some(B256::repeat_byte(2))
+        Some(B256::repeat_byte(1))
     );
     assert_eq!(
         AnchorRecord::decode(&deployment, &anchored.record.encode()),
@@ -283,7 +295,7 @@ fn a_home_anchor_names_its_device_and_a_recorded_term_admits_only_its_holder() {
             &deployment,
             &VerifiedTerm {
                 term: 1,
-                holder: B256::repeat_byte(1),
+                holder: B256::repeat_byte(2),
                 cut_height: 5,
                 cut_block: B256::repeat_byte(1),
             },
@@ -294,7 +306,7 @@ fn a_home_anchor_names_its_device_and_a_recorded_term_admits_only_its_holder() {
         module.record_anchor(
             &context(3),
             &deployment,
-            &signed_by(descendant(8, 1, 3, 5, 1), 2, 2)
+            &signed_by(descendant(8, 1, 3, 5, 1), 2, 1)
         ),
         Err(AnchorError::NotTermHolder { term: 1 })
     );
@@ -302,12 +314,12 @@ fn a_home_anchor_names_its_device_and_a_recorded_term_admits_only_its_holder() {
         .record_anchor(
             &context(3),
             &deployment,
-            &signed_by(descendant(8, 1, 3, 5, 1), 2, 1),
+            &signed_by(descendant(8, 1, 3, 5, 1), 2, 2),
         )
         .unwrap();
     assert_eq!(
         held.record.certified_by.device(),
-        Some(B256::repeat_byte(1))
+        Some(B256::repeat_byte(2))
     );
 
     // A fork signed by the other device is evidence, recorded with its signer.
@@ -315,10 +327,10 @@ fn a_home_anchor_names_its_device_and_a_recorded_term_admits_only_its_holder() {
         .record_fork(
             &context(4),
             &deployment,
-            &signed_by(revision(8, 1, 9), 2, 2),
+            &signed_by(revision(8, 1, 9), 2, 1),
         )
         .unwrap();
-    assert_eq!(fork.certified_by.device(), Some(B256::repeat_byte(2)));
+    assert_eq!(fork.certified_by.device(), Some(B256::repeat_byte(1)));
 }
 
 #[test]
@@ -331,7 +343,7 @@ fn only_a_threshold_anchor_needs_the_consensus_key() {
         .record_anchor(
             &context(1),
             &deployment,
-            &signed_by(revision(5, 0, 1), 1, 2),
+            &signed_by(revision(5, 0, 1), 1, 1),
         )
         .unwrap()
         .record;

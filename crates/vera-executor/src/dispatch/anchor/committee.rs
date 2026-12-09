@@ -1,14 +1,21 @@
 //! `advanceCommittee`: learning an anchored deployment's next ML-DSA-65
 //! committees, each certified by the committee before it.
+//!
+//! A home's committee is certified by one device. Only the device that holds
+//! the term of the certifying block counts: the creator its registration
+//! names in term 0, the holder a recorded term certificate names later.
 
 use std::num::NonZeroU64;
 
 use alloy_primitives::{B256, Bytes, FixedBytes};
 use alloy_sol_types::SolCall as _;
-use vera_domain::Mldsa65TransitionTrust;
+use commonware_codec::{Copying, DecodeExt as _};
+use vera_domain::{HomeTerms, Mldsa65TransitionTrust, PublicKey, TermChange, TermCut};
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::vera::VeraModule;
-use vera_modules::vera::anchors::{AnchorError, MAX_COMMITTEE_STEPS, abi::IAnchor};
+use vera_modules::vera::anchors::{
+    AnchorError, DeploymentRecord, MAX_COMMITTEE_STEPS, TermRecord, abi::IAnchor,
+};
 use vera_permission::RecordResponse;
 use vera_permission::mldsa65::{EvidenceError, verify_mldsa65_successor};
 
@@ -47,7 +54,9 @@ pub(super) fn advance(
         }
         let registered = module.registered_deployment(deployment)?;
         let predecessor = committee(module.committee_at(&registered, known)?)?;
-        let trust = Mldsa65TransitionTrust::post_quantum_only(predecessor, epoch_length);
+        let certifying = response.revision.artifacts()?.certified_term()?;
+        let trust = Mldsa65TransitionTrust::post_quantum_only(predecessor, epoch_length)
+            .with_home_terms(home_terms(module, &registered, certifying)?);
         let successor = verify_mldsa65_successor(evidence, &trust, epoch)?;
         known = module.record_committee(deployment, &published(successor.checkpoint()))?;
     }
@@ -63,4 +72,42 @@ pub(super) fn advance(
         IAnchor::advanceCommitteeCall::abi_encode_returns(&known),
         vec![log],
     ))
+}
+
+/// What this deployment holds of the terms of the home `registered`: its
+/// creator, the term certified last, and the term `certifying` when it was
+/// recorded. A deployment of validators has none.
+fn home_terms(
+    module: &VeraModule,
+    registered: &DeploymentRecord,
+    certifying: u64,
+) -> Result<HomeTerms, AnchorError> {
+    let Some(creator) = registered.finality.and_then(|finality| finality.creator) else {
+        return Ok(HomeTerms::unknown());
+    };
+    let creator =
+        PublicKey::decode(Copying(creator.as_slice())).map_err(|_| AnchorError::MalformedRecord)?;
+    let mut terms = HomeTerms::new(creator);
+    for term in [certifying, registered.term] {
+        if term == 0 || term > registered.term {
+            continue;
+        }
+        // A term between two recorded ones may never have been recorded.
+        if let Some(record) = module.term_record(&registered.deployment, term)? {
+            terms.hold(change(registered, &record));
+        }
+    }
+    Ok(terms)
+}
+
+fn change(registered: &DeploymentRecord, record: &TermRecord) -> TermChange {
+    TermChange {
+        genesis_id: registered.genesis_id,
+        term: record.term,
+        holder: record.holder,
+        cut: TermCut {
+            height: record.cut_height,
+            block: record.cut_block,
+        },
+    }
 }

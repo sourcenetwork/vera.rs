@@ -80,7 +80,9 @@ rule from genesis (`CommitteeScheme::HomeMlDsa65`, byte 2,
 voter, every listed device has its own ML-DSA-65 voter key
 ([device voter keys](consensus-membership.md#device-voter-keys)), the
 epoch's record lists every device voter key that counts, and one signature
-by any listed key finalizes. The signature is the key's index in the record
+by a listed key finalizes. Only the device holding a block's term signs it
+or certifies the next committee; a verifier applies that with the term
+certificates it holds. The signature is the key's index in the record
 (one byte) and its ML-DSA-65 signature over the finalize message, 3,310
 bytes, so every signature names the device that made it.
 
@@ -91,9 +93,13 @@ bytes, so every signature names the device that made it.
   voter key at that block, under the successor key of `E + 1`: the full
   record when it changed, its 32-byte digest when it did not. A device
   enrolled during `E` counts from `E + 1`; a removed device is dropped from
-  the record of `E + 1`. A home refuses `PublishMldsa65Checkpoint` for
-  finality, since its committees are these records, and takes the transport
-  checkpoint like any deployment.
+  the record of `E + 1`. A home refuses `PublishMldsa65Checkpoint`,
+  `PublishMldsa65Successor` and validator key enrollment for finality, since
+  its committees are these records, and takes the transport ones like any
+  deployment. `RemoveDevice` naming the device that proposed the executing
+  block, the holder of its term, is refused (`DeviceError::TermHolder`): its
+  key would leave the next committee and nothing would finalize until a
+  term change, so the term moves first.
 - Node: `home_scheme.rs` implements Commonware's certificate scheme for a
   home: one participant, quorum one, `is_attributable` true. Each
   post-quantum epoch's scheme is `either<ML-DSA committee, home>`, chosen by
@@ -111,17 +117,43 @@ bytes, so every signature names the device that made it.
   current epoch from that device. Devices asking each other about the term
   expect the asked device's own key. The finalization of
   the block consensus starts on is accepted by any listed key, since an
-  earlier term's holder may have signed it. Marshal accepts a certificate
-  by any listed key. Every node refuses, from the block that removed it, a
+  earlier term's holder may have signed it; it is judged as a floor.
+  Marshal takes a finalization a peer serves only from that holder too, so
+  a listed device that does not hold the term gets nothing stored on a
+  backup. A node whose newest block is below the cut of its newest
+  certificate still fetches the earlier holders' blocks: in the epochs
+  through the cut's any listed key verifies and the holder check below
+  decides. Every node refuses, from the block that removed it, a
   device its state holds as removed.
 - Holder check: before a finalized home block is acknowledged, a validator
-  or backup names the device that signed its finalization and refuses the
-  block with `TermRefusal::NotTermHolder { height, term, signer }` when it
-  knows the holder of the block's term (term 0, or the term of its newest
-  certificate) and the signer is another device. A block of a term between
-  the two, whose certificate the node replaced, stands, as does a block of a
-  later term it has not seen. The refusal stops the node and marks its
-  stores to be taken again from the holder.
+  or backup requires the holder of the block's term to have certified it.
+  A block with a finalization of its own needs that holder's signature. A
+  block marshal took as the ancestor of a certified one has none: the
+  finalization that certifies it must be signed by the holder of that
+  block's term, and the block must lie where the terms the node holds place
+  one of its term. The node keeps the change of every certificate it
+  accepted (`term-holders.json`), so replaced terms stay checked. Refused
+  with a `TermRefusal` are a signer that is another device
+  (`NotTermHolder { height, term, signer }`), a term above the newest
+  certificate (`LaterTerm`, which asks the other devices for it), a term
+  whose holder the node never learned (`HolderUnknown`), a block misplaced
+  against a cut or whose signer cannot be named (`Unheld`) and one without
+  a certifying finalization (`Uncertified`). The refusal stops the node;
+  all but `LaterTerm` mark its stores to be taken again from the holder.
+- Next committee: `verify_mldsa65_successor` admits the committee of
+  `E + 1` from the record a block of `E` proves, under the committee of
+  `E`. In a home the certifying block must lie where the verifier's terms
+  (`HomeTerms`: the creator and the term changes it holds) place one of its
+  term; its signer must be the holder of that term when the verifier knows
+  the holder; a committee that differs from the one before needs the holder
+  known, while an unchanged one is also taken from a listed key of a term
+  whose holder the verifier does not know; and a successor never changes
+  the scheme. A listed device
+  that does not hold the term therefore cannot add a key of its own. An
+  epoch's last block that reaches the node without a finalization must
+  publish the committee the node verified already, and evidence kept for
+  an epoch that conflicts with the node's own finalized block is removed
+  (`TermRefusal::CommitteeConflict`).
 - Devices: the creating device generates its voter key at the first start
   (`mldsa65-voters/`, before the genesis record is published) and genesis
   lists it. A paired device is listed with `AddDevice` and enrolls its key
@@ -135,22 +167,32 @@ bytes, so every signature names the device that made it.
   the genesis record and the genesis block id, so no device vouches for it;
   `EmbeddedNode::finality_pin` returns the same pin on every device. Later
   committees come from `vera_getMldsa65CommitteeEvidence`, each certified by
-  its predecessor. Nodes answer the same evidence on p2p channel 15, and a
-  backup asks its peers there for each committee after the newest it
-  verified, so one that starts behind the deployment verifies its later
-  epochs without an RPC source.
+  its predecessor under the rule above. A client gives its store or
+  schedule the creator (`HomeTrustRoot::terms`) and each term certificate
+  it verified (`with_home_terms`, `hold_term`); without them it follows a
+  home only across unchanged committees of term 0. Nodes answer the same
+  evidence on p2p channel 15, and a backup asks the device it follows there
+  for the committee after the newest it verified, so one that starts behind
+  the deployment verifies its later epochs without an RPC source. It
+  verifies an answer from that device alone, queues none, and after an
+  answer that does not verify waits for its next ask.
 - Floor: a node starts consensus on the finalization of a block, its own
   newest or one a peer reported, and judges it first (`home_floor.rs`),
   since Simplex refuses a floor its scheme does not verify and snapshot
   synchronization skips the term checks that run block by block. The
   certified committees must cover the floor's epoch (`Uncovered`) and list
-  its signer (`NotListed`), and the signer must hold the newest term the
-  node knows. The block the newest certificate cuts at was finalized in an
-  earlier term: it stands unless the node knows that term's holder (term 0,
-  the stored certificate's term, or the term a staged takeover replaces)
-  and another device signed it (`NotHolder`). Any other floor by an earlier
-  holder is refused, as `AboveCut` when its epoch begins above the cut. A
-  start on a refused floor fails before consensus opens.
+  its signer (`NotListed`). A floor whose block the node holds, its own
+  newest, is judged by that block's term and height against the terms the
+  node holds (`Unheld`). A finalization carries neither, so a reported
+  floor is judged by its epoch: the signer must hold the newest term the
+  node knows and the epoch must not lie below the cut's (`BelowCut`). The
+  block the newest certificate cuts at was finalized in an earlier term: it
+  lies in the cut's epoch (`CutEpoch`) and stands unless the node knows
+  that term's holder and another device signed it (`NotHolder`). Any other
+  floor by an earlier holder is refused, as `AboveCut` when its epoch
+  begins above the cut. The block a snapshot is taken at is judged again by
+  term, height and signer once it is fetched. A start on a refused floor
+  fails before consensus opens.
 - Restart behind retention: a home's backup restarted behind the active
   device's retention first certifies the later committees from that
   evidence, waiting for its peers to send them, then asks the device it
@@ -219,8 +261,9 @@ committee before it and keeps it in memory. `Mldsa65LiveFinality` and
 or submit requests. A page on another origin reaches the node's RPC when the
 node lists that origin in `[rpc] allowed_origins` (see
 [operating.md](operating.md#configuration-knobs-operators-own)); without it the
-node sends no CORS headers and a page needs the same origin, for instance
-through a reverse proxy. Commonware enables `getrandom`'s JavaScript backend on
+node sends no CORS headers and refuses a WebSocket upgrade that carries an
+`Origin`, so a page needs the same origin for HTTP, for instance through a
+reverse proxy, and its origin listed for a WebSocket. Commonware enables `getrandom`'s JavaScript backend on
 `wasm32`, so the application needs no `getrandom` feature of its own.
 
 CI builds the three crates for `wasm32-unknown-unknown`, runs strict Clippy on

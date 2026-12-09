@@ -144,8 +144,18 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> 
         self
     }
 
-    const fn block_context(&self, height: u64, timestamp: u64, term: u64) -> BlockContext {
-        BlockContext::new(height, timestamp, self.gas_limit).with_term(term)
+    fn block_context(
+        &self,
+        consensus: &ConsensusContext,
+        height: u64,
+        timestamp: u64,
+        term: u64,
+    ) -> BlockContext {
+        let mut proposer = [0; 32];
+        proposer.copy_from_slice(consensus.leader.as_ref());
+        BlockContext::new(height, timestamp, self.gas_limit)
+            .with_term(term)
+            .with_proposer(proposer)
     }
 
     async fn re_execute(
@@ -157,7 +167,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> 
             return Err(AppError::RootMismatch("storage layout"));
         }
         let context = self
-            .block_context(block.height, block.timestamp, block.term)
+            .block_context(&block.context, block.height, block.timestamp, block.term)
             .with_verification()
             .with_expected_module_state_root(block.module_state_root);
         let executed = Box::pin(D::execute(&self.executor, batches, &context, &block.txs)).await?;
@@ -291,7 +301,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
         let timestamp = now_secs()
             .max(parent.timestamp)
             .min(parent.timestamp.saturating_add(self.timestamp_step));
-        let block_context = self.block_context(height, timestamp, term);
+        let block_context = self.block_context(&consensus_context, height, timestamp, term);
         let exec_start = Instant::now();
         let executed =
             match Box::pin(D::execute(&self.executor, batches, &block_context, &txs)).await {

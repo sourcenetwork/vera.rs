@@ -154,15 +154,32 @@ async fn any_admits_every_origin_by_echo() {
 }
 
 #[tokio::test]
-async fn closed_policy_changes_nothing() {
+async fn closed_policy_sends_no_cors_headers_over_http() {
     let (response, calls) = answer(&[], preflight_request(APP)).await;
     assert_eq!(calls, 1);
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert!(response.headers().is_empty());
-    let (response, _) = answer(&[], request(Method::POST, Some(APP)).body(()).unwrap()).await;
-    assert!(response.headers().is_empty());
-    let (response, calls) = answer(&[], upgrade_request(Some(APP))).await;
+    let (response, calls) = answer(&[], request(Method::POST, Some(APP)).body(()).unwrap()).await;
     assert_eq!(calls, 1);
+    assert_eq!(header(&response, ACCESS_CONTROL_ALLOW_ORIGIN), None);
+    assert!(response.headers().is_empty());
+    let (response, calls) = answer(&[], request(Method::POST, None).body(()).unwrap()).await;
+    assert_eq!((calls, response.status()), (1, StatusCode::OK));
+}
+
+#[tokio::test]
+async fn closed_policy_refuses_a_websocket_upgrade_that_names_an_origin() {
+    for origin in [APP, "http://localhost:5173", "null"] {
+        let (response, calls) = answer(&[], upgrade_request(Some(origin))).await;
+        assert_eq!(calls, 0, "{origin}");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+        assert_eq!(header(&response, ACCESS_CONTROL_ALLOW_ORIGIN), None);
+    }
+    let (response, calls) = answer(&[], upgrade_request(None)).await;
+    assert_eq!(
+        calls, 1,
+        "a client that is not a browser page sends no origin"
+    );
     assert!(response.headers().is_empty());
 }
 

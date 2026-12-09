@@ -64,4 +64,13 @@ impl FinalizedArtifacts {
         let certified = self.descendants.last().unwrap_or(&self.block);
         Ok(super::decode_block(certified)?.context.round.epoch().get())
     }
+
+    /// Term of the certified block, as that block states it. Nothing is
+    /// verified: a verifier uses it to look up the term's holder before it
+    /// judges the certificate's signer.
+    pub fn certified_term(&self) -> Result<u64, LightBlockError> {
+        self.check_limits()?;
+        let certified = self.descendants.last().unwrap_or(&self.block);
+        Ok(super::decode_block(certified)?.term)
+    }
 }

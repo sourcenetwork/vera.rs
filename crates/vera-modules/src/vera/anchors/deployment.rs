@@ -100,6 +100,7 @@ impl DeploymentRecord {
                     || finality.known_epoch < finality.activation_epoch
                     || (finality.activation_epoch > 0 && record.consensus_key.is_none())
                     || (finality.is_home() && !record.devices.is_empty())
+                    || finality.is_home() != finality.creator.is_some()
             })
         {
             return Err(AnchorError::MalformedRecord);
@@ -177,6 +178,7 @@ impl VeraModule {
                 scheme: first.scheme,
                 root: B256::from(first.commitment()),
                 known_epoch: first.epoch,
+                creator: registered.creator.map(B256::from),
             });
         let deployment = match (&consensus_key, &finality) {
             (Some(key), _) => deployment_id(key),
@@ -195,8 +197,17 @@ impl VeraModule {
             }
             Some(existing) => match (existing.finality, finality) {
                 (Some(held), Some(stated))
-                    if (held.root, held.epoch_length, held.activation_epoch)
-                        == (stated.root, stated.epoch_length, stated.activation_epoch) =>
+                    if (
+                        held.root,
+                        held.epoch_length,
+                        held.activation_epoch,
+                        held.creator,
+                    ) == (
+                        stated.root,
+                        stated.epoch_length,
+                        stated.activation_epoch,
+                        stated.creator,
+                    ) =>
                 {
                     (existing.registered_at, existing.term, Some(held))
                 }

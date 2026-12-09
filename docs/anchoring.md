@@ -40,7 +40,7 @@ S's operators register a deployment before anything of it is anchored, with an
 | Field | Meaning |
 |---|---|
 | `consensus_key` | D's consensus key, 96 bytes in lowercase hexadecimal; absent for a deployment that finalizes with ML-DSA-65 from genesis |
-| `finality` | For a deployment that finalizes with ML-DSA-65: `epoch_length`, the blocks per epoch of D's genesis, and `checkpoint`, the committee record of D's first ML-DSA epoch (Borsh `PublishedCheckpoint`, lowercase hexadecimal): a home's genesis record, or the activation record D published under BLS |
+| `finality` | For a deployment that finalizes with ML-DSA-65: `epoch_length`, the blocks per epoch of D's genesis, and `checkpoint`, the committee record of D's first ML-DSA epoch (Borsh `PublishedCheckpoint`, lowercase hexadecimal): a home's genesis record, or the activation record D published under BLS. For a home also `creator`, the device its genesis registry names (32 bytes, lowercase hexadecimal), which holds term 0 and must be listed in that record; absent otherwise |
 | `genesis_id` | Identifier of D's genesis block, which D's term certificates name |
 | `operators` | D's operator policy, which approves D's term certificates |
 | `devices` | Transport keys of D's devices, a majority of which approves a term certificate: valid Ed25519 keys, ascending, without duplicates, at most 16; may be empty, and must be for a home, whose devices are its committee records' |
@@ -81,8 +81,14 @@ committee) proven at the last block of the epoch before, certified by that
 epoch's committee. S takes them in order: evidence of an epoch S already holds
 is skipped, so two submitters advancing at once both succeed; evidence of an
 epoch past the next one is refused with `not_found`, and evidence that does
-not verify under the committee S holds with `invalid_proof`. The call returns
-the latest epoch S holds afterwards.
+not verify under the committee S holds with `invalid_proof`. A home's
+committee that differs from the one before is admitted only when the holder
+of the certifying block's term signed that block: the registration's
+`creator` in term 0, and the holder a term S recorded names later. A block
+of a term S has not recorded, or placed against a recorded cut, certifies
+nothing, an unchanged committee included; a successor that changes the
+scheme is refused. An anchor of term 0 is likewise the
+creator's. The call returns the latest epoch S holds afterwards.
 
 A dedicated call, rather than successors carried by each anchor, keeps an
 anchor's size and price that of one certificate, and lets anyone with a grant
