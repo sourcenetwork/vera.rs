@@ -27,6 +27,10 @@ use vera_node::{EmbedError, EmbeddedNode, TermRefusal};
 
 #[test]
 fn a_handover_killed_once_announced_is_certified_on_the_next_start() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     const TEST: &str = "a_handover_killed_once_announced_is_certified_on_the_next_start";
     if let Some(spec) = child() {
         let [first, second] = spec.pair();

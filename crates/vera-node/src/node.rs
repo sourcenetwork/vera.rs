@@ -2090,6 +2090,7 @@ pub async fn run_node_with_options(
 
     #[cfg(feature = "post-quantum")]
     let term_query = seat.as_ref().map(crate::term::TermControl::for_seat);
+    let following_announced_handover = is_backup && term_record.handed_over.is_some();
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
             signer: switching.device_key.signer(),
@@ -2167,6 +2168,24 @@ pub async fn run_node_with_options(
             return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
         }
         () = crate::replay::replayed(&block_index, stored, crate::replay::LIMIT) => {}
+    }
+
+    if ready.is_some() && following_announced_handover {
+        // A restarted former holder must learn the successor certificate
+        // before exposing RPC. The certified restart may need to rewind.
+        let deadline = Duration::from_millis(snapshot.initialization_timeout_ms);
+        ::tokio::select! {
+            biased;
+            result = &mut startup_actors => {
+                anyhow::bail!("validator actor stopped while following a handover: {result:?}");
+            }
+            Some(refusal) = term_refusals.recv() => {
+                return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
+            }
+            _ = ::tokio::time::sleep(deadline) => {
+                anyhow::bail!("successor certificate did not arrive before the handover startup deadline");
+            }
+        }
     }
 
     let rpc_server = RpcServer::with_state_provider(node_state, rpc_addr, state_provider)
