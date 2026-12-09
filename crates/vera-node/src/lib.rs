@@ -17,6 +17,7 @@ pub use checkpoint_capture::{
 };
 
 mod activation;
+mod home_boundary;
 mod home_floor;
 mod home_scheme;
 mod voter_key;

@@ -1453,10 +1453,20 @@ pub async fn run_node_with_options(
 
     let (application, application_ready) = crate::ready_application::ReadyApplication::new(
         crate::idle_pacing::IdlePacing::new(
-            reshare::Application::new(
+            crate::home_boundary::HomeBoundary::new(
+                reshare::Application::new(
+                    stateful_mailbox.clone(),
+                    reshare_mailbox.clone(),
+                    blocks_per_epoch,
+                ),
                 stateful_mailbox.clone(),
-                reshare_mailbox.clone(),
-                blocks_per_epoch,
+                is_home_validator.then(|| crate::home_boundary::Carried {
+                    reshare: reshare_mailbox.clone(),
+                    genesis: epoch_info.clone(),
+                    history: history.clone(),
+                    participants: participants_provider.clone(),
+                    blocks_per_epoch,
+                }),
             ),
             mempool.clone(),
             solo_pacing.map_or(Duration::ZERO, |pacing| pacing.idle),
