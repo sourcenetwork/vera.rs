@@ -1,4 +1,3 @@
-use borsh::BorshDeserialize;
 use sha2::{Digest, Sha256};
 
 use super::reader_possession::ReaderPossessionScope;
@@ -277,13 +276,11 @@ impl BulletinModule {
     }
 
     fn sealed_reader(&self, namespace: &str, device: &[u8; 32]) -> Result<Option<RegisteredKey>> {
-        self.store
-            .get_ref(&keys::sealed_reader_key(namespace, device))
-            .map(|bytes| {
-                RegisteredKey::try_from_slice(bytes)
-                    .map_err(|error| BulletinError::State(error.to_string()))
-            })
-            .transpose()
+        self.get_record(
+            &keys::sealed_reader_key(namespace, device),
+            |record: &RegisteredKey| keys::sealed_reader_key(namespace, &record.recipient.device),
+        )
+        .map_err(|error| BulletinError::CorruptSealedReaderState(error.to_string()))
     }
 }
 
@@ -292,6 +289,50 @@ mod tests {
     use super::*;
     use crate::bulletin::sealed::{Header, KeyWrap};
     use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn restored_reader_records_match_their_storage_device() {
+        use crate::kv_store::InMemoryKvStore;
+
+        let namespace = "bulletin/team/a";
+        let device = [1; 32];
+        let public_key = [3; 1216];
+        let reader = RegisteredKey {
+            recipient: Recipient {
+                device,
+                admission: 1,
+                key_epoch: 1,
+                key_digest: Sha256::digest(public_key).into(),
+            },
+            public_key,
+            revoked: false,
+        };
+        let restored = |key_device, value| {
+            BulletinModule::from_store(InMemoryKvStore::from_pairs(vec![(
+                keys::sealed_reader_key(namespace, &key_device),
+                value,
+            )]))
+        };
+        let encoded = borsh::to_vec(&reader).unwrap();
+        let valid = restored(device, encoded.clone());
+        assert_eq!(
+            valid.sealed_reader(namespace, &device).unwrap(),
+            Some(reader)
+        );
+        valid.validate_storage_keys().unwrap();
+
+        for (device, value) in [([2; 32], encoded), (device, vec![255])] {
+            let corrupt = restored(device, value);
+            assert!(matches!(
+                corrupt.sealed_reader(namespace, &device),
+                Err(BulletinError::CorruptSealedReaderState(_))
+            ));
+            assert!(matches!(
+                corrupt.validate_storage_keys(),
+                Err(BulletinError::CorruptSealedReaderState(_))
+            ));
+        }
+    }
 
     fn signing_key(device: &[u8; 32]) -> SigningKey {
         (1..=8)

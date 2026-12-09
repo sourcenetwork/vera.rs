@@ -377,7 +377,9 @@ fn namespace_topic(namespace: &str) -> B256 {
 
 fn sealed_error(error: BulletinError) -> DispatchReturn {
     match error {
-        BulletinError::CorruptDeviceState(_) => Err(super::internal_fault(error)),
+        BulletinError::CorruptDeviceState(_) | BulletinError::CorruptSealedReaderState(_) => {
+            Err(super::internal_fault(error))
+        }
         other => Ok(err_dispatch(other)),
     }
 }
@@ -386,6 +388,15 @@ fn sealed_error(error: BulletinError) -> DispatchReturn {
 mod tests {
     use super::*;
     use alloy_sol_types::SolEvent;
+
+    #[test]
+    fn sealed_calls_fault_on_unreadable_reader_state() {
+        let error = BulletinError::CorruptSealedReaderState("invalid reader record".into());
+        assert!(matches!(
+            sealed_error(error),
+            Err(super::super::ModuleError::Fault(_))
+        ));
+    }
 
     #[test]
     fn sealed_calls_fault_on_unreadable_device_state() {

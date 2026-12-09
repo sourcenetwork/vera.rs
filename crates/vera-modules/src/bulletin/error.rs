@@ -72,6 +72,9 @@ pub enum BulletinError {
     #[error("device state is unreadable: {0}")]
     CorruptDeviceState(&'static str),
 
+    #[error("sealed reader state is unreadable: {0}")]
+    CorruptSealedReaderState(String),
+
     #[error("sealed reader key without a valid device proof: {0}")]
     ReaderPossession(#[from] super::reader_possession::ReaderPossessionError),
 }

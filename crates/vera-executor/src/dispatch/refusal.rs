@@ -91,9 +91,10 @@ impl Refuse for BulletinError {
             Self::NotCollaborator { .. } | Self::Unauthorized { .. } => RefusalKind::Unauthorized,
             Self::QueryLimit => RefusalKind::WorkLimitExceeded,
             Self::ReaderPossession(_) => RefusalKind::InvalidProof,
-            Self::PolicyInitFailed(_) | Self::State(_) | Self::CorruptDeviceState(_) => {
-                RefusalKind::StateError
-            }
+            Self::PolicyInitFailed(_)
+            | Self::State(_)
+            | Self::CorruptDeviceState(_)
+            | Self::CorruptSealedReaderState(_) => RefusalKind::StateError,
         }
     }
 }
