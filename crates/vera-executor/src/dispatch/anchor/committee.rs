@@ -100,7 +100,7 @@ fn home_terms(
     Ok(terms)
 }
 
-fn change(registered: &DeploymentRecord, record: &TermRecord) -> TermChange {
+const fn change(registered: &DeploymentRecord, record: &TermRecord) -> TermChange {
     TermChange {
         genesis_id: registered.genesis_id,
         term: record.term,

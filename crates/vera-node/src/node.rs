@@ -1531,17 +1531,20 @@ pub async fn run_node_with_options(
                     #[cfg(feature = "post-quantum")]
                     if let Some((holders, capture)) = &sync_home {
                         let height = selected.height;
-                        let refusal = match sync_marshal.get_finalization(anchor.height).await {
-                            Some(finalization) => {
-                                match capture.home_signer(selected, &finalization.encode()) {
+                        let refusal = sync_marshal
+                            .get_finalization(anchor.height)
+                            .await
+                            .map_or_else(
+                                || Some(crate::TermRefusal::Uncertified { height }),
+                                |finalization| match capture
+                                    .home_signer(selected, &finalization.encode())
+                                {
                                     Ok(signer) => holders.refusal(&signer),
                                     Err(reason) => {
                                         Some(crate::TermRefusal::Unheld { height, reason })
                                     }
-                                }
-                            }
-                            None => Some(crate::TermRefusal::Uncertified { height }),
-                        };
+                                },
+                            );
                         let at_cut = holders
                             .terms()
                             .changes()

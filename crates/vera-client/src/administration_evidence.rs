@@ -382,10 +382,10 @@ pub struct Mldsa65LiveFinality {
 
 enum LiveSchedule {
     Pending {
-        anchor: Mldsa65ScheduleAnchor,
+        anchor: Box<Mldsa65ScheduleAnchor>,
         activation_epoch: u64,
     },
-    Certified(Mldsa65TransitionTrust),
+    Certified(Box<Mldsa65TransitionTrust>),
 }
 
 impl LiveSchedule {
@@ -424,7 +424,7 @@ impl Mldsa65LiveFinality {
         store: Mldsa65EvidenceStore,
     ) -> Self {
         Self {
-            policy: Arc::new(RwLock::new(LiveSchedule::Certified(policy))),
+            policy: Arc::new(RwLock::new(LiveSchedule::Certified(Box::new(policy)))),
             archive: Some(archive),
             store,
             refresh: Arc::new(tokio::sync::Mutex::new(())),
@@ -442,7 +442,7 @@ impl Mldsa65LiveFinality {
     ) -> Self {
         Self {
             policy: Arc::new(RwLock::new(LiveSchedule::Pending {
-                anchor,
+                anchor: Box::new(anchor),
                 activation_epoch: activation_epoch.get(),
             })),
             archive: None,
@@ -502,7 +502,7 @@ impl Mldsa65LiveFinality {
             LiveSchedule::Pending {
                 anchor,
                 activation_epoch,
-            } if epoch >= *activation_epoch => (*activation_epoch, Some(*anchor)),
+            } if epoch >= *activation_epoch => (*activation_epoch, Some(**anchor)),
             LiveSchedule::Certified(policy) if epoch > policy.latest_epoch() => {
                 (policy.latest_epoch() + 1, None)
             }
@@ -525,7 +525,8 @@ impl Mldsa65LiveFinality {
             };
             if let Some(anchor) = activation {
                 let committee = store.install_activation(&anchor, &proof, Some(next))?;
-                *policy.write() = LiveSchedule::Certified(store.policy(&anchor, committee));
+                *policy.write() =
+                    LiveSchedule::Certified(Box::new(store.policy(&anchor, committee)));
             } else {
                 let terms = store.home_terms();
                 let committee = {

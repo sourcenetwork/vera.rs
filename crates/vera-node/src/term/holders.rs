@@ -192,7 +192,7 @@ fn keep(directory: &Path, record: &super::TermRecord) -> anyhow::Result<Vec<Term
         kept.changes.sort_by_key(|change| change.term);
         let excess = kept.changes.len().saturating_sub(MAX_KEPT);
         kept.changes.drain(..excess);
-        vera_cli::write_durable(&directory.join(FILE), &serde_json::to_vec(&kept)?)?;
+        vera_cli::write_durable(directory.join(FILE), &serde_json::to_vec(&kept)?)?;
     }
     Ok(kept.changes)
 }

@@ -116,7 +116,7 @@ impl ProofClient {
 
     /// Give the followed schedule the change of a certificate this client
     /// verified, so a home's committees certified in its term are admitted.
-    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_self))]
+    #[cfg(feature = "post-quantum")]
     pub(crate) fn hold_term(&self, change: vera_domain::TermChange) {
         match &self.finality {
             #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
@@ -128,6 +128,10 @@ impl ProofClient {
             }
         }
     }
+
+    #[cfg(not(feature = "post-quantum"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) const fn hold_term(&self, _change: vera_domain::TermChange) {}
 
     /// Name the deployment whose term certificates a legacy client accepts.
     ///
