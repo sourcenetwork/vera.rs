@@ -153,3 +153,33 @@ fn the_rule_is_part_of_the_commitment_and_the_list_is_bounded() {
     let (full, _) = home_committee(MAX_HOME_VOTERS as u8);
     assert!(Mldsa65EpochTrust::new(full.commitment(), full).is_ok());
 }
+
+#[test]
+fn a_new_home_term_rechecks_committees_after_its_cut() {
+    let (checkpoint, _) = home_committee(2);
+    let mut trust = trust(checkpoint.clone());
+    let successor = |epoch| {
+        let mut checkpoint = checkpoint.clone();
+        checkpoint.epoch = epoch;
+        Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+    };
+    trust.insert_successor(successor(5)).unwrap();
+    trust.insert_successor(successor(6)).unwrap();
+    let change = crate::TermChange {
+        genesis_id: checkpoint.genesis.0,
+        term: 8,
+        holder: B256::from_slice(checkpoint.validators[0].0.as_ref()),
+        cut: crate::TermCut {
+            height: 124,
+            block: B256::repeat_byte(0x52),
+        },
+    };
+
+    // Epoch 5 was certified by the cut itself; epoch 6 was certified above it.
+    trust.hold_term(change);
+    assert_eq!(trust.latest_epoch(), 5);
+    assert!(trust.checkpoint_at(6).is_none());
+    trust.insert_successor(successor(6)).unwrap();
+    trust.hold_term(change);
+    assert_eq!(trust.latest_epoch(), 6);
+}

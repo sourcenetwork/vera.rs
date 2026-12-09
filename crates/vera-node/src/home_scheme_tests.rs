@@ -420,6 +420,18 @@ fn marshal_takes_a_finalization_from_the_holder_alone_past_the_cut() {
     assert!(!taken(&runtime, 2));
     assert!(taken(&runtime, 1));
 
+    let historical = block(home.identity(0), 5);
+    let finalization = finalize(&home.signer(0, &removed), &historical);
+    let probe = runtime.probe_archive(crate::provider::DynamicProvider::default());
+    assert!(probe.scoped(epoch).unwrap().verify_certificate(
+        &mut TestRng::new(6),
+        Subject::Finalize {
+            proposal: &finalization.proposal,
+        },
+        &either::Certificate::Right(either::Certificate::Right(finalization.certificate)),
+        &Sequential,
+    ));
+
     // A node below the term's cut still fetches the earlier holders' blocks
     // of the epochs through the cut; the sink judges each by its own term.
     runtime.hold_term(home.identity(1), Some(epoch));

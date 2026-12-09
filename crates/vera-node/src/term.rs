@@ -33,7 +33,7 @@ pub(crate) use actor::{Parts, run};
 pub(crate) use archive::{Archived, archived};
 pub use authorization::Authorization;
 #[cfg(feature = "post-quantum")]
-pub use authorization::{HybridFollowRoute, HybridTermAuthorization};
+pub use authorization::{AccountTermAuthorization, HybridFollowRoute, HybridTermAuthorization};
 pub use contest::Contest;
 pub use control::TermSeat;
 pub(crate) use control::{Accept, TermControl};

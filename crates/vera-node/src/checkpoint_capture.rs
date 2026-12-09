@@ -386,6 +386,7 @@ impl CheckpointCapture {
         history: &crate::FinalizedHistory,
         terms: &vera_domain::HomeTerms,
     ) -> anyhow::Result<Option<u64>> {
+        let floor = history.floor_height()?;
         for epoch in self.activation_epoch.saturating_add(1).. {
             let Some(evidence) = self.archived_evidence(epoch)? else {
                 break;
@@ -393,9 +394,10 @@ impl CheckpointCapture {
             let void = match vera_domain::decode_light_block_unverified(&evidence.revision) {
                 Ok(certifying) => {
                     terms.place(certifying.term, certifying.height).is_err()
-                        || history
-                            .stored_block(certifying.height)?
-                            .is_some_and(|held| held.id() != certifying.id())
+                        || (certifying.height.saturating_add(1) >= floor
+                            && history
+                                .boundary_block(certifying.height)?
+                                .is_some_and(|held| held.id() != certifying.id()))
                 }
                 Err(_) => true,
             };

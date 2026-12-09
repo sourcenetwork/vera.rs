@@ -313,7 +313,9 @@ where
             && certificate.change.term > self.seen()
             && Some(certificate.change.holder) != this
         {
-            let _ = self.learn(certificate.clone());
+            if let Some(authorization) = status.authorization() {
+                let _ = self.learn(authorization);
+            }
             return History::Other;
         }
         if status.height > self.head().height {

@@ -158,6 +158,8 @@ pub(crate) struct ValidatorUpgrader {
     credentials: Arc<parking_lot::RwLock<Arc<Credentials>>>,
     retired: CancellationToken,
     plan: SuitePlan,
+    staged_probe: bool,
+    home_term_cut: Option<u64>,
     devices: Arc<parking_lot::RwLock<Arc<DevicePeers>>>,
     refresh: Refresh,
     sessions: OpenSessions,
@@ -184,6 +186,8 @@ impl ValidatorUpgrader {
             credentials: Arc::new(parking_lot::RwLock::new(Arc::new(credentials))),
             retired: CancellationToken::new(),
             plan: SuitePlan::default(),
+            staged_probe: false,
+            home_term_cut: None,
             devices: Arc::default(),
             refresh: Arc::default(),
             sessions: OpenSessions::default(),
@@ -288,6 +292,9 @@ impl ValidatorUpgrader {
     }
 
     pub(crate) fn refresh_device_transports(&self, modules: &SharedModuleState, height: u64) {
+        if self.home_term_cut.is_some_and(|cut| height < cut) {
+            return;
+        }
         let changed = {
             let mut known = self.devices.write();
             let read = || -> anyhow::Result<_> {
@@ -379,6 +386,52 @@ impl ValidatorUpgrader {
     /// Whether any certified transport directory is installed.
     pub(crate) fn is_hybrid(&self) -> bool {
         self.plan.is_active()
+    }
+
+    /// Activate a home term with the holder's certified transport key.
+    /// Each participant signs with its own independently certified device seed.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn with_home_term(
+        mut self,
+        home: &Path,
+        epoch: u64,
+        cut: u64,
+        holder: PublicKey,
+        binding: &DeviceTransportKey,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            self.scope == TransportScope::Runtime(BlockId(B256::from(binding.genesis_id)))
+                && !self.plan.is_active(),
+            "home transport term conflicts with the deployment's transport directory"
+        );
+        let holder_key = TransportPublicKey::decode(Copying(binding.public_key.as_slice()))?;
+        let key = if self.identity.public_key() == holder {
+            holder_key.clone()
+        } else {
+            let LocalTransport::Backup(Some(credential)) = &self.local else {
+                anyhow::bail!("home transport requires this backup's certified device key");
+            };
+            anyhow::ensure!(
+                !credential.retired.is_cancelled(),
+                "home transport device key is retired"
+            );
+            TransportPublicKey::decode(Copying(credential.binding.public_key.as_slice()))?
+        };
+        let signer = Self::load_transport_seed(home, &key, self.host.device.as_ref())?;
+        *self.credentials.write() = Arc::new(Credentials::new(&self.identity, Some(signer)));
+        let peer = Arc::new(DevicePeer {
+            genesis: binding.genesis_id,
+            admission: binding.admission,
+            key: holder_key,
+            retired: CancellationToken::new(),
+        });
+        if self.identity.public_key() == holder {
+            self.retired = peer.retired.child_token();
+        }
+        *self.devices.write() = Arc::new(BTreeMap::from([(holder, peer)]));
+        self.plan.insert(epoch, BTreeMap::new());
+        self.home_term_cut = Some(cut);
+        Ok(self)
     }
 
     /// Install the certified directory that takes effect at its epoch.
@@ -508,7 +561,14 @@ impl ValidatorUpgrader {
     /// names is hybrid and one it does not is classical; a device is hybrid
     /// under its certified key and not admitted without one.
     fn suite(&self, epoch: u64, peer: &PublicKey, device: bool) -> Option<PeerSuite> {
-        let Some(directory) = self.plan.at(self.plan.effective(epoch)) else {
+        // Startup has crossed the certified cut. Retained sets must not
+        // offer a classical handshake for the same successor.
+        let epoch = if self.home_term_cut.is_some() {
+            u64::MAX
+        } else {
+            self.plan.effective(epoch)
+        };
+        let Some(directory) = self.plan.at(epoch) else {
             return Some(PeerSuite::Classical);
         };
         if self.credentials.read().hybrid.is_none() {
@@ -524,7 +584,7 @@ impl ValidatorUpgrader {
             Some(bound) if bound.genesis == genesis.0.0 && !bound.retired.is_cancelled() => {
                 Some(PeerSuite::hybrid(bound.key.clone()))
             }
-            _ => (!device).then_some(PeerSuite::Classical),
+            _ => (!device && self.home_term_cut.is_none()).then_some(PeerSuite::Classical),
         }
     }
 
@@ -555,6 +615,22 @@ impl ValidatorUpgrader {
         self.suite(u64::MAX, peer, true)
     }
 
+    /// A staged device can discover a successor that already activated
+    /// hybrid transport. This does not change its consensus peer sets.
+    pub(crate) fn staged_probe_suite(&self, peer: &PublicKey) -> Option<PeerSuite> {
+        if !self.staged_probe {
+            return None;
+        }
+        let TransportScope::Runtime(genesis) = self.scope else {
+            return None;
+        };
+        self.devices
+            .read()
+            .get(peer)
+            .filter(|peer| peer.genesis == genesis.0.0 && !peer.retired.is_cancelled())
+            .map(|peer| PeerSuite::hybrid(peer.key.clone()))
+    }
+
     /// Open a probe under the device's identity with the running deployment's transport rules.
     pub(crate) fn for_device_probe(
         &self,
@@ -562,7 +638,8 @@ impl ValidatorUpgrader {
         home: &Path,
     ) -> anyhow::Result<Self> {
         self.check_credentials()?;
-        let (signer, retired) = if self.plan.is_active() {
+        let staged_probe = !self.plan.is_active() && self.host.device.is_some();
+        let (signer, retired) = if self.plan.is_active() || staged_probe {
             let TransportScope::Runtime(genesis) = self.scope else {
                 anyhow::bail!("term probes require the runtime transport domain");
             };
@@ -589,6 +666,8 @@ impl ValidatorUpgrader {
             credentials: Arc::new(parking_lot::RwLock::new(Arc::new(credentials))),
             retired,
             plan: self.plan.clone(),
+            staged_probe,
+            home_term_cut: self.home_term_cut,
             devices: self.devices.clone(),
             refresh: Arc::default(),
             sessions: OpenSessions::default(),
@@ -623,6 +702,9 @@ impl ValidatorUpgrader {
                     return Err(HandshakeError::UnknownPeer);
                 }
                 device
+            }
+            PeerSuite::Classical if self.home_term_cut.is_some() => {
+                return Err(HandshakeError::UnknownPeer);
             }
             PeerSuite::Classical => None,
         };

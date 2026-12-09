@@ -492,3 +492,49 @@ fn a_peer_of_another_deployment_or_of_the_genesis_ceremony_fails_either_suite() 
         }
     });
 }
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn certified_home_term_uses_the_replacement_key_in_retained_peer_sets() {
+    let successor = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(21), SCOPE);
+    let former = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(22), SCOPE);
+    let (successor_home, (_, successor_key)) = provisioned(&successor, [51; 32]);
+    let (former_home, (_, former_key)) = provisioned(&former, [52; 32]);
+    let binding_for = |key: &TransportPublicKey| DeviceTransportKey {
+        genesis_id: [7; 32],
+        admission: 1,
+        public_key: key.as_ref().try_into().unwrap(),
+    };
+    let holder = successor.name();
+    let binding = binding_for(&successor_key);
+    assert!(
+        successor
+            .clone()
+            .with_home_term(former_home.path(), 4, 39, holder.clone(), &binding)
+            .is_err()
+    );
+    let successor = successor
+        .with_home_term(successor_home.path(), 4, 39, holder.clone(), &binding)
+        .unwrap();
+    assert!(successor.signs_hybrid());
+    assert!(successor.suite(3, &former.name(), false).is_none());
+
+    let mut former = former;
+    former.local = LocalTransport::Backup(Some(Arc::new(LocalDeviceCredential {
+        height: 39,
+        binding: binding_for(&former_key),
+        retired: former.retired.clone(),
+    })));
+    let former = former
+        .with_home_term(former_home.path(), 4, 39, holder.clone(), &binding)
+        .unwrap();
+    assert!(former.signs_hybrid());
+    assert_eq!(
+        former.suite(3, &holder, false),
+        Some(PeerSuite::hybrid(successor_key))
+    );
+    assert!(matches!(
+        former.lease(&holder, &PeerSuite::Classical),
+        Err(HandshakeError::UnknownPeer)
+    ));
+}

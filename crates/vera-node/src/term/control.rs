@@ -75,6 +75,10 @@ pub(crate) enum Command {
         address: Option<std::net::SocketAddr>,
         reply: Reply<()>,
     },
+    HolderHead {
+        challenge: alloy_primitives::B256,
+        reply: Reply<vera_domain::TermCut>,
+    },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
     /// Check that the account's other devices may be replaced by these.
@@ -142,6 +146,7 @@ impl std::fmt::Debug for Command {
             Self::DiscoverHybridTerm { .. } => "DiscoverHybridTerm",
             #[cfg(feature = "post-quantum")]
             Self::RestoreRpcRoute { .. } => "RestoreRpcRoute",
+            Self::HolderHead { .. } => "HolderHead",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -197,7 +202,7 @@ impl TermControl {
     #[cfg(feature = "post-quantum")]
     pub(crate) fn hybrid_authorization(&self) -> Option<super::HybridTermAuthorization> {
         match self.view.certificate.read().as_ref()? {
-            Authorization::Classical(_) => None,
+            Authorization::Classical(_) | Authorization::Account(_) => None,
             Authorization::Hybrid(authorization) => Some(authorization.as_ref().clone()),
         }
     }
@@ -205,10 +210,12 @@ impl TermControl {
     /// Resolves with the certificate of a later term held by another device.
     pub(crate) async fn demoted(&self) -> TermCertificate {
         let mut demoted = self.view.demoted.subscribe();
-        match demoted.wait_for(Option::is_some).await {
-            Ok(certificate) => certificate
-                .clone()
-                .expect("a demotion carries its certificate"),
+        let certificate = demoted
+            .wait_for(Option::is_some)
+            .await
+            .map(|value| value.clone());
+        match certificate {
+            Ok(certificate) => certificate.expect("a demotion carries its certificate"),
             Err(_) => std::future::pending().await,
         }
     }
@@ -217,8 +224,12 @@ impl TermControl {
     /// certificate this device could verify and store.
     pub(crate) async fn contested(&self) -> crate::Contest {
         let mut contested = self.view.contested.subscribe();
-        match contested.wait_for(Option::is_some).await {
-            Ok(contest) => contest.clone().expect("a contest carries its answer"),
+        let contest = contested
+            .wait_for(Option::is_some)
+            .await
+            .map(|value| value.clone());
+        match contest {
+            Ok(contest) => contest.expect("a contest carries its answer"),
             Err(_) => std::future::pending().await,
         }
     }
@@ -235,7 +246,8 @@ impl TermControl {
         let mut active = self.view.active.subscribe();
         let moved = active
             .wait_for(|address| address.is_some() && *address != known)
-            .await;
+            .await
+            .map(|address| *address);
         match moved {
             Ok(address) => address.expect("an announced address"),
             Err(_) => std::future::pending().await,
@@ -360,6 +372,20 @@ impl TermControl {
             .send(Command::Devices { devices, reply })
             .map_err(|_| crate::DeviceRefusal::Stopped)?;
         answer.await.map_err(|_| crate::DeviceRefusal::Stopped)?
+    }
+
+    pub(crate) async fn holder_head(&self) -> Result<vera_domain::TermCut, TermRefusal> {
+        use rand::RngCore as _;
+
+        let mut nonce = [0; 32];
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|error| TermRefusal::Transport(error.to_string()))?;
+        self.ask(|reply| Command::HolderHead {
+            challenge: alloy_primitives::B256::from(nonce),
+            reply,
+        })
+        .await
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, TermRefusal> {

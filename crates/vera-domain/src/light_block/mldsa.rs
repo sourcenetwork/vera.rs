@@ -375,9 +375,19 @@ impl Mldsa65TransitionTrust {
         self.home = terms;
     }
 
-    /// Hold `change`, the change of a term certificate the caller verified.
+    /// Hold a verified term change, discarding successors whose boundary
+    /// could belong to the superseded branch above its cut.
     pub fn hold_term(&mut self, change: crate::TermChange) {
-        self.home.hold(change);
+        if self.home.insert(change)
+            && self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65
+        {
+            let last = change
+                .cut
+                .height
+                .checked_add(1)
+                .map_or(u64::MAX, |next| next / self.epoch_length.get());
+            self.successors.retain(|epoch, _| *epoch <= last);
+        }
     }
 
     /// The terms of the home a successor's certifier is judged against.

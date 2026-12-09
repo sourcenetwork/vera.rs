@@ -362,6 +362,59 @@ pub(crate) async fn load(
     Ok(Some(archive))
 }
 
+/// Refresh an embedded backup's public binding from its own durable state.
+/// The four recovered roots must match its independently certified history
+/// head before a record from those partitions can become a credential.
+#[cfg(feature = "post-quantum")]
+pub(crate) async fn refresh_local_device_transport(
+    context: commonware_runtime::tokio::Context,
+    history: &crate::FinalizedHistory,
+    home: &Path,
+    device: &[u8; 32],
+    index: &vera_indexer::LightBlockIndex,
+    trust: &TransportFinality,
+    config: vera_backend::native::NativeConfig,
+) -> anyhow::Result<()> {
+    use commonware_runtime::Supervisor as _;
+    use vera_backend::native::{NativeDb, record_proof_at};
+    use vera_domain::ModuleId;
+    use vera_modules::vera::devices::device_transport_key;
+
+    let height = history.head_height();
+    if !read_cached_device_transport(home)?.is_some_and(|cached| cached.height() < height) {
+        return Ok(());
+    }
+    let revision = history.light_block(height, index)?;
+    let block = trust.finalized_block(&revision)?;
+    let (acp, bulletin, vera, nonces) = config;
+    let open = |context, config| async move {
+        NativeDb::init(context, config, None)
+            .await
+            .map_err(|error| anyhow::anyhow!("opening native proof partition: {error:?}"))
+    };
+    let (acp, bulletin, vera, nonces) = tokio::try_join!(
+        open(context.child("acp"), acp),
+        open(context.child("bulletin"), bulletin),
+        open(context.child("vera"), vera),
+        open(context.child("nonces"), nonces),
+    )?;
+    let record = record_proof_at(
+        [&acp, &bulletin, &vera, &nonces],
+        block.module_state_root,
+        ModuleId::Vera,
+        &device_transport_key(device),
+    )
+    .await?;
+    anyhow::ensure!(
+        record.value.is_some(),
+        "local device transport is no longer enrolled"
+    );
+    let response = RecordResponse { revision, record };
+    let path = home.join("device-transport-proof.json");
+    vera_cli::write_durable(&path, &serde_json::to_vec(&response)?)?;
+    Ok(())
+}
+
 pub(crate) fn read_cached_device_transport(
     home: &Path,
 ) -> anyhow::Result<Option<DeviceTransportEvidence>> {

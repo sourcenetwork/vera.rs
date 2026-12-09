@@ -298,3 +298,69 @@ fn devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_th
         Err(TermError::Holder(fixture::key(1)))
     );
 }
+
+#[test]
+fn account_holder_transport_requires_the_active_admission_at_the_exact_cut() {
+    let holder = fixture::key(3);
+    let target = device_transport_key(&holder.0);
+    let binding = DeviceTransportKey {
+        genesis_id: GENESIS.0,
+        admission: 3,
+        public_key: SigningKey::from_seed(&[13; 32]).public_key(),
+    };
+    let state = |removed, binding: &DeviceTransportKey| {
+        fixture::Certified::with_record_proofs(
+            vec![
+                fixture::record(3, 0, removed),
+                (target.clone(), borsh::to_vec(binding).unwrap()),
+            ],
+            vec![target.clone()],
+        )
+    };
+    let change = |evidence: &crate::HybridTermEvidence| TermChange {
+        genesis_id: GENESIS,
+        term: 2,
+        holder,
+        cut: TermCut {
+            height: HEIGHT,
+            block: evidence.revision.block_hash.parse().unwrap(),
+        },
+    };
+    let active = state(None, &binding);
+    let evidence = active.hybrid_term_evidence(HEIGHT, 1);
+    assert_eq!(
+        evidence
+            .verify_account_holder_transport(&change(&evidence), &GENESIS, &active.key())
+            .unwrap(),
+        binding
+    );
+    assert!(
+        active
+            .hybrid_term_evidence(HEIGHT + 1, 1)
+            .verify_account_holder_transport(&change(&evidence), &GENESIS, &active.key())
+            .is_err()
+    );
+
+    let removed = state(Some(HEIGHT), &binding);
+    let evidence = removed.hybrid_term_evidence(HEIGHT, 1);
+    assert!(matches!(
+        evidence.verify_account_holder_transport(&change(&evidence), &GENESIS, &removed.key()),
+        Err(vera_permission::HybridTermProofError::Certificate(
+            vera_domain::TermError::Holder(device)
+        )) if device == holder
+    ));
+
+    let stale = state(
+        None,
+        &DeviceTransportKey {
+            admission: 2,
+            ..binding
+        },
+    );
+    let evidence = stale.hybrid_term_evidence(HEIGHT, 1);
+    assert!(
+        evidence
+            .verify_account_holder_transport(&change(&evidence), &GENESIS, &stale.key())
+            .is_err()
+    );
+}

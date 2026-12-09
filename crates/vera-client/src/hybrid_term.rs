@@ -1,7 +1,7 @@
 //! Read portable hybrid term credential evidence.
 
 use alloy_primitives::B256;
-use vera_domain::{FinalityTrust, HybridTermCertificate, MAX_HYBRID_APPROVALS};
+use vera_domain::{FinalityTrust, HybridTermCertificate, MAX_HYBRID_APPROVALS, TermChange};
 use vera_permission::{
     HYBRID_TERM_EVIDENCE_RESPONSE_BYTES, HybridTermEvidence, HybridTermProofError,
 };
@@ -24,6 +24,28 @@ impl VeraClient {
             vera_permission::HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES,
         )
         .await
+    }
+
+    /// Capture the certified holder transport key while the account's cut is current.
+    ///
+    /// The caller must separately verify the account's authorization of the change.
+    pub async fn read_account_holder_transport_evidence(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        trusted: &impl FinalityTrust,
+    ) -> Result<HybridTermEvidence, ClientError> {
+        let evidence: HybridTermEvidence = self
+            .rpc_call_bounded(
+                "vera_getHybridTermEvidence",
+                serde_json::json!([change.cut, [change.holder]]),
+                HYBRID_TERM_EVIDENCE_RESPONSE_BYTES,
+            )
+            .await?;
+        evidence
+            .verify_account_holder_transport(change, genesis, trusted)
+            .map_err(term_proof_error)?;
+        Ok(evidence)
     }
 
     /// Capture and verify the device credentials for a hybrid term certificate.
@@ -59,11 +81,15 @@ impl VeraClient {
             .await?;
         evidence
             .verify(certificate, genesis, trusted)
-            .map_err(|error| match error {
-                HybridTermProofError::Evidence(error) => ClientError::Permission(error),
-                HybridTermProofError::Certificate(error) => ClientError::Term(error),
-            })?;
+            .map_err(term_proof_error)?;
         self.hold_term(certificate.change);
         Ok(evidence)
+    }
+}
+
+fn term_proof_error(error: HybridTermProofError) -> ClientError {
+    match error {
+        HybridTermProofError::Evidence(error) => ClientError::Permission(error),
+        HybridTermProofError::Certificate(error) => ClientError::Term(error),
     }
 }

@@ -16,7 +16,7 @@ use vera_config::DiscoveryConfig;
 use vera_domain::PublicKey;
 
 use super::wire::Message;
-use crate::validator_transport::ValidatorUpgrader;
+use crate::{transport_suites::PeerSuite, validator_transport::ValidatorUpgrader};
 
 /// Every channel a validator sends on. A message on a channel the receiver
 /// never registered ends the connection.
@@ -146,7 +146,7 @@ impl PreparedProbe {
         question: &Message,
         expected: impl Fn(Message) -> Option<T>,
     ) -> Option<T> {
-        let link = Link {
+        let mut link = Link {
             transport: self.transport.clone(),
             dialable: Some(self.dialable),
             peer: &device.key,
@@ -155,7 +155,16 @@ impl PreparedProbe {
             rate: self.rate,
             timeout: self.timeout,
         };
-        link.open(context)?.ask(question, expected).await
+        if let Some(suite) = self.transport.staged_probe_suite(&device.key) {
+            link.timeout = self.timeout / 2;
+            if let Some(mut session) = link.open(context.child("hybrid"), suite)
+                && let Some(answer) = session.ask(question, &expected).await
+            {
+                return Some(answer);
+            }
+        }
+        let suite = self.transport.device_suite(&device.key)?;
+        link.open(context, suite)?.ask(question, expected).await
     }
 }
 
@@ -182,12 +191,13 @@ impl Herald {
             rate: self.rate,
             timeout: self.timeout,
         };
-        link.open(context)
+        let suite = self.transport.device_suite(device)?;
+        link.open(context, suite)
     }
 }
 
 impl Link<'_> {
-    fn open(&self, context: Context) -> Option<Session> {
+    fn open(&self, context: Context, suite: PeerSuite) -> Option<Session> {
         let listen = SocketAddr::from(([127, 0, 0, 1], 0));
         self.transport.check_credentials().ok()?;
         let config = crate::peer_discovery::with_upgrader(
@@ -209,7 +219,6 @@ impl Link<'_> {
             }
         }
         let (sender, receiver) = term?;
-        let suite = self.transport.device_suite(self.peer)?;
         let _ = oracle.track_suites(
             0,
             commonware_p2p::AddressableTrackedPeers::primary(

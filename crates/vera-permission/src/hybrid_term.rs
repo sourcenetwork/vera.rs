@@ -157,6 +157,9 @@ impl HybridTermEvidence {
                 return None;
             }
             let key = &credentials[devices.binary_search(device).ok()?];
+            if listed.get(&device.0)?.admission != key.admission {
+                return None;
+            }
             Some(HybridTermDevice {
                 admission: key.admission,
                 public_key: &key.public_key,
@@ -166,6 +169,29 @@ impl HybridTermEvidence {
             .binary_search(&certificate.change.holder)
             .expect("the expected proofs include the holder");
         Ok(credentials[index].clone())
+    }
+
+    /// Authenticate the active holder's transport key at an account-authorized cut.
+    ///
+    /// The caller must separately verify the account's authorization of the change.
+    pub fn verify_account_holder_transport(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<DeviceTransportKey, HybridTermProofError> {
+        let block = self.cut(change, genesis, trust)?;
+        let listed = self.listed_at(&block)?;
+        let entry = listed
+            .get(&change.holder.0)
+            .filter(|_| listed.counts(&change.holder.0, change.cut.height, change.term, 0))
+            .ok_or(TermError::Holder(change.holder))?;
+        self.credentials_at(&block, genesis, &[change.holder])?
+            .pop()
+            .filter(|key| key.admission == entry.admission)
+            .ok_or_else(|| {
+                PermissionError::Invalid("holder credential has no matching admission").into()
+            })
     }
 
     /// Verify credentials at the exact cut, in ascending order of device identity.

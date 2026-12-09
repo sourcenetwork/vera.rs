@@ -543,6 +543,28 @@ pub async fn run_node_with_options(
     {
         authorization.verify_recovered(&genesis_block.id().0, transport_verifier.as_ref())?;
     }
+    let staged_home_device = genesis.is_home() && transport.device.is_some();
+    #[cfg(feature = "post-quantum")]
+    if is_backup && staged_home_device && transport.proof_rpc.is_none() {
+        let index = LightBlockIndex::new(blocks_per_epoch).with_mldsa65_activation(
+            checkpoint_capture
+                .as_ref()
+                .map(|capture| capture.activation_epoch().get()),
+        );
+        if let Err(error) = crate::validator_transport::refresh_local_device_transport(
+            context.child("device_transport_proof"),
+            &history,
+            &config.data_dir,
+            &crate::term::device_id(&local).0,
+            &index,
+            transport_verifier.as_ref(),
+            native::state_config(PARTITION_PREFIX, page_cache.clone()),
+        )
+        .await
+        {
+            tracing::warn!(%error, "could not refresh the local device transport proof");
+        }
+    }
     let proof_source = match &transport.proof_rpc {
         Some(url) if direct_proof_rpc => Some(Arc::new(vera_client::VeraClient::new_direct(url)?)),
         Some(url) => Some(Arc::new(vera_client::VeraClient::new(url))),
@@ -574,6 +596,32 @@ pub async fn run_node_with_options(
     } else {
         upgrader
     };
+    #[cfg(feature = "post-quantum")]
+    let upgrader = if genesis.is_home()
+        && let Some(authorization) = term_record.deciding()
+        && let Some(binding) = authorization
+            .verified_holder_transport(&genesis_block.id().0, transport_verifier.as_ref())?
+    {
+        let change = authorization.change();
+        use commonware_codec::DecodeExt as _;
+        let holder = commonware_cryptography::ed25519::PublicKey::decode(
+            commonware_codec::Copying(change.holder.as_slice()),
+        )?;
+        let successor = change
+            .cut
+            .height
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("home transport cut has no successor height"))?;
+        upgrader.with_home_term(
+            &config.data_dir,
+            successor / blocks_per_epoch.get(),
+            change.cut.height,
+            holder,
+            &binding,
+        )?
+    } else {
+        upgrader
+    };
     let transport_archive = ::tokio::time::timeout(
         timeout,
         crate::validator_transport::load(
@@ -586,8 +634,11 @@ pub async fn run_node_with_options(
         ),
     )
     .await??;
-    let device_transport =
-        (genesis_transport.is_some() || transport_archive.is_some()).then(|| upgrader.clone());
+    let device_transport = (genesis_transport.is_some()
+        || transport_archive.is_some()
+        || upgrader.is_hybrid()
+        || staged_home_device)
+        .then(|| upgrader.clone());
     if let Some(directory) = genesis_transport
         && !upgrader.is_hybrid()
     {
@@ -830,7 +881,7 @@ pub async fn run_node_with_options(
             participants: probe_participants,
             directory: Unit,
         },
-        verifier: archive_provider.clone(),
+        verifier: runtime.probe_archive(provider.clone()),
         genesis: epoch_info.clone(),
         strategy: Sequential,
         blocker: oracle.clone(),
@@ -1719,6 +1770,10 @@ pub async fn run_node_with_options(
                 modules: modules.clone(),
                 genesis_id: genesis_block.id().0,
                 guard: term.clone(),
+                #[cfg(feature = "post-quantum")]
+                finality: transport_verifier.clone(),
+                #[cfg(feature = "post-quantum")]
+                staged_transport: staged_home_device,
             });
     probe_mailbox.attach(marshal.clone(), state_sync);
     if !snapshot_sync {
@@ -2056,6 +2111,9 @@ pub async fn run_node_with_options(
             switching,
             devices: roster.unwrap_or_default(),
             backup: is_backup,
+            followed_holder: is_backup
+                .then(|| peers.participants.first().cloned())
+                .flatten(),
             genesis_id: genesis_block.id().0,
             hold,
             index: block_index.clone(),

@@ -61,7 +61,16 @@ impl HomeTerms {
     /// Hold `change`, the change of a term certificate the caller verified.
     /// A change already held for its term stays.
     pub fn hold(&mut self, change: TermChange) {
-        self.changes.entry(change.term).or_insert(change);
+        self.insert(change);
+    }
+
+    pub(super) fn insert(&mut self, change: TermChange) -> bool {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.changes.entry(change.term) {
+            entry.insert(change);
+            true
+        } else {
+            false
+        }
     }
 
     /// As [`Self::hold`], by value.
@@ -104,10 +113,8 @@ impl HomeTerms {
     /// The device that holds the newest term held: the creator in term 0.
     #[must_use]
     pub fn current(&self) -> Option<PublicKey> {
-        match self.newest() {
-            Some(change) => holder_key(change),
-            None => self.creator.clone(),
-        }
+        self.newest()
+            .map_or_else(|| self.creator.clone(), holder_key)
     }
 
     /// The device that holds `term`, when this verifier knows it.
@@ -138,21 +145,19 @@ impl HomeTerms {
                 cut: own.cut.height,
             });
         }
-        match self
-            .changes
+        self.changes
             .range(term.saturating_add(1)..)
             .map(|(_, change)| change)
             .filter(|change| height > change.cut.height)
             .min_by_key(|change| change.cut.height)
-        {
-            Some(later) => Err(LightBlockError::VoidedTerm {
-                term,
-                height,
-                voided_by: later.term,
-                cut: later.cut.height,
-            }),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), |later| {
+                Err(LightBlockError::VoidedTerm {
+                    term,
+                    height,
+                    voided_by: later.term,
+                    cut: later.cut.height,
+                })
+            })
     }
 
     /// Judge the device that signed a block of a term at a height.

@@ -409,6 +409,27 @@ the cut lists the device's voter key. A home deals no consensus share: the
 committee of one holds no group secret, and every node runs the observer
 secret store.
 
+When a home starts with a term authorization that carries the holder's
+transport proof, Vera verifies the proof at the certified cut and loads the
+local device's own transport seed. The holder uses the credential in that
+proof. A follower uses its own independently verified device credential.
+All retained peer sets require hybrid handshakes on that start. A classical
+session for the same device cannot be negotiated through an older set.
+
+An account-approved term can carry the holder proof in
+`AccountTermAuthorization`. The proof authenticates the holder's key and
+admission against the finalized cut. Vera separately verifies the account
+signatures before accepting the term and keeps the proof with the durable
+term record.
+
+An embedded host may learn it was replaced while its local ACP provider
+is starting. Vera fences proposals when it accepts the new term, and the
+host can reopen the same device as a backup. If the backup has advanced
+beyond its cached transport proof and has no proof endpoint, Vera tries
+to rebuild the proof from local storage. The recovered partition roots
+must match the certified history head. The backup still checks the
+admission and the local transport key before connecting.
+
 ### Liveness
 
 The account key certifies a takeover without the active device; a majority

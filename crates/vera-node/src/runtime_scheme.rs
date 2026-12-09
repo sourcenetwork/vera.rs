@@ -103,6 +103,20 @@ impl RuntimeSchedule {
         either::Provider::new(self.clone(), history, self.clone())
     }
 
+    /// A bootstrap probe also verifies past epoch boundaries. Those may be
+    /// signed by an earlier holder. The caller checks the selected floor's
+    /// term separately before using it for recovery.
+    pub(crate) fn probe_archive(
+        &self,
+        history: DynamicProvider,
+    ) -> either::Provider<DynamicProvider, Self> {
+        let probe = Self {
+            holder: Arc::default(),
+            ..self.clone()
+        };
+        probe.archive(history)
+    }
+
     pub(crate) fn consensus(
         &self,
         classic: ConsensusProvider,

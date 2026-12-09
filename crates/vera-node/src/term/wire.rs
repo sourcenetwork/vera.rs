@@ -2,7 +2,7 @@
 
 use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
-use vera_domain::{MAX_TERM_CERTIFICATE_BYTES, TermCertificate};
+use vera_domain::{MAX_TERM_CERTIFICATE_BYTES, TermCertificate, TermCut};
 
 use super::announcement::Announcement;
 
@@ -13,7 +13,23 @@ const STATUS_BYTES: usize = 256;
 /// Largest message accepted: a status carrying the largest certificate that
 /// verifies. A device holds and sends only certificates that verify, and an
 /// answer naming [`MAX_HEIGHTS`] blocks is smaller.
-const MAX_BYTES: usize = MAX_TERM_CERTIFICATE_BYTES + STATUS_BYTES;
+const CLASSICAL_MAX_BYTES: usize = MAX_TERM_CERTIFICATE_BYTES + STATUS_BYTES;
+#[cfg(feature = "post-quantum")]
+const MAX_BYTES: usize = crate::MAX_MESSAGE_SIZE as usize;
+#[cfg(not(feature = "post-quantum"))]
+const MAX_BYTES: usize = CLASSICAL_MAX_BYTES;
+
+#[cfg(feature = "post-quantum")]
+pub(super) fn check_account_transport_size(
+    account: &crate::AccountTermAuthorization,
+) -> Result<(), super::TermRefusal> {
+    vera_permission::encoded_size(
+        &(&account.certificate, &account.evidence),
+        MAX_BYTES - STATUS_BYTES,
+    )
+    .map(|_| ())
+    .map_err(|error| super::TermRefusal::Policy(error.to_string()))
+}
 
 /// Most heights one question about blocks names.
 pub(crate) const MAX_HEIGHTS: usize = 256;
@@ -26,6 +42,14 @@ pub(crate) enum Message {
     Query(Status),
     /// Where the sender stands.
     Status(Status),
+    /// Ask the active device to identify its currently finalized head.
+    HolderHeadQuery { challenge: B256 },
+    /// The active device's response to a particular query.
+    HolderHead {
+        challenge: B256,
+        term: u64,
+        head: TermCut,
+    },
     /// Asks for the identifiers of the sender's finalized blocks at these heights.
     Ancestry { heights: Vec<u64> },
     /// The identifiers asked for, at the heights the sender holds a block,
@@ -50,6 +74,10 @@ pub(crate) struct Status {
     pub block: B256,
     /// The newest certificate the device verified.
     pub certificate: Option<TermCertificate>,
+    /// The transport credential at the cut of an account-approved term.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_transport: Option<Box<vera_permission::HybridTermEvidence>>,
     /// Whether the device proposes nothing for now: a proposal waits for the
     /// others' answers, the device was answered, or it has yet to ask. A
     /// device that waits stops no device that proposes; of two that wait,
@@ -58,15 +86,42 @@ pub(crate) struct Status {
     pub waiting: bool,
 }
 
+impl Status {
+    pub(super) fn authorization(&self) -> Option<super::Authorization> {
+        let certificate = self.certificate.clone()?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(evidence) = &self.account_transport {
+            return Some(
+                crate::AccountTermAuthorization {
+                    certificate,
+                    evidence: evidence.as_ref().clone(),
+                }
+                .into(),
+            );
+        }
+        Some(certificate.into())
+    }
+}
+
 impl Message {
     pub(crate) fn encode(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("term messages serialize")
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        (bytes.len() <= MAX_BYTES)
-            .then(|| serde_json::from_slice(bytes).ok())
-            .flatten()
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let message = serde_json::from_slice(bytes).ok()?;
+        if bytes.len() <= CLASSICAL_MAX_BYTES {
+            return Some(message);
+        }
+        #[cfg(feature = "post-quantum")]
+        if matches!(&message, Self::Query(status) | Self::Status(status) if status.account_transport.is_some() && status.certificate.is_some())
+        {
+            return Some(message);
+        }
+        None
     }
 }
 
@@ -80,11 +135,24 @@ mod tests {
             height: 9,
             block: B256::repeat_byte(4),
             certificate: None,
+            #[cfg(feature = "post-quantum")]
+            account_transport: None,
             waiting: true,
         };
         for message in [
             Message::Query(standing.clone()),
             Message::Status(standing.clone()),
+            Message::HolderHeadQuery {
+                challenge: B256::repeat_byte(8),
+            },
+            Message::HolderHead {
+                challenge: B256::repeat_byte(8),
+                term: 2,
+                head: TermCut {
+                    height: 9,
+                    block: B256::repeat_byte(4),
+                },
+            },
             Message::Ancestry {
                 heights: vec![1, 5],
             },
@@ -114,6 +182,8 @@ mod tests {
             height: u64::MAX,
             block: B256::repeat_byte(0xff),
             certificate: None,
+            #[cfg(feature = "post-quantum")]
+            account_transport: None,
             waiting: false,
         };
         for message in [Message::Query(status.clone()), Message::Status(status)] {

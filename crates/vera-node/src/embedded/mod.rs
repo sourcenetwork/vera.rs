@@ -52,6 +52,18 @@ pub struct EmbeddedNode {
     interrupted: bool,
 }
 
+/// Query the followed device over the authenticated term channel.
+#[derive(Clone, Debug)]
+pub struct HolderHeadQuery(crate::term::TermControl);
+
+impl HolderHeadQuery {
+    /// Get the holder's finalized block identifier. The caller must separately
+    /// verify the finality proof and bound the wait for an answer.
+    pub async fn query(&self) -> Result<vera_domain::TermCut, TermRefusal> {
+        self.0.holder_head().await
+    }
+}
+
 impl EmbeddedNode {
     /// Create or reopen the deployment and return once the node serves requests.
     ///
@@ -89,6 +101,12 @@ impl EmbeddedNode {
             genesis_id,
             interrupted: false,
         })
+    }
+
+    /// Obtain a query handle that does not keep the node running.
+    #[must_use]
+    pub fn holder_head_query(&self) -> HolderHeadQuery {
+        HolderHeadQuery(self.node.term.clone())
     }
 
     /// The node's methods, callable without a socket.
@@ -392,6 +410,45 @@ impl EmbeddedNode {
     /// Forget the report [`Self::discarded`] returns.
     pub fn acknowledge_discarded(&self) -> Result<(), EmbedError> {
         Ok(crate::term::acknowledge(&self.node.data_dir)?)
+    }
+
+    /// Cache this device's public transport proof at the certified cut before
+    /// reopening as a backup. The backup authenticates the proof on startup.
+    #[cfg(feature = "post-quantum")]
+    pub async fn cache_follow_transport(&self, change: &TermChange) -> Result<(), EmbedError> {
+        if self.node.config.transport.device.is_none() {
+            return Ok(());
+        }
+        let switching = self
+            .node
+            .config
+            .switching
+            .as_ref()
+            .ok_or(TermRefusal::NotConfigured)?;
+        let device = device_id(&switching.device_key.public_key());
+        let cache = async {
+            let mut evidence: vera_permission::HybridTermEvidence = self
+                .rpc
+                .request(
+                    "vera_getHybridTermEvidence",
+                    vec![serde_json::json!(change.cut), serde_json::json!([device])],
+                )
+                .await?;
+            let record = evidence.credentials.pop().ok_or_else(|| {
+                anyhow::anyhow!("certified cut returned no local device transport proof")
+            })?;
+            let response = vera_permission::RecordResponse {
+                revision: evidence.revision,
+                record,
+            };
+            let path = self.node.data_dir.join("device-transport-proof.json");
+            let bytes = serde_json::to_vec(&response)?;
+            vera_cli::write_durable(&path, &bytes)?;
+            Ok::<_, anyhow::Error>(())
+        };
+        cache.await.map_err(|error| {
+            EmbedError::Stopped(format!("caching transport at the certified cut: {error:#}"))
+        })
     }
 
     /// Resolves when this active device learns that another device holds a

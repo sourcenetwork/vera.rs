@@ -46,3 +46,24 @@ pub(crate) fn verify(
     )?;
     Ok(())
 }
+
+/// Refuse a bare certificate between devices that have staged hybrid transport.
+#[cfg(feature = "post-quantum")]
+pub(super) fn require_holder_proof(
+    modules: &SharedModuleState,
+    holder: &B256,
+) -> Result<(), TermRefusal> {
+    let enrolled = modules
+        .read()
+        .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+        .vera
+        .device_transport(&holder.0)
+        .map_err(|error| TermRefusal::Policy(error.to_string()))?
+        .is_some();
+    if enrolled {
+        return Err(TermRefusal::Policy(
+            "the successor's enrolled transport key requires a certified holder proof".into(),
+        ));
+    }
+    Ok(())
+}

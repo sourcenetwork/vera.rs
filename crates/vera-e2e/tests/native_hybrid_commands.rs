@@ -1345,7 +1345,12 @@ async fn recover_mldsa65_snapshot(
                 .unwrap()
                 .snapshot_revision
                 .expect("recovery must import an authenticated snapshot");
-            assert!(snapshot >= catch_up_epoch * epoch_length);
+            let first_expected_height = catch_up_epoch * epoch_length;
+            assert!(
+                snapshot >= first_expected_height,
+                "imported snapshot at {snapshot}; expected epoch {catch_up_epoch} or later \
+                 (height {first_expected_height})"
+            );
             let epocher = FixedEpocher::new(anchor.epoch_length);
             let bounds = epocher.containing(Height::new(snapshot)).unwrap();
             if force_late_snapshot {
@@ -1895,6 +1900,16 @@ resources:
         })
         .await;
         let post = post.value.unwrap();
+        assert_eq!(
+            post.payload.as_slice(),
+            envelope.encode().unwrap().as_slice()
+        );
+        assert!(
+            !post
+                .payload
+                .windows(plaintext.len())
+                .any(|bytes| bytes == plaintext)
+        );
         let verified = SealedPost::decode(&post.payload).unwrap();
         assert_eq!(
             key.open(

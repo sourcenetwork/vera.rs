@@ -29,6 +29,20 @@ impl EmbeddedNode {
             .ok_or_else(|| SoloError::Genesis("the deployment is not a home".into()).into())
     }
 
+    /// The creator and term changes this running node accepted. Embedded
+    /// callers use these to verify committee changes served by the node.
+    pub fn accepted_home_terms(&self) -> Result<vera_domain::HomeTerms, EmbedError> {
+        self.running()?;
+        let creator = crate::solo::creator(&self.node.genesis)?;
+        let holders = crate::term::TermHolders::accepted(
+            creator,
+            &self.node.data_dir,
+            self.accepted_term_change(),
+        )
+        .map_err(|error| EmbedError::Stopped(format!("{error:#}")))?;
+        Ok(holders.terms().clone())
+    }
+
     /// This device's voter key enrollment, for the account key to approve
     /// with `AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode())`
     /// at `operator_sequence`.

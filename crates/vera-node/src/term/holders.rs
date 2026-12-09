@@ -61,6 +61,16 @@ impl TermHolders {
         Self::of_changes(creator, keep(directory, record)?)
     }
 
+    /// Read archived changes and the latest change accepted by the running node.
+    pub(crate) fn accepted(
+        creator: PublicKey,
+        directory: &Path,
+        latest: Option<TermChange>,
+    ) -> anyhow::Result<Self> {
+        let kept = load_kept(directory)?;
+        Self::of_changes(creator, kept.changes.into_iter().chain(latest))
+    }
+
     fn of_changes(
         creator: PublicKey,
         changes: impl IntoIterator<Item = TermChange>,
@@ -171,13 +181,7 @@ fn changes_of(record: &super::TermRecord) -> impl Iterator<Item = TermChange> {
 /// The changes `directory` kept together with those `record` names, stored
 /// again when the record added one.
 fn keep(directory: &Path, record: &super::TermRecord) -> anyhow::Result<Vec<TermChange>> {
-    let path = directory.join(FILE);
-    let mut kept: Kept = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|error| anyhow::anyhow!("term holders {}: {error}", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Kept::default(),
-        Err(error) => return Err(anyhow::anyhow!("term holders {}: {error}", path.display())),
-    };
+    let mut kept = load_kept(directory)?;
     let before = kept.changes.len();
     for change in changes_of(record) {
         if !kept.changes.iter().any(|held| held.term == change.term) {
@@ -188,9 +192,19 @@ fn keep(directory: &Path, record: &super::TermRecord) -> anyhow::Result<Vec<Term
         kept.changes.sort_by_key(|change| change.term);
         let excess = kept.changes.len().saturating_sub(MAX_KEPT);
         kept.changes.drain(..excess);
-        vera_cli::write_durable(&path, &serde_json::to_vec(&kept)?)?;
+        vera_cli::write_durable(&directory.join(FILE), &serde_json::to_vec(&kept)?)?;
     }
     Ok(kept.changes)
+}
+
+fn load_kept(directory: &Path) -> anyhow::Result<Kept> {
+    let path = directory.join(FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| anyhow::anyhow!("term holders {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+        Err(error) => Err(anyhow::anyhow!("term holders {}: {error}", path.display())),
+    }
 }
 
 fn holder_key(holder: &alloy_primitives::B256) -> anyhow::Result<PublicKey> {
