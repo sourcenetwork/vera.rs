@@ -49,7 +49,11 @@ It exercised stopped promotion using the replacement's keys, restart of the
 former holder, agreement on the new history, settlement of a pending signed
 request once, new ACP grants and revocations, and sealed bulletin readback.
 The later DefraDB merge in [#4005](https://github.com/sourcenetwork/defradb.rs/pull/4005)
-is outside this result. Qualify the final registry-only graph using the
+is outside this result. Align the DefraDB compatibility changes with the
+Vera revision in the same update. The newer Vera term authorization includes
+account recovery. DefraDB must consume the certified change through Vera's
+shared accessor and carry the committee-history verification and hosted
+recovery APIs used by Gents. Qualify the final registry-only graph using the
 procedure below.
 
 ### Final integration run
@@ -59,7 +63,7 @@ patches or unpublished Commonware sources. Record `git rev-parse HEAD` and
 the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
 --locked --format-version 1` output as `vera.json`, `defra.json`, and
 `gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
-for Gents. Verify that all resolved Commonware packages come from crates.io
+for Gents. Verify that all resolved Commonware packages come from crates.io,
 that each graph has one version per Commonware crate, and that the graphs
 agree on versions for every Commonware crate they share.
 
