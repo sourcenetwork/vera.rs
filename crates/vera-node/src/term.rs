@@ -1,8 +1,9 @@
 //! Switching the account's active device.
 //!
-//! Every device of an account holds the deployment's validator key, and one
-//! of them is active. A term certificate moves that role to another device
-//! and raises the term its blocks carry. See `docs/active-term.md`.
+//! A term certificate moves the active role to another device at a certified
+//! cut and raises the term its blocks carry. For post-quantum homes, the
+//! successor votes with its own certified identity and voter key. The former
+//! holder's historical keys stay on that device. See `docs/active-term.md`.
 
 mod actor;
 mod announcement;
