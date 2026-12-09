@@ -65,6 +65,12 @@ and Commonware revisions stayed as listed above. The SHA-256 of the
 resolved Gents lockfile was
 `a707d1b24e7e7896b91aa56e18d84d76f21f3f94df1d07996e813153de56f768`.
 
+After merging current DefraDB main into #4005, the locked two-device
+test passed in 156.54 seconds on DefraDB
+`d5aa718f228106e3ed1580cad1d4f3618c74c86d` (tree
+`322ae1ba4f88304087ca8a1034d4c3a21ba60787`). This run used the
+same Vera, Commonware and Gents revisions and resolved Gents lockfile.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
