@@ -1899,7 +1899,20 @@ resources:
                 .await
         })
         .await;
+        let replica = VeraClient::new(cluster.node(2).rpc_url());
+        let (_, replicated) = at_head(&replica, &store, &anchor, async |current, trust| {
+            replica
+                .read_sealed_bulletin_post_with_trust(
+                    namespace,
+                    &id,
+                    current.max(post.revision),
+                    trust,
+                )
+                .await
+        })
+        .await;
         let post = post.value.unwrap();
+        assert_eq!(replicated.value.unwrap().payload, post.payload);
         assert_eq!(
             post.payload.as_slice(),
             envelope.encode().unwrap().as_slice()
