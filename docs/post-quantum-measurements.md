@@ -370,6 +370,30 @@ between 30 and 206) completed; it counted 24 vote and certificate messages per
 block plus more nullifications than the hosted run. Its timings are not
 reported.
 
+### Candidate rerun
+
+[Run 48276473816](https://github.com/sourcenetwork/vera.rs/actions/runs/48276473816)
+checked GitHub's merge revision `9f9d0940ca0966a3a9cca45e94a955273c720380`.
+Both jobs passed. The four-validator rows below use the same hybrid request
+format and 32 signers. Both schemes completed every offered command.
+
+| Workload | BLS commits/s | ML-DSA-65 commits/s | BLS p95 | ML-DSA-65 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 600 requests at 40/s | 39.7 | 39.7 | 231 ms | 242 ms |
+| 1,024 requests at 1,000/s | 161.4 | 155.1 | 910 ms | 4,053 ms |
+
+All-validator outbound traffic across the loaded windows was 98,619 and
+419,080 bytes per block, respectively. The ML-DSA-65 interval counted
+986, 704, 706 and 707 blocks across the four nodes. The component job
+measured verification of four-validator finalization certificates at
+921.0 µs for a 132-byte BLS certificate and 116.4 µs for a 9,973-byte
+ML-DSA-65 certificate. It reported a dirty checkout.
+
+The cluster ran on one shared runner with different background load in the
+two phases. The burst figures describe a finite backlog on this candidate.
+Sustainable capacity and qualification of the final pinned build are separate
+measurements.
+
 ### Conclusion against release gate 4
 
 - The encoded sizes match the running deployment: the idle per-block traffic

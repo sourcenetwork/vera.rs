@@ -611,15 +611,21 @@ impl CheckpointCapture {
         block: &Block,
         finalization: &[u8],
     ) -> Result<vera_domain::HomeSigner, LightBlockError> {
-        let epoch = block.context.round.epoch().get();
+        let revision = LightBlock::from_parts(block, finalization, &[]);
+        self.home_finality(&revision).map(|(_, signer)| signer)
+    }
+
+    pub(crate) fn home_finality(
+        &self,
+        revision: &LightBlock,
+    ) -> Result<(Block, vera_domain::HomeSigner), LightBlockError> {
         let trust = self
             .verified
             .read()
             .clone()
-            .ok_or(LightBlockError::UntrustedFinalityEpoch(epoch))?;
-        let revision = LightBlock::from_parts(block, finalization, &[]);
-        let (_, signer) = trust.finalized_block_signed(&revision)?;
-        signer.ok_or(LightBlockError::SchemeChange)
+            .ok_or(LightBlockError::UntrustedFinalityEpoch(revision.epoch))?;
+        let (block, signer) = trust.finalized_block_signed(revision)?;
+        Ok((block, signer.ok_or(LightBlockError::SchemeChange)?))
     }
 }
 

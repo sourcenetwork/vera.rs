@@ -396,14 +396,8 @@ fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
     assert!(recovered > initial_proof);
     block_on(backup.stop()).unwrap();
 
-    let mut offline = follower.clone();
-    offline.transport.proof_rpc = None;
-    let refused = block_on(EmbeddedNode::start(offline)).unwrap_err();
-    assert!(
-        format!("{refused:#}").contains("revision precedes required minimum"),
-        "{refused:#}"
-    );
-    let backup = block_on(EmbeddedNode::start(follower)).unwrap();
+    follower.transport.proof_rpc = None;
+    let backup = block_on(EmbeddedNode::start(follower)).expect("recover local transport proof");
     assert!(recorded().height() >= recovered);
     assert!(!first.path().join("mldsa65-transport").exists());
     assert!(!second.path().join("mldsa65-transport").exists());

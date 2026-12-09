@@ -430,6 +430,25 @@ to rebuild the proof from local storage. The recovered partition roots
 must match the certified history head. The backup still checks the
 admission and the local transport key before connecting.
 
+### Stopped promotion and restart
+
+1. Pair the replacement before the switch. Each device generates and protects
+   its own identity, voter, and transport keys. Wait for the replacement's
+   voter key and transport admission to reach certified history.
+2. Wait for the replacement to verify the intended cut. Authorize the new
+   term for that device at the cut, then complete promotion using the
+   replacement's local keys. The term authorization and certified history
+   are sufficient to verify the handoff. The outgoing device's historical
+   Ed25519 private key and BLS share are unnecessary.
+3. If the former holder restarts before it recorded Follow, let it settle
+   against the certified term. Once it accepts that term, Vera fences its
+   proposals. The host can reopen as a backup with its own credentials.
+4. Verify that both devices report the same newly finalized history. On the
+   new holder, check that any pending signed request settled once, then make
+   a fresh signed ACP write and verify its effect from both devices. For a
+   home with sealed bulletin enabled, also verify encrypted publication and
+   readback under the current authorization.
+
 ### Liveness
 
 The account key certifies a takeover without the active device; a majority

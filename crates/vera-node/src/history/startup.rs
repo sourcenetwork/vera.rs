@@ -45,6 +45,40 @@ impl SnapshotHistory {
         true
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn home_snapshot_signer(
+        &self,
+        client: &mut HistoryPeer,
+        peers: &[PublicKey],
+        selected: &Block,
+        capture: &crate::checkpoint_capture::CheckpointCapture,
+    ) -> Result<vera_domain::HomeSigner> {
+        let mut result = Err(anyhow::anyhow!("no history peers available"));
+        for peer in peers {
+            result = async {
+                let proof = client
+                    .proof_from(peer, selected.height, self.deadline)
+                    .await?;
+                if let Some(committees) = &self.committees {
+                    let certified_height = selected
+                        .height
+                        .saturating_add(proof.descendants.len() as u64);
+                    committees
+                        .cover(certified_height / self.epochs.epoch_length().get())
+                        .await?;
+                }
+                let (block, signer) = capture.home_finality(&proof)?;
+                ensure!(block == *selected, "snapshot history selection mismatch");
+                Ok(signer)
+            }
+            .await;
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
+    }
+
     pub(crate) async fn recover(
         &self,
         client: &mut HistoryPeer,

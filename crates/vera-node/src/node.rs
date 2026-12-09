@@ -1524,38 +1524,6 @@ pub async fn run_node_with_options(
                         return Err("synchronized history anchor mismatch".into());
                     }
                     let selected = selected.inner();
-                    // A snapshot does not pass through execution, so the term of
-                    // the block it is taken at is checked here.
-                    // Nor through the sink: the holder of its term signed it,
-                    // or a certificate this device holds cuts at it.
-                    #[cfg(feature = "post-quantum")]
-                    if let Some((holders, capture)) = &sync_home {
-                        let height = selected.height;
-                        let refusal = sync_marshal
-                            .get_finalization(anchor.height)
-                            .await
-                            .map_or_else(
-                                || Some(crate::TermRefusal::Uncertified { height }),
-                                |finalization| match capture
-                                    .home_signer(selected, &finalization.encode())
-                                {
-                                    Ok(signer) => holders.refusal(&signer),
-                                    Err(reason) => {
-                                        Some(crate::TermRefusal::Unheld { height, reason })
-                                    }
-                                },
-                            );
-                        let at_cut = holders
-                            .terms()
-                            .changes()
-                            .any(|change| change.cut.block == selected.id().0);
-                        if let Some(refusal) = refusal.filter(|refusal| {
-                            !(at_cut && matches!(refusal, crate::TermRefusal::HolderUnknown { .. }))
-                        }) {
-                            let _ = sync_refused.send(refusal);
-                            return std::future::pending().await;
-                        }
-                    }
                     if !sync_term.admits(selected.height, selected.term) {
                         let _ = sync_refused.send(crate::TermRefusal::LowerTerm {
                             height: selected.height,
@@ -1576,6 +1544,41 @@ pub async fn run_node_with_options(
                         .filter(|peer| *peer != sync_local)
                         .collect();
                     let mut client = sync_history_peer.lock().await;
+                    // Snapshots bypass the sink. Verify the selected block's holder
+                    // before importing history or publishing the synchronized state.
+                    #[cfg(feature = "post-quantum")]
+                    if let Some((holders, capture)) = &sync_home {
+                        let height = selected.height;
+                        let refusal = if let Some(finalization) =
+                            sync_marshal.get_finalization(anchor.height).await
+                        {
+                            match capture.home_signer(selected, &finalization.encode()) {
+                                Ok(signer) => holders.refusal(&signer),
+                                Err(reason) => Some(crate::TermRefusal::Unheld { height, reason }),
+                            }
+                        } else {
+                            // Marshal can archive an ancestor without a direct certificate.
+                            // A peer can supply the ancestry and its descendant certificate.
+                            let signer = snapshot_history
+                                .home_snapshot_signer(&mut client, &peers, selected, capture)
+                                .await
+                                .map_err(|error| format!("verify snapshot finality: {error:#}"))?;
+                            holders
+                                .misplaced(selected.term, height)
+                                .or_else(|| holders.refusal(&signer))
+                        };
+                        let at_cut = holders
+                            .terms()
+                            .changes()
+                            .any(|change| change.cut.block == selected.id().0);
+                        if let Some(refusal) = refusal.filter(|refusal| {
+                            !(at_cut
+                                && matches!(refusal, crate::TermRefusal::HolderUnknown { height: certified, .. } if *certified == height))
+                        }) {
+                            let _ = sync_refused.send(refusal);
+                            return std::future::pending().await;
+                        }
+                    }
                     if let Err(error) = snapshot_history
                         .recover(&mut client, &peers, selected)
                         .await
