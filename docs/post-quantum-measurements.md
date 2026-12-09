@@ -394,6 +394,27 @@ two phases. The burst figures describe a finite backlog on this candidate.
 Sustainable capacity and qualification of the final pinned build are separate
 measurements.
 
+### Recovery candidate rerun
+
+[Run 48299220020](https://github.com/sourcenetwork/vera.rs/actions/runs/48299220020)
+checked GitHub's merge revision `b0bb277251cbf2ccbd74786c064690f91561213f`
+using Rust 1.99.1 on four hosted Linux vCPUs. Both jobs passed. The rows use
+32 hybrid signers, and all offered requests committed in both phases.
+
+| Workload | BLS commits/s | ML-DSA-65 commits/s | BLS p95 | ML-DSA-65 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 600 requests at 40/s | 39.9 | 39.5 | 239 ms | 266 ms |
+| 1,024 requests at 1,000/s | 98.1 | 133.6 | 8,587 ms | 1,538 ms |
+
+The loaded windows measured 122,219 and 414,022 outbound bytes per block
+across all validators. The component job verified a 132-byte BLS finalization
+certificate in 918.6 µs and a 9,973-byte ML-DSA-65 certificate in 116.6 µs
+(single-thread medians). The burst order reversed relative to the previous
+run while steady rates stayed similar. Treat the burst numbers as observations
+from shared runners. This run used the provisional dependency graph, and
+the component report marked its checkout dirty. The release workflow keeps
+measurement output outside the checkout so it can record source cleanliness.
+
 ### Conclusion against release gate 4
 
 - The encoded sizes match the running deployment: the idle per-block traffic

@@ -48,14 +48,16 @@ jobs:
       - &record-provenance
         name: Record measurement provenance
         run: |
-          mkdir -p results
+          RESULTS_DIR="$RUNNER_TEMP/pq-measurements"
+          printf 'RESULTS_DIR=%s\n' "$RESULTS_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$RESULTS_DIR"
           {
             printf 'revision: '
             git rev-parse HEAD
             sha256sum Cargo.lock
             rustc -Vv
             lscpu
-          } > results/provenance.txt
+          } > "$RESULTS_DIR/provenance.txt"
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Test the measurement-only batch format
@@ -66,21 +68,21 @@ jobs:
           cargo build --frozen --release -p vera-node --example pq_dissemination_sizes
       - name: Measure
         run: |
-          mkdir -p results
-          nproc > results/cpus.txt
-          PQ_DISSEMINATION_SUMMARY=results/dissemination-sizes.md target/release/examples/pq_dissemination_sizes
-          PQ_COMMAND_AUTH_SUMMARY=results/command-auth.md target/release/examples/pq_command_auth 3 1024 > results/command-auth.jsonl
+          mkdir -p "$RESULTS_DIR"
+          nproc > "$RESULTS_DIR/cpus.txt"
+          PQ_DISSEMINATION_SUMMARY="$RESULTS_DIR/dissemination-sizes.md" target/release/examples/pq_dissemination_sizes
+          PQ_COMMAND_AUTH_SUMMARY="$RESULTS_DIR/command-auth.md" target/release/examples/pq_command_auth 3 1024 > "$RESULTS_DIR/command-auth.jsonl"
       - name: Publish summary
         if: always()
         run: |
-          for file in results/dissemination-sizes.md results/command-auth.md; do
+          for file in "$RESULTS_DIR/dissemination-sizes.md" "$RESULTS_DIR/command-auth.md"; do
             [[ -f "$file" ]] && { echo "## $file"; cat "$file"; echo; } >> "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: pq-measurements-components-${{ github.sha }}
-          path: results/
+          path: ${{ runner.temp }}/pq-measurements/
           retention-days: 30
 
   cluster:
@@ -112,27 +114,27 @@ jobs:
       - name: Build release verad and the measurement
         run: |
           cargo build --frozen --release -p verad
-          sha256sum "$VERAD_BINARY" >> results/provenance.txt
+          sha256sum "$VERAD_BINARY" >> "$RESULTS_DIR/provenance.txt"
           cargo test --frozen --release -p vera-e2e --features post-quantum --test pq_dissemination_load --no-run
       - name: Measure
         env:
           VERA_E2E_DIR: ${{ runner.temp }}/pq-load-logs
           VERA_E2E_KEEP: "1"
-          PQ_LOAD_SUMMARY: ${{ github.workspace }}/results/cluster.md
+          PQ_LOAD_SUMMARY: ${{ runner.temp }}/pq-measurements/cluster.md
         run: |
-          mkdir -p results
-          nproc > results/cpus.txt
+          mkdir -p "$RESULTS_DIR"
+          nproc > "$RESULTS_DIR/cpus.txt"
           cargo test --frozen --release -p vera-e2e --features post-quantum --test pq_dissemination_load \
             -- --ignored --test-threads=1 --nocapture
       - name: Publish summary
         if: always()
         run: |
-          [[ -f results/cluster.md ]] && { echo "## Four validators"; cat results/cluster.md; } >> "$GITHUB_STEP_SUMMARY" || true
+          [[ -f "$RESULTS_DIR/cluster.md" ]] && { echo "## Four validators"; cat "$RESULTS_DIR/cluster.md"; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: pq-measurements-cluster-${{ github.sha }}
           path: |
-            results/
+            ${{ runner.temp }}/pq-measurements/
             ${{ runner.temp }}/pq-load-logs/**/stdout.log
           retention-days: 30
