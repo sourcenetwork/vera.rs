@@ -83,8 +83,9 @@ cargo test --frozen -p gents-store --features vera --lib \
 Record both devices' certified term, holder, cut height and cut block. Record
 that the replacement had no historical validator key files after pairing,
 after stopped promotion and after restart. Include the exact-once signed
-request result, the fresh ACP write, and the bulletin fence independently
-verified by both devices. Save the wrong-fence and revoked-reader results
+request result, the former holder's verified ACP decisions before and after
+revocation, and the bulletin fence independently verified by both devices.
+Save the wrong-fence and revoked-reader results
 alongside the successful readback.
 
 ## First release: crates and daemon artifacts
