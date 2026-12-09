@@ -17,9 +17,12 @@ network traffic, and certificate verification costs for the qualified build.
 See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
 and [candidate measurements](post-quantum-measurements.md).
 
-The earlier two-device and benchmark results used a provisional Commonware
-Git dependency. Release qualification on the published dependency set and
-checks against the packaged daemon and SDKs are pending. Dispatch the
+Development integration continues on the exact Commonware Git revision
+recorded in the working lockfiles while the next compatible release is
+pending. Keep the working Vera, DefraDB, and Gents revisions aligned and
+record test results for that graph. The release candidate switches to one
+compatible published Commonware dependency set, then repeats qualification
+with the packaged daemon and SDKs. Dispatch the
 post-quantum measurements workflow on the selected release ref. Record both
 successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
