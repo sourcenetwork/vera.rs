@@ -547,16 +547,21 @@ fn a_backup_that_holds_a_term_refuses_a_block_of_a_lower_one() {
         ),
         "{refused}"
     );
-    // After restart the old holder cannot supply an eligible bootstrap view.
-    // The backup must remain unavailable without a peer serving its held term.
+    // The backup either rejects a lower-term block during replay or finds no
+    // eligible peer during bootstrap. Neither path may expose RPC readiness.
     let mut backup = second.backup;
     backup.catch_up_timeout = Duration::from_secs(5);
     let refused = block_on(EmbeddedNode::start(backup))
         .expect_err("a backup must not start from a lower-term peer");
-    assert!(
-        matches!(&refused, EmbedError::Stopped(reason) if reason.contains("no peers answered the epoch probe")),
-        "{refused}"
-    );
+    match refused {
+        EmbedError::Term(TermRefusal::LowerTerm {
+            height,
+            term: 0,
+            held: 1,
+        }) if height > certificate.change.cut.height => {}
+        EmbedError::Stopped(reason) if reason.contains("no peers answered the epoch probe") => {}
+        other => panic!("unexpected refusal from the lower-term source: {other}"),
+    }
     assert!(height(&laptop) > certificate.change.cut.height);
     block_on(laptop.stop()).unwrap();
 }
