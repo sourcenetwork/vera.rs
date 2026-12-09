@@ -16,10 +16,11 @@ mod support;
 
 use std::time::Duration;
 
-use devices::{block, certify, hand_over, pair, takeover_change};
+use devices::{block, certify, hand_over, light_block, pair, takeover_change};
 use short_epochs::{BLOCKS_PER_EPOCH, height, run_until};
-use support::{await_certified_receipt, block_on, finalize_a_write};
+use support::{HomeTrust, await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
+use vera_domain::{FinalityTrust as _, LightBlockError};
 use vera_node::{EmbedError, EmbeddedNode, TermRefusal};
 
 const WINDOW: Duration = Duration::from_secs(30);
@@ -116,6 +117,20 @@ fn an_announced_handover_loses_no_block_and_the_successor_crosses_the_epoch() {
 
     let crossed = run_until(&phone, |reached| reached >= cut + 2 * BLOCKS_PER_EPOCH);
     run_until(&laptop, |reached| reached >= crossed);
+    let expected = block(&phone, crossed);
+    for node in [&phone, &laptop] {
+        let (certified, signer) = HomeTrust::of(node)
+            .finalized_block_signed(&light_block(node, crossed))
+            .unwrap();
+        assert_eq!(certified, expected);
+        let signer = signer.expect("the successor epoch has an attributable home certificate");
+        assert_eq!(signer.term, change.term);
+        signer.check_holder(&second.key.public_key()).unwrap();
+        assert!(matches!(
+            signer.check_holder(&first.key.public_key()),
+            Err(LightBlockError::NotTermHolder { term }) if term == change.term
+        ));
+    }
     let served: Option<vera_domain::TermCertificate> =
         block_on(laptop.rpc().call_empty("vera_getTermCertificate")).unwrap();
     assert_eq!(served, Some(certificate));
