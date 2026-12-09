@@ -6123,7 +6123,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vera-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6159,7 +6159,7 @@ dependencies = [
 
 [[package]]
 name = "vera-backend"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -6186,7 +6186,7 @@ dependencies = [
 
 [[package]]
 name = "vera-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -6194,7 +6194,7 @@ dependencies = [
 
 [[package]]
 name = "vera-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6241,7 +6241,7 @@ dependencies = [
 
 [[package]]
 name = "vera-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -6257,7 +6257,7 @@ dependencies = [
 
 [[package]]
 name = "vera-consensus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "commonware-codec",
  "parking_lot 0.12.5",
@@ -6267,7 +6267,7 @@ dependencies = [
 
 [[package]]
 name = "vera-crypto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "ark-bls12-381",
@@ -6296,7 +6296,7 @@ dependencies = [
 
 [[package]]
 name = "vera-domain"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -6319,7 +6319,7 @@ dependencies = [
 
 [[package]]
 name = "vera-e2e"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6362,7 +6362,7 @@ dependencies = [
 
 [[package]]
 name = "vera-executor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6401,7 +6401,7 @@ dependencies = [
 
 [[package]]
 name = "vera-genesis"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -6421,7 +6421,7 @@ dependencies = [
 
 [[package]]
 name = "vera-harness"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -6450,7 +6450,7 @@ dependencies = [
 
 [[package]]
 name = "vera-identity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6459,7 +6459,7 @@ dependencies = [
 
 [[package]]
 name = "vera-indexer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "parking_lot 0.12.5",
@@ -6470,7 +6470,7 @@ dependencies = [
 
 [[package]]
 name = "vera-jsonrpc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -6500,7 +6500,7 @@ dependencies = [
 
 [[package]]
 name = "vera-light-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "axum",
@@ -6541,7 +6541,7 @@ dependencies = [
 
 [[package]]
 name = "vera-modules"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -6572,7 +6572,7 @@ dependencies = [
 
 [[package]]
 name = "vera-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -6633,7 +6633,7 @@ dependencies = [
 
 [[package]]
 name = "vera-permission"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "borsh",
@@ -6653,7 +6653,7 @@ dependencies = [
 
 [[package]]
 name = "vera-test-infra"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eyre",
  "libc",
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "verad"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",

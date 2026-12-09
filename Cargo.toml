@@ -4,7 +4,7 @@ exclude = ["vendor/jsonrpsee-server"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -52,25 +52,25 @@ strip = "symbols"
 
 [workspace.dependencies]
 # Core crates
-vera-backend = { path = "crates/vera-backend", version = "=0.2.0" }
-vera-modules = { path = "crates/vera-modules", version = "=0.2.0" }
-vera-cli = { path = "crates/vera-cli", version = "=0.2.0" }
-vera-config = { path = "crates/vera-config", version = "=0.2.0" }
-vera-consensus = { path = "crates/vera-consensus", version = "=0.2.0" }
-vera-crypto = { path = "crates/vera-crypto", version = "=0.2.0" }
-vera-domain = { path = "crates/vera-domain", version = "=0.2.0" }
-vera-indexer = { path = "crates/vera-indexer", version = "=0.2.0" }
-vera-jsonrpc = { path = "crates/vera-jsonrpc", version = "=0.2.0" }
+vera-backend = { path = "crates/vera-backend", version = "=0.3.0" }
+vera-modules = { path = "crates/vera-modules", version = "=0.3.0" }
+vera-cli = { path = "crates/vera-cli", version = "=0.3.0" }
+vera-config = { path = "crates/vera-config", version = "=0.3.0" }
+vera-consensus = { path = "crates/vera-consensus", version = "=0.3.0" }
+vera-crypto = { path = "crates/vera-crypto", version = "=0.3.0" }
+vera-domain = { path = "crates/vera-domain", version = "=0.3.0" }
+vera-indexer = { path = "crates/vera-indexer", version = "=0.3.0" }
+vera-jsonrpc = { path = "crates/vera-jsonrpc", version = "=0.3.0" }
 
-vera-app = { path = "crates/vera-app", version = "=0.2.0" }
-vera-node = { path = "crates/vera-node", version = "=0.2.0" }
-vera-client = { path = "crates/vera-client", version = "=0.2.0" }
-vera-light-client = { path = "crates/vera-light-client", version = "=0.2.0" }
-vera-permission = { path = "crates/vera-permission", version = "=0.2.0" }
-vera-executor = { path = "crates/vera-executor", version = "=0.2.0" }
-vera-genesis = { path = "crates/vera-genesis", version = "=0.2.0" }
-vera-harness = { path = "crates/vera-harness", version = "=0.2.0" }
-vera-test-infra = { path = "crates/vera-test-infra", version = "=0.2.0" }
+vera-app = { path = "crates/vera-app", version = "=0.3.0" }
+vera-node = { path = "crates/vera-node", version = "=0.3.0" }
+vera-client = { path = "crates/vera-client", version = "=0.3.0" }
+vera-light-client = { path = "crates/vera-light-client", version = "=0.3.0" }
+vera-permission = { path = "crates/vera-permission", version = "=0.3.0" }
+vera-executor = { path = "crates/vera-executor", version = "=0.3.0" }
+vera-genesis = { path = "crates/vera-genesis", version = "=0.3.0" }
+vera-harness = { path = "crates/vera-harness", version = "=0.3.0" }
+vera-test-infra = { path = "crates/vera-test-infra", version = "=0.3.0" }
 
 # Commonware: Commonware's post-quantum stack (head of commonwarexyz/monorepo#6041,
 # df32e88326) plus the Glue entry points Vera needs (per-epoch engine, per-epoch probe
@@ -99,7 +99,7 @@ orbis-reporting = "=0.0.3"
 sourcenetwork-acp = "=0.0.1"
 
 # Shared Defra types and policy evaluation
-vera-identity = { path = "crates/vera-identity", version = "=0.2.0" }
+vera-identity = { path = "crates/vera-identity", version = "=0.3.0" }
 
 # Alloy
 alloy-primitives = "1.7"

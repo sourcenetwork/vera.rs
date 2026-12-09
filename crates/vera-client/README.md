@@ -8,7 +8,7 @@ of the endpoint when verifying certified responses.
 
 ```toml
 [dependencies]
-vera-client = "0.2.0"
+vera-client = "0.3.0"
 ```
 
 ## Trust from the genesis record

@@ -12,7 +12,7 @@ every target the crate builds for, `wasm32-unknown-unknown` included.
 
 ```toml
 [dependencies]
-vera-domain = "0.2.0"
+vera-domain = "0.3.0"
 ```
 
 See the [API documentation](https://docs.rs/vera-domain) and
