@@ -89,8 +89,8 @@ pub enum TermRefusal {
     Superseded(Box<TermCertificate>),
     /// Another device holds a later hybrid-authorized term.
     #[cfg(feature = "post-quantum")]
-    #[error("another device holds hybrid term {0}")]
-    SupersededHybrid(u64),
+    #[error("another device holds hybrid term {}", .0.term)]
+    SupersededHybrid(Box<TermChange>),
     /// This device followed the deployment as a backup, or did not create
     /// it, and has accepted no certificate naming it since. It becomes
     /// active through a term
@@ -279,5 +279,17 @@ impl TermRefusal {
                 floor: pruned.floor,
             },
         )
+    }
+}
+
+impl TermRefusal {
+    /// The accepted term that prevents this device from starting as holder.
+    pub fn superseding_change(&self) -> Option<&TermChange> {
+        match self {
+            Self::Superseded(certificate) => Some(&certificate.change),
+            #[cfg(feature = "post-quantum")]
+            Self::SupersededHybrid(change) => Some(change),
+            _ => None,
+        }
     }
 }

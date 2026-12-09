@@ -194,7 +194,7 @@ impl Authorization {
             }
             #[cfg(feature = "post-quantum")]
             Self::Hybrid(authorization) => {
-                TermRefusal::SupersededHybrid(authorization.certificate.change.term)
+                TermRefusal::SupersededHybrid(Box::new(authorization.certificate.change))
             }
         }
     }

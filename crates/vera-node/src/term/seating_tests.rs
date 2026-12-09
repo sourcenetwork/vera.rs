@@ -379,3 +379,19 @@ fn only_the_partitions_of_one_kind_are_removed() {
     assert!(left("vera-blocks-value") && left("vera-reshare_events"));
     remove(&directory.path().join("absent"), CACHE).unwrap();
 }
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn superseded_start_reports_the_accepted_holder_for_both_term_formats() {
+    let certificate = held(12, THIS);
+    let change = certificate.change;
+    let classical = crate::TermRefusal::Superseded(Box::new(certificate));
+    let hybrid = crate::TermRefusal::SupersededHybrid(Box::new(change));
+    assert_eq!(classical.superseding_change(), Some(&change));
+    assert_eq!(hybrid.superseding_change(), Some(&change));
+    assert!(
+        crate::TermRefusal::NotCertified
+            .superseding_change()
+            .is_none()
+    );
+}
