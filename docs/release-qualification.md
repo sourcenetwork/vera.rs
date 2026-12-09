@@ -52,12 +52,16 @@ and lockfile digest for that checkout.
 **Vera**
 
 ```sh
+cargo test --frozen -p vera-node --test embedded_term \
+  an_announced_handover_loses_no_block_and_the_successor_crosses_the_epoch -- --exact
 cargo test --frozen -p vera-node --features fault-injection --test embedded_crash_term -- --test-threads=1
 RUST_LOG=warn,vera_storage=info VERAD_BINARY="$RELEASE_VERAD" \
   cargo test --frozen -p vera-e2e --features sealed-bulletin,post-quantum \
   --test native_hybrid_commands hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin -- --exact
 ```
 
+The announced handover case verifies that the successor starts on the certified
+cut, crosses another epoch, and the former holder cannot restart as a validator.
 Use the selected daemon binary for the four-validator case. It verifies the
 historical-to-ML-DSA transition, snapshot recovery and delivery of the same
 sealed envelope to the submitting node and a replica.
