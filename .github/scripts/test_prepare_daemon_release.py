@@ -102,6 +102,12 @@ class TaggedDaemonRelease(unittest.TestCase):
         expected = (REPOSITORY / '.github/scripts/testdata/v0.2.0-release-notes.md').read_text()
         self.assertEqual(release.release_notes('v0.2.0', source, record), expected)
 
+    def test_v0_3_0_notes_link_to_source_qualification(self):
+        record = release.release_record(REPOSITORY, '0.3.0')
+        notes = release.release_notes('v0.3.0', self.source, record)
+        self.assertIn(f'/blob/{self.source}/docs/release-qualification.md', notes)
+        self.assertNotIn('against this exact binary', notes)
+
     def test_missing_release_record_fails_validation_naming_the_file(self):
         self.git('rm', '--quiet', 'docs/releases/0.1.0.md')
         self.git('-c', 'user.name=Release test', '-c', 'user.email=release@example.com',

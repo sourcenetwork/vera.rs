@@ -6,6 +6,21 @@ Regolith history. Orbis provides the separate application threshold protocols.
 The first-release scope below separates package publication from the later
 [four-host WAN qualification](wan-gates.md).
 
+## Vera 0.3.0 post-quantum candidate
+
+The release record must identify the compatible Commonware registry release,
+the Vera, DefraDB, and Gents revisions, and the signed ACP and encrypted
+bulletin results. Acceptance requires a fresh two-device home, a certified
+stopped promotion using only the replacement's local keys, and verified
+post-cut history on both devices after restart. Record finality latency,
+network traffic, and certificate verification costs for the qualified build.
+See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
+and [candidate measurements](post-quantum-measurements.md).
+
+The earlier two-device and benchmark results used a provisional Commonware
+Git dependency. Release qualification on the published dependency set and
+checks against the packaged daemon and SDKs are pending.
+
 ## First release: crates and daemon artifacts
 
 The initial release targets native ACP v1, bulletin, identity, operator-managed
@@ -28,7 +43,7 @@ repeats them for its own candidate:
 
 | Gate | Required result |
 | --- | --- |
-| Official Commonware source | Qualify the official `2026.10.0` registry release, including its upstream archive, synchronization and DKG boundary changes, against the selected Vera candidate. |
+| Official Commonware source | Qualify the selected official Commonware registry release, including its archive, synchronization and DKG boundary behavior, against the selected Vera candidate. |
 | Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the closure has no Git dependency apart from the post-quantum line's Commonware pin. |
 | Release automation | Validate versions and packages and produce tagged daemon assets with checksums and provenance from the same commit. The release workflow builds and compares two clean daemon artifacts and creates a draft GitHub release for an existing matching version tag. Keep crate uploads manual; CI needs no crates.io publishing credentials. |
 | Candidate validation | Run focused native authorization, membership, receipt and recovery checks affected by the dependency change. Verify the packaged client from a clean registry consumer, independent trust configuration, and the chosen daemon artifact. Reuse earlier source-bound evidence for unchanged code. |

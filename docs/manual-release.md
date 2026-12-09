@@ -40,15 +40,16 @@ selected version. Every validator of a deployment must run the same version.
 
 Review compatibility and update consumers before release.
 
-The SDK uses official Commonware `2026.10.0` registry packages. Daemon and
-consumer qualification must identify the exact Vera revision and dependencies.
+Vera 0.2.0 used official Commonware `2026.10.0` registry packages. Record the
+exact Vera revision and dependency versions for each daemon and consumer
+qualification.
 
 ## Prerequisites
 
 Before publishing:
 
-- Qualify the selected `2026.10.0` Commonware registry packages against the
-  release candidate. Disclose the deferred DKG midpoint recovery limitation.
+- Qualify the selected official Commonware registry release against the Vera
+  candidate. Disclose the deferred DKG midpoint recovery limitation.
 - Verify the selected `orbis-reporting`, `sourcenetwork-acp` and
   `sourcenetwork-zanzi` registry packages and their licenses against the
   release records below.
@@ -193,14 +194,15 @@ compare the existing registry version's checksum and source with the recorded
 archive before resuming at the next unpublished package. Never try to replace an
 existing crate version with different contents.
 
-From a clean environment outside this workspace, resolve and compile the SDK
-root using only registry dependencies:
+From a clean environment outside this workspace, resolve and compile both SDK
+roots using only registry dependencies:
 
 ```sh
 VERA_RELEASE_SMOKE=$(mktemp -d)
 cargo init --lib --name vera_release_smoke "$VERA_RELEASE_SMOKE"
-cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" "vera-client@=$VERA_RELEASE_VERSION"
-printf '%s\n' 'pub use vera_client as client;' > "$VERA_RELEASE_SMOKE/src/lib.rs"
+cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" \
+  "vera-client@=$VERA_RELEASE_VERSION" "vera-light-client@=$VERA_RELEASE_VERSION"
+printf '%s\n' 'pub use vera_client as client;' 'pub use vera_light_client as light_client;' > "$VERA_RELEASE_SMOKE/src/lib.rs"
 cargo check --locked --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml"
 cargo metadata --locked --format-version 1 --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" > "$VERA_RELEASE_SMOKE/metadata.json"
 ```
@@ -243,13 +245,11 @@ sections in this order:
 The draft's notes are that record placed between fixed text from
 [`prepare-daemon-release.py`](../.github/scripts/prepare-daemon-release.py): an
 opening paragraph with the source commit and the archive's verification, then
-after the record `## Formats` (fresh state only) and `## Qualification and
-limits` (multi-validator clusters on a single host qualified; separate hosts
-and a specific Orbis service version not qualified; the epoch-midpoint
-resharing limitation) and a link to the
-[release qualification](release-qualification.md) document at the source
-commit. Change the fixed text in the script, with its test, when what is
-qualified changes. The tag's validation job refuses to build when the record
+after the record `## Formats` and `## Qualification and limits`. The first
+releases retain their documented qualification text. Later releases link to
+[release qualification](release-qualification.md) at the tagged source, where
+maintainers record the evidence and limits for that version.
+The tag's validation job refuses to build when the record
 is missing from the tagged source, has another section, an empty section or a
 heading inside one, or names a previous version that is not earlier.
 

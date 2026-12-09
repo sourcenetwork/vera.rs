@@ -12,7 +12,7 @@ import subprocess
 
 REPRODUCTION = runpy.run_path(str(Path(__file__).with_name('reproducible-linux-release.py')))
 RELEASE_SECTIONS = ('Changes since ', 'Client crates')
-QUALIFICATION = (
+FIRST_RELEASE_QUALIFICATION = (
     '- Qualified with multi-validator clusters on a single host: the canonical and extended '
     'end-to-end suites, the Linux recovery and crash-injection suites, and native authorization, '
     'restart and revocation against this exact binary. The published client crates were exercised '
@@ -61,6 +61,11 @@ def release_record(root, version):
 
 
 def release_notes(tag, source, record):
+    version = parse_version(validate_tag(tag))
+    if version < (0, 3, 0):
+        qualification = FIRST_RELEASE_QUALIFICATION
+    else:
+        qualification = ''
     return (
         f'Vera {tag}\n\nSource: `{source}`\n\n'
         'Linux x86-64 daemon with Regolith history. The archive includes the executable '
@@ -71,7 +76,7 @@ def release_notes(tag, source, record):
         'A release does not read data directories, genesis records or blocks '
         'written by a release with another format version; start every '
         'deployment from fresh state.\n\n'
-        f'## Qualification and limits\n\n{QUALIFICATION}\n'
+        f'## Qualification and limits\n\n{qualification}\n'
         f'[Scope, operating limits and recovery instructions](https://github.com/'
         f'sourcenetwork/vera.rs/blob/{source}/docs/release-qualification.md).\n')
 
