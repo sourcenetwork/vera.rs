@@ -29,8 +29,22 @@ digest of the daemon used for the measurements.
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
 patches or unpublished Commonware sources. Record `git rev-parse HEAD` and
-the `Cargo.lock` SHA-256 in each checkout. Confirm the resolver selects one
-Commonware codec version from the registry across the three graphs.
+the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
+--locked --format-version 1` output as `vera.json`, `defra.json`, and
+`gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
+for Gents. Verify that all resolved Commonware packages come from crates.io
+and that all three graphs use the same codec version.
+
+```sh
+jq -es '
+  def registry: "registry+https://github.com/rust-lang/crates.io-index";
+  map([.packages[] | select(.name | startswith("commonware-"))]) as $graphs
+  | ($graphs | length == 3)
+    and ($graphs | all(all(.source == registry)))
+    and ($graphs | all(map(select(.name == "commonware-codec")) | length == 1))
+    and ($graphs | flatten | map(select(.name == "commonware-codec") | .version) | unique | length == 1)
+' vera.json defra.json gents.json
+```
 
 Run each command from the named repository. Save its output with the revision
 and lockfile digest for that checkout.
