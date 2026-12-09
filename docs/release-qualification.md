@@ -19,7 +19,11 @@ and [candidate measurements](post-quantum-measurements.md).
 
 The earlier two-device and benchmark results used a provisional Commonware
 Git dependency. Release qualification on the published dependency set and
-checks against the packaged daemon and SDKs are pending.
+checks against the packaged daemon and SDKs are pending. Dispatch the
+post-quantum measurements workflow on the selected release ref. Record both
+successful jobs and verify that their artifact revisions and `Cargo.lock`
+digests match the release checkout. The cluster artifact also records the
+digest of the daemon used for the measurements.
 
 ## First release: crates and daemon artifacts
 
