@@ -92,6 +92,13 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
     let mut upgraded_settings =
         backup::backup(directories[1].path(), &dealt, &active_settings, &upgraded);
     upgraded_settings.backups = vec![stale.public_key()];
+    upgraded_settings.switching = Some(vera_node::Switching::new(
+        upgraded.clone(),
+        vec![vera_node::Device {
+            key: active.identity().clone(),
+            address: active.p2p_addr(),
+        }],
+    ));
     let mut stale_settings =
         backup::backup(directories[2].path(), &dealt, &active_settings, &stale);
     stale_settings.backups = vec![upgraded.public_key()];
@@ -141,12 +148,21 @@ fn a_backup_with_a_device_key_follows_the_move_to_hybrid_and_one_without_is_cut_
             admission,
         )
         .unwrap();
-    device_terms::administer(
+    let enrolled = device_terms::administer(
         &active,
         &signer,
         1,
         AdministrativeCommand::EnrollDeviceTransportKey(binding.encode()),
     );
+    await_certified_receipt(&upgraded_backup, enrolled);
+    let takeover = block_on(upgraded_backup.takeover_change()).unwrap();
+    let bare = devices::certify(takeover);
+    assert!(matches!(
+        block_on(upgraded_backup.take_over(bare)),
+        Err(vera_node::EmbedError::Term(vera_node::TermRefusal::Policy(message)))
+            if message.contains("requires a certified holder proof")
+    ));
+    assert_eq!(upgraded_backup.term(), 0);
 
     // The directory takes effect three epochs on. The active device and the
     // backup that upgrades take the pin and their seeds now, one at a time.

@@ -859,9 +859,7 @@ where
         match authorization {
             Authorization::Classical(certificate) => {
                 #[cfg(feature = "post-quantum")]
-                if self.device_seed.is_some() {
-                    super::verify::require_holder_proof(&self.modules, &certificate.change.holder)?;
-                }
+                super::verify::require_holder_proof(&self.modules, &certificate.change.holder)?;
                 self.verify(certificate)
             }
             #[cfg(feature = "post-quantum")]

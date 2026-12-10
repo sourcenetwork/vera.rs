@@ -422,6 +422,11 @@ and nothing is stored. `open` fails with `Context`, `RecipientKeys`,
     contest and recovers a home that lost its majority
     (`vera-domain/src/term_certificate.rs` `check_after_hybrid`, called by
     the node's `devices.rs` `verify` and the light client's `adopt`).
+- An account-approved takeover naming a successor with a certified
+  transport enrollment must include the holder proof at the cut. The
+  requirement comes from finalized state. Reopen an enrolled device so
+  its host loads the local transport credentials before it requests
+  account-approved recovery.
 - Hybrid-only devices: once every listed device holds a transport key
   enrolled for its admission (`DeviceRecords::hybrid_only`), a classical
   certificate approved by devices is refused
