@@ -10,8 +10,8 @@ use crate::DeviceRefusal;
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Whether `devices` may replace the host's address book: it keeps the
     /// devices the stored term needs, the holder of the newest term and the

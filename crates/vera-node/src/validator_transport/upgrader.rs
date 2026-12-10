@@ -14,11 +14,10 @@ use std::{
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
 use commonware_cryptography::{
-    ChaCha20Poly1305, Hasher as _, Signer as _, ed25519,
-    ml_dsa::{self, MlDsa65},
-    sha256::Sha256,
+    ChaCha20Poly1305, Hasher as _, Signer as _, ed25519, sha256::Sha256,
 };
-use commonware_p2p::{AddressableTrackedPeers, TrackedPeers, authenticated::discovery};
+use commonware_cryptography_ml_dsa::{self as ml_dsa, MlDsa65};
+use commonware_p2p::{TrackedPeers, authenticated::discovery};
 use commonware_runtime::{Clock, IoBufs, Sink, Stream};
 use commonware_stream::{
     Receiver, Sender, Upgrader,
@@ -593,8 +592,8 @@ impl ValidatorUpgrader {
     pub(crate) fn suites(
         &self,
         epoch: u64,
-        peers: &TrackedPeers<PublicKey>,
-    ) -> AddressableTrackedPeers<PublicKey, PeerSuite> {
+        peers: &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+    ) -> TrackedPeers<commonware_utils::ordered::Map<PublicKey, PeerSuite>> {
         let primary = Map::from_iter_dedup(
             peers
                 .primary
@@ -607,7 +606,7 @@ impl ValidatorUpgrader {
                 .iter()
                 .filter_map(|peer| Some((peer.clone(), self.suite(epoch, peer, true)?))),
         );
-        AddressableTrackedPeers::new(primary, secondary)
+        TrackedPeers::new(primary, secondary)
     }
 
     /// The suite to reach the device `peer` under the newest directory.
@@ -907,7 +906,7 @@ impl Upgrader for ValidatorUpgrader {
 
 /// Discovery records stay signed by the validator's Ed25519 identity whatever the session's
 /// transport key, so a peer set can name a peer before its transport key is certified.
-impl discovery::Upgrader for ValidatorUpgrader {
+impl discovery::Records<PublicKey, PeerSuite> for ValidatorUpgrader {
     type Signature = ed25519::Signature;
 
     fn signature_cfg(&self, _: &PeerSuite) -> Option<()> {
@@ -933,8 +932,22 @@ impl discovery::Upgrader for ValidatorUpgrader {
         commonware_cryptography::Verifier::verify(name, namespace, message, signature)
     }
 
-    fn named(&self, name: &PublicKey) -> Option<PeerSuite> {
+    fn default_suite(&self, name: &PublicKey) -> Option<PeerSuite> {
         self.suite(u64::MAX, name, false)
+    }
+
+    fn named_signature_cfg(&self) -> Option<()> {
+        Some(())
+    }
+
+    fn verify_named(
+        &self,
+        name: &PublicKey,
+        namespace: &[u8],
+        message: &[u8],
+        signature: &ed25519::Signature,
+    ) -> bool {
+        commonware_cryptography::Verifier::verify(name, namespace, message, signature)
     }
 
     /// Every suite gives a peer the Ed25519 key its name is, as records are signed by it.

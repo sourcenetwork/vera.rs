@@ -7,8 +7,8 @@ use super::{Actor, TermRefusal};
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Sign `change` with this device's transport key.
     ///

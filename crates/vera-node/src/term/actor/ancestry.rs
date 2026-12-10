@@ -154,8 +154,8 @@ where
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// The identifier of this device's finalized block at `height`, or
     /// `None` when history holds no block there.

@@ -1,7 +1,8 @@
 use std::{fs, io};
 
 use commonware_codec::{Copying, DecodeExt as _, Encode as _};
-use commonware_cryptography::{Hasher as _, Sha256, Signer as _, ml_dsa};
+use commonware_cryptography::{Hasher as _, Sha256, Signer as _};
+use commonware_cryptography_ml_dsa as ml_dsa;
 use rand::{RngCore as _, rngs::OsRng};
 use vera_config::NodeConfig;
 use vera_genesis::GenesisTransportKey;

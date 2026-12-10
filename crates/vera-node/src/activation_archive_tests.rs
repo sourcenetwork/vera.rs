@@ -1,15 +1,13 @@
 use alloy_primitives::B256;
 use commonware_codec::{Copying, Decode as _, DecodeExt as _, Encode as _};
 use commonware_consensus::{
-    simplex::{
-        scheme::either,
-        types::{Finalization, Finalize, Proposal},
-    },
+    simplex::types::{Finalization, Finalize, Proposal},
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{
-    Digestible as _, Sha256, Signer as _, certificate::Provider as _, ed25519, ml_dsa,
+    Digestible as _, Sha256, Signer as _, certificate::Provider as _, ed25519,
 };
+use commonware_cryptography_ml_dsa as ml_dsa;
 use commonware_glue::stateful::db::DatabaseSet as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
@@ -31,7 +29,7 @@ use vera_permission::RecordResponse;
 use super::{DynamicProvider, Scheme as Bls, signer_scheme};
 
 use crate::activation::{Activation, ActivationError, EpochScheme, VotingScheme as Pq};
-type Mixed = either::Scheme<Bls, EpochScheme>;
+type Mixed = crate::runtime_scheme::RuntimeScheme;
 
 fn committee_voter(scheme: EpochScheme) -> Pq {
     match scheme {

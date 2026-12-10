@@ -99,6 +99,8 @@ impl Provider for DynamicProvider {
     type Scope = Epoch;
     type Scheme = Scheme;
 
+    fn certificate_codec_config_unbounded(&self) {}
+
     fn scoped(&self, _: Self::Scope) -> Option<Scoped<Self::Scheme>> {
         self.state.lock().verifier.clone().map(Scoped::verifier)
     }
@@ -115,6 +117,8 @@ pub(crate) struct ConsensusProvider(DynamicProvider);
 impl Provider for ConsensusProvider {
     type Scope = Epoch;
     type Scheme = Scheme;
+
+    fn certificate_codec_config_unbounded(&self) {}
 
     fn scoped(&self, scope: Self::Scope) -> Option<Scoped<Self::Scheme>> {
         self.0.scoped(scope)

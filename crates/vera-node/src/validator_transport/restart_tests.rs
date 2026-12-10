@@ -37,9 +37,12 @@ impl TrackSuites for Recorder {
 }
 
 impl Provider for Recorder {
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, _: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        _: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         None
     }
 

@@ -1,17 +1,22 @@
 use std::{path::PathBuf, sync::Arc};
 
-use commonware_consensus::{simplex::scheme::either, types::Epoch};
+use commonware_consensus::{simplex::scheme::multi::Schedule, types::Epoch};
 use commonware_cryptography::certificate::{Provider, Scoped};
 use tokio::sync::watch;
 use vera_domain::{Mldsa65TransitionTrust, PublicKey};
 
 use crate::{
-    activation::{Activation, ActivationError, EpochCertificateConfig, EpochScheme, VotingScheme},
+    activation::{Activation, ActivationError, EpochCertificateConfig, EpochScheme, epoch_codec},
     home_scheme::RemovedDevices,
     provider::{ConsensusProvider, DynamicProvider},
 };
 
-pub(crate) type RuntimeScheme = either::Scheme<vera_app::ConsensusScheme, EpochScheme>;
+pub(crate) mod runtime_multi {
+    use super::EpochScheme;
+    use vera_app::ConsensusScheme;
+    commonware_consensus::impl_simplex_multi!(Left => ConsensusScheme, Right => EpochScheme);
+}
+pub(crate) use runtime_multi::Scheme as RuntimeScheme;
 pub(crate) type RuntimeCertificateConfig =
     <<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate as commonware_codec::Read>::Cfg;
 
@@ -99,8 +104,8 @@ impl RuntimeSchedule {
     pub(crate) fn archive(
         &self,
         history: DynamicProvider,
-    ) -> either::Provider<DynamicProvider, Self> {
-        either::Provider::new(self.clone(), history, self.clone())
+    ) -> runtime_multi::Provider<DynamicProvider, Self> {
+        runtime_multi::Provider::new(self.era_schedule(), history, self.clone())
     }
 
     /// A bootstrap probe also verifies past epoch boundaries. Those may be
@@ -109,7 +114,7 @@ impl RuntimeSchedule {
     pub(crate) fn probe_archive(
         &self,
         history: DynamicProvider,
-    ) -> either::Provider<DynamicProvider, Self> {
+    ) -> runtime_multi::Provider<DynamicProvider, Self> {
         let probe = Self {
             holder: Arc::default(),
             ..self.clone()
@@ -120,8 +125,8 @@ impl RuntimeSchedule {
     pub(crate) fn consensus(
         &self,
         classic: ConsensusProvider,
-    ) -> either::Provider<ConsensusProvider, Self> {
-        either::Provider::new(self.clone(), classic, self.clone())
+    ) -> runtime_multi::Provider<ConsensusProvider, Self> {
+        runtime_multi::Provider::new(self.era_schedule(), classic, self.clone())
     }
 
     /// The device that signed `certificate`, a home epoch's: listed in the
@@ -131,7 +136,10 @@ impl RuntimeSchedule {
         epoch: Epoch,
         certificate: &<RuntimeScheme as commonware_cryptography::certificate::Verifier>::Certificate,
     ) -> Option<PublicKey> {
-        let either::Certificate::Right(either::Certificate::Right(signed)) = certificate else {
+        let runtime_multi::Certificate::Right(crate::activation::epoch_multi::Certificate::Right(
+            signed,
+        )) = certificate
+        else {
             return None;
         };
         let device = self
@@ -159,27 +167,20 @@ impl RuntimeSchedule {
     }
 }
 
-impl either::Selector for RuntimeSchedule {
-    fn side(&self, epoch: Epoch) -> Option<either::Side> {
-        if self.is_post_quantum(epoch) {
-            self.scoped(epoch).map(|_| either::Side::Right)
-        } else {
-            Some(either::Side::Left)
-        }
-    }
-}
-
-/// Names, per post-quantum epoch, whether a committee or a home signs it.
-#[derive(Debug)]
-struct EpochKinds(RuntimeSchedule);
-
-impl either::Selector for EpochKinds {
-    fn side(&self, epoch: Epoch) -> Option<either::Side> {
-        let home = self.0.schedule.borrow().as_ref()?.is_home(epoch)?;
-        Some(if home {
-            either::Side::Right
-        } else {
-            either::Side::Left
+impl RuntimeSchedule {
+    fn era_schedule(&self) -> Schedule<runtime_multi::Era> {
+        let runtime = self.clone();
+        Schedule::with_resolver(move |epoch| {
+            if runtime.is_post_quantum(epoch) {
+                runtime
+                    .schedule
+                    .borrow()
+                    .as_ref()?
+                    .is_home(epoch)
+                    .map(|_| runtime_multi::Era::Right)
+            } else {
+                Some(runtime_multi::Era::Left)
+            }
         })
     }
 }
@@ -189,11 +190,8 @@ impl Provider for RuntimeSchedule {
     type Scheme = EpochScheme;
 
     fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
-        either::Config::Select {
-            selector: Arc::new(EpochKinds(self.clone())),
-            left: <VotingScheme as commonware_cryptography::certificate::Verifier>::certificate_codec_config_unbounded(),
-            right: (),
-        }
+        let schedule = self.schedule.clone();
+        epoch_codec(move |epoch| schedule.borrow().as_ref()?.is_home(epoch))
     }
 
     fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Scheme>> {

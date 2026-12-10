@@ -3,10 +3,7 @@ use std::sync::Arc;
 use alloy_primitives::{B256, Bytes};
 use commonware_codec::{Copying, Decode as _, DecodeExt as _, Encode as _};
 use commonware_consensus::{
-    simplex::{
-        scheme::either,
-        types::{ConflictingFinalize, Finalization, Finalize, Notarize, Nullify, Proposal},
-    },
+    simplex::types::{ConflictingFinalize, Finalization, Finalize, Notarize, Nullify, Proposal},
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{Digestible as _, certificate::Scheme as _, ed25519};
@@ -18,7 +15,10 @@ use vera_domain::{
 };
 
 use super::*;
-use crate::activation::VotingScheme;
+use crate::{
+    activation::{EpochScheme, epoch_codec, epoch_multi},
+    runtime_scheme::runtime_multi,
+};
 
 const EPOCH: u64 = 4;
 
@@ -340,36 +340,30 @@ fn the_portable_verifier_reads_the_certificate_the_node_assembles() {
 
 #[test]
 fn a_home_epoch_nests_under_the_committee_scheme_and_decodes_by_epoch() {
-    type Committee = either::Scheme<VotingScheme, HomeScheme>;
+    type Committee = EpochScheme;
     let home = Home::new(2);
     let removed = RemovedDevices::default();
     let block = block(home.identity(0), 5);
     let finalization = finalize(&home.signer(0, &removed), &block);
     let lifted = Finalization::<Committee, ConsensusDigest> {
         proposal: finalization.proposal.clone(),
-        certificate: either::Certificate::Right(finalization.certificate),
+        certificate: epoch_multi::Certificate::Right(finalization.certificate.clone()),
     };
     let mut rng = TestRng::new(4);
     let scheme = Committee::Right(Arc::new(home.verifier(&removed)));
     assert!(lifted.verify(&mut rng, &scheme, &Sequential));
     assert!(Committee::max_certificate_size(1) >= HomeSignature::SIZE);
 
-    let schedule = either::Schedule::new();
-    schedule.set(Epoch::new(EPOCH), either::Side::Right);
-    let config = either::Config::Select {
-        selector: Arc::new(schedule),
-        left: VotingScheme::certificate_codec_config_unbounded(),
-        right: (),
-    };
-    let scoped = Committee::certificate_codec_config_scoped(&config, &Epoch::new(EPOCH));
+    let config = epoch_codec(|epoch| (epoch == Epoch::new(EPOCH)).then_some(true));
+    assert_eq!(
+        lifted.encode(),
+        finalization.encode(),
+        "wrapping preserves certificate bytes"
+    );
     let decoded =
-        Finalization::<Committee, ConsensusDigest>::decode_cfg(lifted.encode(), &scoped).unwrap();
+        Finalization::<Committee, ConsensusDigest>::decode_cfg(lifted.encode(), &config).unwrap();
     assert_eq!(decoded, lifted);
-    let unscheduled = either::Config::Select {
-        selector: Arc::new(either::Schedule::new()),
-        left: VotingScheme::certificate_codec_config_unbounded(),
-        right: (),
-    };
+    let unscheduled = epoch_codec(|_| None);
     assert!(
         Finalization::<Committee, ConsensusDigest>::decode_cfg(lifted.encode(), &unscheduled)
             .is_err()
@@ -404,7 +398,7 @@ fn marshal_takes_a_finalization_from_the_holder_alone_past_the_cut() {
             Subject::Finalize {
                 proposal: &finalization.proposal,
             },
-            &either::Certificate::Right(finalization.certificate),
+            &epoch_multi::Certificate::Right(finalization.certificate),
             &Sequential,
         )
     };
@@ -428,7 +422,9 @@ fn marshal_takes_a_finalization_from_the_holder_alone_past_the_cut() {
         Subject::Finalize {
             proposal: &finalization.proposal,
         },
-        &either::Certificate::Right(either::Certificate::Right(finalization.certificate)),
+        &runtime_multi::Certificate::Right(epoch_multi::Certificate::Right(
+            finalization.certificate
+        )),
         &Sequential,
     ));
 

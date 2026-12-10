@@ -2,10 +2,7 @@ use std::path::Path;
 
 use alloy_primitives::B256;
 use commonware_consensus::{
-    simplex::{
-        scheme::either,
-        types::{Finalize, Proposal},
-    },
+    simplex::types::{Finalize, Proposal},
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{Hasher as _, Sha256, Signer as _, ed25519};
@@ -15,6 +12,7 @@ use commonware_utils::{NZU16, NZUsize, non_empty};
 use vera_domain::{EpochMaterial, TermCertificate, TermChange, TermCut};
 
 use super::*;
+use crate::runtime_scheme::runtime_multi;
 
 /// A certificate for an invented block at each height.
 fn certificates(heights: std::ops::RangeInclusive<u64>) -> Vec<(u64, Certificate)> {
@@ -42,7 +40,7 @@ fn certificates(heights: std::ops::RangeInclusive<u64>) -> Vec<(u64, Certificate
                 height,
                 Certificate {
                     proposal: certificate.proposal,
-                    certificate: either::Certificate::Left(certificate.certificate),
+                    certificate: runtime_multi::Certificate::Left(certificate.certificate),
                 },
             )
         })
@@ -53,7 +51,7 @@ fn config() -> prunable::Config<TwoCap, RuntimeCertificateConfig> {
     crate::node::archive_config(
         "finalizations",
         CacheRef::new(NZU16!(4084), NZUsize!(64)),
-        either::Config::Left(()),
+        runtime_multi::Config::Left(()),
     )
 }
 

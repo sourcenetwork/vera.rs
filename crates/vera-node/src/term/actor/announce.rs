@@ -63,8 +63,8 @@ pub(super) struct Reached {
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Tell every device of the address book where this active device is
     /// reached.

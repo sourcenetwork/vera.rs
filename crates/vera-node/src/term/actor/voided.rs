@@ -7,8 +7,8 @@ use super::{Actor, Status, TermRefusal};
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Stop a backup whose blocks the term of `status`'s certificate voids.
     ///

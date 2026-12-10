@@ -154,8 +154,8 @@ impl HeadQuery {
 /// Answer the host and the other devices until the node stops.
 pub(crate) async fn run<S, R>(context: Context, parts: Parts<S, R>)
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     let TermSeat {
         mut commands, view, ..
@@ -248,8 +248,8 @@ where
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     async fn handle(&mut self, command: Command) {
         match command {

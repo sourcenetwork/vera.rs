@@ -1,7 +1,6 @@
 //! A peer manager that registers each set with the suites of its index.
 
 use commonware_actor::Feedback;
-use commonware_cryptography::ed25519;
 use commonware_p2p::{
     Manager, PeerSetSubscription, Provider, TrackedPeers, authenticated::discovery,
 };
@@ -10,7 +9,7 @@ use vera_domain::PublicKey;
 use super::ValidatorUpgrader;
 use crate::transport_suites::PeerSuite;
 
-type Oracle = discovery::Oracle<PublicKey, PeerSuite, ed25519::Signature>;
+type Oracle = discovery::Oracle<PublicKey, PeerSuite>;
 
 /// Registers the set of index `n` with the suites the upgrader gives epoch
 /// `n`'s peers, for a network whose sets are numbered by epoch.
@@ -35,9 +34,12 @@ impl std::fmt::Debug for SuiteManager {
 }
 
 impl Provider for SuiteManager {
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, id: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        id: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         self.oracle.peer_set(id).await
     }
 
@@ -49,7 +51,7 @@ impl Provider for SuiteManager {
 impl Manager for SuiteManager {
     fn track<R>(&mut self, index: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<PublicKey>> + Send,
+        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
     {
         let peers = peers.into();
         self.oracle

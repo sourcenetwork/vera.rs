@@ -24,7 +24,8 @@ use commonware_consensus::{
     },
     types::{Epoch, Round, View},
 };
-use commonware_cryptography::{Hasher as _, Sha256, Signer as _, ed25519, ml_dsa};
+use commonware_cryptography::{Hasher as _, Sha256, Signer as _, ed25519};
+use commonware_cryptography_ml_dsa as ml_dsa;
 use commonware_parallel::Sequential;
 use commonware_utils::{
     N3f1, TestRng, non_empty,

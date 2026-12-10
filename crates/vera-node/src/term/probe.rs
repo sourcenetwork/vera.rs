@@ -221,9 +221,9 @@ impl Link<'_> {
         let (sender, receiver) = term?;
         let _ = oracle.track_suites(
             0,
-            commonware_p2p::AddressableTrackedPeers::primary(
-                commonware_utils::ordered::Map::from_iter_dedup([(self.peer.clone(), suite)]),
-            ),
+            commonware_p2p::TrackedPeers::primary(commonware_utils::ordered::Map::from_iter_dedup(
+                [(self.peer.clone(), suite)],
+            )),
         );
         Some(Session {
             network: network.start(),
