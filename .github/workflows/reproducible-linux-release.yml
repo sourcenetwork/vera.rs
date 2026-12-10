@@ -51,9 +51,33 @@ jobs:
           git -C candidate merge-base --is-ancestor "$SOURCE_REF" origin/main
           python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF" --tag "$RELEASE_TAG" --root candidate validate
 
+  build-dependencies:
+    name: Resolve Linux build dependencies
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: buildpack-deps:noble-curl@sha256:4b426bbaa943d4562f2a9652a71194876a48ada25766e03e02bb4bfa45317a06
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download authenticated build packages
+        run: bash .github/scripts/prepare-linux-release-build-deps.sh "$RUNNER_TEMP/linux-build-deps"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-build-dependencies
+          path: |
+            ${{ runner.temp }}/linux-build-deps/*.deb
+            ${{ runner.temp }}/linux-build-deps/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
   clean-build:
     name: clean-build (${{ matrix.member }})
-    needs: validate
+    needs: build-dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -66,16 +90,18 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '2'
       PROTOC: /usr/bin/protoc
-      APT_SNAPSHOT: '20261020T163000Z'
-      PROTOBUF_VERSION: '3.21.12-8.2ubuntu0.4'
       RELEASE_BUILD_IMAGE: ${{ matrix.image }}
       DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-build-dependencies
+          path: ${{ runner.temp }}/linux-build-deps
       - name: Install pinned build environment
-        run: bash .github/scripts/install-linux-release-build-deps.sh
+        run: bash .github/scripts/install-linux-release-build-deps.sh "$RUNNER_TEMP/linux-build-deps"
       - name: Validate immutable source
         run: python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" validate
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
