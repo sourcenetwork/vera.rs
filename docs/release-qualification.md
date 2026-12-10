@@ -71,6 +71,13 @@ test passed in 156.54 seconds on DefraDB
 `322ae1ba4f88304087ca8a1034d4c3a21ba60787`). This run used the
 same Vera, Commonware and Gents revisions and resolved Gents lockfile.
 
+The four-validator Vera harness also passed with the external Gents rotation
+probe enabled. Vera `20b3b58b89` completed the full harness in 71.22 seconds
+and Gents `61e168f8c6dbd653f9dad4e132448dfec078c417` passed its external
+home activation, rotation and reopen test in 13.75 seconds on Gents' checked-in
+lockfile. The development daemon SHA-256 was
+`f50c0763d0635b1c4a7952f63e0237155077613eb73af9cf9ea15036f237dd22`.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
