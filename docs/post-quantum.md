@@ -426,10 +426,10 @@ An account-approved term can carry the holder proof in
 `AccountTermAuthorization`. The proof authenticates the holder's key and
 admission against the finalized cut. Vera separately verifies the account
 signatures before accepting the term and keeps the proof with the durable
-term record. If the cut identifies a different signer with an enrolled
-transport key, the host includes that device's record at the same cut.
-That device can use the record when reopening as a backup. Vera verifies the
-record, admission, and local key and applies the backup's usual freshness floor.
+term record. If the outgoing holder has a transport enrollment at the cut,
+the host includes that device's record as well. It can use the record when
+reopening as a backup. Vera verifies the record, admission, and local key
+and applies the backup's usual freshness floor.
 
 An embedded host may learn it was replaced while its local ACP provider
 is starting. Vera fences proposals when it accepts the new term, and the
