@@ -364,3 +364,60 @@ fn account_holder_transport_requires_the_active_admission_at_the_exact_cut() {
             .is_err()
     );
 }
+
+#[test]
+fn account_cut_can_carry_a_distinct_credential_for_the_former_holder() {
+    let devices = [fixture::key(1), fixture::key(2)];
+    let mut records = Vec::new();
+    let mut targets = Vec::new();
+    for (seed, device) in [1u8, 2].into_iter().zip(devices) {
+        let key = device_transport_key(&device.0);
+        targets.push(key.clone());
+        let binding = DeviceTransportKey {
+            genesis_id: GENESIS.0,
+            admission: u64::from(seed),
+            public_key: SigningKey::from_seed(&[seed + 10; 32]).public_key(),
+        };
+        records.push((key, borsh::to_vec(&binding).unwrap()));
+        records.push(fixture::record(seed, 0, None));
+    }
+    let state = fixture::Certified::with_record_proofs(records, targets);
+    let mut evidence = state.hybrid_term_evidence(HEIGHT, 1);
+    let change = TermChange {
+        genesis_id: GENESIS,
+        term: 2,
+        holder: devices[1],
+        cut: TermCut {
+            height: HEIGHT,
+            block: evidence.revision.block_hash.parse().unwrap(),
+        },
+    };
+    let trust = state.key();
+    evidence
+        .verify_account_holder_transport(&change, &GENESIS, &trust)
+        .unwrap();
+    let (proof, binding) = evidence
+        .account_device_transport(&change, &GENESIS, &devices[0], &trust)
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.admission, 1);
+    let mut forged = proof.clone();
+    forged.value = evidence
+        .credentials
+        .iter()
+        .find(|record| record.key != forged.key)
+        .unwrap()
+        .value
+        .clone();
+    let target = evidence
+        .credentials
+        .iter_mut()
+        .find(|record| record.key == forged.key)
+        .unwrap();
+    *target = forged;
+    assert!(
+        evidence
+            .account_device_transport(&change, &GENESIS, &devices[0], &trust)
+            .is_err()
+    );
+}

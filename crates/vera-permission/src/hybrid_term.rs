@@ -180,18 +180,65 @@ impl HybridTermEvidence {
         genesis: &B256,
         trust: &impl FinalityTrust,
     ) -> Result<DeviceTransportKey, HybridTermProofError> {
+        self.account_device_transport(change, genesis, &change.holder, trust)?
+            .map(|(_, key)| key)
+            .ok_or_else(|| {
+                PermissionError::Invalid("missing account holder transport proof").into()
+            })
+    }
+
+    /// Authenticate a device's transport record bundled with an account-approved cut.
+    pub fn account_device_transport(
+        &self,
+        change: &TermChange,
+        genesis: &B256,
+        device: &B256,
+        trust: &impl FinalityTrust,
+    ) -> Result<Option<(&RecordProof, DeviceTransportKey)>, HybridTermProofError> {
+        if self.credentials.len() > 2 {
+            return Err(PermissionError::Limit.into());
+        }
+        encoded_size(&self.credentials, RECORD_PROOF_BYTES)?;
+        let key = device_transport_key(&device.0);
+        let mut proofs = self
+            .credentials
+            .iter()
+            .filter(|proof| proof.key.as_ref() == key);
+        let Some(proof) = proofs.next() else {
+            return Ok(None);
+        };
+        if proofs.next().is_some() {
+            return Err(PermissionError::Invalid("duplicate account transport proof").into());
+        }
         let block = self.cut(change, genesis, trust)?;
         let listed = self.listed_at(&block)?;
         let entry = listed
-            .get(&change.holder.0)
-            .filter(|_| listed.counts(&change.holder.0, change.cut.height, change.term, 0))
-            .ok_or(TermError::Holder(change.holder))?;
-        self.credentials_at(&block, genesis, &[change.holder])?
-            .pop()
-            .filter(|key| key.admission == entry.admission)
+            .get(&device.0)
+            .filter(|_| listed.counts(&device.0, change.cut.height, change.term, 0))
             .ok_or_else(|| {
-                PermissionError::Invalid("holder credential has no matching admission").into()
+                if *device == change.holder {
+                    TermError::Holder(*device)
+                } else {
+                    TermError::Device(*device)
+                }
+            })?;
+        proof.verify(
+            block.module_state_root,
+            ModuleId::Vera,
+            &key,
+            RECORD_PROOF_BYTES,
+        )?;
+        let binding = proof
+            .value
+            .as_ref()
+            .and_then(|value| DeviceTransportKey::decode(value).ok())
+            .filter(|binding| {
+                binding.admission == entry.admission && binding.genesis_id == genesis.0
             })
+            .ok_or(PermissionError::Invalid(
+                "device credential has no matching admission",
+            ))?;
+        Ok(Some((proof, binding)))
     }
 
     /// Verify credentials at the exact cut, in ascending order of device identity.

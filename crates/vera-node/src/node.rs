@@ -576,12 +576,34 @@ pub async fn run_node_with_options(
     )
     .with_host_transport(transport);
     let upgrader = if is_backup {
+        #[cfg(feature = "post-quantum")]
+        let account_cut_proof = match term_record.deciding() {
+            Some(crate::term::Authorization::Account(account)) => {
+                let device = crate::term::device_id(&local);
+                account
+                    .evidence
+                    .account_device_transport(
+                        &account.certificate.change,
+                        &genesis_block.id().0,
+                        &device,
+                        transport_verifier.as_ref(),
+                    )?
+                    .map(|(record, _)| vera_permission::RecordResponse {
+                        revision: account.evidence.revision.clone(),
+                        record: record.clone(),
+                    })
+            }
+            _ => None,
+        };
+        #[cfg(not(feature = "post-quantum"))]
+        let account_cut_proof = None;
         // The source's current proof may be certified in an epoch past the verified schedule.
         let credential = || {
             upgrader.clone().with_backup_credential(
                 &config.data_dir,
                 genesis_block.id(),
                 history.head_height(),
+                account_cut_proof.clone(),
                 transport_verifier.as_ref(),
                 direct_proof_rpc,
             )

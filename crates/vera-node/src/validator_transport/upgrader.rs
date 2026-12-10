@@ -219,6 +219,7 @@ impl ValidatorUpgrader {
         home: &Path,
         genesis: BlockId,
         minimum: u64,
+        account_cut_proof: Option<vera_permission::RecordResponse>,
         trust: &(impl FinalityTrust + Sync),
         direct_proof_rpc: bool,
     ) -> anyhow::Result<Self> {
@@ -235,7 +236,17 @@ impl ValidatorUpgrader {
             minimum
         };
         let path = home.join("device-transport-proof.json");
-        let cached = super::read_cached_device_transport(home)?;
+        let mut cached = super::read_cached_device_transport(home)?;
+        if let Some(proof) =
+            account_cut_proof.map(vera_client::devices::DeviceTransportEvidence::from)
+            && cached
+                .as_ref()
+                .is_none_or(|cached| cached.height() < proof.height())
+        {
+            // This proof was carried in the account term. Use the same
+            // credential checks as a proof read from disk.
+            cached = Some(proof);
+        }
         let check_binding = |binding: &DeviceTransportKey| {
             anyhow::ensure!(
                 anchor.is_none_or(|anchor| anchor.admission == binding.admission),

@@ -22,6 +22,13 @@ use crate::{ClientError, VERA_ADDRESS, VeraClient};
 pub struct DeviceTransportEvidence(vera_permission::RecordResponse);
 
 #[cfg(feature = "post-quantum")]
+impl From<vera_permission::RecordResponse> for DeviceTransportEvidence {
+    fn from(response: vera_permission::RecordResponse) -> Self {
+        Self(response)
+    }
+}
+
+#[cfg(feature = "post-quantum")]
 impl DeviceTransportEvidence {
     /// Revision at which the binding was proved.
     #[must_use]
