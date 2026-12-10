@@ -35,3 +35,28 @@ handoff is possible under the model's assumptions.
 | The replacement starts at the certified cut and the former holder cannot resume voting | `an_announced_handover_loses_no_block_and_the_successor_crosses_the_epoch` |
 | Interrupted handoff resumes from certified state | `a_handover_killed_once_announced_is_certified_on_the_next_start` |
 | Both devices agree on the recovered cut and the successor never has the old validator's keys | Gents `a_stale_stopped_backup_recovers_after_an_uncertified_attempt` |
+
+## Certificate schemes across the epoch transition
+
+`EpochTransition.tla` models an authenticated committee schedule, a BLS to
+ML-DSA boundary, and a later cut at the end of an epoch. It also allows
+the outgoing holder to finalize above the proposed cut before activation.
+Activation restores the certified prefix. A successor commit requires the
+device to have verified the committee of that epoch and to use its signature
+scheme.
+
+Run TLC with `proofs/tla/EpochTransition.tla` and these configurations.
+
+| Configuration | Expected result |
+| --- | --- |
+| `EpochTransition.cfg` | The certified prefix, epoch scheme, and successor-only finalization invariants hold |
+| `EpochTransitionWrongScheme.cfg` | `EveryCertificateUsesItsEpochScheme` fails |
+| `EpochTransitionNoFence.cfg` | `SuccessorEpochFenced` fails |
+| `EpochTransitionReachability.cfg` | `NoSuccessorEpochCommit` fails, witnessing a finalized successor block |
+
+The bounded model treats committee verification and signature validity as
+primitives. It assumes an authorized cut from the handoff model. The
+`hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin` regression
+exercises actual BLS and ML-DSA certificates across the activation boundary.
+The embedded handover regression exercises the real successor keys and
+former-holder fence after the cut.
