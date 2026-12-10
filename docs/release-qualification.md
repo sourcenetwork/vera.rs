@@ -114,6 +114,14 @@ Use the selected daemon binary for the four-validator case. It verifies the
 historical-to-ML-DSA transition, snapshot recovery and delivery of the same
 sealed envelope to the submitting node and a replica.
 
+To include the external Gents consumer in the four-validator run, build its
+Vera-enabled unit-test binary with `cargo test --frozen -p gents-store
+--features vera --lib --no-run` at the selected Gents revision. Set
+`GENTS_VERA_ROTATION_TEST_BINARY` to the absolute path Cargo prints before
+running the four-validator case above. The Vera harness creates the rotation
+fixture and runs the Gents test through activation, committee rotation and
+reopen. Require the Gents subprocess to pass as well as the Vera test.
+
 **DefraDB**
 
 ```sh
