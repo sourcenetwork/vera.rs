@@ -39,7 +39,7 @@ Related repositories are independent checkouts; discover their paths rather than
 | Simplex consensus, e2e harness | bankd-commonware | Consensus, testing |
 | BLS12-381 threshold crypto | commonware monorepo | Block signing, native tx verification |
 
-The development toolchain is pinned to Rust 1.99.1 in `rust-toolchain.toml`.
+The development toolchain is pinned to Rust 1.100.0 in `rust-toolchain.toml`.
 Linux native-service CI covers module/storage checks, native lifecycle and
 recovery, crash injection, and a normal release build.
 A hosted macOS arm64 job runs the embedded node's test targets.

@@ -3,97 +3,172 @@
 /// Solidity ABI interface for the ACP precompile.
 // alloy-sol-types 1.7 generates 8-argument builder functions for multi-arg
 // solidity methods, tripping clippy::too_many_arguments inside the macro.
+#[cfg(feature = "abi")]
 #[allow(clippy::too_many_arguments)]
 pub mod abi;
+#[cfg(feature = "runtime")]
 mod amendment_history;
+#[cfg(feature = "runtime")]
 pub mod catalogue;
+#[cfg(feature = "runtime")]
 mod command_auxiliary;
+#[cfg(feature = "runtime")]
 mod command_budget;
+#[cfg(feature = "runtime")]
 mod command_context;
+#[cfg(feature = "runtime")]
 mod command_list;
-pub use command_list::MAX_POLICY_COMMAND_LIST;
+/// Maximum commands in one delegated command list.
+pub const MAX_POLICY_COMMAND_LIST: usize = 64;
+#[cfg(feature = "runtime")]
 mod command_stamp;
+#[cfg(feature = "runtime")]
 mod command_storage;
+#[cfg(feature = "runtime")]
 pub use command_budget::CommandBudget;
+#[cfg(feature = "runtime")]
 mod commitment_expiry;
+#[cfg(feature = "runtime")]
 mod commitment_lookup;
+#[cfg(feature = "runtime")]
 mod commitment_storage;
+#[cfg(feature = "runtime")]
 mod index_validation;
+#[cfg(feature = "runtime")]
 mod lifecycle;
+#[cfg(feature = "runtime")]
 mod management;
+#[cfg(feature = "runtime")]
 mod metadata;
+#[cfg(feature = "runtime")]
 mod object_archive;
+#[cfg(feature = "runtime")]
 mod object_cleanup;
+#[cfg(feature = "runtime")]
 mod object_pairs;
+#[cfg(feature = "runtime")]
 pub mod object_state;
+#[cfg(feature = "runtime")]
 pub mod pages;
+#[cfg(feature = "runtime")]
 mod policy_create;
-pub use policy_create::{GENESIS_POLICY_CREATOR, PlacedPolicy, PolicySeed};
+/// The DID that owns policies seeded by `AcpModule::initialize_policies`
+/// at a daemon's genesis.
+pub const GENESIS_POLICY_CREATOR: &str = "did:key:zVeraGenesisSeed";
+#[cfg(feature = "runtime")]
+pub use policy_create::{PlacedPolicy, PolicySeed};
+#[cfg(feature = "runtime")]
 mod policy_create_budget;
+#[cfg(feature = "runtime")]
 pub use policy_create_budget::PolicyCreateBudget;
+#[cfg(feature = "runtime")]
 mod policy_edit;
+#[cfg(feature = "runtime")]
 mod policy_edit_budget;
+#[cfg(feature = "runtime")]
 pub use policy_edit_budget::PolicyEditBudget;
+#[cfg(feature = "runtime")]
 mod permission_budget;
+#[cfg(feature = "runtime")]
 mod policy_listing;
+#[cfg(feature = "runtime")]
 pub use permission_budget::PermissionBudget;
+#[cfg(feature = "runtime")]
 mod query_budget;
+#[cfg(feature = "runtime")]
 pub use query_budget::QueryBudget;
+#[cfg(feature = "runtime")]
 mod parent_registration;
+#[cfg(feature = "runtime")]
 mod registration;
+#[cfg(feature = "runtime")]
 mod registration_queries;
+#[cfg(feature = "runtime")]
 mod relation_cleanup;
+#[cfg(feature = "runtime")]
 mod relation_edits;
 pub mod relation_generations;
+#[cfg(feature = "runtime")]
 mod relation_restoration;
+#[cfg(feature = "runtime")]
 pub mod relationship_index;
+#[cfg(feature = "runtime")]
 mod relationship_mutations;
+#[cfg(feature = "runtime")]
 mod relationship_queries;
+#[cfg(feature = "runtime")]
 mod relinquishment;
+#[cfg(feature = "runtime")]
 mod restoration;
+#[cfg(feature = "runtime")]
 mod retirement;
+#[cfg(feature = "runtime")]
 mod retirement_cleanup;
+#[cfg(feature = "runtime")]
 mod spelling;
+#[cfg(feature = "runtime")]
 pub use registration_queries::{MAX_REGISTRATION_LEAF_BYTES, MAX_REGISTRATION_OBJECTS};
+#[cfg(feature = "runtime")]
 pub mod decision;
+#[cfg(feature = "runtime")]
 mod decision_cleanup;
 pub mod delegated_operation;
+#[cfg(feature = "runtime")]
 mod delegation;
 /// ACP error types.
 pub mod error;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod test_nonce;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 pub(crate) use test_nonce::fresh_nonce;
 /// Permission evaluation over vera's records with acp's evaluator.
+#[cfg(feature = "runtime")]
 pub mod evaluation;
 /// Key prefixes and builders for ACP KV storage.
+#[cfg(feature = "runtime")]
 pub mod keys;
+#[cfg(feature = "runtime")]
 pub mod operation;
+#[cfg(feature = "runtime")]
 mod operation_budget;
+#[cfg(feature = "runtime")]
 mod operation_lead;
 /// The policy hash and the policy id derived from it.
 pub mod policy_id;
+#[cfg(feature = "runtime")]
 pub use operation_lead::POLICY_OPERATION_LEAD_KEY;
+pub use policy_id::predict_policy_id;
+#[cfg(feature = "runtime")]
 pub mod read_capture;
 pub mod record_error;
+#[cfg(feature = "runtime")]
 pub mod record_store;
 pub mod relationship_values;
 /// ACP domain types.
 pub mod types;
 
+#[cfg(feature = "runtime")]
 use imbl::OrdMap;
+#[cfg(feature = "runtime")]
 use std::sync::Arc;
 
+#[cfg(feature = "runtime")]
 use ::acp::domain::{ProcessedPolicy, Relationship};
+#[cfg(feature = "runtime")]
 use ::acp::policy::Compiled;
+#[cfg(feature = "runtime")]
 use command_stamp::CommandStamp;
 use error::AcpError;
+#[cfg(feature = "runtime")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "runtime")]
 use vera_identity::Did;
 
+#[cfg(feature = "runtime")]
 use crate::kv_store::{InMemoryKvStore, ModuleKvStore};
+#[cfg(feature = "runtime")]
 use crate::types::{BlockExecCtx, Duration, Timestamp, TxExecCtx};
+#[cfg(feature = "runtime")]
 use types::{
     AccessDecision, AccessRequest, AcpParams, Actor, AmendmentEvent, DecisionParams,
     GenerateCommitmentResult, Object, ObjectSelector, PolicyCmd, PolicyCmdResult, PolicyHash,
@@ -105,7 +180,7 @@ use types::{
 type Result<T> = std::result::Result<T, AcpError>;
 
 /// A processed policy from YAML, under a test's chosen ID.
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 pub(crate) fn test_policy(id: &str, yaml: &str) -> ProcessedPolicy {
     let mut policy = ::acp::policy::compile_text(yaml, None, None)
         .unwrap()
@@ -115,12 +190,12 @@ pub(crate) fn test_policy(id: &str, yaml: &str) -> ProcessedPolicy {
 }
 
 /// Whether a compiled policy declares a relation or permission, for tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 pub(crate) trait Declares {
     fn declares(&self, resource: &str, relation: &str) -> bool;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 impl Declares for Compiled {
     fn declares(&self, resource: &str, relation: &str) -> bool {
         self.policy
@@ -173,22 +248,26 @@ pub const MAX_POLICY_DEFINITION_BYTES: usize = 64 << 10;
 /// `policies` caches each live policy's compiled model, populated on
 /// `create_policy` / `edit_policy`. Forks share immutable models and unchanged
 /// map branches.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug)]
 pub struct AcpModule {
     store: InMemoryKvStore,
     policies: OrdMap<String, Arc<Compiled>>,
 }
 
+#[cfg(feature = "runtime")]
 fn relation_state_error(error: record_error::RecordError) -> AcpError {
     AcpError::State(error.to_string())
 }
 
+#[cfg(feature = "runtime")]
 impl Default for AcpModule {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "runtime")]
 impl AcpModule {
     /// Create a new ACP module instance.
     pub fn new() -> Self {
@@ -535,34 +614,11 @@ impl AcpModule {
         marshal_type: &PolicyMarshalingType,
         required: Option<PolicySpecification>,
     ) -> Result<(Compiled, PolicyHash)> {
-        Self::check_definition(policy, marshal_type)?;
-        let compiled = ::acp::policy::compile_text(policy, required.map(Into::into), None)
-            .map_err(|error| AcpError::InvalidPolicy {
-                reason: error.to_string(),
-            })?;
-        let hash = PolicyHash(compiled.hash.0);
-        Ok((compiled, hash))
+        policy_id::compile_policy(policy, marshal_type, required)
     }
 
-    /// The definition's size and encoding. A JSON definition must be JSON;
-    /// acp then reads both as YAML, which JSON is.
     fn check_definition(policy: &str, marshal_type: &PolicyMarshalingType) -> Result<()> {
-        if policy.len() > MAX_POLICY_DEFINITION_BYTES {
-            return Err(AcpError::InvalidPolicy {
-                reason: "policy definition exceeds 64 KiB".into(),
-            });
-        }
-        match marshal_type {
-            PolicyMarshalingType::Unknown => Err(AcpError::InvalidPolicy {
-                reason: "unknown policy marshal type".into(),
-            }),
-            PolicyMarshalingType::ShortJson => serde_json::from_str::<serde_json::Value>(policy)
-                .map(|_| ())
-                .map_err(|error| AcpError::InvalidPolicy {
-                    reason: format!("invalid policy JSON: {error}"),
-                }),
-            PolicyMarshalingType::ShortYaml => Ok(()),
-        }
+        policy_id::check_definition(policy, marshal_type)
     }
 
     /// Fetch a previously recorded access decision by ID.
@@ -1430,16 +1486,16 @@ impl AcpModule {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod policy_edit_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod policy_validation_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod registration_priority_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod registration_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests {
     use super::*;
     use vera_identity::Did;

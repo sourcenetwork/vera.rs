@@ -1,9 +1,12 @@
+#[cfg(feature = "runtime")]
 use super::{Result, invalid};
 use crate::types::Timestamp;
+#[cfg(feature = "runtime")]
 use orbis_reporting::codec::{
     write_bytes, write_optional_string, write_optional_u64, write_string,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "runtime")]
 use sha2::{Digest as _, Sha256};
 
 pub const MAX_OBJECT_REQUEST_BYTES: usize = 512 << 10;
@@ -74,6 +77,7 @@ pub struct StoredObject {
     pub revision: Timestamp,
 }
 
+#[cfg(feature = "runtime")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Secret {
@@ -81,12 +85,14 @@ struct Secret {
     encrypted_data: Vec<u8>,
     nonce: Vec<u8>,
 }
+#[cfg(feature = "runtime")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PetTag {
     ephemeral_point: Vec<u8>,
     masked_fingerprint: Vec<u8>,
 }
+#[cfg(feature = "runtime")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proof {
@@ -94,6 +100,7 @@ struct Proof {
     response: Vec<u8>,
 }
 
+#[cfg(feature = "runtime")]
 fn identifier(id: &str) -> Result<()> {
     if id.len() != 64
         || !id
@@ -104,12 +111,14 @@ fn identifier(id: &str) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "runtime")]
 fn text(value: &str, limit: usize) -> Result<()> {
     if value.is_empty() || value.len() > limit || value.contains('\0') {
         return Err(invalid("empty or oversized object field"));
     }
     Ok(())
 }
+#[cfg(feature = "runtime")]
 pub fn object_key(kind: ObjectKind, id: &str) -> Result<Vec<u8>> {
     identifier(id)?;
     let namespace = match kind {
@@ -132,6 +141,10 @@ impl ThresholdObject {
             Self::KeyDerivation(d) => &d.ring_id,
         }
     }
+}
+
+#[cfg(feature = "runtime")]
+impl ThresholdObject {
     pub fn validate(&self) -> Result<()> {
         self.validated_id().map(drop)
     }
@@ -207,6 +220,7 @@ impl ThresholdObject {
     }
 }
 
+#[cfg(feature = "runtime")]
 impl EncryptedDocument {
     fn write_pet_attachment(&self, bytes: &mut Vec<u8>) -> Result<()> {
         match (self.pet_tag.as_deref(), self.pet_tag_proof.as_deref()) {
@@ -234,6 +248,7 @@ impl EncryptedDocument {
     }
 }
 
+#[cfg(feature = "runtime")]
 impl ObjectRecord {
     pub fn validate(&self, kind: ObjectKind, id: &str) -> Result<()> {
         if self.id != id || self.object.kind() != kind || self.object.validated_id()? != id {

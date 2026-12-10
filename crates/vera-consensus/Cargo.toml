@@ -19,10 +19,10 @@ commonware-codec.workspace = true
 parking_lot.workspace = true
 
 # Async
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [lints]
 workspace = true

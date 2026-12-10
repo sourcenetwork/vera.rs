@@ -34,7 +34,8 @@ impl DeviceKey {
     /// A new key from operating-system randomness.
     pub fn generate() -> Result<Self, SoloError> {
         let mut seed = Zeroizing::new([0u8; 32]);
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
+        rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut *seed)
+            .map_err(|_| SoloError::KeyMaterial("operating system randomness unavailable"))?;
         Self::decode(&seed[..])
     }
 

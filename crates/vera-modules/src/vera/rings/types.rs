@@ -1,9 +1,12 @@
 #![allow(missing_docs)]
 
+#[cfg(feature = "runtime")]
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "runtime")]
 use sha2::{Digest as _, Sha256};
 
+#[cfg(feature = "runtime")]
 use super::{Result, invalid};
 
 pub const MAX_RING_REQUEST_BYTES: usize = 48 * 1024;
@@ -16,7 +19,8 @@ pub const MAX_PRE_SHARE_ENDPOINTS: usize = 8;
 pub const MAX_PRE_SHARE_ENDPOINT_LEN: usize = 256;
 
 /// Creation parameters retained independently of subsequent ring state.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub struct RingConfig {
     pub policy_id: String,
@@ -38,7 +42,8 @@ pub struct RingConfig {
     pub reporting: ReportingConfig,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub struct ReportingConfig {
     pub node_offline_demerits: u64,
@@ -62,6 +67,7 @@ impl Default for ReportingConfig {
     }
 }
 
+#[cfg(feature = "runtime")]
 impl RingConfig {
     pub fn validate(&self) -> Result<()> {
         if self.policy_id.len() != 64
@@ -107,13 +113,15 @@ impl RingConfig {
 }
 
 /// Public key agreement produced by the configured DKG protocols.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub struct RingPublicKeys {
     pub public_key: String,
     pub pet_public_key: Option<String>,
 }
 
+#[cfg(feature = "runtime")]
 impl RingPublicKeys {
     pub fn validate(&self, requires_pet: bool) -> Result<()> {
         public_key_value(&self.public_key)?;
@@ -175,6 +183,7 @@ pub struct RingRecord {
     pub sequence: u64,
 }
 
+#[cfg(feature = "runtime")]
 impl RingRecord {
     pub fn validate(&self, expected: &str) -> Result<()> {
         if self.id != expected
@@ -311,6 +320,7 @@ impl RingSettings {
             .map_or(self.current_version, |upgrade| upgrade.version)
     }
 
+    #[cfg(feature = "runtime")]
     pub(super) fn normalize_upgrade(&mut self, timestamp: u64) {
         if self
             .scheduled_upgrade
@@ -325,6 +335,7 @@ impl RingSettings {
         }
     }
 
+    #[cfg(feature = "runtime")]
     fn validate(&self, record: &RingRecord) -> Result<()> {
         validate_service(
             &self.peer_node_keys,
@@ -384,7 +395,8 @@ pub enum RingCommand {
     },
 }
 
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub enum RingParticipantCommand {
     Confirm(RingPublicKeys),
@@ -392,7 +404,8 @@ pub enum RingParticipantCommand {
 }
 
 /// Participant confirmation, independent of the submission worker's identity and sequence.
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub struct RingParticipantRequest {
     pub deployment_root: [u8; 32],
@@ -403,6 +416,7 @@ pub struct RingParticipantRequest {
     pub expires_at: u64,
 }
 
+#[cfg(feature = "runtime")]
 impl RingParticipantRequest {
     pub fn signing_digest(&self) -> Result<[u8; 32]> {
         let bytes = borsh::to_vec(self).map_err(invalid)?;
@@ -423,12 +437,14 @@ pub struct SignedRingParticipantRequest {
     pub signature: String,
 }
 
+#[cfg(feature = "runtime")]
 pub(super) fn sorted(values: &[String]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 /// Checks the spelling of each key only. Every write also requires each key to
 /// be a registered node, and registration is where the curve check happens.
+#[cfg(feature = "runtime")]
 pub(super) fn keys(values: &[String], empty: bool) -> Result<()> {
     if (!empty && values.is_empty()) || values.len() > MAX_RING_MEMBERS || !sorted(values) {
         return Err(invalid("node set must be bounded, sorted and unique"));
@@ -440,6 +456,7 @@ pub(super) fn keys(values: &[String], empty: bool) -> Result<()> {
 }
 
 /// Bounds shared by the creation configuration and the current settings.
+#[cfg(feature = "runtime")]
 fn validate_service(
     peer_node_keys: &[String],
     threshold: u32,
@@ -486,6 +503,7 @@ fn validate_service(
     Ok(())
 }
 
+#[cfg(feature = "runtime")]
 pub(super) fn public_key_value(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 8192
@@ -506,6 +524,7 @@ pub(super) fn public_key_value(value: &str) -> Result<()> {
 /// Shared bounds/sorted/format check, used both at ring creation
 /// ([`RingConfig::validate`]) and by `RingUpdate::SetPreShareEndpoints`
 /// (`administration.rs`).
+#[cfg(feature = "runtime")]
 pub(super) fn validate_pre_share_endpoints(endpoints: &[String]) -> Result<()> {
     if endpoints.len() > MAX_PRE_SHARE_ENDPOINTS || !sorted(endpoints) {
         return Err(invalid(
@@ -518,6 +537,7 @@ pub(super) fn validate_pre_share_endpoints(endpoints: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "runtime")]
 fn pre_share_endpoint(value: &str) -> Result<()> {
     if value.is_empty() || value.len() > MAX_PRE_SHARE_ENDPOINT_LEN || value.trim() != value {
         return Err(invalid(

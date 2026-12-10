@@ -23,6 +23,7 @@ pub fn canonical_str(identity: &str) -> Cow<'_, str> {
 }
 
 /// Rewrite an identity string in place when it is not already canonical.
+#[cfg(any(test, feature = "runtime"))]
 pub(crate) fn canonicalize(identity: &mut String) {
     if let Cow::Owned(canonical) = vera_crypto::actor::canonical_did(identity) {
         *identity = canonical;

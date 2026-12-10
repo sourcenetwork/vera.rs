@@ -237,6 +237,7 @@ fn permanent_zero_requires_existing_resources_when_used_as_an_owner() {
     }
 }
 
+#[cfg(feature = "runtime")]
 #[test]
 fn durable_descriptors_roundtrip_without_changing_generations() {
     let state = RelationGenerations::new(&policy()).unwrap();

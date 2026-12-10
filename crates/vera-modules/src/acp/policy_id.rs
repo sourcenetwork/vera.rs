@@ -10,8 +10,13 @@ use std::fmt;
 use std::str::FromStr;
 
 use ::acp::domain::ProcessedPolicy;
+use ::acp::policy::Compiled;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+
+use super::MAX_POLICY_DEFINITION_BYTES;
+use super::error::AcpError;
+use super::types::{PolicyMarshalingType, PolicySpecification};
 
 /// The policy id's domain tag.
 pub const POLICY_ID_DOMAIN: &[u8] = b"acp/policy-id/v2";
@@ -52,6 +57,65 @@ pub fn policy_id(hash: &PolicyHash, nonce: &PolicyNonce, creator: &str) -> Strin
     digest.update((creator.len() as u64).to_be_bytes());
     digest.update(creator.as_bytes());
     hex::encode(digest.finalize())
+}
+
+/// Compiles a definition and returns it with its policy hash. The
+/// policy's id is acp's content hash until the caller names it.
+pub(crate) fn compile_policy(
+    policy: &str,
+    marshal_type: &PolicyMarshalingType,
+    required: Option<PolicySpecification>,
+) -> std::result::Result<(Compiled, PolicyHash), AcpError> {
+    check_definition(policy, marshal_type)?;
+    let compiled =
+        ::acp::policy::compile_text(policy, required.map(Into::into), None).map_err(|error| {
+            AcpError::InvalidPolicy {
+                reason: error.to_string(),
+            }
+        })?;
+    let hash = PolicyHash(compiled.hash.0);
+    Ok((compiled, hash))
+}
+
+/// The definition's size and encoding. A JSON definition must be JSON;
+/// acp then reads both as YAML, which JSON is.
+pub(super) fn check_definition(
+    policy: &str,
+    marshal_type: &PolicyMarshalingType,
+) -> std::result::Result<(), AcpError> {
+    if policy.len() > MAX_POLICY_DEFINITION_BYTES {
+        return Err(AcpError::InvalidPolicy {
+            reason: "policy definition exceeds 64 KiB".into(),
+        });
+    }
+    match marshal_type {
+        PolicyMarshalingType::Unknown => Err(AcpError::InvalidPolicy {
+            reason: "unknown policy marshal type".into(),
+        }),
+        PolicyMarshalingType::ShortJson => serde_json::from_str::<serde_json::Value>(policy)
+            .map(|_| ())
+            .map_err(|error| AcpError::InvalidPolicy {
+                reason: format!("invalid policy JSON: {error}"),
+            }),
+        PolicyMarshalingType::ShortYaml => Ok(()),
+    }
+}
+
+/// The id `creator` gets for `policy` created with `nonce`, without
+/// reading or changing state: a host can name a seeded policy before
+/// its deployment exists.
+pub fn predict_policy_id(
+    policy: &str,
+    marshal_type: &PolicyMarshalingType,
+    nonce: &PolicyNonce,
+    creator: &str,
+) -> std::result::Result<String, AcpError> {
+    let (_, hash) = compile_policy(policy, marshal_type, None)?;
+    Ok(policy_id(
+        &hash,
+        nonce,
+        &crate::actor::canonical_str(creator),
+    ))
 }
 
 fn decode_hex(text: &str) -> Result<[u8; HASH_LEN], HexError> {
@@ -164,6 +228,27 @@ mod tests {
             hash.to_string().parse::<PolicyHash>().unwrap(),
             hash,
             "hex round trip"
+        );
+    }
+
+    #[test]
+    fn predict_policy_id_matches_hash_and_canonicalizes_creator() {
+        let yaml = "name: p\nresources:\n  - name: file\n";
+        let nonce = PolicyNonce([9; 32]);
+        let expected = policy_id(
+            &policy_hash(&compiled(yaml)),
+            &nonce,
+            super::super::GENESIS_POLICY_CREATOR,
+        );
+        assert_eq!(
+            predict_policy_id(
+                yaml,
+                &PolicyMarshalingType::ShortYaml,
+                &nonce,
+                super::super::GENESIS_POLICY_CREATOR,
+            )
+            .unwrap(),
+            expected
         );
     }
 }

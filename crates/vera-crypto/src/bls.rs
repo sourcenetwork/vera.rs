@@ -3,17 +3,32 @@
 //! Matches orbis-rs conventions: G1 pubkeys (48 bytes), G2 signatures (96 bytes),
 //! IETF-standard hash-to-curve DST.
 
+#[cfg(feature = "bls")]
 use ark_bls12_381::{G1Affine, G2Affine, G2Projective, g2::Config as G2Config};
+#[cfg(feature = "bls")]
 use ark_ec::{
     AffineRepr, CurveGroup,
     hashing::{HashToCurve, curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher},
 };
+#[cfg(feature = "bls")]
 use ark_ff::{Zero, field_hashers::DefaultFieldHasher};
+#[cfg(feature = "bls")]
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
-use sha2::Sha256;
+#[cfg(feature = "bls")]
+use sha2_010::Sha256;
+
+use zeroize::Zeroizing;
 
 /// IETF-standard BLS signature DST (matches orbis-rs `sign.rs:27`).
 const BLS_SIG_DOMAIN: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_";
+
+/// BLS12-381 scalar field modulus `r` in little-endian 64-bit limbs.
+const BLS_SCALAR_MODULUS_LE: [u64; 4] = [
+    0xffff_ffff_0000_0001,
+    0x53bd_a402_fffe_5bfe,
+    0x3339_d808_09a1_d805,
+    0x73ed_a753_299d_7d48,
+];
 
 /// BLS multicodec prefix for `bls12_381-g1-pub`.
 const BLS_G1_MULTICODEC: u64 = 0xea;
@@ -44,6 +59,7 @@ pub enum BlsError {
 /// Hash a message to a G2 point using the IETF hash-to-curve suite.
 ///
 /// Ported from orbis-rs `sign.rs:201-223`.
+#[cfg(feature = "bls")]
 pub fn hash_to_g2(msg: &[u8]) -> Result<G2Affine, BlsError> {
     type G2Hasher =
         MapToCurveBasedHasher<G2Projective, DefaultFieldHasher<Sha256>, WBMap<G2Config>>;
@@ -56,6 +72,7 @@ pub fn hash_to_g2(msg: &[u8]) -> Result<G2Affine, BlsError> {
 }
 
 /// Sign a message with a BLS secret key, producing a compressed G2 signature (96 bytes).
+#[cfg(feature = "bls")]
 pub fn sign(secret_key: &ark_bls12_381::Fr, msg: &[u8]) -> Result<Vec<u8>, BlsError> {
     if secret_key.is_zero() {
         return Err(BlsError::InvalidSecretKey);
@@ -72,6 +89,7 @@ pub fn sign(secret_key: &ark_bls12_381::Fr, msg: &[u8]) -> Result<Vec<u8>, BlsEr
 ///
 /// Rejects identity points for both the public key and signature to prevent
 /// trivial forgery. Uses blst with signature subgroup and public-key validation.
+#[cfg(feature = "bls")]
 pub fn verify(pubkey: &G1Affine, msg: &[u8], sig_bytes: &[u8]) -> Result<(), BlsError> {
     if pubkey.is_zero() {
         return Err(BlsError::InvalidSignature);
@@ -117,6 +135,7 @@ fn verify_compressed(
 /// Deserialize a compressed BLS G1 public key (48 bytes).
 ///
 /// Rejects the identity point (point at infinity).
+#[cfg(feature = "bls")]
 pub fn deserialize_pubkey(bytes: &[u8]) -> Result<G1Affine, BlsError> {
     let pk = G1Affine::deserialize_compressed(bytes).map_err(|_| BlsError::Deserialize)?;
     if pk.is_zero() {
@@ -128,6 +147,7 @@ pub fn deserialize_pubkey(bytes: &[u8]) -> Result<G1Affine, BlsError> {
 /// Derive a `did:key:` identifier from a BLS G1 public key.
 ///
 /// Encoding: `did:key:` + multibase(Base58Btc, varint(0xea) || compressed_pubkey).
+#[cfg(feature = "bls")]
 pub fn did_from_bls_pubkey(pubkey: &G1Affine) -> Result<String, BlsError> {
     if pubkey.is_zero() {
         return Err(BlsError::InvalidPublicKey);
@@ -137,6 +157,74 @@ pub fn did_from_bls_pubkey(pubkey: &G1Affine) -> Result<String, BlsError> {
         .serialize_compressed(pubkey_bytes.as_mut_slice())
         .map_err(|_| BlsError::Serialize)?;
     Ok(did_from_encoded_key(&pubkey_bytes))
+}
+
+/// Decode a canonical little-endian BLS12-381 scalar (non-zero, `< r`) into a `blst` secret key.
+fn secret_key_from_le(secret_le: &[u8; 32]) -> Result<blst::min_pk::SecretKey, BlsError> {
+    let mut be = Zeroizing::new(*secret_le);
+    be.reverse();
+    blst::min_pk::SecretKey::from_bytes(&*be).map_err(|_| BlsError::InvalidSecretKey)
+}
+
+/// Sign a message using a canonical 32-byte little-endian BLS secret scalar (no arkworks).
+///
+/// Produces the exact same 96-byte compressed G2 signature as [`sign`].
+pub fn sign_secret_bytes(secret_le: &[u8; 32], msg: &[u8]) -> Result<[u8; 96], BlsError> {
+    let sk = secret_key_from_le(secret_le)?;
+    Ok(sk.sign(msg, BLS_SIG_DOMAIN, &[]).to_bytes())
+}
+
+/// Derive the 48-byte compressed G1 public key from a canonical 32-byte little-endian secret scalar.
+pub fn pubkey_from_secret_bytes(secret_le: &[u8; 32]) -> Result<[u8; 48], BlsError> {
+    let sk = secret_key_from_le(secret_le)?;
+    Ok(sk.sk_to_pk().to_bytes())
+}
+
+/// Derive a canonical 32-byte little-endian BLS secret scalar from at least 32 bytes of keying material.
+pub fn keygen_secret_bytes(ikm: &[u8]) -> Result<Zeroizing<[u8; 32]>, BlsError> {
+    let sk = blst::min_pk::SecretKey::key_gen(ikm, &[]).map_err(|_| BlsError::InvalidSecretKey)?;
+    let mut le = Zeroizing::new(sk.to_bytes());
+    le.reverse();
+    Ok(le)
+}
+
+/// Reduce an arbitrary 32-byte little-endian integer modulo the BLS12-381 scalar order `r`.
+///
+/// Matches `ark_bls12_381::Fr::from_le_bytes_mod_order` and rejects the zero scalar.
+pub fn reduce_le_scalar(bytes: [u8; 32]) -> Result<Zeroizing<[u8; 32]>, BlsError> {
+    let mut limbs = [
+        u64::from_le_bytes(bytes[0..8].try_into().expect("8 bytes")),
+        u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes")),
+        u64::from_le_bytes(bytes[16..24].try_into().expect("8 bytes")),
+        u64::from_le_bytes(bytes[24..32].try_into().expect("8 bytes")),
+    ];
+    while cmp_limbs(&limbs, &BLS_SCALAR_MODULUS_LE) != std::cmp::Ordering::Less {
+        let mut borrow = false;
+        for i in 0..4 {
+            let (d1, b1) = limbs[i].overflowing_sub(BLS_SCALAR_MODULUS_LE[i]);
+            let (d2, b2) = d1.overflowing_sub(u64::from(borrow));
+            limbs[i] = d2;
+            borrow = b1 || b2;
+        }
+    }
+    if limbs == [0; 4] {
+        return Err(BlsError::InvalidSecretKey);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    for (i, limb) in limbs.iter().enumerate() {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
+    }
+    Ok(out)
+}
+
+fn cmp_limbs(a: &[u64; 4], b: &[u64; 4]) -> std::cmp::Ordering {
+    for i in (0..4).rev() {
+        match a[i].cmp(&b[i]) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    std::cmp::Ordering::Equal
 }
 
 /// Validate a compressed G1 public key and derive its canonical DID.
@@ -160,7 +248,7 @@ fn did_from_encoded_key(pubkey: &[u8; 48]) -> String {
     format!("did:key:{encoded}")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bls"))]
 mod tests {
     use ark_bls12_381::{Fr, G1Affine, G1Projective, G2Affine};
     use ark_ec::{AffineRepr, CurveGroup};
@@ -367,5 +455,56 @@ mod tests {
         assert_eq!(bytes.len(), 48);
         let recovered = deserialize_pubkey(&bytes).expect("deserialize");
         assert_eq!(recovered, pk);
+    }
+
+    #[test]
+    fn blst_secret_bytes_helpers_match_arkworks_byte_for_byte() {
+        for scalar in [1u64, 7, 42, u64::MAX] {
+            let fr = Fr::from(scalar);
+            let mut le = [0u8; 32];
+            fr.serialize_compressed(le.as_mut_slice()).unwrap();
+            let ark_pk = (G1Projective::from(G1Affine::generator()) * fr).into_affine();
+            let mut ark_pk_bytes = [0u8; 48];
+            ark_pk
+                .serialize_compressed(ark_pk_bytes.as_mut_slice())
+                .unwrap();
+
+            assert_eq!(pubkey_from_secret_bytes(&le).unwrap(), ark_pk_bytes);
+            let msg = b"cross-backend compatibility";
+            assert_eq!(
+                sign_secret_bytes(&le, msg).unwrap().as_slice(),
+                sign(&fr, msg).unwrap().as_slice()
+            );
+        }
+
+        // Verify reduce_le_scalar matches Fr::from_le_bytes_mod_order across boundaries.
+        use ark_ff::PrimeField as _;
+        let mut r_bytes = [0u8; 32];
+        for (i, limb) in BLS_SCALAR_MODULUS_LE.iter().enumerate() {
+            r_bytes[i * 8..(i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        assert!(reduce_le_scalar([0u8; 32]).is_err());
+        assert!(reduce_le_scalar(r_bytes).is_err());
+
+        for sample in [[0x07; 32], [0xff; 32], {
+            let mut x = r_bytes;
+            x[0] = x[0].wrapping_add(1);
+            x
+        }] {
+            let expected_fr = Fr::from_le_bytes_mod_order(&sample);
+            let mut expected_le = [0u8; 32];
+            expected_fr
+                .serialize_compressed(expected_le.as_mut_slice())
+                .unwrap();
+            assert_eq!(*reduce_le_scalar(sample).unwrap(), expected_le);
+        }
+
+        let generated = keygen_secret_bytes(&[0x5a; 32]).unwrap();
+        let pk = pubkey_from_secret_bytes(&generated).unwrap();
+        let sig = sign_secret_bytes(&generated, b"keygen test").unwrap();
+        assert_eq!(
+            verify_and_identify(&pk, b"keygen test", &sig).unwrap(),
+            did_from_compressed_pubkey(&pk).unwrap()
+        );
     }
 }

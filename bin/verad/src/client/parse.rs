@@ -36,13 +36,12 @@ pub(super) fn trusted_key(hex: &str) -> Result<ConsensusPublicKey, TrustedKeyErr
     )?)
 }
 
-pub(super) fn bls_scalar(hex: &str) -> eyre::Result<ark_bls12_381::Fr> {
+pub(super) fn bls_scalar(hex: &str) -> eyre::Result<[u8; 32]> {
     let bytes = decode_hex(hex).map_err(|e| eyre::eyre!("invalid BLS secret key hex: {e}"))?;
-    let bytes: [u8; 32] = bytes
+    bytes
         .as_slice()
         .try_into()
-        .map_err(|_| eyre::eyre!("BLS secret key must be 32 bytes, got {}", bytes.len()))?;
-    Ok(<ark_bls12_381::Fr as ark_ff::PrimeField>::from_le_bytes_mod_order(&bytes))
+        .map_err(|_| eyre::eyre!("BLS secret key must be 32 bytes, got {}", bytes.len()))
 }
 
 /// Module reads return JSON where the record is JSON, and hexadecimal otherwise.

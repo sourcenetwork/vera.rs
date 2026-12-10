@@ -13,18 +13,10 @@ use serde::{
 };
 
 /// The target and optional userset dependency of a stored relationship.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    borsh::BorshSerialize,
-    borsh::BorshDeserialize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(borsh::BorshSerialize, borsh::BorshDeserialize)
 )]
 #[serde(deny_unknown_fields)]
 pub struct RelationPair {
@@ -35,15 +27,10 @@ pub struct RelationPair {
 }
 
 /// Active relation names and the next unused positive generation.
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    borsh::BorshSerialize,
-    borsh::BorshDeserialize,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "runtime",
+    derive(borsh::BorshSerialize, borsh::BorshDeserialize)
 )]
 #[serde(deny_unknown_fields)]
 pub struct RelationGenerations {

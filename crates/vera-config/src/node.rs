@@ -237,7 +237,8 @@ impl NodeConfig {
                 }
                 // Generate new key
                 let mut seed = [0u8; 32];
-                rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+                rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut seed)
+                    .expect("operating system randomness unavailable");
 
                 // Ensure parent directory exists
                 if let Some(parent) = key_path.parent() {

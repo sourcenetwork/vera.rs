@@ -1,6 +1,7 @@
 #![allow(missing_docs)]
 
 pub use super::policy_id::{PolicyHash, PolicyNonce};
+#[cfg(feature = "runtime")]
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use vera_identity::Did;
@@ -11,7 +12,8 @@ pub use super::relation_generations::{RelationGenerations, RelationPair};
 use crate::types::{Duration, Timestamp};
 
 /// Metadata attached to any stored record.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct RecordMetadata {
     pub creation_ts: Timestamp,
     pub tx_hash: Vec<u8>,
@@ -20,7 +22,8 @@ pub struct RecordMetadata {
 }
 
 /// Parameters governing access-decision lifecycle timers.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct DecisionParams {
     pub decision_expiration_delta: u64,
     pub proof_expiration_delta: u64,
@@ -28,7 +31,8 @@ pub struct DecisionParams {
 }
 
 /// A single operation within an access request.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct Operation {
     pub object: Object,
     pub permission: String,
@@ -54,7 +58,8 @@ impl From<PolicySpecification> for ::acp::domain::Specification {
 }
 
 /// Policy serialization format.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub enum PolicyMarshalingType {
     Unknown,
     ShortYaml,
@@ -62,7 +67,8 @@ pub enum PolicyMarshalingType {
 }
 
 /// Reference to an object within a policy resource.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct Object {
     pub resource: String,
     pub id: String,
@@ -84,24 +90,30 @@ impl From<&::acp::domain::Object> for Object {
 }
 
 /// An actor identity (wraps a DID).
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct Actor(
-    #[borsh(
-        serialize_with = "crate::borsh_did::serialize_did",
-        deserialize_with = "crate::borsh_did::deserialize_did"
+    #[cfg_attr(
+        feature = "runtime",
+        borsh(
+            serialize_with = "crate::borsh_did::serialize_did",
+            deserialize_with = "crate::borsh_did::deserialize_did"
+        )
     )]
     pub Did,
 );
 
 /// A request to check whether an actor has permissions on objects.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct AccessRequest {
     pub operations: Vec<Operation>,
     pub actor: Actor,
 }
 
 /// The result of evaluating an access check.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct AccessDecision {
     pub id: String,
     pub policy_id: String,
@@ -233,6 +245,7 @@ pub struct PolicyCommandRequest {
 }
 
 impl SuppliedMetadata {
+    #[cfg(feature = "runtime")]
     pub(crate) fn validate(&self) -> Result<(), super::AcpError> {
         let encoded =
             serde_json::to_vec(self).map_err(|error| super::AcpError::State(error.to_string()))?;
@@ -277,7 +290,8 @@ impl PolicyRecord {
 }
 
 /// Proof that an object was included in a registration commitment.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct RegistrationProof {
     pub object: Object,
     pub merkle_proof: Vec<Vec<u8>>,
@@ -286,7 +300,8 @@ pub struct RegistrationProof {
 }
 
 /// A batch registration commitment submitted by an actor.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct RegistrationsCommitment {
     pub id: u64,
     pub policy_id: String,
@@ -297,7 +312,8 @@ pub struct RegistrationsCommitment {
 }
 
 /// Record of an ownership amendment event.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct AmendmentEvent {
     pub id: u64,
     pub policy_id: String,
@@ -364,7 +380,8 @@ pub struct GenerateCommitmentResult {
 }
 
 /// Module-level parameters.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 #[serde(deny_unknown_fields)]
 pub struct AcpParams {
     pub registrations_commitment_validity: Duration,

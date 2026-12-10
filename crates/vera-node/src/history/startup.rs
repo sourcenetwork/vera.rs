@@ -31,7 +31,7 @@ impl SnapshotHistory {
             // The anchor's epoch and the block before it carry what recovery
             // at the anchor reads; an empty store takes them and no more.
             let deferred_floor = (self.defer && self.history.head_height() == 0)
-                .then(|| selected.height - selected.height % length.get())
+                .then(|| selected.height - selected.height % length)
                 .filter(|floor| *floor > 1);
             let mut selection = Err(anyhow::anyhow!("no history peers available"));
             let mut preferred = 0;

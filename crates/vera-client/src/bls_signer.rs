@@ -3,13 +3,13 @@
 use std::sync::Mutex;
 
 use alloy_primitives::{Address, Bytes, FixedBytes};
-use ark_bls12_381::{Fr, G1Affine, G1Projective};
-use ark_ec::{AffineRepr, CurveGroup};
-use ark_ff::UniformRand;
-use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+#[cfg(feature = "arkworks")]
+use ark_bls12_381::Fr;
+#[cfg(feature = "arkworks")]
+use ark_serialize::CanonicalSerialize;
 use vera_crypto::bls;
 use vera_domain::NativeTx;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::ClientError;
 
@@ -21,7 +21,7 @@ use crate::error::ClientError;
 /// Each worker retains its own key and submission state. Delegation binds this
 /// signing identity to a policy actor without sharing the actor's sequence.
 pub struct BlsSigner {
-    secret_key: Fr,
+    secret_key: Zeroizing<[u8; 32]>,
     pubkey_bytes: FixedBytes<48>,
     did: String,
     chain_id: u64,
@@ -38,34 +38,21 @@ impl std::fmt::Debug for BlsSigner {
     }
 }
 
-impl Drop for BlsSigner {
-    fn drop(&mut self) {
-        self.secret_key.zeroize();
-    }
-}
-
 impl BlsSigner {
     /// Create a signer from a BLS secret key scalar and chain ID.
+    #[cfg(feature = "arkworks")]
     pub fn new(secret_key: Fr, chain_id: u64) -> Result<Self, ClientError> {
-        let public_key = (G1Projective::from(G1Affine::generator()) * secret_key).into_affine();
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        secret_key
+            .serialize_compressed(bytes.as_mut_slice())
+            .map_err(|e| ClientError::Bls(format!("secret key serialize: {e}")))?;
+        Self::from_secret_bytes(&*bytes, chain_id, 0)
+    }
 
-        let mut pk_bytes = Vec::with_capacity(48);
-        public_key
-            .serialize_compressed(&mut pk_bytes)
-            .map_err(|e| ClientError::Bls(format!("pubkey serialize: {e}")))?;
-        let pubkey_bytes = FixedBytes::from_slice(&pk_bytes);
-
-        let did =
-            bls::did_from_bls_pubkey(&public_key).map_err(|e| ClientError::Bls(e.to_string()))?;
-
-        Ok(Self {
-            secret_key,
-            pubkey_bytes,
-            did,
-            chain_id,
-            nonce: Mutex::new(0),
-            submission: tokio::sync::Mutex::new(()),
-        })
+    /// Create a signer by reducing an arbitrary 32-byte little-endian integer modulo the BLS scalar order.
+    pub fn from_le_bytes_mod_order(secret: [u8; 32], chain_id: u64) -> Result<Self, ClientError> {
+        let reduced = bls::reduce_le_scalar(secret).map_err(|e| ClientError::Bls(e.to_string()))?;
+        Self::from_secret_bytes(&*reduced, chain_id, 0)
     }
 
     /// Restore a worker from a canonical scalar and its durable next sequence.
@@ -75,30 +62,39 @@ impl BlsSigner {
         deployment: u64,
         next_sequence: u64,
     ) -> Result<Self, ClientError> {
-        if secret.len() != 32 {
-            return Err(ClientError::Bls("worker key must contain 32 bytes".into()));
-        }
-        let secret = Fr::deserialize_compressed(secret)
+        let secret: [u8; 32] = secret
+            .try_into()
+            .map_err(|_| ClientError::Bls("worker key must contain 32 bytes".into()))?;
+        let secret_key = Zeroizing::new(secret);
+        let pk_bytes = bls::pubkey_from_secret_bytes(&secret_key)
             .map_err(|_| ClientError::Bls("invalid worker key encoding".into()))?;
-        let mut signer = Self::new(secret, deployment)?;
-        *signer.nonce.get_mut().expect("new sequence lock") = next_sequence;
-        Ok(signer)
+        let pubkey_bytes = FixedBytes::from_slice(&pk_bytes);
+        let did = bls::did_from_compressed_pubkey(&pk_bytes)
+            .map_err(|e| ClientError::Bls(e.to_string()))?;
+
+        Ok(Self {
+            secret_key,
+            pubkey_bytes,
+            did,
+            chain_id: deployment,
+            nonce: Mutex::new(next_sequence),
+            submission: tokio::sync::Mutex::new(()),
+        })
     }
 
     /// Export the canonical scalar for encrypted key storage.
     pub fn secret_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>, ClientError> {
-        let mut bytes = Zeroizing::new(Vec::with_capacity(32));
-        self.secret_key
-            .serialize_compressed(&mut *bytes)
-            .map_err(|_| ClientError::Bls("worker key encoding failed".into()))?;
-        Ok(bytes)
+        Ok(Zeroizing::new(self.secret_key.to_vec()))
     }
 
     /// Generate an independent random BLS worker identity.
     pub fn random(chain_id: u64) -> Result<Self, ClientError> {
-        let mut rng = rand::thread_rng();
-        let sk = Fr::rand(&mut rng);
-        Self::new(sk, chain_id)
+        let mut ikm = Zeroizing::new([0u8; 32]);
+        rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut *ikm)
+            .map_err(|e| ClientError::Bls(format!("OS randomness failed: {e}")))?;
+        let secret =
+            bls::keygen_secret_bytes(&*ikm).map_err(|e| ClientError::Bls(e.to_string()))?;
+        Self::from_secret_bytes(&*secret, chain_id, 0)
     }
 
     /// Return the `did:key:` identifier derived from this signer's public key.
@@ -185,7 +181,7 @@ impl BlsSigner {
         };
 
         let signing_data = tx.signing_data();
-        let sig_bytes = bls::sign(&self.secret_key, &signing_data)
+        let sig_bytes = bls::sign_secret_bytes(&self.secret_key, &signing_data)
             .map_err(|e| ClientError::Bls(e.to_string()))?;
         tx.signature = FixedBytes::from_slice(&sig_bytes);
 
@@ -195,17 +191,12 @@ impl BlsSigner {
 
 #[cfg(test)]
 mod tests {
-    use ark_bls12_381::Fr;
-    use ark_ff::UniformRand;
-    use ark_std::test_rng;
     use vera_domain::NativeTx;
 
     use super::*;
 
     fn test_signer() -> BlsSigner {
-        let mut rng = test_rng();
-        let sk = Fr::rand(&mut rng);
-        BlsSigner::new(sk, 1337).unwrap()
+        BlsSigner::from_le_bytes_mod_order([7u8; 32], 1337).unwrap()
     }
 
     #[test]
@@ -237,10 +228,8 @@ mod tests {
 
     #[test]
     fn did_is_deterministic() {
-        let mut rng = test_rng();
-        let sk = Fr::rand(&mut rng);
-        let s1 = BlsSigner::new(sk, 1).unwrap();
-        let s2 = BlsSigner::new(sk, 1).unwrap();
+        let s1 = BlsSigner::from_le_bytes_mod_order([9u8; 32], 1).unwrap();
+        let s2 = BlsSigner::from_le_bytes_mod_order([9u8; 32], 1).unwrap();
         assert_eq!(s1.did(), s2.did());
     }
 
@@ -273,8 +262,13 @@ mod tests {
         let decoded = NativeTx::decode_wire(&wire).unwrap();
 
         let signing_data = decoded.signing_data();
-        let pk = bls::deserialize_pubkey(decoded.bls_pubkey.as_slice()).unwrap();
-        bls::verify(&pk, &signing_data, decoded.signature.as_slice()).unwrap();
+        let did = bls::verify_and_identify(
+            decoded.bls_pubkey.as_slice(),
+            &signing_data,
+            decoded.signature.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(did, signer.did());
     }
 
     #[test]
@@ -295,10 +289,8 @@ mod tests {
     fn different_calldata_produces_different_wire() {
         let target = Address::ZERO;
 
-        let mut rng = test_rng();
-        let sk = Fr::rand(&mut rng);
-        let s1 = BlsSigner::new(sk, 1).unwrap();
-        let s2 = BlsSigner::new(sk, 1).unwrap();
+        let s1 = BlsSigner::from_le_bytes_mod_order([11u8; 32], 1).unwrap();
+        let s2 = BlsSigner::from_le_bytes_mod_order([11u8; 32], 1).unwrap();
 
         let wire1 = s1.sign_native_tx(target, Bytes::from(vec![0x01])).unwrap();
         let wire2 = s2.sign_native_tx(target, Bytes::from(vec![0x02])).unwrap();
@@ -336,7 +328,7 @@ mod tests {
     #[test]
     fn failed_or_exhausted_signing_does_not_advance_the_sequence() {
         let mut invalid = test_signer();
-        invalid.secret_key = Fr::from(0u64);
+        invalid.secret_key = Zeroizing::new([0u8; 32]);
         assert!(invalid.sign_native_tx(Address::ZERO, Bytes::new()).is_err());
         assert_eq!(invalid.nonce(), 0);
         let signer = test_signer();
@@ -364,8 +356,13 @@ mod tests {
         assert_eq!(actual, expected);
         let tx = NativeTx::decode_wire(&actual).unwrap();
         assert_eq!(tx.nonce, 1);
-        let public = bls::deserialize_pubkey(tx.bls_pubkey.as_slice()).unwrap();
-        bls::verify(&public, &tx.signing_data(), tx.signature.as_slice()).unwrap();
+        let did = bls::verify_and_identify(
+            tx.bls_pubkey.as_slice(),
+            &tx.signing_data(),
+            tx.signature.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(did, restored.did());
         assert_eq!(restored.nonce(), 2);
         assert_eq!(
             restored

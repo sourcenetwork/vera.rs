@@ -76,7 +76,7 @@ fn parse_signing_key(hex_key: &str) -> Result<Secp256k1SigningKey, KeyError> {
 }
 
 fn parse_bls_signer(hex_key: &str, chain_id: u64) -> eyre::Result<BlsSigner> {
-    BlsSigner::new(parse::bls_scalar(hex_key)?, chain_id)
+    BlsSigner::from_le_bytes_mod_order(parse::bls_scalar(hex_key)?, chain_id)
         .map_err(|e| eyre::eyre!("BLS signer init: {e}"))
 }
 

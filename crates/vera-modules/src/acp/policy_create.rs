@@ -3,10 +3,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// The DID that owns policies seeded by [`AcpModule::initialize_policies`]
-/// at a daemon's genesis.
-pub const GENESIS_POLICY_CREATOR: &str = "did:key:zVeraGenesisSeed";
-
 /// One genesis-seeded policy owned by the genesis creator.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,12 +188,7 @@ impl AcpModule {
         nonce: &PolicyNonce,
         creator: &str,
     ) -> Result<String> {
-        let (_, hash) = Self::compile_policy(policy, marshal_type, None)?;
-        Ok(policy_id::policy_id(
-            &hash,
-            nonce,
-            &crate::actor::canonical_str(creator),
-        ))
+        policy_id::predict_policy_id(policy, marshal_type, nonce, creator)
     }
 
     /// A record for a new policy owned by the already canonical

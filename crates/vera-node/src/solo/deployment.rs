@@ -48,7 +48,8 @@ impl SoloDeployment {
         p2p_listen: std::net::SocketAddr,
     ) -> Result<Self, SoloError> {
         let mut seed = zeroize::Zeroizing::new([0u8; 32]);
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
+        rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut *seed)
+            .map_err(|_| SoloError::KeyMaterial("operating system randomness unavailable"))?;
         let validator_key = PrivateKey::decode(commonware_codec::Copying(&seed[..]))
             .map_err(|_| SoloError::KeyMaterial("validator key does not decode"))?;
         let (genesis, share) = super::deal(

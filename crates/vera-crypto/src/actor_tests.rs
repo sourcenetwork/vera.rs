@@ -161,7 +161,6 @@ fn identifiers_with_one_spelling_are_recorded_as_written() {
     let ed25519_key = ed25519.verifying_key().to_bytes();
     let p256 = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
     let p256_key = p256.verifying_key();
-    let bls = crate::bls::did_from_bls_pubkey(&ark_ec::AffineRepr::generator());
 
     let mut ed25519_base64 = vec![0xed, 0x01];
     ed25519_base64.extend_from_slice(&ed25519_key);
@@ -170,14 +169,14 @@ fn identifiers_with_one_spelling_are_recorded_as_written() {
     let mut off_curve = vec![0xe7, 0x01, 0x04];
     off_curve.extend_from_slice(&[0x11; 64]);
 
-    for unchanged in [
+    #[cfg_attr(not(feature = "bls"), allow(unused_mut))]
+    let mut unchanged_list = vec![
         ed25519_did(&ed25519_key).unwrap(),
         p256_did(p256_key.to_sec1_point(true).as_bytes()).unwrap(),
         format!("did:key:u{}", URL_SAFE_NO_PAD.encode(&ed25519_base64)),
         format!("did:key:{}", crate::did_key::encode(&p256_uncompressed)),
         format!("did:key:{}", crate::did_key::encode(&off_curve)),
         format!("did:key:u{}", URL_SAFE_NO_PAD.encode(&off_curve)),
-        bls.unwrap(),
         format!("did:opk:{}", "ab".repeat(32)),
         "*".to_owned(),
         "did:key:alice".to_owned(),
@@ -186,7 +185,11 @@ fn identifiers_with_one_spelling_are_recorded_as_written() {
         "did:key:".to_owned(),
         "0xABCD".to_owned(),
         String::new(),
-    ] {
+    ];
+    #[cfg(feature = "bls")]
+    unchanged_list.push(crate::bls::did_from_bls_pubkey(&ark_ec::AffineRepr::generator()).unwrap());
+
+    for unchanged in unchanged_list {
         assert!(
             matches!(canonical_did(&unchanged), std::borrow::Cow::Borrowed(_)),
             "rewrote {unchanged:?}"

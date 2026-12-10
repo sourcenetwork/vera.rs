@@ -4,22 +4,27 @@
 mod types;
 pub use types::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests;
 
+#[cfg(feature = "runtime")]
 use super::{Result, VeraError, VeraModule, rings::RingState};
+#[cfg(feature = "runtime")]
 use crate::kv_store::ModuleKvStore;
+#[cfg(feature = "runtime")]
 use crate::{
     acp::{AcpModule, delegated_operation::DelegatedOperation},
     types::{BlockExecCtx, TxExecCtx},
 };
 
+#[cfg(feature = "runtime")]
 fn invalid(error: impl std::fmt::Display) -> VeraError {
     VeraError::InvalidThresholdObject {
         reason: error.to_string(),
     }
 }
 
+#[cfg(feature = "runtime")]
 impl VeraModule {
     pub fn threshold_object(&self, kind: ObjectKind, id: &str) -> Result<Option<ObjectRecord>> {
         self.store
