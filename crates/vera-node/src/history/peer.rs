@@ -324,10 +324,10 @@ pub fn start_history_peer<D, B, S, R>(
     network: (S, R),
 ) -> (HistoryPeer, Handle<()>)
 where
-    D: Provider<PublicKey = PublicKey>,
-    B: Blocker<PublicKey = PublicKey>,
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    D: Provider<Name = PublicKey>,
+    B: Blocker<Name = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     start(
         context,
@@ -348,10 +348,10 @@ fn start<D, B, S, R>(
     network: (S, R),
 ) -> (HistoryPeer, Handle<()>)
 where
-    D: Provider<PublicKey = PublicKey>,
-    B: Blocker<PublicKey = PublicKey>,
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    D: Provider<Name = PublicKey>,
+    B: Blocker<Name = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     let delivery = DeliverySlot::default();
     let (engine, mailbox) = p2p::Engine::new(

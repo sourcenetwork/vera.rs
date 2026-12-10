@@ -36,7 +36,7 @@ use crate::{
 const SCOPE: TransportScope =
     TransportScope::Runtime(BlockId(alloy_primitives::B256::repeat_byte(9)));
 
-type Oracle = discovery::Oracle<PublicKey, PeerSuite, ed25519::Signature>;
+type Oracle = discovery::Oracle<PublicKey, PeerSuite>;
 
 /// When each peer was last heard from.
 type Heard = Arc<Mutex<HashMap<PublicKey, SystemTime>>>;

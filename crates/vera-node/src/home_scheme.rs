@@ -16,7 +16,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use bytes::BufMut;
 use commonware_codec::{Buf, Error as CodecError, FixedSize, Read, ReadExt as _, Write};
 use commonware_consensus::simplex::{
-    scheme::{Namespace, either},
+    scheme::{Namespace, multi},
     types::Subject,
 };
 use commonware_cryptography::{
@@ -24,8 +24,8 @@ use commonware_cryptography::{
     certificate::{
         self, AssemblyError, Attestation, Membership, Subject as _, Verification, Verifier,
     },
-    ml_dsa,
 };
+use commonware_cryptography_ml_dsa as ml_dsa;
 use commonware_parallel::Strategy;
 use commonware_utils::{N3f1, Participant, iter::NonEmpty, ordered::Set};
 use parking_lot::RwLock;
@@ -238,7 +238,7 @@ impl HomeScheme {
 impl Verifier for HomeScheme {
     type Subject<'a, D: Digest> = Subject<'a, D>;
     type Faults = N3f1;
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
     type Certificate = HomeSignature;
 
     fn verify_certificate<R, D>(
@@ -264,8 +264,6 @@ impl Verifier for HomeScheme {
     }
 
     fn certificate_codec_config(&self) {}
-
-    fn certificate_codec_config_unbounded() {}
 }
 
 impl certificate::Scheme for HomeScheme {
@@ -277,7 +275,7 @@ impl certificate::Scheme for HomeScheme {
             .map(|_| Membership::Signer(Participant::new(0)))
     }
 
-    fn participants(&self) -> &Set<Self::PublicKey> {
+    fn participants(&self) -> &Set<Self::Name> {
         &self.participants
     }
 
@@ -361,7 +359,7 @@ impl certificate::Scheme for HomeScheme {
     }
 }
 
-impl either::Native for HomeScheme {
+impl multi::Native for HomeScheme {
     fn subject<'a, D: Digest>(subject: Subject<'a, D>) -> Self::Subject<'a, D> {
         subject
     }

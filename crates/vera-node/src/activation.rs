@@ -5,14 +5,14 @@ use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Arc};
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
 use commonware_consensus::{
-    simplex::scheme::{either, ml_dsa as simplex_ml_dsa},
+    simplex::scheme::{ml_dsa as simplex_ml_dsa, multi::Schedule as EraSchedule},
     types::Epoch,
 };
 use commonware_cryptography::{
     Hasher as _, Sha256, Signer as _,
     certificate::{Provider, Scoped, Verifier},
-    ml_dsa,
 };
+use commonware_cryptography_ml_dsa as ml_dsa;
 use commonware_utils::ordered::BiMap;
 use parking_lot::RwLock;
 use vera_domain::{Mldsa65Checkpoint, Mldsa65TransitionTrust, PublicKey};
@@ -26,9 +26,14 @@ type PublicSigningKey = ml_dsa::PublicKey<ml_dsa::MlDsa65>;
 pub(crate) type PrivateSigningKey = ml_dsa::PrivateKey<ml_dsa::MlDsa65>;
 pub(crate) type VotingScheme = simplex_ml_dsa::Scheme<PublicKey, ml_dsa::MlDsa65>;
 /// The scheme of one post-quantum epoch: a committee's, or a home's.
-pub(crate) type EpochScheme = either::Scheme<VotingScheme, HomeScheme>;
+pub(crate) mod epoch_multi {
+    use super::{HomeScheme, VotingScheme};
+    commonware_consensus::impl_simplex_multi!(Left => VotingScheme, Right => HomeScheme);
+}
+pub(crate) use epoch_multi::Scheme as EpochScheme;
 #[cfg(test)]
-pub(crate) type ArchiveProvider = either::Provider<DynamicProvider, Activation>;
+pub(crate) type ArchiveProvider =
+    crate::runtime_scheme::runtime_multi::Provider<DynamicProvider, Activation>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ActivationError {
@@ -260,21 +265,19 @@ impl Activation {
 
     #[cfg(test)]
     pub(crate) fn archive_provider(&self, historical: DynamicProvider) -> ArchiveProvider {
-        either::Provider::new(self.clone(), historical, self.clone())
-    }
-}
-
-impl either::Selector for Activation {
-    fn side(&self, epoch: Epoch) -> Option<either::Side> {
-        if epoch < self.0.first {
-            Some(either::Side::Left)
-        } else {
-            self.0
-                .committees
-                .read()
-                .contains_key(&epoch)
-                .then_some(either::Side::Right)
-        }
+        let active = self.clone();
+        crate::runtime_scheme::runtime_multi::Provider::new(
+            EraSchedule::with_resolver(move |epoch| {
+                use crate::runtime_scheme::runtime_multi::Era;
+                if epoch < active.0.first {
+                    Some(Era::Left)
+                } else {
+                    active.is_home(epoch).map(|_| Era::Right)
+                }
+            }),
+            historical,
+            self.clone(),
+        )
     }
 }
 
@@ -291,31 +294,30 @@ impl Provider for Activation {
     }
 
     fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
-        either::Config::Select {
-            selector: Arc::new(CommitteeKinds(self.clone())),
-            left: VotingScheme::certificate_codec_config_unbounded(),
-            right: (),
-        }
+        let active = self.clone();
+        epoch_codec(move |epoch| active.is_home(epoch))
     }
 }
 
 pub(crate) type EpochCertificateConfig =
     <<EpochScheme as Verifier>::Certificate as commonware_codec::Read>::Cfg;
 
-/// Names, per post-quantum epoch, whether a committee or a home signs it.
-#[derive(Debug)]
-pub(crate) struct CommitteeKinds(pub(crate) Activation);
-
-impl either::Selector for CommitteeKinds {
-    fn side(&self, epoch: Epoch) -> Option<either::Side> {
-        self.0.is_home(epoch).map(|home| {
-            if home {
-                either::Side::Right
-            } else {
-                either::Side::Left
-            }
-        })
-    }
+pub(crate) fn epoch_codec(
+    is_home: impl Fn(Epoch) -> Option<bool> + Send + Sync + 'static,
+) -> EpochCertificateConfig {
+    epoch_multi::Config::Select(
+        EraSchedule::with_resolver(move |epoch| {
+            is_home(epoch).map(|home| {
+                if home {
+                    epoch_multi::Era::Right
+                } else {
+                    epoch_multi::Era::Left
+                }
+            })
+        }),
+        VotingScheme::certificate_codec_config_unbounded(),
+        (),
+    )
 }
 
 impl Committee {

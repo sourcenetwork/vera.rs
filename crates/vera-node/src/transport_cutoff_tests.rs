@@ -1,8 +1,6 @@
 use commonware_codec::{Copying, DecodeExt as _};
-use commonware_cryptography::{
-    Signer as _, ed25519,
-    ml_dsa::{self, MlDsa65},
-};
+use commonware_cryptography::{Signer as _, ed25519};
+use commonware_cryptography_ml_dsa::{self as ml_dsa, MlDsa65};
 use commonware_utils::ordered::{Map, Set};
 
 use super::*;

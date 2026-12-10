@@ -12,8 +12,8 @@
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use commonware_actor::Feedback;
-use commonware_cryptography::ml_dsa::{self, MlDsa65};
-use commonware_p2p::{AddressableTrackedPeers, TrackedPeers, authenticated::discovery};
+use commonware_cryptography_ml_dsa::{self as ml_dsa, MlDsa65};
+use commonware_p2p::{TrackedPeers, authenticated::discovery};
 use commonware_stream::{
     cups,
     sake::{self, multi},
@@ -61,10 +61,10 @@ impl PeerSuite {
     pub(crate) fn wire(&self) -> WireSuite {
         let handshake = match self {
             Self::Classical => multi::Suite::keyed::<PublicKey, _>(
-                &sake::X25519,
+                sake::X25519,
                 Some(sake::Version::V2(CLASSICAL_SCHEME)),
             ),
-            Self::Hybrid(key) => multi::Suite::labeled((**key).clone(), &HybridKem, HYBRID_SCHEME),
+            Self::Hybrid(key) => multi::Suite::labeled((**key).clone(), HybridKem, HYBRID_SCHEME),
         };
         cups::Suite {
             handshake,
@@ -74,7 +74,7 @@ impl PeerSuite {
 }
 
 /// A tracked set with the suite each peer is registered under.
-pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
+pub(crate) type Suites = TrackedPeers<commonware_utils::ordered::Map<PublicKey, PeerSuite>>;
 
 /// What `vera_nodeStatus` reports of the newest of the retained `sets`:
 /// each peer once, a validator that is also a secondary peer as a
@@ -83,7 +83,11 @@ pub(crate) type Suites = AddressableTrackedPeers<PublicKey, PeerSuite>;
 /// epoch the next eviction cuts it off at; and whether this node signs the
 /// hybrid suite.
 pub(crate) fn status(
-    sets: &[(u64, TrackedPeers<PublicKey>, Suites)],
+    sets: &[(
+        u64,
+        TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+        Suites,
+    )],
     hybrid_signer: bool,
     open: &BTreeMap<PublicKey, PeerSuite>,
 ) -> Option<vera_jsonrpc::TransportStatus> {
@@ -130,13 +134,11 @@ pub(crate) trait TrackSuites {
     fn track_suites(&mut self, index: u64, peers: Suites) -> Feedback;
 }
 
-impl TrackSuites
-    for discovery::Oracle<PublicKey, PeerSuite, commonware_cryptography::ed25519::Signature>
-{
+impl TrackSuites for discovery::Oracle<PublicKey, PeerSuite> {
     fn track_suites(
         &mut self,
         index: u64,
-        peers: AddressableTrackedPeers<PublicKey, PeerSuite>,
+        peers: TrackedPeers<commonware_utils::ordered::Map<PublicKey, PeerSuite>>,
     ) -> Feedback {
         Self::track_suites(self, index, peers)
     }

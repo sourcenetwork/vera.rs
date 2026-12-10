@@ -5,7 +5,7 @@ use commonware_utils::channel::mpsc;
 
 use super::*;
 
-type Tracked = Vec<(u64, TrackedPeers<PublicKey>)>;
+type Tracked = Vec<(u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>)>;
 
 #[derive(Clone, Debug, Default)]
 struct Recorded(Arc<Mutex<Tracked>>);
@@ -17,9 +17,12 @@ impl Recorded {
 }
 
 impl Provider for Recorded {
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, id: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        id: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         self.0
             .lock()
             .unwrap()
@@ -36,7 +39,7 @@ impl Provider for Recorded {
 impl Manager for Recorded {
     fn track<R>(&mut self, id: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<PublicKey>> + Send,
+        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
     {
         self.0.lock().unwrap().push((id, peers.into()));
         Feedback::Ok

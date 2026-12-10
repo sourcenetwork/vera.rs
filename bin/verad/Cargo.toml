@@ -31,6 +31,7 @@ ark-ff.workspace = true
 commonware-codec.workspace = true
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
+commonware-cryptography-ml-dsa.workspace = true
 commonware-runtime.workspace = true
 
 anyhow.workspace = true

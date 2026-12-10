@@ -4,7 +4,6 @@ use commonware_consensus::{
     simplex::{
         Config, Engine, Floor, Plan,
         elector::RoundRobin,
-        scheme::either,
         types::{Activity, Context, Finalization, Notarization, Nullification},
     },
 };
@@ -20,7 +19,10 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Handle;
 use vera_domain::{ConsensusDigest, PublicKey};
 
-use crate::runtime_scheme::RuntimeScheme;
+use crate::{
+    activation::epoch_multi,
+    runtime_scheme::{RuntimeScheme, runtime_multi},
+};
 
 type RuntimeCertificate = <RuntimeScheme as Verifier>::Certificate;
 type EpochChannel<S> = (SubSender<S>, SubReceiver<PublicKey>);
@@ -35,14 +37,14 @@ pub(crate) fn start<B, A, T, S>(
     resolver: EpochChannel<S>,
 ) -> Handle<()>
 where
-    B: Blocker<PublicKey = PublicKey>,
+    B: Blocker<Name = PublicKey>,
     A: CertifiableAutomaton<
             Context = Context<ConsensusDigest, PublicKey>,
             Digest = ConsensusDigest,
-        > + Relay<Digest = ConsensusDigest, PublicKey = PublicKey, Plan = Plan<PublicKey>>
+        > + Relay<Digest = ConsensusDigest, Name = PublicKey, Plan = Plan<PublicKey>>
         + Reporter<Activity = Activity<RuntimeScheme, ConsensusDigest>>,
     T: Strategy,
-    S: Sender<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
 {
     macro_rules! start_epoch {
         ($scheme:expr, $certificate:pat => $inner:ident, $wrap:expr) => {{
@@ -95,21 +97,21 @@ where
     }
 
     match config.scheme {
-        either::Scheme::Left(scheme) => start_epoch!(
+        runtime_multi::Scheme::Left(scheme) => start_epoch!(
             scheme,
-            either::Certificate::Left(certificate) => certificate,
-            either::Certificate::Left
+            runtime_multi::Certificate::Left(certificate) => certificate,
+            runtime_multi::Certificate::Left
         ),
-        either::Scheme::Right(epoch) => match epoch.as_ref() {
-            either::Scheme::Left(scheme) => start_epoch!(
+        runtime_multi::Scheme::Right(epoch) => match epoch.as_ref() {
+            epoch_multi::Scheme::Left(scheme) => start_epoch!(
                 scheme,
-                either::Certificate::Right(either::Certificate::Left(certificate)) => certificate,
-                |certificate| either::Certificate::Right(either::Certificate::Left(certificate))
+                runtime_multi::Certificate::Right(epoch_multi::Certificate::Left(certificate)) => certificate,
+                |certificate| runtime_multi::Certificate::Right(epoch_multi::Certificate::Left(certificate))
             ),
-            either::Scheme::Right(scheme) => start_epoch!(
+            epoch_multi::Scheme::Right(scheme) => start_epoch!(
                 scheme,
-                either::Certificate::Right(either::Certificate::Right(certificate)) => certificate,
-                |certificate| either::Certificate::Right(either::Certificate::Right(certificate))
+                runtime_multi::Certificate::Right(epoch_multi::Certificate::Right(certificate)) => certificate,
+                |certificate| runtime_multi::Certificate::Right(epoch_multi::Certificate::Right(certificate))
             ),
         },
     }

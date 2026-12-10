@@ -811,7 +811,7 @@ pub async fn run_node_with_options(
     let resolver = marshal_resolver::init(
         context.child("marshal_resolver"),
         marshal_resolver::Config {
-            public_key: local.clone(),
+            name: local.clone(),
             peer_provider: oracle.clone(),
             blocker: oracle.clone(),
             mailbox_size: MAILBOX_SIZE,
@@ -825,7 +825,7 @@ pub async fn run_node_with_options(
     let (broadcast_engine, buffer) = buffered::Engine::new(
         context.child("broadcast"),
         buffered::Config {
-            public_key: local.clone(),
+            name: local.clone(),
             mailbox_size: MAILBOX_SIZE,
             deque_size: 16,
             priority: false,
@@ -852,7 +852,7 @@ pub async fn run_node_with_options(
     .await?;
 
     let stateful_startup = context.child("stateful_startup");
-    let mut plan = SyncPlan::init_with_certificate_codec(
+    let mut plan = SyncPlan::init(
         stateful_startup.child("plan"),
         PARTITION_PREFIX,
         certificate_codec.clone(),
@@ -1020,7 +1020,7 @@ pub async fn run_node_with_options(
                 );
                 drop(plan);
                 rejoin::reset_sync_bookkeeping(&config.data_dir)?;
-                plan = SyncPlan::init_with_certificate_codec(
+                plan = SyncPlan::init(
                     stateful_startup.child("plan"),
                     PARTITION_PREFIX,
                     certificate_codec.clone(),
@@ -1164,32 +1164,32 @@ pub async fn run_node_with_options(
             .cloned()
             .expect("state sync startup carries a floor"),
     });
-    let state_sync = StateSyncPlan::init_with_certificate_codec(
+    let state_sync = StateSyncPlan::init(
         context.child("dkg_state_sync_plan"),
         StateSyncConfig {
             partition_prefix: PARTITION_PREFIX.to_string(),
             max_participants: MAX_PARTICIPANTS,
             max_supported_mode: MAX_SUPPORTED_MODE,
             block_codec_config: block_cfg(),
+            certificate_codec_config: certificate_codec.clone(),
         },
         state_sync,
-        certificate_codec.clone(),
     )
     .await;
     // The reshare actor reads an epoch's ceremony from the blocks it holds.
     // Only Simplex is told where the node stands.
     let consensus_start = match consensus_floor {
         Some(seat) => {
-            StateSyncPlan::init_with_certificate_codec(
+            StateSyncPlan::init(
                 context.child("consensus_seat"),
                 StateSyncConfig {
                     partition_prefix: format!("{PARTITION_PREFIX}-seat"),
                     max_participants: MAX_PARTICIPANTS,
                     max_supported_mode: MAX_SUPPORTED_MODE,
                     block_codec_config: block_cfg(),
+                    certificate_codec_config: certificate_codec.clone(),
                 },
                 Some(seat),
-                certificate_codec.clone(),
             )
             .await
         }

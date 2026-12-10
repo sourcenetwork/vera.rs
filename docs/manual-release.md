@@ -46,10 +46,15 @@ qualification.
 
 ## Prerequisites
 
-Before publishing:
+Vera 0.3.0 daemon and consumer artifacts use the exact qualified Commonware
+fork revision recorded in their lockfiles. Follow the
+[release qualification checklist](release-qualification.md#vera-030-post-quantum-candidate).
+Crates.io uploads follow a compatible published Commonware dependency set.
+
+Before publishing crates:
 
 - Qualify the selected official Commonware registry release against the Vera
-  candidate. Disclose the deferred DKG midpoint recovery limitation.
+  candidate. Document the recovery limits measured on that candidate.
 - Verify the selected `orbis-reporting`, `sourcenetwork-acp` and
   `sourcenetwork-zanzi` registry packages and their licenses against the
   release records below.

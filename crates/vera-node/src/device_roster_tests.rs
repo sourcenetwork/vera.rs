@@ -15,9 +15,12 @@ use crate::devices::{DeviceManager, Limits};
 struct Registered(Arc<Mutex<usize>>);
 
 impl Provider for Registered {
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, _: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        _: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         None
     }
 
@@ -29,7 +32,7 @@ impl Provider for Registered {
 impl Manager for Registered {
     fn track<R>(&mut self, _: u64, _: R) -> Feedback
     where
-        R: Into<TrackedPeers<PublicKey>> + Send,
+        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
     {
         *self.0.lock().unwrap() += 1;
         Feedback::Ok

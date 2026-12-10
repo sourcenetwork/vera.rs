@@ -32,8 +32,11 @@ use vera_domain::PublicKey;
 
 use crate::DeviceRefusal;
 
-type Register = Box<dyn FnMut(u64, u64, TrackedPeers<PublicKey>) -> Feedback + Send>;
-type Fingerprint = Box<dyn Fn(u64, &TrackedPeers<PublicKey>) -> u64 + Send>;
+type Register = Box<
+    dyn FnMut(u64, u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>) -> Feedback + Send,
+>;
+type Fingerprint =
+    Box<dyn Fn(u64, &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>) -> u64 + Send>;
 
 /// How a list registers an epoch's set under a number Commonware holds it by.
 pub(crate) struct Registry {
@@ -47,7 +50,7 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn tracking<M>(mut manager: M) -> Self
     where
-        M: Manager<PublicKey = PublicKey> + Send + 'static,
+        M: Manager<Name = PublicKey> + Send + 'static,
     {
         Self {
             register: Box::new(move |number, _, peers| manager.track(number, peers)),
@@ -94,7 +97,11 @@ struct Admitted {
     devices: Vec<PublicKey>,
     /// The retained epochs, oldest first: each set as it was tracked, and
     /// the number Commonware holds its newest registration under.
-    epochs: VecDeque<(u64, TrackedPeers<PublicKey>, u64)>,
+    epochs: VecDeque<(
+        u64,
+        TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+        u64,
+    )>,
     next: u64,
     network: Option<Network>,
     /// A home's device holding the newest term this node knows: the
@@ -184,7 +191,9 @@ impl DeviceList {
 
     /// The retained sets, oldest first, each with its epoch and the devices
     /// as it is registered.
-    pub(crate) fn retained(&self) -> Vec<(u64, TrackedPeers<PublicKey>)> {
+    pub(crate) fn retained(
+        &self,
+    ) -> Vec<(u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>)> {
         let admitted = self.lock();
         admitted
             .epochs
@@ -227,7 +236,11 @@ impl Admitted {
     }
 
     /// Register `peers` of `epoch` with the devices under the next number.
-    fn register(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Option<(u64, Feedback)> {
+    fn register(
+        &mut self,
+        epoch: u64,
+        peers: TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+    ) -> Option<(u64, Feedback)> {
         let local = self.network.as_ref()?.local.clone();
         let tracked = self.tracked(&peers, Some(&local));
         let network = self.network.as_mut()?;
@@ -237,7 +250,10 @@ impl Admitted {
     }
 
     /// The set an epoch registers, with the devices, as [`Self::register`] would.
-    fn with_devices(&self, peers: &TrackedPeers<PublicKey>) -> TrackedPeers<PublicKey> {
+    fn with_devices(
+        &self,
+        peers: &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+    ) -> TrackedPeers<commonware_utils::ordered::Set<PublicKey>> {
         self.tracked(peers, self.network.as_ref().map(|network| &network.local))
     }
 
@@ -245,9 +261,9 @@ impl Admitted {
     /// once a holder is known, the holder as the only primary peer.
     fn tracked(
         &self,
-        peers: &TrackedPeers<PublicKey>,
+        peers: &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
         local: Option<&PublicKey>,
-    ) -> TrackedPeers<PublicKey> {
+    ) -> TrackedPeers<commonware_utils::ordered::Set<PublicKey>> {
         let devices = self
             .devices
             .iter()
@@ -334,7 +350,11 @@ impl Admitted {
 
     /// Whether a set of `peers` registers other suites at `epoch` than at
     /// the epoch before.
-    fn suites_change_at(&self, epoch: u64, peers: &TrackedPeers<PublicKey>) -> bool {
+    fn suites_change_at(
+        &self,
+        epoch: u64,
+        peers: &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+    ) -> bool {
         let Some(fingerprint) = self
             .network
             .as_ref()
@@ -349,7 +369,11 @@ impl Admitted {
         fingerprint(previous, &peers) != fingerprint(epoch, &peers)
     }
 
-    fn track(&mut self, epoch: u64, peers: TrackedPeers<PublicKey>) -> Feedback {
+    fn track(
+        &mut self,
+        epoch: u64,
+        peers: TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+    ) -> Feedback {
         // Commonware ignores a set at or below one it holds; so does the list.
         if self.epochs.back().is_some_and(|(last, ..)| epoch <= *last) {
             return Feedback::Ok;
@@ -411,7 +435,7 @@ impl Admitted {
     fn accepted(
         &mut self,
         epoch: u64,
-        peers: TrackedPeers<PublicKey>,
+        peers: TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
     ) -> Result<u64, DeviceRefusal> {
         match self.register(epoch, peers) {
             Some((number, feedback)) if feedback.accepted() => Ok(number),
@@ -430,7 +454,7 @@ pub(crate) struct DeviceManager<M> {
 
 impl<M> DeviceManager<M>
 where
-    M: Manager<PublicKey = PublicKey> + Clone + Send + 'static,
+    M: Manager<Name = PublicKey> + Clone + Send + 'static,
 {
     /// `local` is this node's network identity, which the list never admits.
     #[cfg(test)]
@@ -460,10 +484,13 @@ impl<M> DeviceManager<M> {
     }
 }
 
-impl<M: Provider<PublicKey = PublicKey>> Provider for DeviceManager<M> {
-    type PublicKey = PublicKey;
+impl<M: Provider<Name = PublicKey>> Provider for DeviceManager<M> {
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, epoch: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        epoch: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         let number = self
             .devices
             .lock()
@@ -479,10 +506,10 @@ impl<M: Provider<PublicKey = PublicKey>> Provider for DeviceManager<M> {
     }
 }
 
-impl<M: Provider<PublicKey = PublicKey>> Manager for DeviceManager<M> {
+impl<M: Provider<Name = PublicKey>> Manager for DeviceManager<M> {
     fn track<R>(&mut self, epoch: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<PublicKey>> + Send,
+        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
     {
         self.devices.lock().track(epoch, peers.into())
     }

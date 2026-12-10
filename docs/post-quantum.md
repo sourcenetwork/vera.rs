@@ -479,8 +479,9 @@ cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
-Every `commonware-*` crate pins `https://github.com/iverc/commonware-upstream`
-branch `vera/pq-glue-v2` by revision `d3966e7189`. That is Commonware's
+The earlier development build pinned every `commonware-*` crate on
+`https://github.com/iverc/commonware-upstream` at revision `d3966e7189`.
+That was Commonware's
 post-quantum stack (`commonwarexyz/monorepo` #6026 to #6041 with #6048 to
 #6050, head `df32e88326`, package version 2026.11.0) plus four Glue commits
 Vera needs and upstream does not carry yet:

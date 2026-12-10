@@ -88,8 +88,8 @@ pub(crate) async fn run<S, R>(
     capture: CheckpointCapture,
     source: Option<PublicKey>,
 ) where
-    S: commonware_p2p::Sender<PublicKey = PublicKey>,
-    R: commonware_p2p::Receiver<PublicKey = PublicKey>,
+    S: commonware_p2p::Sender<Name = PublicKey>,
+    R: commonware_p2p::Receiver<Name = PublicKey>,
 {
     let mut learner = source.map(|source| Learner {
         source,

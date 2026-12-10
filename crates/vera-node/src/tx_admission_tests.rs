@@ -16,19 +16,19 @@ const CHAIN_ID: u64 = 9001;
 struct RecordingSender(Arc<parking_lot::Mutex<Vec<Vec<u8>>>>);
 
 impl LimitedSender for RecordingSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
     type Checked<'a> = Self;
 
-    fn check(&mut self, recipients: Recipients<Self::PublicKey>) -> Result<Self, SystemTime> {
+    fn check(&mut self, recipients: Recipients<Self::Name>) -> Result<Self, SystemTime> {
         assert!(matches!(recipients, Recipients::All));
         Ok(self.clone())
     }
 }
 
 impl CheckedSender for RecordingSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
 
-    fn recipients(&self) -> Vec<Self::PublicKey> {
+    fn recipients(&self) -> Vec<Self::Name> {
         vec![ed25519::PrivateKey::from_seed(1).public_key()]
     }
 

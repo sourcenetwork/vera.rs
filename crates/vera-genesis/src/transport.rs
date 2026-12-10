@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use commonware_codec::{Copying, DecodeExt as _};
-use commonware_cryptography::ml_dsa::{MlDsa65, PublicKey as TransportKey};
+use commonware_cryptography_ml_dsa::{MlDsa65, PublicKey as TransportKey};
 use serde::{Deserialize, Serialize};
 use vera_crypto::mldsa65::PUBLIC_KEY_BYTES;
 use vera_domain::PublicKey;

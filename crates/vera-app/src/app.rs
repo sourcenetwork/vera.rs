@@ -7,7 +7,8 @@ use std::{
 };
 
 use crate::{ApplicationState, ordered_state::OrderedState};
-use commonware_consensus::{Handoff, marshal::ancestry::Ancestry};
+use commonware_codec::Read;
+use commonware_consensus::{Handoff, marshal::ancestry::Ancestry, simplex::scheme::EpochCfg};
 use commonware_cryptography::{Digestible as _, certificate::Scheme};
 use commonware_glue::stateful::{Application, Finality, Input, Proposed};
 use commonware_runtime::Clock as _;
@@ -210,8 +211,9 @@ fn require_validity_decision(error: &AppError) {
     );
 }
 
-impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx>
-    for StatefulVeraApp<S, D, F>
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx> for StatefulVeraApp<S, D, F>
+where
+    F: Scheme<Certificate: Read<Cfg: EpochCfg>>,
 {
     type SigningScheme = F;
     type Context = ConsensusContext;
