@@ -19,7 +19,7 @@ java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
 | `Handoff.cfg` | All invariants hold |
 | `HandoffNoAuthorization.cfg` | `AuthorizationBound` fails |
 | `HandoffNoFence.cfg` | `OldHolderFenced` fails |
-| `HandoffReachability.cfg` | `NoSuccessorFinalization` fails, giving a trace to successful successor finalization |
+| `HandoffReachability.cfg` | `NoStoppedSuccessorFinalization` fails, giving a trace where both devices stop, then the successor finalizes |
 
 The model checks control flow within this bound. It assumes the underlying
 certificate verifier validates signatures, and it abstracts away network
