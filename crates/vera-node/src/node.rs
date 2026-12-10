@@ -788,18 +788,23 @@ pub async fn run_node_with_options(
     );
     // A backup that refuses a block of a later term closes this network
     // before it asks the other devices for the term under the same key.
-    let (close_p2p, p2p_closed) = ::tokio::sync::oneshot::channel::<()>();
+    let (close_p2p, close_requested) =
+        ::tokio::sync::oneshot::channel::<::tokio::sync::oneshot::Sender<()>>();
     let p2p_handle = {
         let network = p2p.start();
         context.child("p2p_close").spawn(move |_| async move {
-            ::tokio::pin!(network, p2p_closed);
+            ::tokio::pin!(network, close_requested);
             ::tokio::select! {
                 result = &mut network => {
                     if let Err(error) = result {
                         tracing::error!(?error, "p2p network stopped");
                     }
                 }
-                Ok(()) = &mut p2p_closed => network.abort(),
+                Ok(closed) = &mut close_requested => {
+                    network.abort();
+                    let _ = (&mut network).await;
+                    let _ = closed.send(());
+                }
             }
         })
     };

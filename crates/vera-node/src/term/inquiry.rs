@@ -15,7 +15,7 @@ pub(crate) struct Inquiry {
     pub context: Context,
     /// Closes the node's network, which runs under this device's transport
     /// key: the device holding the term admits one connection per key.
-    pub close_network: tokio::sync::oneshot::Sender<()>,
+    pub close_network: tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
     pub probe: Probe,
     pub devices: Vec<Device>,
     /// This device's identifier.
@@ -35,7 +35,10 @@ impl Inquiry {
     /// verifies against this node's state. After the hybrid term `record`
     /// holds, only the operators' approval is accepted.
     async fn certificate(self, term: u64, record: &TermRecord) -> Option<Authorization> {
-        let _ = self.close_network.send(());
+        let (closed, stopped) = tokio::sync::oneshot::channel();
+        if self.close_network.send(closed).is_ok() {
+            let _ = stopped.await;
+        }
         // The question claims nothing: no block and no term, and it waits,
         // so it never holds back the device it asks.
         let question = wire::Message::Query(wire::Status {
@@ -52,54 +55,47 @@ impl Inquiry {
             .await
             .inspect_err(|error| tracing::warn!(%error, "the term inquiry has no transport"))
             .ok()?;
-        let answers = futures::future::join_all(self.devices.iter().map(|device| {
-            probe.exchange(
-                self.context.child("term_inquiry"),
-                device,
-                &question,
-                |message| match message {
-                    wire::Message::Status(status) => status.authorization(),
-                    _ => None,
-                },
-            )
-        }))
-        .await;
         let hybrid = record
             .deciding()
             .filter(|held| held.classical().is_none())
             .map(|held| held.change().term);
-        answers
-            .into_iter()
-            .flatten()
-            .filter(|authorization| {
-                let Some(certificate) = authorization.classical() else {
-                    return false;
-                };
-                #[cfg(feature = "post-quantum")]
-                if authorization
+        let accept = |message: wire::Message| {
+            let wire::Message::Status(status) = message else {
+                return None;
+            };
+            let authorization = status.authorization()?;
+            let certificate = authorization.classical()?;
+            if certificate.change.term < term
+                || certificate.change.holder == self.this
+                || hybrid.is_some_and(|held| certificate.check_after_hybrid(held).is_err())
+            {
+                return None;
+            }
+            #[cfg(feature = "post-quantum")]
+            {
+                authorization
                     .verify_recovered(&self.genesis_id, self.finality.as_ref())
-                    .is_err()
-                {
-                    return false;
+                    .ok()?;
+                if self.staged_transport && matches!(authorization, Authorization::Classical(_)) {
+                    super::verify::require_holder_proof(&self.modules, &certificate.change.holder)
+                        .ok()?;
                 }
-                #[cfg(feature = "post-quantum")]
-                if self.staged_transport
-                    && matches!(authorization, Authorization::Classical(_))
-                    && super::verify::require_holder_proof(
-                        &self.modules,
-                        &certificate.change.holder,
-                    )
-                    .is_err()
-                {
-                    return false;
-                }
-                certificate.change.term >= term
-                    && certificate.change.holder != self.this
-                    && hybrid.is_none_or(|held| certificate.check_after_hybrid(held).is_ok())
-                    && super::verify(&self.modules, &self.genesis_id, &self.guard, certificate)
-                        .is_ok()
-            })
-            .max_by_key(|authorization| authorization.change().term)
+            }
+            super::verify(&self.modules, &self.genesis_id, &self.guard, certificate).ok()?;
+            Some(authorization)
+        };
+        futures::future::join_all(self.devices.iter().map(|device| {
+            probe.exchange(
+                self.context.child("term_inquiry"),
+                device,
+                &question,
+                accept,
+            )
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .max_by_key(|authorization| authorization.change().term)
     }
 }
 
