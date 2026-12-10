@@ -11,7 +11,7 @@ use vera_domain::{
 use vera_domain::{LIGHT_BLOCK_RESPONSE_BYTES, LightBlock};
 #[cfg(feature = "post-quantum")]
 use vera_modules::vera::devices::{
-    DEVICE_PREFIX, DeviceSet, DeviceTransportKey, device_transport_key,
+    DEVICE_PREFIX, DEVICE_TRANSPORT_PREFIX, DeviceSet, DeviceTransportKey, device_transport_key,
 };
 
 #[cfg(feature = "post-quantum")]
@@ -180,11 +180,25 @@ impl HybridTermEvidence {
         genesis: &B256,
         trust: &impl FinalityTrust,
     ) -> Result<DeviceTransportKey, HybridTermProofError> {
-        self.account_device_transport(change, genesis, &change.holder, trust)?
-            .map(|(_, key)| key)
-            .ok_or_else(|| {
-                PermissionError::Invalid("missing account holder transport proof").into()
-            })
+        let (_, binding) = self
+            .account_device_transport(change, genesis, &change.holder, trust)?
+            .ok_or(PermissionError::Invalid(
+                "missing account holder transport proof",
+            ))?;
+        if self.credentials.len() == 2 {
+            let holder_key = device_transport_key(&change.holder.0);
+            let other = self
+                .credentials
+                .iter()
+                .find(|proof| proof.key.as_ref() != holder_key)
+                .and_then(|proof| proof.key.strip_prefix(DEVICE_TRANSPORT_PREFIX))
+                .and_then(|device| <[u8; 32]>::try_from(device).ok())
+                .ok_or(PermissionError::Invalid(
+                    "invalid supplemental account transport proof",
+                ))?;
+            self.account_device_transport(change, genesis, &B256::from(other), trust)?;
+        }
+        Ok(binding)
     }
 
     /// Authenticate a device's transport record bundled with an account-approved cut.

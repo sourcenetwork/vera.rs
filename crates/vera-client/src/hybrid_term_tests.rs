@@ -417,6 +417,11 @@ fn account_cut_can_carry_a_distinct_credential_for_the_former_holder() {
     *target = forged;
     assert!(
         evidence
+            .verify_account_holder_transport(&change, &GENESIS, &trust)
+            .is_err()
+    );
+    assert!(
+        evidence
             .account_device_transport(&change, &GENESIS, &devices[0], &trust)
             .is_err()
     );
