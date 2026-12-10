@@ -73,8 +73,11 @@ jobs:
     steps:
       - name: Install pinned build environment
         run: |
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 update
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 install --no-install-recommends -y \
+          # Restrict indexes to the components and pockets used by the build.
+          sed -i -E '/^Suites:/ s/ noble-backports([[:space:]]|$)/\1/; /^Components:/ c\Components: main universe' \
+            /etc/apt/sources.list.d/ubuntu.sources
+          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
+          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install --no-install-recommends -y \
             ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev \
             "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION" \
             "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION"
