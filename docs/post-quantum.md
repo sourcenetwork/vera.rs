@@ -516,6 +516,27 @@ is also in draft. The latest published Commonware version is `2026.11.0`.
    release before publishing the crates.
    See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
 
+The December 10 refresh candidate is fork commit
+[`3119000e`](https://github.com/iverc/commonware-upstream/commit/3119000eb5d7ead83ee0ebc0d35e20812314a859).
+It integrates Commonware main `33e0932c`, lookup and connection replacement
+`046f4fdf` from #6050, and discovery and multi-era certificates `0f9b09c3`
+from #6041. Upstream's state-sync API now accepts the certificate codec,
+so the previous Vera codec patch is gone.
+
+| Remaining change | Refresh commit |
+| --- | --- |
+| Start each epoch's engine with an application function | `08d9fbd2`, `d117da45` |
+| Verify probe finalizations under their epoch's scheme | `91a8c77a` |
+| Serve a boundary from marshal when the sync plan never reached it | `24b51f87` |
+| Resolve the multi-era codec from certified application history | `3119000e` |
+
+The last change lets Vera select an era from its existing certified schedule.
+A post-quantum epoch still needs a validated committee entry before the
+multi-era codec can decode it. Neither the former nor the refreshed wrapper
+writes a scheme tag into the certificate. The refreshed Vera regression
+compares the wrapped bytes with the underlying home certificate and
+checks that an unknown epoch is refused.
+
 The stack's storage formats differ from Commonware 2026.10: QMDB operations
 share one tag table, the authenticated journal no longer stores Merkle
 digests, and SAKE V2 commits both names and the scheme byte. A directory,
