@@ -153,7 +153,7 @@ axum = "0.8"
 http = "1"
 tower = { version = "0.5", features = ["limit"] }
 jsonrpsee = { version = "0.26", features = ["server-core", "macros", "ws-client"] }
-reqwest = { version = "0.12", features = ["json", "blocking"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json"] }
 tokio-tungstenite = "0.26"
 
 # Concurrency
