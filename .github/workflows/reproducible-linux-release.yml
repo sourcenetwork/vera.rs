@@ -71,16 +71,11 @@ jobs:
       RELEASE_BUILD_IMAGE: ${{ matrix.image }}
       DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install pinned build environment
-        run: |
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 update
-          apt-get --snapshot "$APT_SNAPSHOT" -o Acquire::Retries=3 install --no-install-recommends -y \
-            ca-certificates curl git python3 build-essential clang libclang-dev cmake pkg-config libssl-dev \
-            "protobuf-compiler=$PROTOBUF_VERSION" "libprotoc32t64=$PROTOBUF_VERSION" \
-            "libprotobuf32t64=$PROTOBUF_VERSION" "libprotobuf-lite32t64=$PROTOBUF_VERSION"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Install pinned build environment
+        run: bash .github/scripts/install-linux-release-build-deps.sh
       - name: Validate immutable source
         run: python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" validate
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
