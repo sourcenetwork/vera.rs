@@ -28,6 +28,40 @@ taken under; byte counts and message counts are not affected by load.
 The signed batch exists only in the benchmark. Nothing in this document
 changes the protocol.
 
+## Comparing the release with Vera 0.2.0
+
+The **Post-quantum measurements** workflow's manual dispatch also builds
+Vera 0.2.0 and the candidate from their locked sources. It runs four
+fresh loopback validators for each turn in baseline, candidate, candidate,
+baseline order. Each version uses its own compatible workload driver.
+The shared workload registers objects, checks certified receipts and ACP
+reads across replicas, and restarts a replica to verify recovered receipts
+and state. The job retains the raw observations and records source,
+lockfile, executable and host provenance.
+
+This release comparison uses the common BLS request and finality path.
+Use the separate BLS-to-ML-DSA activation measurement to quantify the
+change in finality scheme and hybrid request envelopes. Vera 0.2.0 has
+no matching ML-DSA, hybrid transport or sealed bulletin baseline.
+
+A local sample on an 18-core Apple Silicon host used Rust 1.99.1,
+release builds of `966394b4ff` and `c88f79f5b2`, 600 registrations per
+run at 40/s, and two runs per version. Every run verified all 600
+operations. The restarted replica had zero receipt or state mismatches.
+
+| Metric | Vera 0.2.0 | Vera candidate |
+| --- | ---: | ---: |
+| Committed registrations/s | 39.03 | 39.21 |
+| Certified receipt p95 (ms) | 519.72 | 424.88 |
+| Registration and verified read p95 (ms) | 520.28 | 429.02 |
+| Permission read p95 (ms) | 1.85 | 2.86 |
+| Restart to probe observed (ms) | 2856.15 | 1716.26 |
+
+The first runs shared the host with test and build activity. Per-run
+receipt p95 ranged from 466–573 ms on 0.2.0 and 363–487 ms on the
+candidate. Permission read p95 ranged from 1.64–2.06 ms and 1.28–4.45 ms,
+respectively. These samples characterize this loopback run.
+
 ## 1. Command authentication: per command against signed batches
 
 ### What is compared

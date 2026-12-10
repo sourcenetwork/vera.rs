@@ -565,6 +565,12 @@ async fn recover_mldsa65_snapshot(
     use vera_permission::RECORD_PROOF_BYTES;
 
     const DEPLOYMENT: u64 = 9118;
+    let publisher = BlsSigner::new(120u64.into(), DEPLOYMENT).unwrap();
+    let publisher_key = SigningKey::from_seed(b"vera bulletin publisher fixture!");
+    let publisher_enrollment = HybridCommandKey {
+        bls_public_key: hex::encode(publisher.pubkey_bytes()),
+        mldsa65_public_key: hex::encode(publisher_key.public_key()),
+    };
     let epoch_length = if hybrid_transport { 48 } else { 32 };
     let retained_history = vera_node::minimum_history_retention(epoch_length.try_into().unwrap());
     let past_execution_history = matches!(
@@ -606,6 +612,11 @@ async fn recover_mldsa65_snapshot(
                 }),
         )
         .node_initializer(move |dir, _| {
+            let path = dir.join("genesis.json");
+            let mut genesis: vera_genesis::VeraGenesis =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            genesis.hybrid_command_keys.push(publisher_enrollment.clone());
+            fs::write(path, serde_json::to_vec(&genesis).unwrap()).unwrap();
             if past_execution_history {
                 let file = dir.join("config.toml");
                 let options = fs::read_to_string(&file).unwrap();
@@ -619,7 +630,7 @@ async fn recover_mldsa65_snapshot(
                 ).unwrap();
             }
         });
-    let builder = if missed_transport_boundaries > 0 {
+    let builder = if pruning || missed_transport_boundaries > 0 {
         builder.rust_log("warn,vera_node::validator_transport=info,vera_storage=info")
     } else {
         builder
@@ -1799,6 +1810,9 @@ resources:
         };
         use vera_modules::bulletin::{abi::IBulletin, keys};
 
+        cluster.restart_node(1).unwrap();
+        cluster.wait_ready(deadline).await.unwrap();
+
         let namespace = "bulletin/verified-pq";
         let device_key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
         let device = device_key.verifying_key().to_bytes();
@@ -1820,8 +1834,20 @@ resources:
                 .success
         );
         let submit_bulletin = async |calldata: Vec<u8>| {
-            let wire = relayer
-                .sign_native_tx(BULLETIN_ADDRESS, calldata.into())
+            let sequence = joined.get_native_nonce(publisher.did()).await.unwrap();
+            let mut rng = StdRng::seed_from_u64(sequence);
+            let wire = publisher
+                .sign_hybrid_native_tx_with_sequence(
+                    BULLETIN_ADDRESS,
+                    calldata.into(),
+                    sequence,
+                    &HybridSigningContext {
+                        genesis_id: genesis.0,
+                        generation: 1,
+                    },
+                    &publisher_key,
+                    &mut rng,
+                )
                 .unwrap();
             let id = joined.send_native_tx(&wire).await.unwrap();
             assert!(
@@ -1860,7 +1886,7 @@ resources:
             deployment_id: DEPLOYMENT,
             genesis_id: genesis.0,
             namespace,
-            publisher: relayer.did(),
+            publisher: publisher.did(),
         };
         let plaintext = b"verified after cold recovery";
         let seal = async |current, trust: &_, plaintext: &[u8]| {
@@ -1897,24 +1923,31 @@ resources:
                 .await
         })
         .await;
-        let replica = VeraClient::new(cluster.node(2).rpc_url());
-        let (_, replicated) = at_head(&replica, &store, &anchor, async |current, trust| {
-            replica
-                .read_sealed_bulletin_post_with_trust(
-                    namespace,
-                    &id,
-                    current.max(post.revision),
-                    trust,
-                )
-                .await
-        })
-        .await;
+        let revision = post.revision;
         let post = post.value.unwrap();
-        assert_eq!(replicated.value.unwrap().payload, post.payload);
         assert_eq!(
             post.payload.as_slice(),
             envelope.encode().unwrap().as_slice()
         );
+        for index in 1..VALIDATORS {
+            let replica = VeraClient::new(cluster.node(index).rpc_url());
+            let (_, replicated) = at_head(&replica, &store, &anchor, async |current, trust| {
+                replica
+                    .read_sealed_bulletin_post_with_trust(
+                        namespace,
+                        &id,
+                        current.max(revision),
+                        trust,
+                    )
+                    .await
+            })
+            .await;
+            assert_eq!(
+                replicated.value.unwrap().payload,
+                post.payload,
+                "replica {index}"
+            );
+        }
         assert!(
             !post
                 .payload
@@ -1929,7 +1962,7 @@ resources:
                 DEPLOYMENT,
                 &genesis.0,
                 namespace,
-                relayer.did(),
+                publisher.did(),
             )
             .unwrap(),
             plaintext,
