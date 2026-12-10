@@ -2,6 +2,7 @@ name: Reproducible Linux release
 
 on:
   push:
+    branches: ['iverc/verify-linux-release-mirror']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -23,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_REF: ${{ inputs.source || github.sha }}
+  SOURCE_REF: ${{ inputs.source || (github.ref == 'refs/heads/iverc/verify-linux-release-mirror' && 'e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28') || github.sha }}
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
 
 jobs:
