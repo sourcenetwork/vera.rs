@@ -8,7 +8,7 @@ The first-release scope below separates package publication from the later
 
 ## Vera 0.3.0 post-quantum candidate
 
-The release record must identify the compatible Commonware registry release,
+The release record must identify the exact Commonware fork revision,
 the Vera, DefraDB, and Gents revisions, and the signed ACP and encrypted
 bulletin results. Acceptance requires a fresh two-device home, a certified
 stopped promotion using only the replacement's local keys, and verified
@@ -19,13 +19,12 @@ Its current publication, replica and readback checks remain in qualification.
 See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
 and [candidate measurements](post-quantum-measurements.md).
 
-Development integration continues on the exact Commonware Git revision
-recorded in the working lockfiles while the next compatible release is
-pending. See the [Commonware migration checklist](post-quantum.md#upstream-migration).
-Keep the working Vera, DefraDB, and Gents revisions aligned and
-record test results for that graph. The release candidate switches to one
-compatible published Commonware dependency set, then repeats qualification
-with the packaged daemon and SDKs. Dispatch the
+Use one qualified Commonware fork revision across the Vera, DefraDB, and
+Gents lockfiles for the 0.3.0 daemon and consumer builds. Refresh candidates
+are tested separately before changing those pins.
+See the [Commonware migration checklist](post-quantum.md#upstream-migration).
+Crates.io publication follows once a compatible registry release is available.
+Dispatch the
 post-quantum measurements workflow on the selected release ref. Record both
 successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
@@ -90,25 +89,32 @@ one host.
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
-patches or unpublished Commonware sources. Record `git rev-parse HEAD` and
+patches, with the selected Commonware fork revision in each lockfile. Record `git rev-parse HEAD` and
 the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
 --locked --format-version 1` output as `vera.json`, `defra.json`, and
 `gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
-for Gents. Verify that all resolved Commonware packages come from crates.io,
+for Gents. Verify that all resolved Commonware packages use the selected fork revision,
 that each graph has one version per Commonware crate, and that the graphs
 agree on versions for every Commonware crate they share.
 
 ```sh
-jq -es '
-  def registry: "registry+https://github.com/rust-lang/crates.io-index";
+jq -es --arg rev "$COMMONWARE_REV" '
+  def expected: "git+https://github.com/iverc/commonware-upstream?rev=" + $rev + "#" + $rev;
   map([.packages[] | select(.name | startswith("commonware-"))]) as $graphs
-  | ($graphs | length == 3)
-    and ($graphs | all(all(.source == registry)))
+  | ($rev | test("^[0-9a-f]{40}$"))
+    and ($graphs | length == 3)
+    and ($graphs | all(all(.source == expected)))
     and ($graphs | all(map(select(.name == "commonware-codec")) | length == 1))
     and ($graphs | all(group_by(.name) | all(length == 1)))
     and ($graphs | flatten | group_by(.name) | all(map(.version) | unique | length == 1))
 ' vera.json defra.json gents.json
 ```
+
+For crates.io qualification, repeat the graph check with the registry source
+`registry+https://github.com/rust-lang/crates.io-index` in place of the fork.
+Run the [bounded handoff model](../proofs/README.md) and retain the safety
+result, the two expected safety counterexamples, and the successor-finalization
+witness alongside the runtime evidence.
 
 Run each command from the named repository. Save its output with the revision
 and lockfile digest for that checkout.
@@ -199,9 +205,7 @@ repeats them for its own candidate:
 
 The post-quantum line pins Commonware by Git revision to a temporary fork
 (see [Commonware pin](post-quantum.md#commonware-pin)), so its client
-closure has a Git dependency and its crates are not publishable; the
-Commonware and publication gates are met only on published Commonware
-packages. Its trust boundaries are reviewed in
+closure has a Git dependency and its crates are not publishable; the crates.io publication gate needs published Commonware packages. Its trust boundaries are reviewed in
 [post-quantum trust boundaries](post-quantum-trust-boundaries.md) and its
 sizes and load in [post-quantum measurements](post-quantum-measurements.md).
 

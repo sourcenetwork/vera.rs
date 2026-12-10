@@ -506,14 +506,14 @@ and [ML-KEM](https://github.com/commonwarexyz/monorepo/pull/6031).
 draft, and [the migration example](https://github.com/commonwarexyz/monorepo/pull/6041)
 is also in draft. The latest published Commonware version is `2026.11.0`.
 
-1. Keep `d3966e7189` for the working 0.3.0 integration graph.
-2. When a compatible Commonware release is published, compare its handshake,
-   discovery and Glue APIs against Vera's uses. Check the four Glue changes
-   independently before dropping them. Preserve the X-Wing and certified
-   peer-suite behavior during the upgrade.
-3. Align the existing Vera, DefraDB and Gents branches in that order. Verify
-   the resolved registry dependency graph and repeat the handoff, hybrid
-   transport, recovery and measurement checks on the selected revisions.
+1. Keep the last qualified fork revision pinned while testing a refresh.
+2. Track current `main` and the relevant post-quantum stack. Audit each
+   Glue patch against upstream and carry it only while Vera requires it.
+   Preserve X-Wing and certified peer-suite behavior.
+3. Qualify the selected fork commit across Vera, DefraDB and Gents in that
+   order. Repeat handoff, hybrid transport, recovery and measurement checks
+   on the selected revisions. Repeat qualification on a compatible registry
+   release before publishing the crates.
    See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
 
 The stack's storage formats differ from Commonware 2026.10: QMDB operations
