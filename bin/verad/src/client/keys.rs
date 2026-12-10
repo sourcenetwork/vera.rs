@@ -1,7 +1,7 @@
 //! Key generation and display subcommands.
 
 use clap::Subcommand;
-use rand::RngCore;
+use rand::TryRng as _;
 use vera_client::{BlsSigner, Secp256k1SigningKey, create_bearer_token};
 use zeroize::Zeroizing;
 
@@ -33,10 +33,10 @@ pub(crate) enum KeysCommand {
     },
 }
 
-fn generate_actor_key() -> Result<Secp256k1SigningKey, rand::Error> {
+fn generate_actor_key() -> Result<Secp256k1SigningKey, rand::rngs::SysError> {
     let mut secret = Zeroizing::new([0u8; 32]);
     loop {
-        rand::rngs::OsRng.try_fill_bytes(&mut *secret)?;
+        rand::rngs::SysRng.try_fill_bytes(&mut *secret)?;
         if let Ok(key) = Secp256k1SigningKey::from_slice(&*secret) {
             return Ok(key);
         }
@@ -74,7 +74,7 @@ impl KeysCommand {
                 ctx.print_json(&serde_json::json!({ "did": actor_did(&key)? }))?;
             }
             Self::ShowBls { key } => {
-                let signer = BlsSigner::new(parse::bls_scalar(&key)?, 0)
+                let signer = BlsSigner::from_le_bytes_mod_order(parse::bls_scalar(&key)?, 0)
                     .map_err(|e| eyre::eyre!("BLS signer init: {e}"))?;
                 ctx.print_json(&serde_json::json!({
                     "did": signer.did(),

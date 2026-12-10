@@ -1,49 +1,75 @@
 //! Vera module — identity management and JWS token lifecycle.
 
 /// Solidity ABI interface for the Vera precompile.
+#[cfg(feature = "abi")]
 pub mod abi;
 /// Operator approvals and administrative state transitions.
+#[cfg(feature = "runtime")]
 pub mod administration;
 /// Anchors of other deployments' finalized revisions.
+#[cfg(feature = "runtime")]
 pub mod anchors;
 /// Enrolled native signer keys and post-quantum key changes.
+#[cfg(feature = "runtime")]
 pub mod command_keys;
+#[cfg(feature = "runtime")]
 mod delegation;
+#[cfg(feature = "runtime")]
 pub mod devices;
 /// Vera error types.
+#[cfg(feature = "runtime")]
 pub mod error;
+#[cfg(feature = "runtime")]
 mod issuer_revocation;
 /// Key prefixes and builders for Vera KV storage.
+#[cfg(feature = "runtime")]
 pub mod keys;
 /// Finalized rosters selected for future consensus epochs.
+#[cfg(feature = "runtime")]
 pub mod membership;
 /// Operator-published post-quantum finality checkpoints.
+#[cfg(feature = "runtime")]
 pub mod mldsa65;
 /// Threshold-service node registration and controller authority.
+#[cfg(feature = "runtime")]
 pub mod nodes;
 /// Encrypted documents and signing derivations.
 pub mod objects;
+#[cfg(feature = "runtime")]
 mod operator_key;
+#[cfg(feature = "runtime")]
 mod passkey_approval;
 /// Operator-authorized relay grants.
+#[cfg(feature = "runtime")]
 pub mod relay;
+#[cfg(feature = "runtime")]
 mod restoration;
 /// Ring lifecycle and participant attestations.
 pub mod rings;
 /// Device-bound proof of possession for a solo validator successor.
+#[cfg(feature = "runtime")]
 pub mod solo_successor;
+#[cfg(feature = "runtime")]
 mod token_expiry;
+#[cfg(feature = "runtime")]
 mod token_queries;
 /// Vera domain types.
+#[cfg(feature = "runtime")]
 pub mod types;
 
+#[cfg(feature = "runtime")]
 use error::VeraError;
+#[cfg(feature = "runtime")]
 use types::{JWSTokenRecord, JWSTokenStatus};
+#[cfg(feature = "runtime")]
 use vera_identity::Did;
 
+#[cfg(feature = "runtime")]
 use crate::kv_store::{InMemoryKvStore, ModuleKvStore};
+#[cfg(feature = "runtime")]
 use crate::types::{BlockExecCtx, Timestamp, TxExecCtx};
 
+#[cfg(feature = "runtime")]
 type Result<T> = std::result::Result<T, VeraError>;
 
 /// Vera module.
@@ -66,6 +92,7 @@ type Result<T> = std::result::Result<T, VeraError>;
 ///
 /// DID and account indices are presence markers (value=0x01);
 /// the full record lives only in the primary 0x01 store.
+#[cfg(feature = "runtime")]
 #[derive(Clone, Debug, Default)]
 pub struct VeraModule {
     pub(crate) store: InMemoryKvStore,
@@ -75,6 +102,7 @@ pub struct VeraModule {
     proposer: Option<[u8; 32]>,
 }
 
+#[cfg(feature = "runtime")]
 impl VeraModule {
     /// Create a new Vera module instance.
     pub fn new() -> Self {
@@ -310,6 +338,7 @@ impl VeraModule {
 /// The secondary index keys end with `len_prefix(token_hash)`:
 /// `[hash_len_byte, hash_bytes...]`. Returns `None` if the suffix is
 /// malformed (too short, or non-UTF-8 hash bytes).
+#[cfg(feature = "runtime")]
 fn extract_hash_from_index_suffix(suffix: &[u8]) -> Option<String> {
     if suffix.is_empty() {
         return None;
@@ -323,7 +352,7 @@ fn extract_hash_from_index_suffix(suffix: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests {
     use super::*;
     use crate::types::Timestamp;
@@ -334,7 +363,7 @@ mod tests {
         block_height: 0,
     };
 
-    fn block_ctx(seconds: u64) -> BlockExecCtx {
+    const fn block_ctx(seconds: u64) -> BlockExecCtx {
         BlockExecCtx {
             genesis_id: [0; 32],
             deployment_id: 9001,

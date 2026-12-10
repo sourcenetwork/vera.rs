@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use futures::{TryStream, TryStreamExt as _};
+use futures_core::TryStream;
+use futures_util::TryStreamExt as _;
 use imbl::{OrdMap, ordmap::DiffItem};
 
 /// Maximum record key accepted by native storage and its proof codecs.

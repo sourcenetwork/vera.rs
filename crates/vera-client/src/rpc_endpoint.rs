@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use alloy_primitives::B256;
 use parking_lot::RwLock;
-use rand::RngCore as _;
+use rand::TryRng as _;
 use vera_domain::{
     FinalityTrust, HybridRpcRoute, HybridTermCertificate, HybridTermDevice, TermChange,
 };
@@ -53,7 +53,7 @@ impl HybridRpcEndpoint {
     /// Create a one-use challenge. This supersedes any previous challenge.
     pub fn challenge(&self) -> Result<B256, ClientError> {
         let mut challenge = B256::ZERO;
-        rand::rngs::OsRng
+        rand::rngs::SysRng
             .try_fill_bytes(challenge.as_mut_slice())
             .map_err(|error| ClientError::Signing(error.to_string()))?;
         if challenge.is_zero() {

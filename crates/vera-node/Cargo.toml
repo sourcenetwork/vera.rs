@@ -35,7 +35,7 @@ vera-config.workspace = true
 vera-cli.workspace = true
 vera-client = { workspace = true, features = ["post-quantum"] }
 vera-consensus.workspace = true
-vera-crypto.workspace = true
+vera-crypto = { workspace = true, default-features = false, features = ["bls-verify"] }
 vera-domain.workspace = true
 vera-executor.workspace = true
 vera-genesis.workspace = true

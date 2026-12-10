@@ -49,7 +49,7 @@ async fn deferred(source: &Chain, anchor: u64) -> Chain {
         .history
         .begin_import(&selected, &trusted)
         .unwrap();
-    let floor = anchor - anchor % epoch_length().get();
+    let floor = anchor - anchor % epoch_length();
     while let Some((height, _)) = destination.history.import_next().unwrap() {
         if height + 1 < floor {
             break;

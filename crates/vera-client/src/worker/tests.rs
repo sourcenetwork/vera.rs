@@ -105,7 +105,7 @@ fn failed_publication_does_not_allocate_a_sequence_or_return_signed_bytes() {
 
 #[cfg(feature = "post-quantum")]
 mod hybrid {
-    use rand10::{SeedableRng, rngs::StdRng};
+    use rand::{SeedableRng, rngs::StdRng};
     use vera_crypto::mldsa65::SigningKey;
     use vera_domain::HybridNativeTx;
     use vera_modules::vera::command_keys::CommandKeyRecord;

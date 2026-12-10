@@ -19,14 +19,12 @@ path = "src/main.rs"
 vera-genesis.workspace = true
 
 vera-cli.workspace = true
-vera-client.workspace = true
+vera-client = { workspace = true, default-features = false }
 vera-config.workspace = true
 vera-node.workspace = true
 
 alloy-primitives.workspace = true
-vera-crypto.workspace = true
-ark-bls12-381.workspace = true
-ark-ff.workspace = true
+vera-crypto = { workspace = true, default-features = false }
 
 commonware-codec.workspace = true
 commonware-consensus.workspace = true
@@ -40,11 +38,11 @@ eyre.workspace = true
 hex.workspace = true
 rand.workspace = true
 zeroize = "1.8"
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

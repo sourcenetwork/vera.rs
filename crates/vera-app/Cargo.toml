@@ -18,7 +18,6 @@ vera-backend.workspace = true
 vera-consensus.workspace = true
 vera-domain.workspace = true
 vera-executor.workspace = true
-vera-genesis.workspace = true
 vera-modules.workspace = true
 vera-permission.workspace = true
 
@@ -50,4 +49,4 @@ vera-domain = { workspace = true, features = ["testing"] }
 alloy-primitives.workspace = true
 k256.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

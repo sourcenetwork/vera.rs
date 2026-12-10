@@ -3,7 +3,7 @@ use std::{fs, io};
 use commonware_codec::{Copying, DecodeExt as _, Encode as _};
 use commonware_cryptography::{Hasher as _, Sha256, Signer as _};
 use commonware_cryptography_ml_dsa as ml_dsa;
-use rand::{RngCore as _, rngs::OsRng};
+use rand::{TryRng as _, rngs::SysRng};
 use vera_config::NodeConfig;
 use vera_genesis::GenesisTransportKey;
 use zeroize::Zeroizing;
@@ -13,7 +13,7 @@ pub(crate) enum TransportKeyError {
     #[error(transparent)]
     Config(#[from] vera_config::ConfigError),
     #[error("cannot obtain randomness for the transport key: {0}")]
-    Random(#[from] rand::Error),
+    Random(#[from] rand::rngs::SysError),
     #[error("cannot derive the ML-DSA-65 transport key: {0}")]
     Derive(#[from] commonware_codec::Error),
     #[error("cannot store the transport key: {0}")]
@@ -25,7 +25,7 @@ pub(crate) enum TransportKeyError {
 pub(crate) fn generate(config: &NodeConfig) -> Result<(), TransportKeyError> {
     let name = config.validator_key()?.public_key();
     let mut seed = Zeroizing::new([0u8; 32]);
-    OsRng.try_fill_bytes(seed.as_mut())?;
+    SysRng.try_fill_bytes(seed.as_mut())?;
     let private = ml_dsa::PrivateKey::<ml_dsa::MlDsa65>::decode(Copying(seed.as_ref()))?;
     let public = private.public_key();
     let id = hex::encode(Sha256::hash(&[public.as_ref()]).0);

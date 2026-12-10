@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rand::RngCore as _;
+use rand::TryRng as _;
 use vera_crypto::mldsa65::{self, SigningKey};
 use vera_modules::vera::{devices::DeviceTransportEnrollment, mldsa65::ValidatorKeyEnrollment};
 use zeroize::Zeroizing;
@@ -33,9 +33,9 @@ impl TransportSeed {
     }
 
     /// Generate a separate key for the calling device or validator.
-    pub fn generate() -> Result<Self, rand::Error> {
+    pub fn generate() -> Result<Self, rand::rngs::SysError> {
         let mut seed = Zeroizing::new([0; 32]);
-        rand::rngs::OsRng.try_fill_bytes(seed.as_mut())?;
+        rand::rngs::SysRng.try_fill_bytes(seed.as_mut())?;
         Ok(Self::new(seed))
     }
 

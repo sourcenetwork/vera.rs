@@ -375,10 +375,10 @@ impl TermControl {
     }
 
     pub(crate) async fn holder_head(&self) -> Result<vera_domain::TermCut, TermRefusal> {
-        use rand::RngCore as _;
+        use rand::TryRng as _;
 
         let mut nonce = [0; 32];
-        rand::rngs::OsRng
+        rand::rngs::SysRng
             .try_fill_bytes(&mut nonce)
             .map_err(|error| TermRefusal::Transport(error.to_string()))?;
         self.ask(|reply| Command::HolderHead {

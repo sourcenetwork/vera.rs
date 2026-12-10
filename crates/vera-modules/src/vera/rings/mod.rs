@@ -1,16 +1,25 @@
 //! ACP-authorized ring lifecycle and participant-authenticated fresh-DKG outcomes.
 
+#[cfg(feature = "runtime")]
 mod administration;
+#[cfg(feature = "runtime")]
 mod governance;
+#[cfg(feature = "runtime")]
 pub mod reports;
+#[cfg(feature = "runtime")]
 mod reshare;
 mod types;
+#[cfg(feature = "runtime")]
 pub use governance::RingGovernanceUpdateRequest;
+#[cfg(feature = "runtime")]
 pub use reshare::{RingReshareRequest, ring_deployment_label};
 pub use types::*;
+#[cfg(feature = "runtime")]
 pub use vera_crypto::threshold::ThresholdScheme;
 
+#[cfg(feature = "runtime")]
 use super::{Result, VeraError, VeraModule};
+#[cfg(feature = "runtime")]
 use crate::{
     acp::{
         AcpModule,
@@ -20,8 +29,10 @@ use crate::{
     kv_store::ModuleKvStore as _,
     types::{BlockExecCtx, TxExecCtx},
 };
+#[cfg(feature = "runtime")]
 use vera_identity::Did;
 
+#[cfg(feature = "runtime")]
 pub(super) fn invalid(error: impl std::fmt::Display) -> VeraError {
     VeraError::InvalidRingRequest {
         reason: error.to_string(),
@@ -29,6 +40,7 @@ pub(super) fn invalid(error: impl std::fmt::Display) -> VeraError {
 }
 
 /// Record key for an active lifecycle ring.
+#[cfg(feature = "runtime")]
 pub fn ring_key(id: &str) -> Result<Vec<u8>> {
     if id.len() != 64 || hex::decode(id).is_err() || id.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(invalid("invalid ring identifier"));
@@ -36,6 +48,7 @@ pub fn ring_key(id: &str) -> Result<Vec<u8>> {
     Ok(format!("orbis/ring/v4/{id}").into_bytes())
 }
 
+#[cfg(feature = "runtime")]
 impl VeraModule {
     /// Decode and validate a ring from stored state, distinguishing corruption from absence.
     pub fn threshold_ring(&self, id: &str) -> Result<Option<RingRecord>> {
@@ -292,6 +305,7 @@ impl VeraModule {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn record_bytes(record: &RingRecord) -> Result<Vec<u8>> {
     record.validate(&record.id)?;
     let bytes = serde_json::to_vec(record).map_err(invalid)?;
@@ -301,5 +315,5 @@ fn record_bytes(record: &RingRecord) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests;

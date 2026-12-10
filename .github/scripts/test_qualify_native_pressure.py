@@ -257,16 +257,20 @@ class CargoExecutableSelection(unittest.TestCase):
                              {'qualified': False, 'failure_stage': 'setup', 'case': pressure.CASE})
 
     def test_selects_the_reported_release_fixture_and_ignores_other_targets(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            target = root / 'target/release/deps/native_pressure-123'
-            target.parent.mkdir(parents=True)
-            target.write_bytes(b'fixture')
-            row = {'reason': 'compiler-artifact', 'target': {'name': 'native_pressure'},
-                   'profile': {'test': True}, 'executable': str(target)}
-            metadata = root / 'build.jsonl'
-            metadata.write_text(json.dumps({'reason': 'build-finished'}) + '\n' + json.dumps(row))
-            self.assertEqual(pressure_runner.executable(metadata, root), target)
+        for relpath in (
+            'target/release/deps/native_pressure-123',
+            'target/release/build/vera-e2e/123/out/native_pressure-123',
+        ):
+            with self.subTest(relpath=relpath), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                target = root / relpath
+                target.parent.mkdir(parents=True)
+                target.write_bytes(b'fixture')
+                row = {'reason': 'compiler-artifact', 'target': {'name': 'native_pressure'},
+                       'profile': {'test': True}, 'executable': str(target)}
+                metadata = root / 'build.jsonl'
+                metadata.write_text(json.dumps({'reason': 'build-finished'}) + '\n' + json.dumps(row))
+                self.assertEqual(pressure_runner.executable(metadata, root), target)
 
     def test_rejects_missing_ambiguous_and_foreign_executables(self):
         with tempfile.TemporaryDirectory() as directory:

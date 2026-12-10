@@ -13,12 +13,21 @@ readme = "README.md"
 workspace = true
 
 [features]
+default = ["arkworks"]
+# Enable `BlsSigner::new(ark_bls12_381::Fr, ...)` for arkworks callers.
+# Without this feature, `BlsSigner` uses `blst` only (no `ark-*` crates).
+arkworks = [
+    "vera-crypto/bls",
+    "dep:ark-bls12-381",
+    "dep:ark-serialize",
+]
+
 post-quantum = ["dep:parking_lot", "vera-crypto/post-quantum", "vera-domain/post-quantum", "vera-permission/post-quantum"]
-sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke", "dep:rand10"]
+sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke"]
 
 [dependencies]
 borsh.workspace = true
-vera-crypto.workspace = true
+vera-crypto = { workspace = true, default-features = false, features = ["bls-verify", "borsh"] }
 commonware-codec.workspace = true
 commonware-cryptography.workspace = true
 vera-domain.workspace = true
@@ -29,12 +38,9 @@ alloy-primitives = { workspace = true, features = ["serde"] }
 alloy-sol-types.workspace = true
 k256.workspace = true
 
-ark-bls12-381.workspace = true
-ark-ec.workspace = true
-ark-ff.workspace = true
-ark-serialize.workspace = true
+ark-bls12-381 = { workspace = true, optional = true }
+ark-serialize = { workspace = true, optional = true }
 rand.workspace = true
-rand10 = { package = "rand", version = "0.10", optional = true, default-features = false, features = ["std_rng"] }
 hpke = { version = "=0.15.2", optional = true, default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
 chacha20poly1305 = { version = "0.11", optional = true, features = ["zeroize"] }
 zeroize = "1.8"
@@ -45,7 +51,7 @@ base64.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 hex.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -54,7 +60,6 @@ ed25519-dalek.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-backend = { path = "../vera-backend" }
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
@@ -66,5 +71,6 @@ sourcenetwork-acp.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 vera-crypto = { workspace = true, features = ["testing"] }
 p256.workspace = true
+ark-ff.workspace = true
 ark-std.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net"] }

@@ -9,8 +9,8 @@ use hpke::aead::ChaCha20Poly1305 as HpkeAead;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::{Kem, XWingRejectNonContrib as XWing};
 use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
-use rand::RngCore;
-use rand10::SeedableRng;
+use rand::TryRng;
+use rand::SeedableRng;
 use sha2::{Digest, Sha256};
 use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_modules::bulletin::MAX_POST_PAYLOAD_BYTES;
@@ -572,7 +572,7 @@ pub fn seal(
 
     let mut key = Zeroizing::new([0; 32]);
     let mut seed = Zeroizing::new([0; 32]);
-    let mut os = rand::rngs::OsRng;
+    let mut os = rand::rngs::SysRng;
     os.try_fill_bytes(&mut *key)
         .and_then(|()| os.try_fill_bytes(&mut *seed))
         .and_then(|()| os.try_fill_bytes(&mut header.nonce))
@@ -601,7 +601,7 @@ fn encrypt(
         )
         .map_err(|_| SealedPostError::Authentication)?;
     let ciphertext_digest = Sha256::digest(&ciphertext).into();
-    let mut rng = rand10::rngs::StdRng::from_seed(*seed);
+    let mut rng = rand::rngs::StdRng::from_seed(*seed);
     let mut wraps = Vec::with_capacity(keys.len());
     for (index, recipient) in keys.iter().enumerate() {
         let public = <XWing as Kem>::PublicKey::from_bytes(&recipient.public_key)

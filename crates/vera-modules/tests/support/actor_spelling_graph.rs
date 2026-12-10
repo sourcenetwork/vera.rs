@@ -121,8 +121,7 @@ fn a_grant_under_one_spelling_is_checked_and_revoked_under_any_other() {
                     &owner.dids()[0],
                     &policy,
                     PolicyCmd::SetRelationship(reader(
-                        vera_modules::acp::relationship_values::actor_subject(&other.clone())
-                            .unwrap(),
+                        vera_modules::acp::relationship_values::actor_subject(&other).unwrap(),
                     )),
                 )
                 .unwrap();

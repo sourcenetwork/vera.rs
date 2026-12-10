@@ -10,32 +10,56 @@ license.workspace = true
 repository.workspace = true
 readme = "README.md"
 
+[features]
+default = ["runtime", "abi"]
+# Solidity ABI interfaces (alloy-sol-types / alloy-primitives).
+abi = ["dep:alloy-sol-types", "dep:alloy-primitives"]
+# Full module execution, KV state, bulletin, vera/rings/threshold, and borsh codecs.
+runtime = [
+    "abi",
+    "dep:base64",
+    "dep:ed25519-dalek",
+    "dep:borsh",
+    "dep:bs58",
+    "dep:bytes",
+    "dep:futures-core",
+    "dep:futures-util",
+    "dep:imbl",
+    "dep:orbis-reporting",
+    "dep:prost",
+    "vera-crypto/borsh",
+    "vera-crypto/threshold",
+]
+
 [dependencies]
 sourcenetwork-acp.workspace = true
-vera-crypto = { workspace = true, features = ["post-quantum"] }
+vera-crypto = { workspace = true, default-features = false, features = ["post-quantum"] }
 vera-identity.workspace = true
-orbis-reporting.workspace = true
+orbis-reporting = { workspace = true, optional = true }
 
-alloy-sol-types.workspace = true
-alloy-primitives = { workspace = true, features = ["serde"] }
-base64.workspace = true
-borsh.workspace = true
-bytes.workspace = true
-bs58 = "0.5"
-ed25519-dalek.workspace = true
-futures.workspace = true
+alloy-sol-types = { workspace = true, optional = true }
+alloy-primitives = { workspace = true, features = ["serde"], optional = true }
+borsh = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+bs58 = { version = "0.5", optional = true }
+futures-core = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 hex.workspace = true
 # Versions 6 and 7 skip changed keys in ordered diffs across shared leaves.
-imbl = "7.0.2"
+imbl = { version = "7.0.2", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-prost = "0.14"
+prost = { version = "0.14", optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 vera-crypto = { workspace = true, features = ["testing"] }
+bs58 = "0.5"
+futures.workspace = true
 jubjub.workspace = true
 group.workspace = true
 blst = "0.3"
@@ -44,3 +68,51 @@ p256.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "acp_conformance"
+required-features = ["runtime"]
+
+[[test]]
+name = "acp_v1_lifecycle"
+required-features = ["runtime"]
+
+[[test]]
+name = "acp_v1_pages"
+required-features = ["runtime"]
+
+[[test]]
+name = "actor_spellings"
+required-features = ["runtime"]
+
+[[test]]
+name = "administration"
+required-features = ["runtime"]
+
+[[test]]
+name = "bearer_authorization"
+required-features = ["runtime"]
+
+[[test]]
+name = "module_store"
+required-features = ["runtime"]
+
+[[test]]
+name = "operator_key_types"
+required-features = ["runtime"]
+
+[[test]]
+name = "passkey_approvals"
+required-features = ["runtime"]
+
+[[test]]
+name = "permission_reads"
+required-features = ["runtime"]
+
+[[test]]
+name = "relay_authorization"
+required-features = ["runtime"]
+
+[[test]]
+name = "validator_registry"
+required-features = ["runtime"]

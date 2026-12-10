@@ -108,17 +108,17 @@ alloy-rlp = { version = "0.3.16", features = ["derive"] }
 alloy-sol-types = "1.7"
 
 # Async
-tokio = { version = "1.50", features = ["full"] }
+tokio = { version = "1.50", default-features = false }
 futures = "0.3"
-async-lock = "3"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
 async-trait = "0.1"
 
 # Serialization
 borsh = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
-serde_yaml = "0.9"
-toml = "0.8"
+toml = "1"
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -136,22 +136,22 @@ anyhow = "1"
 k256 = "0.14"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
-sha3 = "0.10"
 
-# Arkworks BLS (match orbis-rs versions)
-ark-bls12-381 = "0.4"
-ark-ec = "0.4"
-ark-ff = "0.4"
-ark-serialize = "0.4"
-ark-std = "0.4"
+# Arkworks BLS
+ark-bls12-381 = "0.5"
+ark-ec = "0.5"
+ark-ff = "0.5"
+ark-serialize = "0.5"
+ark-std = "0.5"
+blst = "0.3"
 jubjub = { version = "0.11.1", default-features = false }
 group = { version = "0.14", default-features = false }
+zeroize = "1.8"
 
 # HTTP / RPC
 axum = "0.8"
 http = "1"
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.6", features = ["cors"] }
 jsonrpsee = { version = "0.26", features = ["server-core", "macros", "ws-client"] }
 reqwest = { version = "0.12", features = ["json", "blocking"] }
 tokio-tungstenite = "0.26"
@@ -167,12 +167,10 @@ base64 = "0.22"
 
 # Misc
 hex = "0.4"
-rand = "0.8"
-rand_core = "0.6"
+rand = "0.10"
 bytes = "1"
 regex = "1"
-proptest = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 libc = "0.2"
 
 # Testing

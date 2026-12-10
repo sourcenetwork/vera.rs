@@ -3,7 +3,7 @@
 use std::{fs, io, path::Path};
 
 use alloy_primitives::B256;
-use rand::{RngCore as _, rngs::OsRng};
+use rand::{TryRng as _, rngs::SysRng};
 use vera_crypto::mldsa65::{SignatureError, SigningKey};
 use vera_domain::PublicKey;
 use vera_modules::vera::mldsa65::ValidatorKeyEnrollment;
@@ -31,7 +31,7 @@ pub enum VoterKeyError {
     Directory(std::path::PathBuf),
     /// System randomness was unavailable.
     #[error("cannot generate a validator seed")]
-    Random(#[from] rand::Error),
+    Random(#[from] rand::rngs::SysError),
     /// The existing seed is unreadable or malformed.
     #[error("cannot read validator seed {key_id}")]
     Read {
@@ -82,7 +82,7 @@ pub fn stage_voter_key(
         }
         None => {
             let mut seed = Zeroizing::new([0; 32]);
-            OsRng.try_fill_bytes(seed.as_mut())?;
+            SysRng.try_fill_bytes(seed.as_mut())?;
             seed
         }
     };
@@ -150,7 +150,7 @@ pub fn device_voter_key(home: &Path) -> Result<SigningKey, VoterKeyError> {
         _ => return Err(VoterKeyError::Several(directory)),
     }
     let mut seed = Zeroizing::new([0; 32]);
-    OsRng.try_fill_bytes(seed.as_mut())?;
+    SysRng.try_fill_bytes(seed.as_mut())?;
     let key = SigningKey::from_seed(&seed);
     fs::create_dir_all(&directory)?;
     vera_cli::write_private(
