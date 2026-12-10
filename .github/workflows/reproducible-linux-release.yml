@@ -69,9 +69,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-build-dependencies
-          path: |
-            ${{ runner.temp }}/linux-build-deps/*.deb
-            ${{ runner.temp }}/linux-build-deps/SHA256SUMS
+          path: ${{ runner.temp }}/linux-build-deps/
           if-no-files-found: error
           retention-days: 30
 
