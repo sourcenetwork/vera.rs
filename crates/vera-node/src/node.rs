@@ -461,7 +461,7 @@ pub async fn run_node_with_options(
             .deciding()
             .map(|held| held.change().cut.height)
             .filter(|cut| history.head_height() < *cut)
-            .map(|cut| Epoch::new(cut / blocks_per_epoch.get()));
+            .map(|cut| Epoch::new(cut / blocks_per_epoch));
         runtime.hold_term(followed.clone(), earlier_through);
         devices.hold(followed.clone());
         if let Some(capture) = &checkpoint_capture {
@@ -636,7 +636,7 @@ pub async fn run_node_with_options(
             .ok_or_else(|| anyhow::anyhow!("home transport cut has no successor height"))?;
         upgrader.with_home_term(
             &config.data_dir,
-            successor / blocks_per_epoch.get(),
+            successor / blocks_per_epoch,
             change.cut.height,
             holder,
             &binding,
@@ -954,7 +954,7 @@ pub async fn run_node_with_options(
     let completed_sync_height = plan.completed();
     let mut snapshot_sync = plan.should_sync(config.snapshot.is_some());
     let mut probe_artifact = None;
-    let our_epoch = history.head_height() / blocks_per_epoch.get();
+    let our_epoch = history.head_height() / blocks_per_epoch;
     let certified_rejoin = verified_epoch.is_some_and(|epoch| rejoin::stranded(our_epoch, epoch));
     // A home's backup certifies the later committees from the evidence the
     // device it follows sends first, and takes only a floor that evidence

@@ -1,7 +1,9 @@
 //! The signature scheme a post-quantum committee signs with.
 
+#[cfg(feature = "borsh")]
 use std::io;
 
+#[cfg(feature = "borsh")]
 use borsh::{BorshDeserialize, BorshSerialize};
 
 /// Signature scheme of a committee's keys, chosen per epoch by its checkpoint.
@@ -50,12 +52,14 @@ impl TryFrom<u8> for CommitteeScheme {
 #[error("unknown committee signature scheme {0}")]
 pub struct UnknownCommitteeScheme(pub u8);
 
+#[cfg(feature = "borsh")]
 impl BorshSerialize for CommitteeScheme {
     fn serialize<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
         writer.write_all(&[self.byte()])
     }
 }
 
+#[cfg(feature = "borsh")]
 impl BorshDeserialize for CommitteeScheme {
     fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
         let mut byte = [0];

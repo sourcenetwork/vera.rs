@@ -261,7 +261,7 @@ impl VeraExecutor {
 
         let solo = match (self.config.membership_epoch_length, context.term) {
             (Some(blocks_per_epoch), Some(holder_term)) => {
-                let epoch = context.height / blocks_per_epoch.get();
+                let epoch = context.height / blocks_per_epoch;
                 modules
                     .vera
                     .current_solo_mldsa65_identity(self.config.genesis_id, epoch)
@@ -359,10 +359,10 @@ impl VeraExecutor {
 
         if let Some(length) = self.config.membership_epoch_length {
             let height = context.height;
-            if height % length.get() == length.get() - 1 {
+            if height % length == length.get() - 1 {
                 modules
                     .vera
-                    .close_membership_epoch(height / length.get(), self.config.genesis_id)
+                    .close_membership_epoch(height / length, self.config.genesis_id)
                     .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
             }
         }

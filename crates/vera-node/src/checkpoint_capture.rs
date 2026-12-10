@@ -173,7 +173,7 @@ impl CheckpointCapture {
 
     pub(crate) fn startup_epoch(&self, executed_height: u64) -> Result<u64, CaptureError> {
         let next_height = executed_height.checked_add(1).ok_or(CaptureError::Height)?;
-        Ok(next_height / self.anchor.epoch_length.get())
+        Ok(next_height / self.anchor.epoch_length)
     }
 
     pub(crate) async fn restore_for_startup(

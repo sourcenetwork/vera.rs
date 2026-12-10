@@ -2037,7 +2037,7 @@ async fn at_head<T, E: std::fmt::Debug>(
     let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
     loop {
         let current = client.block_number().await.unwrap();
-        let failure = match store.restore(anchor, current / anchor.epoch_length.get()) {
+        let failure = match store.restore(anchor, current / anchor.epoch_length) {
             Ok(trust) => match read(current, &trust).await {
                 Ok(value) => return (current, value),
                 Err(error) => format!("{error:?}"),

@@ -64,7 +64,7 @@ impl SnapshotHistory {
                         .height
                         .saturating_add(proof.descendants.len() as u64);
                     committees
-                        .cover(certified_height / self.epochs.epoch_length().get())
+                        .cover(certified_height / self.epochs.epoch_length())
                         .await?;
                 }
                 let (block, signer) = capture.home_finality(&proof)?;
@@ -90,14 +90,14 @@ impl SnapshotHistory {
             // verified. A snapshot of an epoch's last block is not executed here, so the
             // next epoch's committee does not come from its own boundary either.
             if let Some(committees) = &self.committees {
-                let next = (selected.height + 1) / self.epochs.epoch_length().get();
+                let next = (selected.height + 1) / self.epochs.epoch_length();
                 committees
                     .cover(next.max(selected.context.round.epoch().get()))
                     .await?;
             }
             let length = self.epochs.epoch_length();
             let head = self.history.head_height();
-            let epoch_start = selected.height - selected.height % length.get();
+            let epoch_start = selected.height - selected.height % length;
             let can_defer = epoch_start > 1 && head < epoch_start - 1;
             // A disconnected prefix cannot be completed. Publish the anchor
             // with its epoch and fill in earlier available history in the background.

@@ -385,7 +385,7 @@ impl Mldsa65TransitionTrust {
                 .cut
                 .height
                 .checked_add(1)
-                .map_or(u64::MAX, |next| next / self.epoch_length.get());
+                .map_or(u64::MAX, |next| next / self.epoch_length);
             self.successors.retain(|epoch, _| *epoch <= last);
         }
     }
@@ -676,7 +676,7 @@ fn checked_epoch_target(
     epoch_length: NonZeroU64,
 ) -> Result<CertificationTarget, LightBlockError> {
     CertificationTarget::from_checked_ancestry(block, hash, &artifacts.descendants, |block| {
-        let expected = block.height / epoch_length.get();
+        let expected = block.height / epoch_length;
         let actual = block.context.round.epoch().get();
         if actual == expected {
             Ok(())

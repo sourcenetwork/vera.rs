@@ -306,7 +306,7 @@ pub(crate) async fn load(
     let required = executed_height
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("transport height overflow"))?
-        / epoch_length.get();
+        / epoch_length;
     let anchor = TransportAnchor {
         genesis,
         epoch_length,
