@@ -75,8 +75,8 @@ vera-test-infra = { path = "crates/vera-test-infra", version = "=0.3.0" }
 # Commonware: Commonware's post-quantum stack (head of commonwarexyz/monorepo#6041,
 # df32e88326) plus the Glue entry points Vera needs (per-epoch engine, per-epoch probe
 # verification, plan certificate codecs, boundary from marshal), on the temporary fork
-# branch iverc/commonware-upstream `vera/pq-glue-v2`. Temporary until upstream carries the
-# Glue changes; a release depends only on a published Commonware.
+# branch iverc/commonware-upstream `vera/pq-glue-v2`. Vera 0.3.0 binaries use the
+# qualified fork. Crates.io publication requires a compatible published Commonware.
 commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }

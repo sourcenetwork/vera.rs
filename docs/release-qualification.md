@@ -52,7 +52,7 @@ is outside this result. Align the DefraDB compatibility changes with the
 Vera revision in the same update. The newer Vera term authorization includes
 account recovery. DefraDB must consume the certified change through Vera's
 shared accessor and carry the committee-history verification and hosted
-recovery APIs used by Gents. Qualify the final registry-only graph using the
+recovery APIs used by Gents. Qualify the final fork-backed graph using the
 procedure below.
 
 The same acceptance test passed again in 161.39 seconds with DefraDB
@@ -165,7 +165,13 @@ first device change. The second test deliberately runs across 65 short epochs.
 ```sh
 cargo test --frozen -p gents-store --features vera --lib \
   local::document_acp::offline_recovery::tests::a_stale_stopped_backup_recovers_after_an_uncertified_attempt -- --exact
+cargo test --frozen -p gents-store --features vera --lib \
+  local::document_acp::device_desk::account_recovery::tests::a_backup_accepts_only_the_accounts_approval_of_its_current_recovery_proposal -- --exact
 ```
+
+The account recovery case rejects stale and forged approvals and checks that
+the former holder resumes as a backup after learning of the successor. It
+must verify the successor's new policy and read back the encrypted bulletin.
 
 Record both devices' certified term, holder, cut height and cut block. Record
 that the replacement had no historical validator key files after pairing,
