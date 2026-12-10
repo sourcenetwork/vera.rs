@@ -10,14 +10,14 @@ Consumers previously took this crate from the Backbone repository as
 
 ```toml
 [dependencies]
-vera-light-client = "0.2.0"
+vera-light-client = "0.2.1"
 ```
 
 A consumer that keeps its `acp_light_client` imports can rename the package:
 
 ```toml
 [dependencies]
-acp_light_client = { package = "vera-light-client", version = "0.2.0" }
+acp_light_client = { package = "vera-light-client", version = "0.2.1" }
 ```
 
 ## Behaviour
