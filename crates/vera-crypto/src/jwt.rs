@@ -25,17 +25,11 @@ pub const RELAY_TOKEN_TYPE: &str = "vera-relay-v1+jwt";
 
 /// Operations an actor authorizes a worker to submit.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-    borsh::BorshSerialize,
-    borsh::BorshDeserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(
+    feature = "borsh",
+    derive(borsh::BorshSerialize, borsh::BorshDeserialize)
 )]
 pub enum DelegationScope {
     /// Object registration, archival and relationship commands.

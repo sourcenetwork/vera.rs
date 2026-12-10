@@ -8,9 +8,11 @@ mod actor_key;
 mod did_key;
 
 pub mod actor;
+#[cfg(feature = "bls-verify")]
 pub mod bls;
 pub mod jwt;
 pub mod operation;
 pub mod secp256k1;
+#[cfg(feature = "threshold")]
 pub mod threshold;
 pub mod webauthn;

@@ -329,8 +329,8 @@ impl VeraExecutor {
 
         if let Some(length) = self.config.membership_epoch_length {
             let height = context.height;
-            if height % length.get() == length.get() - 1 {
-                let epoch = (height / length.get()).checked_add(3).ok_or_else(|| {
+            if height % length == length.get() - 1 {
+                let epoch = (height / length).checked_add(3).ok_or_else(|| {
                     ExecutionError::TxExecution("membership epoch overflow".into())
                 })?;
                 let keys =

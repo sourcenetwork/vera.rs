@@ -2,12 +2,9 @@
 
 use super::delegated_operation::DelegatedOperation;
 use super::types::{PolicyCmd, PolicyCmdResult};
-use super::{AcpError, AcpModule, CommandBudget, Result};
+use super::{AcpError, AcpModule, CommandBudget, MAX_POLICY_COMMAND_LIST, Result};
 use crate::types::{BlockExecCtx, TxExecCtx};
 use crate::vera::VeraModule;
-
-/// Maximum commands in one delegated command list.
-pub const MAX_POLICY_COMMAND_LIST: usize = 64;
 
 impl AcpModule {
     /// Apply an ordered list of delegated commands, all or none.

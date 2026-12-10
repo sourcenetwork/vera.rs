@@ -72,7 +72,7 @@ qualification must identify and test the selected Vera and Orbis revisions.
 Merged Orbis commit `277019f5a15fd645bd0f1e866b2519e622d28a98` has the same
 `crates/reporting/src` as Vera's former `06cc2d86` Git dependency. At that merged
 commit, all 48 reporting unit tests passed and locked offline packaging succeeded
-with Rust 1.99.1. The resulting archive has SHA-256
+with Rust 1.100.0. The resulting archive has SHA-256
 `996617442e5ba5804850c4d71ec5b402371b4f7f8fbd5afe7442164b7503997e` and includes
 the Business Source License 1.1 and Apache 2.0 change license. Its terms restrict
 managed-service use and change to Apache 2.0 on March 13, 2030.

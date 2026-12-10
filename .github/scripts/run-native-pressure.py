@@ -36,7 +36,9 @@ def executable(metadata, workspace):
     if len(candidates) != 1:
         raise ValueError('one native pressure executable is required')
     result = candidates.pop()
-    if result.parent != workspace / 'target/release/deps':
+    release_deps = workspace / 'target/release/deps'
+    release_build = workspace / 'target/release/build'
+    if result.parent != release_deps and release_build not in result.parents:
         raise ValueError('pressure fixture must use the release build')
     return result
 

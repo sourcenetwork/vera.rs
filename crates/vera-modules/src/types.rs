@@ -1,5 +1,6 @@
 #![allow(missing_docs)]
 
+#[cfg(feature = "runtime")]
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 
@@ -10,9 +11,8 @@ use serde::{Deserialize, Serialize};
 /// `nanos` — nanosecond precision is meaningless in consensus, while
 /// block height gives total ordering. Both values come from
 /// `BlockContext.header` (timestamp + number).
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize,
-)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub struct Timestamp {
     pub seconds: u64,
     pub block_height: u64,
@@ -46,7 +46,8 @@ pub struct TxExecCtx {
 /// A duration expressed either as wall-clock seconds or a block count.
 ///
 /// Modules that use time-based expiration can express it in either unit.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub enum Duration {
     Seconds(u64),
     Blocks(u64),

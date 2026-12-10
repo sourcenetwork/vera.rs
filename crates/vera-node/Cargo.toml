@@ -32,7 +32,7 @@ vera-backend.workspace = true
 vera-config.workspace = true
 vera-cli.workspace = true
 vera-consensus.workspace = true
-vera-crypto.workspace = true
+vera-crypto = { workspace = true, default-features = false, features = ["bls-verify"] }
 vera-domain.workspace = true
 vera-executor.workspace = true
 vera-genesis.workspace = true
@@ -48,7 +48,6 @@ commonware-codec.workspace = true
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
 commonware-glue.workspace = true
-commonware-macros.workspace = true
 commonware-p2p.workspace = true
 commonware-stream.workspace = true
 commonware-parallel.workspace = true
@@ -71,7 +70,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 zeroize = "1.8"
 

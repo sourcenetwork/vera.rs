@@ -14,14 +14,16 @@ workspace = true
 
 [dependencies]
 # Arkworks BLS (match orbis-rs versions)
-ark-bls12-381.workspace = true
-ark-ec.workspace = true
-ark-ff.workspace = true
-ark-serialize.workspace = true
+ark-bls12-381 = { workspace = true, optional = true }
+ark-ec = { workspace = true, optional = true }
+ark-ff = { workspace = true, optional = true }
+ark-serialize = { workspace = true, optional = true }
 sha2.workspace = true
-blst = "0.3"
-jubjub.workspace = true
-group.workspace = true
+sha2-010 = { package = "sha2", version = "0.10", optional = true }
+blst = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+jubjub = { workspace = true, optional = true }
+group = { workspace = true, optional = true }
 
 # DID derivation
 bs58 = "0.5"
@@ -34,7 +36,7 @@ ed25519-dalek.workspace = true
 
 # JWT / encoding
 base64.workspace = true
-borsh.workspace = true
+borsh = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 
@@ -42,6 +44,22 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [features]
+default = ["bls", "threshold", "borsh"]
+# BLS12-381 signing, verification, and compressed-key DID derivation using blst (no arkworks).
+bls-verify = ["dep:blst", "dep:zeroize"]
+# Full BLS12-381 signing and arkworks point conversions.
+bls = [
+    "bls-verify",
+    "dep:ark-bls12-381",
+    "dep:ark-ec",
+    "dep:ark-ff",
+    "dep:ark-serialize",
+    "dep:sha2-010",
+]
+# Orbis threshold signature verification (BLS12-381 augmented + Jubjub FROST).
+threshold = ["dep:blst", "dep:jubjub", "dep:group"]
+# Borsh serialization for delegation types (e.g. DelegationScope).
+borsh = ["dep:borsh"]
 # A software authenticator that signs passkey assertions, for tests.
 testing = []
 

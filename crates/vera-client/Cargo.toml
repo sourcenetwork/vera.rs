@@ -12,9 +12,19 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[features]
+default = ["arkworks"]
+# Enable `BlsSigner::new(ark_bls12_381::Fr, ...)` for arkworks callers.
+# Without this feature, `BlsSigner` uses `blst` only (no `ark-*` crates).
+arkworks = [
+    "vera-crypto/bls",
+    "dep:ark-bls12-381",
+    "dep:ark-serialize",
+]
+
 [dependencies]
 borsh.workspace = true
-vera-crypto.workspace = true
+vera-crypto = { workspace = true, default-features = false, features = ["bls-verify", "borsh"] }
 commonware-codec.workspace = true
 vera-domain.workspace = true
 vera-permission.workspace = true
@@ -24,19 +34,17 @@ alloy-primitives = { workspace = true, features = ["serde"] }
 alloy-sol-types.workspace = true
 k256.workspace = true
 
-ark-bls12-381.workspace = true
-ark-ec.workspace = true
-ark-ff.workspace = true
-ark-serialize.workspace = true
+ark-bls12-381 = { workspace = true, optional = true }
+ark-serialize = { workspace = true, optional = true }
 rand.workspace = true
-zeroize = "1.8"
+zeroize.workspace = true
 tempfile.workspace = true
 
 base64.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 hex.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -53,5 +61,6 @@ sourcenetwork-acp.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 vera-crypto = { workspace = true, features = ["testing"] }
 p256.workspace = true
+ark-ff.workspace = true
 ark-std.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net"] }

@@ -60,7 +60,7 @@ fn actor() -> Did {
     )
     .unwrap()
 }
-fn context() -> BlockExecCtx {
+const fn context() -> BlockExecCtx {
     BlockExecCtx {
         genesis_id: [1; 32],
         deployment_id: 9001,

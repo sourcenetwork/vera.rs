@@ -530,7 +530,7 @@ pub async fn run_node_with_options(
         // ceremonies forward. Ask the network for its epoch before
         // proceeding; a bounded wait keeps peerless cluster restarts on the
         // plain backfill path.
-        let our_epoch = history.head_height() / blocks_per_epoch.get();
+        let our_epoch = history.head_height() / blocks_per_epoch;
         match ::tokio::time::timeout(Duration::from_secs(30), probe_mailbox.subscribe()).await {
             Ok(Ok(artifact))
                 if rejoin::stranded(our_epoch, artifact.floor.proposal.round.epoch().get())
