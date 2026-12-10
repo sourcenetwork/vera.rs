@@ -75,7 +75,8 @@ The four-validator Vera harness also passed with the external Gents rotation
 probe enabled. Vera `20b3b58b89` completed the full harness in 71.22 seconds
 and Gents `61e168f8c6dbd653f9dad4e132448dfec078c417` passed its external
 home activation, rotation and reopen test in 13.75 seconds on Gents' checked-in
-lockfile. The development daemon SHA-256 was
+lockfile. The signer restart regression passed in 7.80 seconds on the same
+daemon. The development daemon SHA-256 was
 `f50c0763d0635b1c4a7952f63e0237155077613eb73af9cf9ea15036f237dd22`.
 
 ### Final integration run
@@ -110,6 +111,9 @@ and lockfile digest for that checkout.
 cargo test --frozen -p vera-node --test embedded_term \
   an_announced_handover_loses_no_block_and_the_successor_crosses_the_epoch -- --exact
 cargo test --frozen -p vera-node --features fault-injection --test embedded_crash_term -- --test-threads=1
+VERAD_BINARY="$RELEASE_VERAD" \
+  cargo test --frozen -p vera-e2e --features post-quantum \
+  --test native_hybrid_commands enrolled_signer_requires_both_signatures_after_restart -- --exact
 RUST_LOG=warn,vera_storage=info VERAD_BINARY="$RELEASE_VERAD" \
   cargo test --frozen -p vera-e2e --features sealed-bulletin,post-quantum \
   --test native_hybrid_commands hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin -- --exact
@@ -117,6 +121,8 @@ RUST_LOG=warn,vera_storage=info VERAD_BINARY="$RELEASE_VERAD" \
 
 The announced handover case verifies that the successor starts on the certified
 cut, crosses another epoch, and the former holder cannot restart as a validator.
+The signer restart case checks both signatures, withdrawal and key generation
+changes against the packaged daemon.
 Use the selected daemon binary for the four-validator case. It verifies the
 historical-to-ML-DSA transition, snapshot recovery and delivery of the same
 sealed envelope to the submitting node and a replica.
