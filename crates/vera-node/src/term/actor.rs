@@ -965,7 +965,17 @@ where
                 let change = authorization.change();
                 change.term > seen
                     && change.holder != this
-                    && self.verify_authorization(authorization).is_ok()
+                    && self
+                        .verify_authorization(authorization)
+                        .inspect_err(|error| {
+                            tracing::debug!(
+                                term = change.term,
+                                cut = change.cut.height,
+                                %error,
+                                "rejected a peer's later term authorization",
+                            );
+                        })
+                        .is_ok()
             })
             .max_by_key(|authorization| authorization.change().term);
         if let Some(certificate) = later
