@@ -50,6 +50,6 @@ blst = "0.3"
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 
 [features]
-post-quantum = ["vera-crypto/post-quantum"]
+post-quantum = ["vera-crypto/bls-verify", "vera-crypto/post-quantum"]
 # A deployment that finalizes blocks with a dealt key, for other crates' tests.
 testing = ["dep:rand10"]

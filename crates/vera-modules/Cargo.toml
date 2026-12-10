@@ -27,6 +27,7 @@ runtime = [
     "dep:imbl",
     "dep:orbis-reporting",
     "dep:prost",
+    "vera-crypto/bls-verify",
     "vera-crypto/borsh",
     "vera-crypto/threshold",
 ]
