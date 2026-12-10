@@ -8,8 +8,8 @@ Original texts are reproduced below and identified by SHA-256. For texts from
 upstream source trees, the source URL includes the reviewed revision. Aurora's
 package records a dirty source tree; see its package-specific notice below.
 
-Cargo.lock SHA-256: 2540b5d40898bce06f11cc013cf980a100ad1bf6c000bffac370345cb065e678
-Packages: 468
+Cargo.lock SHA-256: 7db11355e83a2af79d8d4050aebd93b79b49f3577f68249b9ed4fcbfaf4832f7
+Packages: 469
 
 PACKAGE INDEX
 =============
@@ -287,88 +287,92 @@ colorchoice 1.0.4 | MIT OR Apache-2.0
   6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6  LICENSE-MIT
 
 commonware-actor 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-broadcast 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-codec 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-codec-macros 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-coding 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-consensus 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-cryptography 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
-commonware-cryptography-falcon 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+commonware-cryptography-fn-dsa 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
+
+commonware-cryptography-ml-dsa 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-formatting 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-glue 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-macros 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-macros-impl 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-math 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-p2p 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-parallel 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-resolver 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-runtime 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-runtime-macros 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-storage 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-stream 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 commonware-utils 2026.11.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/d3966e7189e9043e3a012eeed133c6c0f32538d4/LICENSE-MIT
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/iverc/commonware-upstream/blob/3119000eb5d7ead83ee0ebc0d35e20812314a859/LICENSE-MIT
 
 const-hex 1.19.1 | MIT OR Apache-2.0
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
@@ -1618,56 +1622,56 @@ vcpkg 0.2.15 | MIT/Apache-2.0
   60c93a31f490375aadf64098b75f10715010379541021e00261045d7800611d3  LICENSE-APACHE
   016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc  LICENSE-MIT
 
-vera-app 0.2.0 | MIT
+vera-app 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-backend 0.2.0 | MIT
+vera-backend 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-cli 0.2.0 | MIT
+vera-cli 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-client 0.2.0 | MIT
+vera-client 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-config 0.2.0 | MIT
+vera-config 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-consensus 0.2.0 | MIT
+vera-consensus 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-crypto 0.2.0 | MIT
+vera-crypto 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-domain 0.2.0 | MIT
+vera-domain 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-executor 0.2.0 | MIT
+vera-executor 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-genesis 0.2.0 | MIT
+vera-genesis 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-identity 0.2.0 | Apache-2.0 OR MIT
+vera-identity 0.3.0 | Apache-2.0 OR MIT
   5adb10269dde2c65f174ce3e2d2e877e70bd3f525ec9f9e0888af53588f73bd5  LICENSE-APACHE
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-indexer 0.2.0 | MIT
+vera-indexer 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-jsonrpc 0.2.0 | MIT
+vera-jsonrpc 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-modules 0.2.0 | MIT
+vera-modules 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-node 0.2.0 | MIT
+vera-node 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-permission 0.2.0 | MIT
+vera-permission 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-verad 0.2.0 | MIT
+verad 0.3.0 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
 version_check 0.9.5 | MIT/Apache-2.0
