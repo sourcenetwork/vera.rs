@@ -112,9 +112,9 @@ jq -es --arg rev "$COMMONWARE_REV" '
 
 For crates.io qualification, repeat the graph check with the registry source
 `registry+https://github.com/rust-lang/crates.io-index` in place of the fork.
-Run the [bounded handoff model](../proofs/README.md) and retain the safety
-result, the two expected safety counterexamples, and the successor-finalization
-witness alongside the runtime evidence.
+Run the [bounded handoff and epoch transition models](../proofs/README.md).
+Retain the safety results, the expected counterexamples with guards disabled,
+and the successor-finalization witnesses alongside the runtime evidence.
 
 Run each command from the named repository. Save its output with the revision
 and lockfile digest for that checkout.
