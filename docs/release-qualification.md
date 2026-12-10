@@ -79,6 +79,14 @@ lockfile. The signer restart regression passed in 7.80 seconds on the same
 daemon. The development daemon SHA-256 was
 `f50c0763d0635b1c4a7952f63e0237155077613eb73af9cf9ea15036f237dd22`.
 
+Both checks then passed from the same Gents test binary at
+`1a66315fe8555ccc6cf51c7f30ebd66f07a078ba` with DefraDB `d5aa718f2`,
+Vera `20b3b58b89`, and Commonware `d3966e7189`. The resolved Gents lockfile
+SHA-256 matched the value above. The stopped two-device case took 195.54
+seconds and the four-validator harness took 85.82 seconds, including its
+17.14-second external Gents subprocess. The two cases ran concurrently on
+one host.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
