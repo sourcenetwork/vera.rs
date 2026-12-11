@@ -2,28 +2,21 @@
 
 use std::path::{Path, PathBuf};
 
-use commonware_consensus::types::Epoch;
-use commonware_cryptography::{
-    Signer as _, bls12381::primitives::group::Share, ed25519::PublicKey,
-};
+use commonware_cryptography::ed25519::PublicKey;
 use vera_config::NodeConfig;
 use vera_genesis::{ValidatorConfig, VeraGenesis};
 use vera_modules::vera::administration::OperatorPolicy;
 
-use crate::{FileSecretStore, PeerSet};
+use crate::PeerSet;
 
-mod adopt;
-mod deployment;
 mod device_key;
 mod follow;
-mod keys;
+mod home;
 mod record;
 
-pub(crate) use adopt::{adopt_solo, export_solo};
-pub use deployment::SoloDeployment;
 pub use device_key::DeviceKey;
 pub(crate) use follow::follow_solo;
-pub use keys::SoloKeys;
+pub(crate) use home::{creator, prepare_home};
 pub(crate) use record::record_identity;
 
 /// Epoch length that leaves dealing slots for eight validators with default pipelined terms.
@@ -45,6 +38,8 @@ const PENDING_FILE: &str = "solo-genesis.pending";
 pub struct SoloGenesis {
     /// Deployment chain identifier.
     pub chain_id: u64,
+    /// Enable sealed bulletin operations at genesis.
+    pub sealed_bulletin: bool,
     /// The account's administrative keys; they authorize later membership changes.
     pub operators: OperatorPolicy,
     /// Genesis timestamp in Unix seconds, used only when the deployment is first created.
@@ -52,9 +47,18 @@ pub struct SoloGenesis {
     /// ACP policies the deployment starts with, under the owners and nonces given.
     pub policies: Vec<vera_modules::acp::PlacedPolicy>,
     /// Transport keys of the account's first devices, normally this device's
-    /// [`DeviceKey`] alone. Two listed devices approve a switch of the active
-    /// device; the operators admit and remove devices afterwards.
+    /// [`DeviceKey`] alone. A majority of the listed devices approves a
+    /// switch of the active device; the operators admit and remove devices
+    /// afterwards.
     pub devices: Vec<PublicKey>,
+}
+
+impl SoloGenesis {
+    /// The identity a home's genesis `record` was created with, its creator
+    /// among the devices: what a device that joins the home configures.
+    pub fn of_record(record: &[u8]) -> Result<Self, SoloError> {
+        record::record_identity(record)
+    }
 }
 
 /// Failure to create or reopen a single-validator deployment.
@@ -97,49 +101,47 @@ pub enum SoloError {
     ShareMismatch,
 }
 
-/// Create the deployment in `config.data_dir`, or reopen the one already there.
-///
-/// The first call deals the consensus share from operating-system randomness and
-/// records the genesis. Later calls reuse both and reject a different identity.
-/// A first call interrupted before the genesis is published is finished by the next.
-pub fn prepare_solo(
-    config: &NodeConfig,
-    identity: &SoloGenesis,
-) -> Result<(VeraGenesis, PeerSet), SoloError> {
-    let directory = &config.data_dir;
-    std::fs::create_dir_all(directory).map_err(|source| io(directory, source))?;
-    let key = config.validator_key()?;
-    let local = key.public_key();
-    let listen = listen_address(config)?;
-    let store = FileSecretStore::load(directory.join("secrets.json"))
-        .map_err(|error| SoloError::Share(format!("{error:#}")))?;
-    let stored = directory.join(GENESIS_FILE);
-    if !stored.exists() {
-        let pending = directory.join(PENDING_FILE);
-        if store.has_shares() {
-            if !pending.exists() {
-                return Err(SoloError::Incomplete(
-                    "consensus shares exist without a genesis",
-                ));
-            }
-        } else {
-            create(config, identity, &local, &store, &pending)?;
-            #[cfg(feature = "fault-injection")]
-            crate::crash::point(directory, "solo-dealt");
-        }
-        std::fs::rename(&pending, &stored).map_err(|source| io(&stored, source))?;
-        vera_cli::sync_parent(&stored).map_err(|source| io(directory, source))?;
+/// Public bootstrap material read from an initialized embedded deployment.
+#[derive(Debug)]
+pub struct SoloPublicGenesis {
+    /// Genesis record as stored by the validator.
+    pub record: Vec<u8>,
+    /// Native genesis block identifier.
+    pub genesis_id: [u8; 32],
+    /// Deployed chain identifier.
+    pub chain_id: u64,
+    /// Number of blocks in each epoch, as recorded in genesis.
+    pub blocks_per_epoch: std::num::NonZeroU64,
+    /// Historical finality key.
+    pub consensus_key: vera_domain::ConsensusPublicKey,
+}
+
+impl SoloPublicGenesis {
+    /// Read the deployment configuration without opening any validator credentials.
+    pub fn identity(&self) -> Result<SoloGenesis, SoloError> {
+        record_identity(&self.record)
     }
-    let genesis =
-        VeraGenesis::load(&stored).map_err(|error| SoloError::Genesis(error.to_string()))?;
-    check_identity(&genesis, identity, &local)?;
-    if !store.has_shares() {
-        return Err(SoloError::Incomplete("consensus share is missing"));
-    }
-    genesis
-        .validate_timestamp()
+}
+
+/// Read and verify the installed solo genesis without opening its consensus secrets.
+pub fn read_solo_public_genesis(directory: &Path) -> Result<SoloPublicGenesis, SoloError> {
+    let path = directory.join(GENESIS_FILE);
+    let record = std::fs::read(&path).map_err(|source| io(&path, source))?;
+    let genesis = record::decode(&record)?;
+    let epoch = genesis
+        .decode_epoch_info()
+        .map_err(|error| SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| SoloError::Genesis("genesis record is missing epoch info".into()))?;
+    let genesis_id = crate::native_genesis::stored_id(directory, &genesis)
         .map_err(|error| SoloError::Genesis(error.to_string()))?;
-    Ok((genesis, lone_peer(local, listen)))
+    Ok(SoloPublicGenesis {
+        record,
+        genesis_id: genesis_id.0,
+        chain_id: genesis.chain_id,
+        blocks_per_epoch: std::num::NonZeroU64::new(genesis.blocks_per_epoch)
+            .ok_or_else(|| SoloError::Genesis("genesis epoch length is zero".into()))?,
+        consensus_key: *epoch.output.public().public(),
+    })
 }
 
 /// Refuse a genesis that is not `identity`'s deployment validated by `local`.
@@ -156,6 +158,9 @@ fn check_identity(
     }
     if genesis.placed_policies != identity.policies {
         return Err(SoloError::Mismatch("seeded policies"));
+    }
+    if genesis.sealed_bulletin != identity.sealed_bulletin {
+        return Err(SoloError::Mismatch("sealed bulletin setting"));
     }
     if genesis.devices != record::device_keys(&identity.devices) {
         return Err(SoloError::Mismatch("devices"));
@@ -182,72 +187,6 @@ fn listen_address(config: &NodeConfig) -> Result<std::net::SocketAddr, SoloError
         .listen_addr
         .parse()
         .map_err(|_| SoloError::ListenAddress(config.network.listen_addr.clone()))
-}
-
-/// Deal a share and record the genesis it belongs to under its pending name.
-///
-/// The pending genesis is durable before the share, so a start interrupted
-/// after the share is stored still finds the genesis that share was dealt for;
-/// one interrupted earlier holds no share and deals again.
-fn create(
-    config: &NodeConfig,
-    identity: &SoloGenesis,
-    local: &PublicKey,
-    store: &FileSecretStore,
-    pending: &Path,
-) -> Result<(), SoloError> {
-    let (genesis, share) = deal(identity, local, &config.network.listen_addr)?;
-    vera_cli::write_durable(pending, &encode(&genesis)?).map_err(|source| io(pending, source))?;
-    store
-        .put_initial_share(Epoch::zero(), share)
-        .map_err(|error| SoloError::Share(format!("{error:#}")))
-}
-
-/// The genesis of a new deployment validated by `local`, with its only share.
-fn deal(
-    identity: &SoloGenesis,
-    local: &PublicKey,
-    listen_addr: &str,
-) -> Result<(VeraGenesis, Share), SoloError> {
-    identity
-        .operators
-        .validate()
-        .map_err(|error| SoloError::Genesis(error.to_string()))?;
-    // Compiled before anything is stored: a stored seed list fixes the
-    // deployment's identity, so a refused one could not be corrected in place.
-    vera_modules::ModuleState::default()
-        .acp
-        .initialize_placed_policies(&identity.policies)
-        .map_err(|error| SoloError::Policies(error.to_string()))?;
-    let (epoch_info, shares) = crate::bootstrap::random_setup([local.clone()])
-        .map_err(|error| SoloError::Share(format!("{error:#}")))?;
-    let share = shares
-        .get_value(local)
-        .cloned()
-        .ok_or_else(|| SoloError::Share("dealer produced no share".into()))?;
-    let genesis = VeraGenesis {
-        chain_id: identity.chain_id,
-        operators: Some(identity.operators.clone()),
-        timestamp: identity.timestamp,
-        devices: record::device_keys(&identity.devices),
-        validators: vec![validator(local, listen_addr)],
-        policies: Vec::new(),
-        placed_policies: identity.policies.clone(),
-        node_demerits: Vec::new(),
-        epoch_info: Some(crate::epoch_info_hex(&epoch_info)),
-        blocks_per_epoch: SOLO_BLOCKS_PER_EPOCH,
-        simplex: vera_domain::SimplexParameters {
-            stall_timeout_ms: SOLO_STALL_TIMEOUT_MS,
-            ..Default::default()
-        },
-        // A lone validator proposes every block from its own clock, and
-        // an idle or paused device must not fall behind it.
-        timestamp_step_secs: Some(u64::MAX),
-    };
-    genesis
-        .device_keys()
-        .map_err(|error| SoloError::Genesis(error.to_string()))?;
-    Ok((genesis, share))
 }
 
 fn encode(genesis: &VeraGenesis) -> Result<Vec<u8>, SoloError> {

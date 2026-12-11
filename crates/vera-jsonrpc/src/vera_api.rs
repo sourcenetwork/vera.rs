@@ -40,6 +40,10 @@ use crate::{
 /// `Ok(None)` means the revision has no finalization certificate yet.
 pub type LightBlockLookup = Arc<dyn Fn(u64) -> Result<Option<LightBlock>, RpcError> + Send + Sync>;
 
+/// Lookup of authenticated committee proof records retained by this node.
+pub type Mldsa65EvidenceLookup =
+    Arc<dyn Fn(u64) -> Result<Option<RecordResponse>, RpcError> + Send + Sync>;
+
 /// Proof that the revision at the first height is an ancestor of the revision
 /// at the second, built from durable history on a bounded blocking worker.
 pub type AncestryProofLookup =
@@ -52,6 +56,70 @@ pub type ReceiptProofLookup = Arc<
         + Send
         + Sync,
 >;
+
+/// Answer a signed term query using the server's bound listener address.
+#[cfg(feature = "post-quantum")]
+pub type HybridTermQueryCallback = Arc<
+    dyn Fn(
+            std::net::SocketAddr,
+            vera_domain::HybridTermQuery,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<serde_json::Value, RpcError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(feature = "post-quantum")]
+pub(crate) struct HybridTermApiImpl {
+    pub(crate) state: NodeState,
+    pub(crate) query: Option<(std::net::SocketAddr, HybridTermQueryCallback)>,
+}
+
+/// Public evidence for independently verifying an accepted hybrid term.
+#[cfg(feature = "post-quantum")]
+#[rpc(server, namespace = "vera")]
+pub(crate) trait HybridTermApi {
+    /// Return the latest accepted hybrid term and its exact-cut credentials.
+    #[method(name = "getHybridTermCertificate")]
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>>;
+
+    /// Return the active holder's authorization and a challenge-bound RPC route.
+    #[method(name = "answerHybridTermQuery")]
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value>;
+}
+
+#[cfg(feature = "post-quantum")]
+#[jsonrpsee::core::async_trait]
+impl HybridTermApiServer for HybridTermApiImpl {
+    fn hybrid_term_certificate(&self) -> RpcResult<Option<vera_permission::CertifiedHybridTerm>> {
+        let certificate = self.state.hybrid_term_certificate();
+        if let Some(certificate) = &certificate {
+            vera_permission::encoded_size(
+                certificate,
+                vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES - 1024,
+            )
+            .map_err(permission::request_error)?;
+        }
+        Ok(certificate)
+    }
+
+    async fn answer_hybrid_term_query(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> RpcResult<serde_json::Value> {
+        let (address, answer) = self.query.as_ref().ok_or_else(|| {
+            jsonrpsee::types::ErrorObjectOwned::owned(
+                crate::error_codes::RESOURCE_UNAVAILABLE,
+                "hybrid term query requires a dialable RPC listener",
+                None::<()>,
+            )
+        })?;
+        Ok(answer(*address, query).await?)
+    }
+}
 
 /// Vera-specific JSON-RPC API trait.
 ///
@@ -164,6 +232,32 @@ pub trait VeraApi {
         minimum_height: U64,
     ) -> RpcResult<RecordResponse>;
 
+    /// Capture a device credential batch at the exact current finalized cut.
+    #[method(name = "getHybridTermEvidence")]
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence>;
+
+    /// Return a retained ML-DSA proof for an exact committee epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// committee evidence. `verad` serves the committee evidence it retains once
+    /// it runs ML-DSA-65 finality.
+    #[method(name = "getMldsa65CommitteeEvidence")]
+    async fn get_mldsa65_committee_evidence(&self, epoch: U64)
+    -> RpcResult<Option<RecordResponse>>;
+
+    /// Return a retained proof for the exact validator transport epoch.
+    ///
+    /// Answers null when the node holds no proof for the epoch or serves no
+    /// transport evidence. `verad` serves the transport evidence it retains once
+    /// it runs ML-DSA-65 finality.
+    #[method(name = "getMldsa65TransportEvidence")]
+    async fn get_mldsa65_transport_evidence(&self, epoch: U64)
+    -> RpcResult<Option<RecordResponse>>;
+
     /// Capture every native record under a prefix with its finalized revision.
     #[method(name = "getCurrentPrefixProof")]
     async fn get_current_prefix_proof(
@@ -237,6 +331,8 @@ pub struct VeraApiImpl {
     native_modules: Option<vera_backend::native::NativeStateSet>,
     light_block_index: Option<Arc<LightBlockIndex>>,
     light_block_lookup: Option<LightBlockLookup>,
+    mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
+    transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     ancestry_proof_lookup: Option<AncestryProofLookup>,
     receipt_proof_lookup: Option<ReceiptProofLookup>,
     archive: Option<crate::ArchiveReader>,
@@ -269,6 +365,8 @@ impl VeraApiImpl {
             native_modules: None,
             light_block_index: None,
             light_block_lookup: None,
+            mldsa65_evidence_lookup: None,
+            transport_evidence_lookup: None,
             ancestry_proof_lookup: None,
             receipt_proof_lookup: None,
             archive: None,
@@ -322,6 +420,43 @@ impl VeraApiImpl {
         self
     }
 
+    /// Serve retained ML-DSA activation and successor proofs.
+    #[must_use]
+    pub fn with_mldsa65_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.mldsa65_evidence_lookup = Some(lookup);
+        self
+    }
+
+    /// Serve retained validator transport proofs.
+    #[must_use]
+    pub fn with_transport_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.transport_evidence_lookup = Some(lookup);
+        self
+    }
+
+    async fn archived_mldsa65_proof(
+        &self,
+        lookup: Option<&Mldsa65EvidenceLookup>,
+        epoch: u64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        let Some(lookup) = lookup.cloned() else {
+            return Ok(None);
+        };
+        let permit = self.state.light_lookup_permit()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let evidence = lookup(epoch)?;
+            if let Some(evidence) = &evidence {
+                vera_permission::encoded_size(evidence, vera_permission::RECORD_RESPONSE_BYTES)
+                    .map_err(|error| RpcError::Internal(error.to_string()))?;
+            }
+            Ok::<_, RpcError>(evidence)
+        })
+        .await
+        .map_err(|error| RpcError::Internal(format!("proof archive lookup failed: {error}")))?
+        .map_err(Into::into)
+    }
+
     /// Serve ancestry proofs from durable history.
     #[must_use]
     pub fn with_ancestry_proof_lookup(mut self, lookup: AncestryProofLookup) -> Self {
@@ -359,16 +494,13 @@ impl VeraApiServer for VeraApiImpl {
             .first()
             .ok_or_else(|| RpcError::InvalidTransaction("empty transaction".into()))?;
 
-        if !vera_domain::NativeTx::is_native_tx(*first) {
-            return Err(RpcError::InvalidTransaction(
-                "not a native transaction (expected 0x45 prefix)".into(),
-            )
-            .into());
+        if !vera_domain::NativeRequest::is_request_type(*first) {
+            return Err(RpcError::InvalidTransaction("not a native transaction".into()).into());
         }
 
-        let ntx = vera_domain::NativeTx::decode_wire(&data)
+        let ntx = vera_domain::NativeRequest::decode_wire(&data)
             .map_err(|e| RpcError::InvalidTransaction(format!("native tx decode: {e}")))?;
-        let tx_hash = ntx.tx_id().0;
+        let tx_hash = ntx.native().tx_id().0;
 
         if let Some(ref submit) = self.tx_submit {
             match submit(data).await {
@@ -509,6 +641,31 @@ impl VeraApiServer for VeraApiImpl {
     ) -> RpcResult<RecordResponse> {
         let _request = self.state.permission_read_permit()?;
         self.current_record_proof(module, &key, minimum_height.to())
+            .await
+    }
+
+    async fn get_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence> {
+        let _request = self.state.permission_read_permit()?;
+        self.current_hybrid_term_evidence(cut, devices).await
+    }
+
+    async fn get_mldsa65_committee_evidence(
+        &self,
+        epoch: U64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        self.archived_mldsa65_proof(self.mldsa65_evidence_lookup.as_ref(), epoch.to())
+            .await
+    }
+
+    async fn get_mldsa65_transport_evidence(
+        &self,
+        epoch: U64,
+    ) -> RpcResult<Option<RecordResponse>> {
+        self.archived_mldsa65_proof(self.transport_evidence_lookup.as_ref(), epoch.to())
             .await
     }
 

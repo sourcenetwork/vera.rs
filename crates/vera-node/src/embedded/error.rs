@@ -9,9 +9,17 @@ pub enum EmbedError {
     /// The device does not switch, or may not start in the role configured.
     #[error(transparent)]
     Term(#[from] crate::TermRefusal),
+    /// The data directory was written under a format version this build does
+    /// not run, such as the state layout of an earlier Commonware. Nothing in
+    /// it was changed.
+    #[error(transparent)]
+    UnsupportedVersion(#[from] vera_domain::UnsupportedVersion),
     /// The configuration cannot run.
     #[error("invalid configuration: {0}")]
     Config(&'static str),
+    /// The device's own voter key could not be generated or read.
+    #[error(transparent)]
+    VoterKey(#[from] crate::VoterKeyError),
     /// A running node refused a new set of devices.
     #[error(transparent)]
     Devices(#[from] crate::DeviceRefusal),

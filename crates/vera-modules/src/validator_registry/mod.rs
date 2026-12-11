@@ -10,11 +10,13 @@ mod commands;
 /// Registry error types.
 pub mod error;
 mod record;
+mod replacement;
 /// Registry domain types.
 pub mod types;
 
 pub use address_update::address_update_digest;
-pub use record::{MAX_P2P_ADDRESS_LEN, MemberRecord, validate_p2p_address};
+pub use record::{MAX_P2P_ADDRESS_LEN, MemberRecord, member_key, validate_p2p_address};
+pub use replacement::consensus_address;
 
 /// Module address the registry is called at.
 pub const ADDRESS: Address = {

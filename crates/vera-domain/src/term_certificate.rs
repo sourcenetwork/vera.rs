@@ -61,6 +61,24 @@ impl TermChange {
         ])
         .0
     }
+
+    /// Whether a block at `height` may carry `term` once this change is
+    /// accepted: above the cut, no term below this change's.
+    #[must_use]
+    pub const fn admits(&self, height: u64, term: u64) -> bool {
+        height <= self.cut.height || term >= self.term
+    }
+
+    /// Whether a block a verifier accepted earlier is still part of the
+    /// chain this change's term builds on.
+    ///
+    /// A block above the cut, or another block at the cut's height, was
+    /// finalized by the device that was replaced and is void. A block below
+    /// the cut cannot be judged from the certificate.
+    #[must_use]
+    pub fn keeps(&self, height: u64, block: &B256) -> bool {
+        height < self.cut.height || (height == self.cut.height && *block == self.cut.block)
+    }
 }
 
 /// One operator's signature over [`TermChange::signing_digest`].
@@ -127,7 +145,8 @@ impl TryFrom<PasskeyFields> for TermPasskeyAssertion {
 }
 
 /// A term change approved in one of two ways: under the deployment's
-/// operator policy, or by [`crate::TERM_DEVICE_APPROVALS`] of its devices.
+/// operator policy, or by a majority of its devices
+/// ([`crate::term_device_quorum`]).
 ///
 /// Neither the policy nor the device list is part of the certificate. A
 /// verifier reads them from state it has verified and passes them to
@@ -170,11 +189,14 @@ pub enum TermError {
     /// The certificate carries operator approvals and device approvals.
     #[error("term certificate is approved by operators and by devices")]
     Mixed,
-    /// Too few device approvals, more than [`crate::MAX_TERM_DEVICE_APPROVALS`], or
-    /// a device listed twice or out of order.
+    /// Fewer device approvals than a majority of the devices that count at
+    /// the cut ([`crate::term_device_quorum`]), more than
+    /// [`crate::MAX_TERM_DEVICE_APPROVALS`], or a device listed twice or out
+    /// of order.
     #[error("term certificate needs {required} device approvals in ascending device order")]
     Devices {
-        /// Device approvals a certificate requires.
+        /// Device approvals the certificate requires: a majority of the
+        /// devices that count at its cut, at least two.
         required: usize,
     },
     /// A device approval is by a device that does not count for the
@@ -184,6 +206,22 @@ pub enum TermError {
     /// Devices approved a holder that is not a device that counts.
     #[error("devices approved the holder {0}, which is not a device that counts")]
     Holder(B256),
+    /// Device approvals for a term after a hybrid term: from the first
+    /// hybrid term on, devices approve with hybrid approvals only.
+    #[error("devices approve a term after hybrid term {term} only with hybrid approvals")]
+    AfterHybridTerm {
+        /// The hybrid term the verifier holds.
+        term: u64,
+    },
+    /// Device approvals while every listed device holds an enrolled
+    /// transport key: such devices approve with hybrid approvals only.
+    #[error(
+        "all {listed} listed devices hold transport keys and approve only with hybrid approvals"
+    )]
+    HybridDevices {
+        /// Devices the list holds, every one with a transport key.
+        listed: usize,
+    },
 }
 
 impl TermCertificate {
@@ -216,10 +254,11 @@ impl TermCertificate {
     /// and any passkey assertion, against the policy's key at the approval's
     /// signer index.
     ///
-    /// A certificate with device approvals verifies when at least
-    /// [`crate::TERM_DEVICE_APPROVALS`] devices signed
-    /// [`TermChange::device_digest`] and `device` says that each of them and
-    /// the holder count for the certificate.
+    /// A certificate with device approvals verifies when a majority of the
+    /// `counting` devices that count at its cut
+    /// ([`crate::term_device_quorum`]) signed [`TermChange::device_digest`]
+    /// and `device` says that each of them and the holder count for the
+    /// certificate.
     ///
     /// Either way every listed approval must verify, not only as many as are
     /// required.
@@ -229,6 +268,7 @@ impl TermCertificate {
         threshold: u16,
         operators: usize,
         mut approved: impl FnMut(&TermApproval, &[u8; 32]) -> bool,
+        counting: usize,
         device: impl FnMut(&B256) -> bool,
     ) -> Result<(), TermError> {
         if self.change.genesis_id != *genesis_id {
@@ -241,7 +281,7 @@ impl TermCertificate {
             if !self.approvals.is_empty() {
                 return Err(TermError::Mixed);
             }
-            return self.verify_devices(device);
+            return self.verify_devices(counting, device);
         }
         if threshold == 0
             || self.approvals.len() < usize::from(threshold)
@@ -262,11 +302,23 @@ impl TermCertificate {
         Ok(())
     }
 
+    /// Refuse this certificate as the successor of the hybrid term `held`
+    /// when devices approve it. An operator certificate may follow a hybrid
+    /// term: the account key settles a contest and recovers a home that lost
+    /// its device majority, as it does before the first hybrid term.
+    pub const fn check_after_hybrid(&self, held: u64) -> Result<(), TermError> {
+        if self.devices.is_empty() {
+            Ok(())
+        } else {
+            Err(TermError::AfterHybridTerm { term: held })
+        }
+    }
+
     /// Whether a block at `height` may carry `term` once this certificate is
     /// accepted: above the cut, no term below the certificate's.
     #[must_use]
     pub const fn admits(&self, height: u64, term: u64) -> bool {
-        height <= self.change.cut.height || term >= self.change.term
+        self.change.admits(height, term)
     }
 
     /// Whether a block a verifier accepted earlier is still part of the
@@ -277,8 +329,7 @@ impl TermCertificate {
     /// the cut cannot be judged from the certificate.
     #[must_use]
     pub fn keeps(&self, height: u64, block: &B256) -> bool {
-        height < self.change.cut.height
-            || (height == self.change.cut.height && *block == self.change.cut.block)
+        self.change.keeps(height, block)
     }
 }
 

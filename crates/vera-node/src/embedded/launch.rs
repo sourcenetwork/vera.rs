@@ -8,7 +8,7 @@ use std::{
 
 use commonware_runtime::Runner as _;
 use tokio::sync::oneshot;
-use vera_domain::{ConsensusPublicKey, PublicKey};
+use vera_domain::{ConsensusPublicKey, PublicKey, UnsupportedVersion};
 use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
@@ -17,7 +17,7 @@ use super::{
     rpc_socket::RpcSocket, thread::NodeThread,
 };
 use crate::{
-    NodeOptions, NodeSettings, RpcMode, SoloDeployment, TermRefusal, WatchdogMode,
+    NodeOptions, NodeSettings, RpcMode, TermRefusal, WatchdogMode,
     term::{TermControl, device_id},
 };
 
@@ -42,10 +42,12 @@ pub(super) struct Launched {
     pub(super) identity: PublicKey,
     pub(super) backup: bool,
     pub(super) data_dir: PathBuf,
-    pub(super) deployment: Option<SoloDeployment>,
     pub(super) config: Box<EmbeddedConfig>,
     pub(super) term: TermControl,
     pub(super) thread: NodeThread,
+    /// The committees the node verified, for the host's switching checks.
+    pub(super) committees: crate::home_committees::HomeCommittees,
+    pub(super) cut_offs: crate::TransportCutOffs,
 }
 
 /// Check `config`, claim its directory and start the node's thread.
@@ -64,45 +66,71 @@ pub(super) fn launch(
     let mut node_config = config.node_config();
     let mut configured = Box::new(config.clone());
     super::refuse_role(&config)?;
-    if matches!(config.role, DeviceRole::Backup(_)) && config.deployment.is_some() {
-        return Err(EmbedError::Config("a backup takes no key material"));
-    }
-    let (genesis, peers, backup) = match (&config.role, &config.deployment) {
-        (DeviceRole::Backup(backup), _) => {
-            let (genesis, peers) = crate::solo::follow_solo(
-                &node_config,
-                &config.genesis,
-                &backup.record,
-                backup.active,
-            )?;
-            let key = match (&backup.transport_key, &config.switching) {
-                (Some(key), _) => key.clone(),
-                (None, Some(switching)) => switching.device_key.clone(),
-                (None, None) => crate::DeviceKey::load_or_create(&config.data_dir)?,
-            };
-            (genesis, peers, Some(key))
-        }
-        (DeviceRole::Active, Some(deployment)) => {
-            let (genesis, peers) =
-                crate::solo::adopt_solo(&node_config, &config.genesis, deployment)?;
-            (genesis, peers, None)
-        }
-        (DeviceRole::Active, None) => {
-            let (genesis, peers) = crate::prepare_solo(&node_config, &config.genesis)?;
-            (genesis, peers, None)
-        }
-    };
-    let is_backup = backup.is_some();
     let claim = directory::claim(&config.data_dir)?;
     // Nothing below may touch a directory another node runs on.
     let storage = config.data_dir.join("commonware");
     if storage.is_dir() {
         directory::refuse_held(&storage)?;
     }
+    // A device runs under its own key in either role: the key the account's
+    // other devices list for it, which the home's committee lists with the
+    // device's own voter key.
+    let device = match (&config.role, &config.switching) {
+        (DeviceRole::Backup(backup), _) if backup.transport_key.is_some() => {
+            backup.transport_key.clone().expect("checked above")
+        }
+        (_, Some(switching)) => switching.device_key.clone(),
+        (_, None) => crate::DeviceKey::load_or_create(&config.data_dir)?,
+    };
+    let (genesis, peers, backup, home) = match &config.role {
+        DeviceRole::Backup(backup) => {
+            let (genesis, peers) = crate::solo::follow_solo(
+                &node_config,
+                &config.genesis,
+                &backup.record,
+                backup.active,
+            )?;
+            let peers = holder_route(
+                &config.data_dir,
+                &genesis,
+                peers,
+                &device,
+                backup.active,
+                config
+                    .switching
+                    .as_ref()
+                    .map_or(&[][..], |switching| switching.devices.as_slice()),
+            )?;
+            (genesis, peers, Some(device), None)
+        }
+        DeviceRole::Active => {
+            let (genesis, peers) =
+                crate::solo::prepare_home(&node_config, &config.genesis, &device)?;
+            // Refused before the consensus storage exists: term 0 is the
+            // creator's, a later term its certificate's holder's.
+            let holders = crate::term::TermHolders::new(
+                crate::solo::creator(&genesis)?,
+                crate::term::TermRecord::load(&config.data_dir)?.deciding(),
+            )
+            .map_err(|_| EmbedError::Config("the stored term names an invalid holder key"))?;
+            if *holders.current() != device.public_key() {
+                return Err(TermRefusal::NotCertified.into());
+            }
+            (genesis, peers, None, Some(device))
+        }
+    };
+    let is_backup = backup.is_some();
     let p2p = P2pReservation::bind(config.p2p_listen)?;
     // A restart in place binds the port this start chose.
     node_config.network.listen_addr = p2p.address().to_string();
     configured.p2p_listen = p2p.address();
+    let consensus_key = *genesis
+        .decode_epoch_info()
+        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
+        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
+        .output
+        .public()
+        .public();
     crate::term::settle_role(&config.data_dir, is_backup)?;
     if is_backup {
         let this = config
@@ -111,17 +139,11 @@ pub(super) fn launch(
             .map(|switching| device_id(&switching.device_key.public_key()));
         crate::term::rewind(&config.data_dir, this, config.history_memory)?;
     }
-    let identity = backup.as_ref().map_or_else(
-        || peers.participants[0].clone(),
-        crate::DeviceKey::public_key,
-    );
-    let consensus_key = *genesis
-        .decode_epoch_info()
-        .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
-        .ok_or_else(|| crate::SoloError::Genesis("missing epoch information".into()))?
-        .output
-        .public()
-        .public();
+    let identity = backup
+        .as_ref()
+        .or(home.as_ref())
+        .map(crate::DeviceKey::public_key)
+        .expect("a device runs under its own key");
     let verification_threads = std::num::NonZeroUsize::new(threads.verification);
     if threads.workers == 0 || threads.max_blocking == 0 || verification_threads.is_none() {
         return Err(EmbedError::Config("thread counts must be nonzero"));
@@ -174,6 +196,8 @@ pub(super) fn launch(
     let (stop_tx, stop_rx) = oneshot::channel();
     let (exit_tx, exit_rx) = oneshot::channel();
     let hold = crate::ProposalHold::default();
+    let committees = crate::home_committees::HomeCommittees::default();
+    let cut_offs = crate::TransportCutOffs::default();
     let (term, seat) = TermControl::new();
     // The list stays empty until the node has read its state, which may
     // hold a device the host names as removed. Backups do not connect to
@@ -201,19 +225,19 @@ pub(super) fn launch(
         history_memory: Some(config.history_memory),
         sizing: config.sizing,
         hold: Some(hold.clone()),
-        keys: config
-            .deployment
-            .as_ref()
-            .map(|deployment| deployment.keys().clone()),
+        home,
+        committees: committees.clone(),
         devices,
         roster: Some(roster.clone()),
         backup,
         switching: config.switching,
+        transport: config.transport,
+        finality_pin: config.finality_pin,
         term: Some(seat),
+        cut_offs: cut_offs.clone(),
     };
     let thread_setup = config.thread_setup;
     let data_dir = config.data_dir.clone();
-    let deployment = config.deployment;
     let storage = config.data_dir.join("commonware");
     std::fs::create_dir_all(&storage).map_err(|source| crate::SoloError::Io {
         path: storage.clone(),
@@ -253,7 +277,10 @@ pub(super) fn launch(
                             Ok(()) => EmbedError::Stopped("node actors exited".into()),
                             Err(error) => match error.downcast::<TermRefusal>() {
                                 Ok(refusal) => EmbedError::Term(refusal),
-                                Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                Err(error) => match error.downcast::<UnsupportedVersion>() {
+                                    Ok(version) => EmbedError::UnsupportedVersion(version),
+                                    Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                },
                             },
                         })
                     };
@@ -301,12 +328,51 @@ pub(super) fn launch(
         identity,
         backup: is_backup,
         data_dir,
-        deployment,
         config: configured,
         term,
         thread: NodeThread::new(stop_tx, exit_rx, handle),
+        committees,
+        cut_offs,
     };
     Ok((launched, ready_rx))
+}
+
+/// Reach the device that holds the stored term, or the home's creator, which
+/// holds term 0, under its device key at the address the host gave.
+fn holder_route(
+    directory: &std::path::Path,
+    genesis: &VeraGenesis,
+    mut peers: crate::PeerSet,
+    this: &crate::DeviceKey,
+    active: SocketAddr,
+    devices: &[crate::Device],
+) -> Result<crate::PeerSet, EmbedError> {
+    use commonware_codec::DecodeExt as _;
+    let record = crate::term::TermRecord::load(directory)?;
+    let holder = record.deciding().map_or_else(
+        || crate::solo::creator(genesis).ok(),
+        |certificate| {
+            PublicKey::decode(commonware_codec::Copying(
+                certificate.change().holder.as_slice(),
+            ))
+            .ok()
+        },
+    );
+    // A device that held the term it knows of follows the device listening
+    // where it was told the active device is.
+    let holder = holder
+        .filter(|holder| *holder != this.public_key())
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|device| device.address == active)
+                .map(|device| device.key.clone())
+        });
+    if let Some(holder) = holder {
+        peers.participants = vec![holder.clone()];
+        peers.bootstrappers = vec![(holder, active)];
+    }
+    Ok(peers)
 }
 
 /// How a node ended, from whether its runtime unwound and the result its root

@@ -37,6 +37,7 @@ fn free_address() -> SocketAddr {
 
 fn config(directory: &Path, chain_id: u64, account: &str) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,
@@ -79,7 +80,9 @@ async fn verified_receipt(node: &EmbeddedNode, submission: B256) -> ReceiptRespo
                 .await
                 .unwrap();
             if let Some(proof) = proof {
-                let receipt = proof.verify(submission, node.consensus_key()).unwrap();
+                let receipt = proof
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
+                    .unwrap();
                 assert!(receipt.success(), "policy creation must succeed");
                 return proof;
             }
@@ -90,8 +93,8 @@ async fn verified_receipt(node: &EmbeddedNode, submission: B256) -> ReceiptRespo
     .expect("certified receipt deadline")
 }
 
-fn height(proof: &ReceiptResponse, trusted: &vera_domain::ConsensusPublicKey) -> u64 {
-    vera_domain::verify_finalized_block(&proof.revision, trusted)
+fn height(proof: &ReceiptResponse, trusted: &support::HomeTrust) -> u64 {
+    vera_domain::FinalityTrust::finalized_block(trusted, &proof.revision)
         .unwrap()
         .height
 }
@@ -134,6 +137,7 @@ async fn solo_node_finalizes_native_writes_and_recovers_them_after_restart() {
         .await
         .unwrap();
     assert_eq!(*node.consensus_key(), trusted);
+    let trusted = support::HomeTrust::of(&node);
     let recovered = verified_receipt(&node, first).await;
     assert_eq!(height(&recovered, &trusted), height(&proof, &trusted));
     assert_eq!(sequence(&node, &signer).await, 1);
@@ -157,7 +161,11 @@ async fn two_deployments_share_a_process_without_sharing_trust() {
     let signer = BlsSigner::new(2u64.into(), 9402).unwrap();
     let submission = create_policy(&left, &signer, "left").await;
     let proof = verified_receipt(&left, submission).await;
-    assert!(proof.verify(submission, right.consensus_key()).is_err());
+    assert!(
+        proof
+            .verify_with_finality(submission, &support::HomeTrust::of(&right))
+            .is_err()
+    );
     let absent: Option<ReceiptResponse> = right
         .rpc()
         .request("vera_getReceiptProof", vec![json!(submission)])
@@ -386,7 +394,7 @@ fn a_host_without_an_async_runtime_follows_finalized_headers() {
     let block: vera_domain::LightBlock =
         block_on(rpc.request("vera_getLightBlock", vec![json!(second.height)])).unwrap();
     assert_eq!(
-        vera_domain::verify_finalized_block(&block, node.consensus_key())
+        vera_domain::FinalityTrust::finalized_block(&support::HomeTrust::of(&node), &block)
             .unwrap()
             .height,
         second.height
@@ -442,7 +450,7 @@ async fn a_rejected_request_does_not_stop_the_heartbeat() {
     .expect("certified receipt deadline");
     assert!(
         !rejected
-            .verify(submission, node.consensus_key())
+            .verify_with_finality(submission, &support::HomeTrust::of(&node))
             .unwrap()
             .success()
     );

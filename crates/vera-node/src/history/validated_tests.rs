@@ -298,6 +298,8 @@ async fn an_interrupted_append_never_leaves_the_validated_head_ahead_of_the_reco
     let history = FinalizedHistory {
         db: DB::open_for_test(directory.path(), env).unwrap(),
         head: Mutex::new((head.height, head.id())),
+        #[cfg(feature = "post-quantum")]
+        transition: None,
         metrics: None,
     };
     let next = next_heartbeat(&head);

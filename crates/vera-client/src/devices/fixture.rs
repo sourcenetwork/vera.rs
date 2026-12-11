@@ -5,7 +5,7 @@ use alloy_primitives::B256;
 use serde_json::Value;
 use vera_domain::{ConsensusPublicKey, ModuleId, testing::TestDeployment};
 use vera_modules::vera::administration::{AdministrationState, OperatorPolicy, STATE_KEY};
-use vera_modules::vera::devices::{DEVICE_PREFIX, DeviceRecord, device_key};
+use vera_modules::vera::devices::{DEVICE_PREFIX, DEVICE_RECORDS_PREFIX, DeviceRecord, device_key};
 use vera_permission::{PrefixProof, PrefixResponse, RecordProof, RecordResponse};
 
 use crate::client::stub::Reply;
@@ -34,6 +34,19 @@ pub(crate) fn record(device: u8, admitted: u64, removed: Option<u64>) -> (Vec<u8
     (device_key(&key(device).0), borsh::to_vec(&record).unwrap())
 }
 
+/// The transport key `device` enrolled for the admission [`record`] gives it.
+pub(crate) fn transport(device: u8) -> (Vec<u8>, Vec<u8>) {
+    let binding = vera_modules::vera::devices::DeviceTransportKey {
+        genesis_id: [7; 32],
+        admission: u64::from(device),
+        public_key: [device; vera_crypto::mldsa65::PUBLIC_KEY_BYTES],
+    };
+    (
+        vera_modules::vera::devices::device_transport_key(&key(device).0),
+        borsh::to_vec(&binding).unwrap(),
+    )
+}
+
 /// The secp256k1 key of the fixture's only operator.
 pub(crate) fn operator() -> k256::ecdsa::SigningKey {
     k256::ecdsa::SigningKey::from_bytes((&[11u8; 32]).into()).unwrap()
@@ -45,10 +58,20 @@ pub(crate) struct Certified {
     root: B256,
     administration: RecordProof,
     devices: PrefixProof,
+    device_records: PrefixProof,
+    #[cfg(feature = "post-quantum")]
+    records: Vec<RecordProof>,
 }
 
 impl Certified {
     pub(crate) fn new(records: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
+        Self::with_record_proofs(records, vec![])
+    }
+
+    pub(crate) fn with_record_proofs(
+        records: Vec<(Vec<u8>, Vec<u8>)>,
+        targets: Vec<Vec<u8>>,
+    ) -> Self {
         let state = AdministrationState {
             policy: OperatorPolicy {
                 threshold: 1,
@@ -60,12 +83,15 @@ impl Certified {
         let mut changes = vec![(STATE_KEY.to_vec(), Some(borsh::to_vec(&state).unwrap()))];
         changes.extend(records.into_iter().map(|(key, value)| (key, Some(value))));
         changes.sort();
-        let (root, administration, devices) = proofs(changes);
+        let (root, administration, [devices, device_records], _records) = proofs(changes, targets);
         Self {
             deployment: TestDeployment::new(7),
             root,
             administration,
             devices,
+            device_records,
+            #[cfg(feature = "post-quantum")]
+            records: _records,
         }
     }
 
@@ -80,6 +106,15 @@ impl Certified {
         self.deployment.light_block(&block)
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid_term_evidence(&self, height: u64, term: u64) -> crate::HybridTermEvidence {
+        crate::HybridTermEvidence {
+            revision: self.revision(height, term),
+            credentials: self.records.clone(),
+            devices: self.devices.clone(),
+        }
+    }
+
     /// The operator policy as served at a block at `height` in `term`.
     pub(crate) fn administration(&self, height: u64, term: u64) -> Reply {
         reply(&RecordResponse {
@@ -88,11 +123,11 @@ impl Certified {
         })
     }
 
-    /// The device list as served at a block at `height` in `term`.
+    /// The device records as served at a block at `height` in `term`.
     pub(crate) fn devices(&self, height: u64, term: u64) -> Reply {
         reply(&PrefixResponse {
             revision: self.revision(height, term),
-            prefix: self.devices.clone(),
+            prefix: self.device_records.clone(),
         })
     }
 }
@@ -107,8 +142,12 @@ pub(crate) fn minimum(request: &Value) -> u64 {
 }
 
 /// Commit `changes` to the identity partition and prove the administration
-/// record and the complete device prefix at the resulting root.
-fn proofs(changes: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> (B256, RecordProof, PrefixProof) {
+/// record, the complete device list and every device record at the
+/// resulting root.
+fn proofs(
+    changes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    targets: Vec<Vec<u8>>,
+) -> (B256, RecordProof, [PrefixProof; 2], Vec<RecordProof>) {
     std::thread::spawn(move || {
         use commonware_glue::stateful::db::DatabaseSet;
         use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
@@ -144,7 +183,20 @@ fn proofs(changes: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> (B256, RecordProof, Prefi
                     native::prefix_proof_at(databases, root, ModuleId::Vera, DEVICE_PREFIX)
                         .await
                         .unwrap();
-                (root, administration, devices)
+                let records =
+                    native::prefix_proof_at(databases, root, ModuleId::Vera, DEVICE_RECORDS_PREFIX)
+                        .await
+                        .unwrap();
+                let device_lists = [devices, records];
+                let mut records = Vec::with_capacity(targets.len());
+                for key in targets {
+                    records.push(
+                        native::record_proof_at(databases, root, ModuleId::Vera, &key)
+                            .await
+                            .unwrap(),
+                    );
+                }
+                (root, administration, device_lists, records)
             },
         )
     })

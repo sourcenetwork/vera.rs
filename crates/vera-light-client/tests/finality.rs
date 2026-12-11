@@ -1,5 +1,7 @@
 //! Finality, freshness and evidence checks against mock nodes serving certified revisions.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::B256;
@@ -368,6 +370,7 @@ fn respond(f: &Fixture, method: &str, params: &serde_json::Value) -> serde_json:
             .unwrap()
         }
         "vera_getReceiptProof" => serde_json::to_value(&f.receipts).unwrap(),
+        "vera_getMldsa65CommitteeEvidence" => serde_json::Value::Null,
         method => panic!("unexpected RPC: {method}"),
     }
 }
@@ -407,7 +410,7 @@ impl Server {
     }
 
     fn client(&self) -> ProofClient {
-        ProofClient::new(&self.url, &self.fixture.read().key).unwrap()
+        ProofClient::from_hex(&self.url, &self.fixture.read().key).unwrap()
     }
 }
 
@@ -455,7 +458,7 @@ async fn endpoint_cannot_supply_its_own_trust_key() {
     *server.fixture.write() = fixture(99);
     assert!(client.verified_state(HEIGHT).await.is_err());
     for key in ["", "xyz", "00", &"00".repeat(96)] {
-        assert!(ProofClient::new(&server.url, key).is_err());
+        assert!(ProofClient::from_hex(&server.url, key).is_err());
     }
 }
 
@@ -514,9 +517,15 @@ async fn forged_header_cannot_publish_a_root_or_seed_the_cache() {
         }
     });
     let key = server.fixture.read().key.clone();
-    let client = AcpLightClient::new_with_freshness(&server.url, &ws_url, &key, 10, UNHURRIED)
-        .await
-        .unwrap();
+    let client = AcpLightClient::new_with_freshness(
+        &server.url,
+        &ws_url,
+        vera_light_client::decode_consensus_key(&key).unwrap(),
+        10,
+        UNHURRIED,
+    )
+    .await
+    .unwrap();
     send.send(header.clone()).await.unwrap();
     assert!(
         client
@@ -824,7 +833,7 @@ async fn verify_permission_records(owner: &str) {
         ws.send(Message::Text(serde_json::json!({"jsonrpc":"2.0", "method":"vera_header", "params":{"subscription":"1", "result":header}}).to_string().into())).await.unwrap();
         while ws.next().await.is_some() {}
     });
-    let client = AcpLightClient::new(&server.url, &ws_url, &trusted, 10)
+    let client = AcpLightClient::from_hex(&server.url, &ws_url, &trusted, 10)
         .await
         .unwrap();
     client
@@ -947,7 +956,7 @@ async fn oversized_header_frames_and_fragmented_messages_close_without_publishin
                 "{response:?}"
             );
         });
-        let client = AcpLightClient::new(&server.url, &ws_url, &trusted, 10)
+        let client = AcpLightClient::from_hex(&server.url, &ws_url, &trusted, 10)
             .await
             .unwrap();
         task.await.unwrap();
@@ -1070,7 +1079,7 @@ async fn an_unreachable_node_is_reported_with_the_method_and_the_http_error() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let client = ProofClient::new(&url, &fixture(42).key).unwrap();
+    let client = ProofClient::from_hex(&url, &fixture(42).key).unwrap();
 
     let error = client.verified_state(HEIGHT).await.unwrap_err();
     assert_eq!(error.to_string(), "fetching light block");
@@ -1150,6 +1159,141 @@ impl AcpTransport for FixtureTransport {
     }
 }
 
+#[cfg(feature = "post-quantum")]
+#[tokio::test]
+async fn receipt_requests_the_successor_committee_before_any_header_is_seen() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_client::administration::{
+        Mldsa65EvidenceError, Mldsa65EvidenceStore, Mldsa65LiveFinality,
+    };
+    use vera_domain::{Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust};
+
+    const SEED: u64 = 42;
+    const SUCCESSOR: u64 = 4;
+    let mut fixture = fixture(SEED);
+    let trusted = ConsensusPublicKey::decode(Copying(&hex::decode(&fixture.key).unwrap())).unwrap();
+    let mut block = vera_domain::verify_finalized_block(&fixture.light, &trusted).unwrap();
+    block.height = SUCCESSOR * (HEIGHT + 1);
+    block.ancestry = ancestry(block.height);
+    block.context.round = Round::new(Epoch::new(SUCCESSOR), View::new(block.height));
+    let (revision, _) = certify(SEED, &block);
+    fixture.receipts = Some(ReceiptResponse {
+        revision,
+        gas_limit: 0,
+        receipts: Vec::new(),
+    });
+    let server = Server::start(fixture).await;
+    let transport = Arc::new(FixtureTransport {
+        fixture: server.fixture.clone(),
+        headers: parking_lot::Mutex::new(None),
+        failure: parking_lot::Mutex::new(None),
+    });
+    let schedule = || {
+        let checkpoint = Mldsa65Checkpoint {
+            genesis: BlockId(B256::repeat_byte(0x55)),
+            epoch: SUCCESSOR - 1,
+            scheme: vera_domain::CommitteeScheme::MlDsa65,
+            validators: vec![(ed25519::PrivateKey::from_seed(SEED).public_key(), [1; 1952])],
+        };
+        let activation = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        Mldsa65TransitionTrust::new(
+            trusted,
+            activation,
+            std::num::NonZeroU64::new(HEIGHT + 1).unwrap(),
+        )
+    };
+
+    let submission = B256::repeat_byte(0x21);
+    let fixed = ProofClient::with_transition(transport.clone(), schedule());
+    let error = fixed
+        .fetch_and_verify_receipt(submission)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_domain::ReceiptResponseError>(),
+        Some(vera_domain::ReceiptResponseError::Finality(
+            vera_domain::LightBlockError::UntrustedFinalityEpoch(SUCCESSOR),
+        ))
+    ));
+
+    let directory = tempfile::tempdir().unwrap();
+    let live = ProofClient::with_live_finality(
+        transport,
+        Arc::new(Mldsa65LiveFinality::new(
+            schedule(),
+            Arc::new(vera_client::VeraClient::new(&server.url)),
+            Mldsa65EvidenceStore::new(directory.path()),
+        )),
+    );
+    let error = live.fetch_and_verify_receipt(submission).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Mldsa65EvidenceError>(),
+        Some(Mldsa65EvidenceError::MissingArchivedEpoch(SUCCESSOR))
+    ));
+}
+
+#[cfg(feature = "post-quantum")]
+#[tokio::test]
+async fn transition_client_rejects_legacy_proofs_at_the_activation_epoch() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_domain::{Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust};
+
+    let fixture = Arc::new(RwLock::new(fixture(42)));
+    let trusted: ConsensusPublicKey = {
+        let key = hex::decode(&fixture.read().key).unwrap();
+        ConsensusPublicKey::decode(Copying(&key)).unwrap()
+    };
+    let checkpoint = Mldsa65Checkpoint {
+        genesis: BlockId(B256::repeat_byte(0x55)),
+        epoch: 1,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
+        validators: vec![(ed25519::PrivateKey::from_seed(42).public_key(), [1; 1952])],
+    };
+    let trust = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+    let client = ProofClient::with_transition(
+        Arc::new(FixtureTransport {
+            fixture: fixture.clone(),
+            headers: parking_lot::Mutex::new(None),
+            failure: parking_lot::Mutex::new(None),
+        }),
+        Mldsa65TransitionTrust::new(trusted, trust, commonware_utils::NZU64!(11)),
+    );
+    let record = client
+        .fetch_and_verify_record(ModuleId::Acp, KEY, HEIGHT)
+        .await
+        .unwrap();
+    let parent = vera_domain::verify_finalized_block(&record.revision, &trusted).unwrap();
+    let mut child = parent.clone();
+    child.parent = parent.id();
+    child.height += 1;
+    child.ancestry = ancestry(child.height);
+    child.context.round = Round::new(Epoch::new(1), View::new(HEIGHT + 1));
+    let (legacy_at_activation, _) = certify(42, &child);
+    assert!(vera_domain::verify_finalized_block(&legacy_at_activation, &trusted).is_ok());
+    {
+        let mut from_server = fixture.write();
+        from_server.light.descendants = vec![legacy_at_activation.block];
+        from_server.light.finalization = legacy_at_activation.finalization;
+        from_server.light.epoch_material = legacy_at_activation.epoch_material;
+    }
+
+    let error = client.verified_state(HEIGHT).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_domain::LightBlockError>(),
+        Some(vera_domain::LightBlockError::EpochMaterial(_))
+    ));
+    let error = client
+        .fetch_and_verify_record(ModuleId::Acp, KEY, HEIGHT)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<vera_permission::PermissionError>(),
+        Some(vera_permission::PermissionError::Finalization(
+            vera_domain::LightBlockError::EpochMaterial(_)
+        ))
+    ));
+}
+
 #[tokio::test]
 async fn injected_transport_is_verified_like_a_network_endpoint() {
     let fixture = Arc::new(RwLock::new(fixture(42)));
@@ -1163,7 +1307,13 @@ async fn injected_transport_is_verified_like_a_network_endpoint() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client = AcpLightClient::with_transport(transport, &key, 10, UNHURRIED).unwrap();
+    let client = AcpLightClient::with_transport(
+        transport,
+        vera_light_client::decode_consensus_key(&key).unwrap(),
+        10,
+        UNHURRIED,
+    )
+    .unwrap();
 
     let genuine = GossipHeader {
         chain_id: 9001,
@@ -1233,7 +1383,13 @@ async fn injected_transport_errors_reach_the_caller_with_their_text_and_type() {
         headers: parking_lot::Mutex::new(Some(receive)),
         failure: parking_lot::Mutex::new(None),
     });
-    let client = AcpLightClient::with_transport(transport.clone(), &key, 10, UNHURRIED).unwrap();
+    let client = AcpLightClient::with_transport(
+        transport.clone(),
+        vera_light_client::decode_consensus_key(&key).unwrap(),
+        10,
+        UNHURRIED,
+    )
+    .unwrap();
     send.send(GossipHeader {
         chain_id: 9001,
         height: HEIGHT,

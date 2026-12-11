@@ -1,6 +1,9 @@
-//! Anchor precompile dispatch: ABI decode, and finality, ancestry and term
-//! certificate verification of anchor submissions, recorded by the identity module.
+//! Anchor precompile dispatch: ABI decode, and finality, ancestry, committee
+//! and term certificate verification of anchor submissions, recorded by the
+//! identity module.
 
+mod committee;
+mod price;
 mod submission;
 #[cfg(test)]
 mod tests;
@@ -10,23 +13,21 @@ use alloy_sol_types::SolCall;
 use vera_domain::{FinalizedArtifacts, MAX_TERM_CERTIFICATE_BYTES, RefusalKind, TermCertificate};
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::vera::VeraModule;
+pub(crate) use vera_modules::vera::anchors::ANCHOR_GAS;
 use vera_modules::vera::anchors::{
-    AnchorError, DeploymentRecord, MAX_ANCHOR_ARTIFACT_BYTES, VerifiedTerm, abi::IAnchor,
+    AnchorError, DeploymentRecord, MAX_ANCHOR_ARTIFACT_BYTES, MAX_COMMITTEE_ADVANCE_BYTES,
+    VerifiedTerm, abi::IAnchor,
 };
 use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
 
+use price::Call;
 use submission::{AnchorRefusal, AnchorSubmission, VerifiedSubmission};
 
 use super::refusal::Refuse;
 use super::{
-    ANCHOR_ADDRESS, DispatchResult, DispatchReturn, decode_error, err_dispatch, event_log,
-    internal_fault, ok_dispatch, oog_dispatch, refusal::refused, unknown_selector,
+    ANCHOR_ADDRESS, DispatchResult, DispatchReturn, err_dispatch, event_log, internal_fault,
+    ok_dispatch, oog_dispatch, refusal::refused, unknown_selector,
 };
-
-/// Charge of an anchor, a fork report or a term change, accepted or refused:
-/// decoding the artifacts, one aggregate pairing check and the ancestry
-/// proof, or the approvals of a certificate.
-pub(crate) const ANCHOR_GAS: u64 = 250_000;
 
 impl Refuse for AnchorError {
     fn refusal_kind(&self) -> RefusalKind {
@@ -42,8 +43,10 @@ impl Refuse for AnchorError {
             Self::NotGranted => RefusalKind::Unauthorized,
             Self::QuotaExceeded { .. } => RefusalKind::WorkLimitExceeded,
             Self::InvalidRegistration | Self::InvalidGrant => RefusalKind::InvalidArgument,
-            Self::NotAFork { .. } => RefusalKind::InvalidProof,
+            Self::NotAFork { .. } | Self::NotTermHolder { .. } => RefusalKind::InvalidProof,
             Self::ForkRecorded => RefusalKind::AlreadyExists,
+            Self::CommitteeUnknown { .. } | Self::CommitteeGap { .. } => RefusalKind::NotFound,
+            Self::NoCommittee => RefusalKind::InvalidArgument,
             Self::MalformedRecord => RefusalKind::StateError,
         }
     }
@@ -53,7 +56,7 @@ impl Refuse for AnchorRefusal {
     fn refusal_kind(&self) -> RefusalKind {
         match self {
             Self::Anchor(error) => error.refusal_kind(),
-            Self::Finality(_) | Self::Term(_) => RefusalKind::InvalidProof,
+            Self::Finality(_) | Self::Term(_) | Self::Successor(_) => RefusalKind::InvalidProof,
             Self::Certificate => RefusalKind::UndecodableInput,
         }
     }
@@ -69,6 +72,7 @@ fn is_method(selector: &[u8]) -> bool {
     selector == IAnchor::anchorRevisionCall::SELECTOR
         || selector == IAnchor::reportForkCall::SELECTOR
         || selector == IAnchor::changeTermCall::SELECTOR
+        || selector == IAnchor::advanceCommitteeCall::SELECTOR
 }
 
 /// Count a refused submission against its signer's grant. The refusal rolled
@@ -105,52 +109,78 @@ pub(super) fn dispatch(
     if gas_limit < ANCHOR_GAS {
         return Ok(oog_dispatch());
     }
-    if input.len() > 2 * MAX_ANCHOR_ARTIFACT_BYTES {
+    let advance = selector == IAnchor::advanceCommitteeCall::SELECTOR;
+    let limit = if advance {
+        MAX_COMMITTEE_ADVANCE_BYTES
+    } else {
+        2 * MAX_ANCHOR_ARTIFACT_BYTES
+    };
+    if input.len() > limit {
         return Err(refused(
             RefusalKind::ArgumentOutOfBounds,
             AnchorError::TooLarge,
         ));
     }
-    let outcome = if selector == IAnchor::changeTermCall::SELECTOR {
-        let call = IAnchor::changeTermCall::abi_decode(input).map_err(decode_error)?;
-        change_term(
+    let call = Call::decode(&selector, input)?;
+    let price = call.price();
+    if gas_limit < price {
+        return Ok(oog_dispatch());
+    }
+    let outcome = match call {
+        Call::ChangeTerm(call) => change_term(
             module,
             block_ctx,
             tx_ctx,
             &B256::from(call.deployment.0),
             &call.certificate,
-        )
-    } else if selector == IAnchor::anchorRevisionCall::SELECTOR {
-        let call = IAnchor::anchorRevisionCall::abi_decode(input).map_err(decode_error)?;
-        let submission = AnchorSubmission {
-            deployment: B256::from(call.deployment.0),
-            artifacts: FinalizedArtifacts {
-                block: call.block.to_vec(),
-                descendants: call.descendants.iter().map(|d| d.to_vec()).collect(),
-                finalization: call.finalization.to_vec(),
-                epoch_material: call.epochMaterial.to_vec(),
-            },
-        };
-        anchor(module, block_ctx, tx_ctx, &submission, &call.ancestryProof)
-    } else {
-        let call = IAnchor::reportForkCall::abi_decode(input).map_err(decode_error)?;
-        let submission = AnchorSubmission {
-            deployment: B256::from(call.deployment.0),
-            artifacts: FinalizedArtifacts {
-                block: call.block.to_vec(),
-                descendants: call.descendants.iter().map(|d| d.to_vec()).collect(),
-                finalization: call.finalization.to_vec(),
-                epoch_material: call.epochMaterial.to_vec(),
-            },
-        };
-        report_fork(
+        ),
+        Call::Anchor(call) => {
+            let submission = AnchorSubmission {
+                deployment: B256::from(call.deployment.0),
+                artifacts: FinalizedArtifacts {
+                    block: call.block.to_vec(),
+                    descendants: call.descendants.iter().map(|d| d.to_vec()).collect(),
+                    finalization: call.finalization.to_vec(),
+                    epoch_material: call.epochMaterial.to_vec(),
+                },
+            };
+            anchor(
+                module,
+                block_ctx,
+                tx_ctx,
+                &submission,
+                &call.ancestryProof,
+                price,
+            )
+        }
+        Call::Fork(call) => {
+            let submission = AnchorSubmission {
+                deployment: B256::from(call.deployment.0),
+                artifacts: FinalizedArtifacts {
+                    block: call.block.to_vec(),
+                    descendants: call.descendants.iter().map(|d| d.to_vec()).collect(),
+                    finalization: call.finalization.to_vec(),
+                    epoch_material: call.epochMaterial.to_vec(),
+                },
+            };
+            report_fork(
+                module,
+                block_ctx,
+                tx_ctx,
+                &submission,
+                B256::from(call.ancestor.0),
+                &call.ancestryProof,
+                price,
+            )
+        }
+        Call::Advance(call) => committee::advance(
             module,
             block_ctx,
             tx_ctx,
-            &submission,
-            B256::from(call.ancestor.0),
-            &call.ancestryProof,
-        )
+            &B256::from(call.deployment.0),
+            &call.successors,
+            price,
+        ),
     };
     match outcome {
         Ok(dispatched) => Ok(dispatched),
@@ -158,13 +188,14 @@ pub(super) fn dispatch(
             Err(internal_fault(AnchorError::MalformedRecord))
         }
         Err(error) => {
-            // A refusal costs the full price whichever check raised it. One
+            // A refusal costs the full price of its arguments whichever
+            // check raised it. One
             // raised in `authorize` (an unregistered deployment, no grant, a
             // used quota) comes before the artifacts are verified, but the
             // request still took its place in the block, and a flat price
             // keeps a signer from probing for the cheaper refusals.
             let mut refused = err_dispatch(error);
-            refused.output.gas_used = ANCHOR_GAS;
+            refused.output.gas_used = price;
             Ok(refused)
         }
     }
@@ -183,7 +214,8 @@ fn authorize(
     Ok(registered)
 }
 
-/// [`authorize`] the submission, then verify the revision under the registered key.
+/// [`authorize`] the submission, then verify the revision under the
+/// registered key or the committee of its epoch.
 fn admit(
     module: &mut VeraModule,
     block_ctx: &BlockExecCtx,
@@ -191,8 +223,27 @@ fn admit(
     submission: &AnchorSubmission,
 ) -> Result<(DeploymentRecord, VerifiedSubmission), AnchorRefusal> {
     let registered = authorize(module, block_ctx, tx_ctx, &submission.deployment)?;
-    let verified = submission.verify(&registered.consensus_key)?;
+    let verified = submission.verify(&registered, module)?;
     Ok((registered, verified))
+}
+
+/// The devices whose majority approves a term certificate with `cut_height`:
+/// for a home, the device keys its committee of the cut's epoch lists; for
+/// another deployment, the devices its registration names.
+fn term_devices(
+    module: &VeraModule,
+    registered: &DeploymentRecord,
+    cut_height: u64,
+) -> Result<Vec<B256>, AnchorError> {
+    match registered.finality.filter(|finality| finality.is_home()) {
+        Some(home) => Ok(module
+            .committee_at(registered, home.epoch_of(cut_height))?
+            .validators
+            .iter()
+            .map(|device| B256::from(device.identity))
+            .collect()),
+        None => Ok(registered.devices.clone()),
+    }
 }
 
 fn change_term(
@@ -208,12 +259,13 @@ fn change_term(
     }
     let certificate: TermCertificate =
         serde_json::from_slice(certificate).map_err(|_| AnchorRefusal::Certificate)?;
+    let devices = term_devices(module, &registered, certificate.change.cut.height)?;
     verify_term_certificate(
         &certificate,
         &registered.genesis_id,
         &TermPolicy {
             operators: &registered.operators,
-            devices: TermDevices::Registered(&registered.devices),
+            devices: TermDevices::Registered(&devices),
         },
     )?;
     let change = certificate.change;
@@ -250,6 +302,7 @@ fn anchor(
     tx_ctx: &TxExecCtx,
     submission: &AnchorSubmission,
     proof: &[u8],
+    price: u64,
 ) -> Result<DispatchResult, AnchorRefusal> {
     let (registered, verified) = admit(module, block_ctx, tx_ctx, submission)?;
     let (height, ancestor) = module
@@ -274,7 +327,7 @@ fn anchor(
         vec![]
     };
     Ok(ok_dispatch(
-        ANCHOR_GAS,
+        price,
         IAnchor::anchorRevisionCall::abi_encode_returns(&record.encode().into()),
         logs,
     ))
@@ -287,6 +340,7 @@ fn report_fork(
     submission: &AnchorSubmission,
     ancestor: B256,
     proof: &[u8],
+    price: u64,
 ) -> Result<DispatchResult, AnchorRefusal> {
     let (registered, verified) = admit(module, block_ctx, tx_ctx, submission)?;
     let (height, _) = module
@@ -306,7 +360,7 @@ fn report_fork(
         },
     );
     Ok(ok_dispatch(
-        ANCHOR_GAS,
+        price,
         IAnchor::reportForkCall::abi_encode_returns(&record.encode().into()),
         vec![log],
     ))

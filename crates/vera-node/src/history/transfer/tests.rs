@@ -5,7 +5,7 @@ use commonware_parallel::Sequential;
 use commonware_utils::non_empty;
 use std::sync::Arc;
 use vera_app::ConsensusScheme;
-use vera_domain::{DbTarget, Tx};
+use vera_domain::{DbTarget, Tx, verify_finalized_block};
 
 pub(in crate::history) fn certify(block: &Block, seed: u64) -> (LightBlock, ConsensusPublicKey) {
     let public = ed25519::PrivateKey::from_seed(seed).public_key();
@@ -483,4 +483,123 @@ fn record_decoder_keeps_a_refusal_and_its_kind_is_committed() {
         ..stored()
     };
     assert!(decode_record(&encode(long), limits).is_err());
+}
+
+#[cfg(feature = "post-quantum")]
+#[tokio::test]
+async fn transition_import_resumes_only_under_its_pinned_policy() {
+    use commonware_consensus::{
+        simplex::scheme::Namespace,
+        types::{Epoch, Round, View},
+    };
+    use commonware_cryptography::certificate::Signers;
+    use commonware_utils::{NZU64, Participant, TestRng, union_unique};
+    use vera_crypto::mldsa65::SigningKey;
+    use vera_domain::{Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust};
+
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let (genesis, _) = revision(0, BlockId(B256::ZERO));
+    let (first, first_receipts) = revision(1, genesis.id());
+    let (mut second, second_receipts) = revision(2, first.id());
+    let identity = ed25519::PrivateKey::from_seed(7).public_key();
+    second.context.round = Round::new(Epoch::new(1), View::new(2));
+    second.context.leader = identity.clone();
+    let (legacy, historical_key) = certify(&first, 7);
+    let (late_legacy, _) = certify(&second, 7);
+    let signer = SigningKey::from_seed(&[51; 32]);
+    let checkpoint = |genesis, signing_key: &SigningKey| Mldsa65Checkpoint {
+        genesis,
+        epoch: 1,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
+        validators: vec![(identity.clone(), signing_key.public_key())],
+    };
+    let make_trust = |genesis, signing_key: &SigningKey| {
+        let checkpoint = checkpoint(genesis, signing_key);
+        let activation = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        Mldsa65TransitionTrust::new(historical_key, activation, NZU64!(2))
+    };
+    let namespace = Namespace::new(&checkpoint(genesis.id(), &signer).simplex_namespace());
+    let proposal = Proposal::new(
+        second.context.round,
+        second.context.parent.0,
+        second.digest(),
+    );
+    let mut bytes = proposal.encode().to_vec();
+    bytes.extend_from_slice(&Signers::new(1, [Participant::new(0)]).unwrap().encode());
+    let message = union_unique(&namespace.finalize, &proposal.encode());
+    let signature = signer.sign(&message, &mut TestRng::new(23)).unwrap();
+    bytes.extend_from_slice(&vec![signature].encode());
+    let current = LightBlock::from_parts(&second, &bytes, &[]);
+
+    let source = FinalizedHistory::open(source_dir.path(), &genesis)
+        .unwrap()
+        .with_transition_finality(make_trust(genesis.id(), &signer))
+        .unwrap();
+    source.append(&first, &first_receipts, 100).unwrap();
+    source.append(&second, &second_receipts, 100).unwrap();
+    source
+        .store_finalization(
+            2,
+            Some(&FinalizationArtifacts {
+                epoch: 1,
+                certificate: Vec::new(),
+                finalization: bytes,
+            }),
+        )
+        .unwrap();
+    let served = source
+        .light_block(2, &LightBlockIndex::new(NZU64!(2)))
+        .unwrap();
+    assert_eq!(served.finalization, current.finalization);
+    assert!(served.artifacts().unwrap().epoch_material.is_empty());
+    let first_bytes = collect(&source, 1);
+    let second_bytes = collect(&source, 2);
+    let limits = HistoryLimits {
+        record_bytes: first_bytes.len().max(second_bytes.len()),
+        logs: 1,
+    };
+    let open = || FinalizedHistory::open(target_dir.path(), &genesis).unwrap();
+    {
+        assert!(
+            open()
+                .with_transition_finality(make_trust(BlockId(B256::ZERO), &signer))
+                .is_err()
+        );
+        let target = open()
+            .with_transition_finality(make_trust(genesis.id(), &signer))
+            .unwrap();
+        assert!(target.begin_import(&late_legacy, &historical_key).is_err());
+        target.begin_import(&served, &historical_key).unwrap();
+        assert!(
+            target
+                .import_record(&second_bytes, limits, &late_legacy)
+                .is_err()
+        );
+        assert_eq!(target.import_next().unwrap(), Some((2, second.id())));
+        target
+            .import_record(&second_bytes, limits, &current)
+            .unwrap();
+    }
+    {
+        let target = open();
+        assert!(target.import_anchor().is_err());
+        assert!(target.import_next().is_err());
+        assert!(target.import_record(&first_bytes, limits, &legacy).is_err());
+    }
+    {
+        let rotated = SigningKey::from_seed(&[52; 32]);
+        let target = open()
+            .with_transition_finality(make_trust(genesis.id(), &rotated))
+            .unwrap();
+        assert!(target.import_anchor().is_err());
+        assert!(target.import_record(&first_bytes, limits, &legacy).is_err());
+    }
+    let target = open()
+        .with_transition_finality(make_trust(genesis.id(), &signer))
+        .unwrap();
+    assert_eq!(target.import_next().unwrap(), Some((1, first.id())));
+    target.import_record(&first_bytes, limits, &legacy).unwrap();
+    assert!(target.import_next().unwrap().is_none());
+    target.check_import_recovery(&second).unwrap();
 }

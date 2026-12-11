@@ -60,20 +60,8 @@ fn listen() -> SocketAddr {
     "127.0.0.1:30303".parse().unwrap()
 }
 
-fn handshake() -> SakeCups<PrivateKey, ChaCha20Poly1305> {
-    Cups::new(
-        Sake {
-            signer: PrivateKey::from_seed(1),
-            synchrony_bound: Duration::from_secs(5),
-            max_handshake_age: Duration::from_secs(10),
-            version: sake::Version::V1,
-        },
-        cups::Version::V1,
-    )
-}
-
 type Preset = fn(
-    SakeCups<PrivateKey, ChaCha20Poly1305>,
+    ValidatorUpgrader,
     &[u8],
     SocketAddr,
     Ingress,
@@ -84,9 +72,12 @@ type Preset = fn(
 ) -> PeerDiscovery;
 
 fn commonware(preset: Preset) -> Profile {
+    let scope = crate::validator_transport::TransportScope::Runtime(vera_domain::BlockId(
+        alloy_primitives::B256::ZERO,
+    ));
     profile(&preset(
-        handshake(),
-        &[NAMESPACE, P2P_SUFFIX].concat(),
+        ValidatorUpgrader::new(PrivateKey::from_seed(1), scope),
+        &scope.namespace(&[NAMESPACE, P2P_SUFFIX].concat()),
         listen(),
         Ingress::Socket(listen()),
         Vec::new(),

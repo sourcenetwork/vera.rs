@@ -125,7 +125,9 @@ fn peer_import_rejects_bad_records_and_resumes_after_cancellation() {
                 let mut cfg = lookup::Config::local(
                     Cups::<_, ChaCha20Poly1305>::new(
                         Sake {
+                            name: key.public_key(),
                             signer: key,
+                            kem: sake::X25519,
                             synchrony_bound: std::time::Duration::from_secs(5),
                             max_handshake_age: std::time::Duration::from_secs(10),
                             version: sake::Version::V1,

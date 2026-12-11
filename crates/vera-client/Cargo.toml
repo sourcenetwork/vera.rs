@@ -22,10 +22,14 @@ arkworks = [
     "dep:ark-serialize",
 ]
 
+post-quantum = ["dep:parking_lot", "vera-crypto/post-quantum", "vera-domain/post-quantum", "vera-permission/post-quantum"]
+sealed-bulletin = ["dep:chacha20poly1305", "dep:hpke"]
+
 [dependencies]
 borsh.workspace = true
 vera-crypto = { workspace = true, default-features = false, features = ["bls-verify", "borsh"] }
 commonware-codec.workspace = true
+commonware-cryptography.workspace = true
 vera-domain.workspace = true
 vera-permission.workspace = true
 vera-modules.workspace = true
@@ -37,8 +41,11 @@ k256.workspace = true
 ark-bls12-381 = { workspace = true, optional = true }
 ark-serialize = { workspace = true, optional = true }
 rand.workspace = true
-zeroize.workspace = true
+hpke = { version = "=0.15.2", optional = true, default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
+chacha20poly1305 = { version = "0.11", optional = true, features = ["zeroize"] }
+zeroize = "1.8"
 tempfile.workspace = true
+parking_lot = { workspace = true, optional = true }
 
 base64.workspace = true
 reqwest.workspace = true
@@ -52,7 +59,10 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 vera-backend = { path = "../vera-backend" }
+commonware-consensus.workspace = true
+commonware-cryptography.workspace = true
 commonware-glue.workspace = true
 commonware-runtime.workspace = true
 commonware-utils.workspace = true

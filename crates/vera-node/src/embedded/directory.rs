@@ -43,6 +43,11 @@ pub(super) fn claim(directory: &Path) -> Result<Claim, EmbedError> {
 /// node is kept out meanwhile by the [`Claim`] on the data directory; any
 /// other holder that arrives in between is waited for by the runtime.
 pub(super) fn refuse_held(storage: &Path) -> Result<(), EmbedError> {
+    claim_storage(storage).map(drop)
+}
+
+/// Keep Commonware's storage offline for a directory maintenance operation.
+pub(super) fn claim_storage(storage: &Path) -> Result<Claim, EmbedError> {
     let io = |source| crate::SoloError::Io {
         path: storage.to_path_buf(),
         source,
@@ -54,7 +59,7 @@ pub(super) fn refuse_held(storage: &Path) -> Result<(), EmbedError> {
         .open(storage.join(HOLD_NAME))
         .map_err(io)?;
     match hold.try_lock() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Claim(hold)),
         Err(TryLockError::WouldBlock) => Err(EmbedError::DirectoryInUse(storage.to_path_buf())),
         Err(TryLockError::Error(source)) => Err(io(source).into()),
     }

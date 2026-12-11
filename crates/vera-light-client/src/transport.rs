@@ -2,12 +2,30 @@
 //!
 //! The transport only moves bytes. Every response and header it delivers is
 //! verified against the configured consensus key before use.
+//!
+//! [`DefaultTransport`] is HTTP and a WebSocket natively ([`HttpWsTransport`])
+//! and the host's `fetch` and `WebSocket` in WebAssembly
+//! ([`crate::browser::BrowserTransport`]). Both enforce the same response
+//! limits, JSON-RPC envelope checks and deadlines.
 
 use std::time::Duration;
 
-use futures::{FutureExt as _, future::BoxFuture, stream::BoxStream};
+#[cfg(not(target_arch = "wasm32"))]
+use futures::FutureExt as _;
 
+use crate::platform::{PlatformFuture, PlatformStream};
 use crate::types::GossipHeader;
+
+/// How long a call may take, from sending the request to its last byte, and
+/// how long a header subscription may take to connect and to be acknowledged.
+pub const TRANSPORT_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The transport [`crate::AcpLightClient::new`] uses on this platform.
+#[cfg(not(target_arch = "wasm32"))]
+pub type DefaultTransport = HttpWsTransport;
+/// The transport [`crate::AcpLightClient::new`] uses on this platform.
+#[cfg(target_arch = "wasm32")]
+pub type DefaultTransport = crate::browser::BrowserTransport;
 
 /// Why a transport could not deliver a response or a header.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +60,7 @@ impl TransportError {
         Self::Other(error.into())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn context<E>(message: impl Into<String>, source: E) -> Self
     where
         E: std::error::Error + Send + Sync + 'static,
@@ -58,6 +77,7 @@ impl TransportError {
         let Self::Other(source) = self else {
             return self.into();
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let source = match source.downcast::<reqwest::Error>() {
             Ok(error) => return eyre::Report::new(*error),
             Err(source) => source,
@@ -66,14 +86,17 @@ impl TransportError {
             Ok(error) => return eyre::Report::new(*error),
             Err(source) => source,
         };
-        match source.downcast::<Context<reqwest::Error>>() {
-            Ok(context) => eyre::Report::new(context.source).wrap_err(context.message),
-            Err(source) => Self::Other(source).into(),
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let source = match source.downcast::<Context<reqwest::Error>>() {
+            Ok(context) => return eyre::Report::new(context.source).wrap_err(context.message),
+            Err(source) => source,
+        };
+        Self::Other(source).into()
     }
 }
 
 /// A cause with a message that says what was being attempted.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 struct Context<E> {
@@ -82,9 +105,14 @@ struct Context<E> {
 }
 
 /// Finalized-header notifications. The stream ends when the connection does.
-pub type HeaderStream = BoxStream<'static, Result<GossipHeader, TransportError>>;
+///
+/// `Send` natively; WebAssembly streams hold JavaScript values and are not.
+pub type HeaderStream = PlatformStream<'static, Result<GossipHeader, TransportError>>;
 
 /// A JSON-RPC channel to a Vera node.
+///
+/// Its futures are `Send` natively and local to their thread in WebAssembly;
+/// see [`PlatformFuture`].
 pub trait AcpTransport: Send + Sync + 'static {
     /// Call `method` with positional `params` and return its `result` value.
     ///
@@ -96,13 +124,14 @@ pub trait AcpTransport: Send + Sync + 'static {
         method: &'static str,
         params: serde_json::Value,
         max_bytes: usize,
-    ) -> BoxFuture<'_, Result<serde_json::Value, TransportError>>;
+    ) -> PlatformFuture<'_, Result<serde_json::Value, TransportError>>;
 
     /// Subscribe to finalized headers (`vera_subscribeHeaders`).
-    fn subscribe_headers(&self) -> BoxFuture<'_, Result<HeaderStream, TransportError>>;
+    fn subscribe_headers(&self) -> PlatformFuture<'_, Result<HeaderStream, TransportError>>;
 }
 
 /// HTTP JSON-RPC for calls and a WebSocket for headers.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct HttpWsTransport {
     client: reqwest::Client,
@@ -110,6 +139,7 @@ pub struct HttpWsTransport {
     ws_url: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HttpWsTransport {
     /// Connect calls to `rpc_url` and headers to `ws_url`.
     pub fn new(rpc_url: &str, ws_url: &str) -> eyre::Result<Self> {
@@ -122,7 +152,7 @@ impl HttpWsTransport {
     /// A transport for calls alone; subscribing to headers fails.
     pub fn calls_only(rpc_url: &str) -> eyre::Result<Self> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(TRANSPORT_DEADLINE)
             .build()?;
         Ok(Self::from_client(client, rpc_url))
     }
@@ -144,17 +174,18 @@ impl HttpWsTransport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AcpTransport for HttpWsTransport {
     fn call(
         &self,
         method: &'static str,
         params: serde_json::Value,
         max_bytes: usize,
-    ) -> BoxFuture<'_, Result<serde_json::Value, TransportError>> {
+    ) -> PlatformFuture<'_, Result<serde_json::Value, TransportError>> {
         crate::rpc::http_call(&self.client, &self.rpc_url, method, params, max_bytes).boxed()
     }
 
-    fn subscribe_headers(&self) -> BoxFuture<'_, Result<HeaderStream, TransportError>> {
+    fn subscribe_headers(&self) -> PlatformFuture<'_, Result<HeaderStream, TransportError>> {
         async move {
             let ws_url = self
                 .ws_url

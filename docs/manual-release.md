@@ -1,4 +1,4 @@
-# Publishing the first Vera release
+# Publishing a Vera release
 
 The maintainer publishes the seven client crates from a clean, reviewed
 commit. CI validates the package boundary and prepares daemon artifacts; it has
@@ -7,9 +7,8 @@ test harnesses and development tools are not published as crates.
 
 ## SDK access
 
-The `0.2.0` crates are published on crates.io. This runbook prepares
-`0.2.1`, which must be published in dependency order before consumers can resolve
-that version. Every validator of a deployment must run the same version.
+Publish the SDK crates in dependency order so consumers can resolve the
+selected version. Every validator of a deployment must run the same version.
 
 `0.2.0` is not compatible with `0.1.x`, on the wire or on disk:
 
@@ -41,15 +40,21 @@ that version. Every validator of a deployment must run the same version.
 
 Review compatibility and update consumers before release.
 
-The SDK uses official Commonware `2026.10.0` registry packages. Daemon and
-consumer qualification must identify the exact Vera revision and dependencies.
+Vera 0.2.0 used official Commonware `2026.10.0` registry packages. Record the
+exact Vera revision and dependency versions for each daemon and consumer
+qualification.
 
 ## Prerequisites
 
-Before publishing:
+Vera 0.3.0 daemon and consumer artifacts use the exact qualified Commonware
+fork revision recorded in their lockfiles. Follow the
+[release qualification checklist](release-qualification.md#vera-030-post-quantum-candidate).
+Crates.io uploads follow a compatible published Commonware dependency set.
 
-- Qualify the selected `2026.10.0` Commonware registry packages against the
-  release candidate. Disclose the deferred DKG midpoint recovery limitation.
+Before publishing crates:
+
+- Qualify the selected official Commonware registry release against the Vera
+  candidate. Document the recovery limits measured on that candidate.
 - Verify the selected `orbis-reporting`, `sourcenetwork-acp` and
   `sourcenetwork-zanzi` registry packages and their licenses against the
   release records below.
@@ -150,8 +155,8 @@ checksums, source commit and check results with the release record.
 `vera-modules` depends on acp-rs's `acp` crate, published as `sourcenetwork-acp`
 with its `sourcenetwork-zanzi` engine; both are selected from the registry.
 
-The candidate version is `0.2.1`. Use the dependency order in the generated plan;
-for the current graph it is:
+Use the dependency order and package versions in the generated plan. For the
+current graph the order is:
 
 | Order | Package |
 | --- | --- |
@@ -166,8 +171,10 @@ for the current graph it is:
 For each package, verify its archive before uploading it. Start with:
 
 ```sh
+VERA_RELEASE_VERSION=$(jq -er '.packages[] | select(.name == "vera-crypto") | .version' \
+  target/crate-release-plan.json)
 cargo package --locked --registry crates-io -p vera-crypto
-shasum -a 256 target/package/vera-crypto-0.2.1.crate
+shasum -a 256 "target/package/vera-crypto-$VERA_RELEASE_VERSION.crate"
 cargo publish --locked --registry crates-io -p vera-crypto
 ```
 
@@ -192,14 +199,15 @@ compare the existing registry version's checksum and source with the recorded
 archive before resuming at the next unpublished package. Never try to replace an
 existing crate version with different contents.
 
-From a clean environment outside this workspace, resolve and compile the SDK
-root using only registry dependencies:
+From a clean environment outside this workspace, resolve and compile both SDK
+roots using only registry dependencies:
 
 ```sh
 VERA_RELEASE_SMOKE=$(mktemp -d)
 cargo init --lib --name vera_release_smoke "$VERA_RELEASE_SMOKE"
-cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" 'vera-client@=0.2.1'
-printf '%s\n' 'pub use vera_client as client;' > "$VERA_RELEASE_SMOKE/src/lib.rs"
+cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" \
+  "vera-client@=$VERA_RELEASE_VERSION" "vera-light-client@=$VERA_RELEASE_VERSION"
+printf '%s\n' 'pub use vera_client as client;' 'pub use vera_light_client as light_client;' > "$VERA_RELEASE_SMOKE/src/lib.rs"
 cargo check --locked --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml"
 cargo metadata --locked --format-version 1 --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" > "$VERA_RELEASE_SMOKE/metadata.json"
 ```
@@ -242,13 +250,11 @@ sections in this order:
 The draft's notes are that record placed between fixed text from
 [`prepare-daemon-release.py`](../.github/scripts/prepare-daemon-release.py): an
 opening paragraph with the source commit and the archive's verification, then
-after the record `## Formats` (fresh state only) and `## Qualification and
-limits` (multi-validator clusters on a single host qualified; separate hosts
-and a specific Orbis service version not qualified; the epoch-midpoint
-resharing limitation) and a link to the
-[release qualification](release-qualification.md) document at the source
-commit. Change the fixed text in the script, with its test, when what is
-qualified changes. The tag's validation job refuses to build when the record
+after the record `## Formats` and `## Qualification and limits`. The first
+releases retain their documented qualification text. Later releases link to
+[release qualification](release-qualification.md) at the tagged source, where
+maintainers record the evidence and limits for that version.
+The tag's validation job refuses to build when the record
 is missing from the tagged source, has another section, an empty section or a
 heading inside one, or names a previous version that is not earlier.
 
@@ -259,7 +265,7 @@ version tag yourself:
 
 ```sh
 VERA_RELEASE_SOURCE=$(git rev-parse HEAD)
-VERA_RELEASE_TAG=v0.2.1
+VERA_RELEASE_TAG="v$VERA_RELEASE_VERSION"
 git tag --annotate "$VERA_RELEASE_TAG" "$VERA_RELEASE_SOURCE" --message "Vera $VERA_RELEASE_TAG"
 git push origin "refs/tags/$VERA_RELEASE_TAG"
 ```

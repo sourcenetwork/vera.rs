@@ -117,13 +117,8 @@ pub(super) async fn prefix_proof(
     while let Some(key) = next {
         charge(&mut remaining.records, 1)?;
         charge(&mut remaining.bytes, key.len())?;
-        let value = db
-            .get(&key)
-            .await
-            .map_err(storage)?
-            .ok_or(PermissionError::Invalid("prefix successor unavailable"))?;
+        let (proof, value) = db.key_value_proof(&key).await.map_err(storage)?;
         charge(&mut remaining.bytes, value.len())?;
-        let proof = db.key_value_proof(key.clone()).await.map_err(storage)?;
         next = successor(&key, &proof.next_key, prefix).map(<[u8]>::to_vec);
         let entry = Entry { key, value, proof };
         charge(
@@ -160,11 +155,7 @@ pub(super) async fn page_proof(
     let mut entries = Vec::new();
     while entries.len() < usize::from(request.limit) {
         let Some(key) = next else { break };
-        let value = db
-            .get(&key)
-            .await
-            .map_err(storage)?
-            .ok_or(PermissionError::Invalid("page successor unavailable"))?;
+        let (proof, value) = db.key_value_proof(&key).await.map_err(storage)?;
         let data_size = key.len() + value.len();
         if data_size > data {
             if entries.is_empty() {
@@ -172,7 +163,6 @@ pub(super) async fn page_proof(
             }
             break;
         }
-        let proof = db.key_value_proof(key.clone()).await.map_err(storage)?;
         let entry = Entry { key, value, proof };
         let size =
             entry.encode_size() + (entries.len() + 1).encode_size() - entries.len().encode_size();

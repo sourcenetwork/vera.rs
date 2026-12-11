@@ -2,23 +2,23 @@
 
 use alloy_primitives::{B256, Bytes};
 use alloy_sol_types::SolCall as _;
-use vera_domain::{AncestryProof, ConsensusPublicKey, LightBlock, ModuleId};
+use vera_domain::{AncestryProof, FinalityTrust, LightBlock, ModuleId};
 use vera_modules::vera::anchors::{
     AnchorError, ForkRecord, MAX_ANCHOR_ARTIFACT_BYTES, abi::IAnchor, fork_block_of_key, fork_key,
     fork_prefix,
 };
 use vera_permission::{MAX_PAGE_RECORDS, PAGE_PROOF_BYTES, PrefixPageRequest};
 
-use super::AnchoringError;
+use super::{AnchoredDeployment, AnchoringError, DeploymentIdentity};
 use crate::{BlsSigner, ClientError, VeraClient, client::ANCHOR_ADDRESS};
 
-/// Encode the fork report of `revision`, a revision of the deployment whose
-/// consensus key is `key`. `ancestor` is the revision's ancestor at the height
+/// Encode the fork report of `revision`, a revision of `deployment` (its
+/// consensus key or identifier). `ancestor` is the revision's ancestor at the height
 /// of the tip of the deployment's anchors, shown by `proof`; a revision at that
 /// height is its own ancestor and needs no proof.
 pub fn encode_fork_report(
     revision: &LightBlock,
-    key: &ConsensusPublicKey,
+    deployment: &impl DeploymentIdentity,
     ancestor: B256,
     proof: Option<&AncestryProof>,
 ) -> Result<Bytes, ClientError> {
@@ -27,7 +27,7 @@ pub fn encode_fork_report(
         return Err(AnchoringError::TooLarge.into());
     }
     Ok(IAnchor::reportForkCall {
-        deployment: super::deployment_id(key),
+        deployment: deployment.anchored_id(),
         block: artifacts.block.into(),
         descendants: artifacts.descendants.into_iter().map(Into::into).collect(),
         finalization: artifacts.finalization.into(),
@@ -40,8 +40,8 @@ pub fn encode_fork_report(
 }
 
 impl VeraClient {
-    /// On a device of the deployment with consensus key `own_key` (this
-    /// client), report its revision at `height` to `anchoring` as a fork of
+    /// On a device of the deployment `own` (this client), whose revisions
+    /// verify under it, report its revision at `height` to `anchoring` as a fork of
     /// `tip`, the tip of the deployment's anchors there
     /// ([`super::Lineage::tip`]). Returns the submission identifier;
     /// [`Self::await_anchor`] waits for its receipt.
@@ -53,13 +53,13 @@ impl VeraClient {
         anchoring: &Self,
         submitter: &BlsSigner,
         height: u64,
-        own_key: &ConsensusPublicKey,
+        own: &impl AnchoredDeployment,
         tip: (u64, B256),
     ) -> Result<B256, ClientError> {
-        let revision = self.read_finalized_revision(height, own_key).await?;
+        let revision = self.read_finalized_revision_with_trust(height, own).await?;
         let (ancestor, proof) = if height > tip.0 {
             let ancestor = self
-                .read_finalized_revision(tip.0, own_key)
+                .read_finalized_revision_with_trust(tip.0, own)
                 .await?
                 .block_hash
                 .parse()
@@ -73,7 +73,7 @@ impl VeraClient {
                 .map_err(|_| ClientError::InvalidResponse("block hash"))?;
             (own, None)
         };
-        let call = encode_fork_report(&revision, own_key, ancestor, proof.as_ref())?;
+        let call = encode_fork_report(&revision, own, ancestor, proof.as_ref())?;
         anchoring
             .submit_native(submitter, ANCHOR_ADDRESS, call)
             .await
@@ -94,7 +94,7 @@ impl VeraClient {
         from: B256,
         limit: u16,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<ForkPage, ClientError> {
         let request = PrefixPageRequest {
             module: ModuleId::Vera,

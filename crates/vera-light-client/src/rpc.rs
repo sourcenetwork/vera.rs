@@ -1,12 +1,12 @@
 //! Bounded JSON-RPC transport for proof and finalized-revision responses.
 
-use std::time::Duration;
-
 use alloy_primitives::B256;
 use eyre::WrapErr;
 use serde::de::DeserializeOwned;
 
-use crate::transport::{AcpTransport, HttpWsTransport, TransportError};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::HttpWsTransport;
+use crate::transport::{AcpTransport, TransportError};
 use crate::types::{LightBlock, ModuleId, ReceiptResponse};
 
 /// Maximum light-block response, including hex-encoded block and consensus material.
@@ -19,6 +19,7 @@ pub use vera_permission::PERMISSION_RESPONSE_BYTES;
 pub use vera_permission::RECORD_RESPONSE_BYTES;
 
 /// Fetch current record evidence paired with its finalized revision.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_current_record_proof(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -30,6 +31,7 @@ pub async fn get_current_record_proof(
 }
 
 /// Fetch complete current prefix evidence paired with its finalized revision.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_current_prefix_proof(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -41,6 +43,7 @@ pub async fn get_current_prefix_proof(
 }
 
 /// Fetch policy liveness and complete relationship evidence at the same finalized revision.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_current_policy_prefix_proof(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -52,6 +55,7 @@ pub async fn get_current_policy_prefix_proof(
 }
 
 /// Fetch a finalized block and its certificate.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_light_block(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -61,6 +65,7 @@ pub async fn get_light_block(
 }
 
 /// Fetch current permission evidence paired with its finalized revision.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_current_permission_proof(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -72,6 +77,7 @@ pub async fn get_current_permission_proof(
 }
 
 /// Fetch the finalized revision and complete receipts holding a submission, if the node has them.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_receipt_proof(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -93,6 +99,27 @@ pub(crate) async fn term_certificate(
         TERM_CERTIFICATE_RESPONSE_BYTES,
     )
     .await
+}
+
+#[cfg(feature = "post-quantum")]
+pub(crate) async fn hybrid_term_certificate(
+    transport: &dyn AcpTransport,
+) -> eyre::Result<Option<vera_permission::CertifiedHybridTerm>> {
+    fetch(
+        transport,
+        "vera_getHybridTermCertificate",
+        serde_json::json!([]),
+        vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES,
+    )
+    .await
+}
+
+#[cfg(feature = "post-quantum")]
+pub(crate) fn is_method_not_found(error: &eyre::Report) -> bool {
+    matches!(
+        error.downcast_ref::<TransportError>(),
+        Some(TransportError::Rpc { code: -32601, .. })
+    )
 }
 
 pub(crate) async fn receipt_proof(
@@ -182,6 +209,7 @@ pub(crate) async fn permission_proof(
     .await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn http(client: &reqwest::Client, rpc_url: &str) -> HttpWsTransport {
     HttpWsTransport::from_client(client.clone(), rpc_url)
 }
@@ -199,6 +227,12 @@ async fn fetch<T: DeserializeOwned>(
     serde_json::from_value(result).wrap_err_with(|| format!("deserializing {method} result"))
 }
 
+/// The JSON-RPC request every transport sends for `method`.
+pub(crate) fn request_body(method: &'static str, params: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn http_call(
     client: &reqwest::Client,
     rpc_url: &str,
@@ -208,8 +242,8 @@ pub(crate) async fn http_call(
 ) -> Result<serde_json::Value, TransportError> {
     let mut response = client
         .post(rpc_url)
-        .timeout(Duration::from_secs(10))
-        .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+        .timeout(crate::transport::TRANSPORT_DEADLINE)
+        .json(&request_body(method, params))
         .send()
         .await
         .map_err(|error| TransportError::context(format!("{method} request"), error))?
@@ -228,8 +262,18 @@ pub(crate) async fn http_call(
         }
         bytes.extend_from_slice(&chunk);
     }
+    decode_response(method, &bytes)
+}
+
+/// The `result` of a JSON-RPC response to the request [`request_body`] built,
+/// after checking its protocol version, request ID and that it carries exactly
+/// one of a result and an error.
+pub(crate) fn decode_response(
+    method: &'static str,
+    bytes: &[u8],
+) -> Result<serde_json::Value, TransportError> {
     let mut value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(TransportError::other)?;
+        serde_json::from_slice(bytes).map_err(TransportError::other)?;
     if value["id"] != 1 || value["jsonrpc"] != "2.0" {
         return Err(TransportError::other(format!(
             "{method} RPC response metadata mismatch"

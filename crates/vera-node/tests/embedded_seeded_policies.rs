@@ -54,7 +54,7 @@ fn stored_policy(node: &EmbeddedNode, id: &str) -> Option<PolicyRecord> {
             ModuleId::Acp,
             &key,
             0,
-            node.consensus_key(),
+            &support::HomeTrust::of(node),
             RECORD_PROOF_BYTES,
         )
         .unwrap();

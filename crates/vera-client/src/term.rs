@@ -5,8 +5,8 @@ use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 
 pub use crate::passkey_approval::webauthn_term_approval;
 pub use vera_domain::{
-    DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS, TermApproval,
-    TermCertificate, TermChange, TermCut, TermError, TermPasskeyAssertion,
+    DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TermApproval, TermCertificate, TermChange, TermCut,
+    TermError, TermPasskeyAssertion, term_device_quorum,
 };
 pub use vera_modules::vera::devices::DeviceSet;
 pub use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
@@ -32,8 +32,9 @@ pub fn approve_term(
 /// Approve `change` as a device, with the transport key whose 32-byte seed
 /// is `seed`.
 ///
-/// Two devices the deployment lists approve a change that names a listed
-/// device as holder ([`TermCertificate::by_devices`]). The device signs
+/// A majority of the devices the deployment lists at the change's cut
+/// ([`term_device_quorum`]) approves a change that names a listed device as
+/// holder ([`TermCertificate::by_devices`]). The device signs
 /// [`TermChange::device_digest`], so its approval is never an operator's.
 #[must_use]
 pub fn device_term_approval(seed: &[u8; 32], change: &TermChange) -> DeviceApproval {
@@ -110,8 +111,8 @@ impl VeraClient {
     /// Verify `certificate` against certified state and return the revision
     /// the operator policy was read at.
     ///
-    /// The operators approve it under the operator policy, or two devices
-    /// under the device list. The policy is read at `minimum` or later and the
+    /// The operators approve it under the operator policy, or a majority of
+    /// the devices the device list holds at the cut. The policy is read at `minimum` or later and the
     /// device list at the policy's revision or later, both authenticated
     /// against `trusted`, as [`Self::read_administration`] and
     /// [`Self::read_devices`] do. A certificate is judged under one of the
@@ -119,6 +120,11 @@ impl VeraClient {
     /// certificate's cut, with the term of the block the list was read at.
     /// `genesis_id` is the identifier of the deployment's genesis block,
     /// which the caller holds independently of the node it asks.
+    ///
+    /// Once every listed device holds a transport key, devices approve only
+    /// hybrid certificates and a certificate they approve is refused with
+    /// [`TermError::HybridDevices`]. A certificate that verifies is held
+    /// ([`Self::hold_term`]).
     pub async fn verify_term_certificate(
         &self,
         certificate: &TermCertificate,
@@ -139,6 +145,7 @@ impl VeraClient {
                 devices: devices.term_devices(),
             },
         )?;
+        self.hold_term(certificate.change);
         Ok(administration.revision)
     }
 }

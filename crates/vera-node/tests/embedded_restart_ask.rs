@@ -1,10 +1,10 @@
 //! An active device that lists others asks them where they stand before its
 //! first proposal after every start, however recent its newest block.
 
-#[expect(dead_code, reason = "shared with tests that hand over")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -58,7 +58,7 @@ fn a_device_restarted_at_once_learns_of_a_takeover_before_it_proposes() {
 
     // The phone takes the deployment over while the laptop is down.
     let certificate = certify(takeover_change(&phone));
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     let after = finalize_a_write(&phone, &signer);
 
     // The laptop starts again well inside its window, as the validator of

@@ -2,13 +2,15 @@
 
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-use vera_config::{DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, SnapshotConfig};
+use vera_config::{
+    AllowedOrigins, DiscoveryConfig, NetworkConfig, NodeConfig, PruningConfig, RpcConfig,
+    SnapshotConfig,
+};
 use vera_domain::PublicKey;
 
 use super::{Backup, DeviceRole, ThreadBudget, ThreadSetup};
 use crate::{
-    HistoryMemory, NodeSizing, SoloDeployment, SoloError, SoloGenesis, SoloKeys, SoloPacing,
-    Switching, TermRefusal,
+    HistoryMemory, NodeSizing, SoloError, SoloGenesis, SoloPacing, Switching, TermRefusal,
 };
 
 /// Configuration of an embedded single-validator node.
@@ -18,12 +20,6 @@ pub struct EmbeddedConfig {
     pub data_dir: PathBuf,
     /// Deployment identity, fixed when the directory is first used.
     pub genesis: SoloGenesis,
-    /// An existing deployment whose key material the host holds.
-    ///
-    /// The node opens it instead of creating one, signs from memory and writes
-    /// neither the validator key nor the consensus share to the directory.
-    /// `None` creates the deployment on first use and keeps both in files there.
-    pub deployment: Option<SoloDeployment>,
     /// Whether this device validates the deployment or follows the device that does.
     pub role: DeviceRole,
     /// Transport keys of the account's backup devices.
@@ -40,6 +36,10 @@ pub struct EmbeddedConfig {
     /// With it, the active device also admits every listed device as a
     /// backup, and a backup's transport key is the one given here.
     pub switching: Option<Switching>,
+    /// In-memory hybrid keys and the endpoint for refreshing backup evidence.
+    pub transport: crate::HostTransport,
+    /// The host's authenticated finality configuration for this deployment.
+    pub finality_pin: Option<crate::Mldsa65ActivationPin>,
     /// Finality stall, in whole seconds, after which the node stops with an error.
     /// Less than a second never stops it.
     ///
@@ -64,6 +64,9 @@ pub struct EmbeddedConfig {
     pub p2p_dialable: Option<SocketAddr>,
     /// Network JSON-RPC listener. `None` exposes methods in-process only.
     pub rpc_listen: Option<SocketAddr>,
+    /// Browser origins whose pages may call [`Self::rpc_listen`] directly.
+    /// Empty, the default, refuses cross-origin calls.
+    pub rpc_allowed_origins: AllowedOrigins,
     /// Time a leader has to propose before the view is abandoned.
     pub leader_timeout: Duration,
     /// Time a proposal has to be certified before the view is abandoned.
@@ -137,10 +140,11 @@ impl EmbeddedConfig {
         Self {
             data_dir: data_dir.into(),
             genesis,
-            deployment: None,
             role: DeviceRole::Active,
             backups: Vec::new(),
             switching: None,
+            transport: crate::HostTransport::default(),
+            finality_pin: None,
             watchdog_stall: Duration::from_secs(NodeConfig::default().watchdog_stall_seconds),
             catch_up_timeout: Duration::from_millis(
                 SnapshotConfig::default().initialization_timeout_ms,
@@ -148,6 +152,7 @@ impl EmbeddedConfig {
             p2p_listen,
             p2p_dialable: None,
             rpc_listen: None,
+            rpc_allowed_origins: AllowedOrigins::default(),
             leader_timeout: Duration::from_secs(12),
             certification_timeout: Duration::from_secs(13),
             timeout_retry: Duration::from_millis(500),
@@ -165,20 +170,6 @@ impl EmbeddedConfig {
             history_memory: HistoryMemory::EMBEDDED,
             sizing: NodeSizing::EMBEDDED,
         }
-    }
-
-    /// Defaults for a node that opens `deployment`, in an empty directory or
-    /// in one that already holds it.
-    ///
-    /// The identity to check the directory against is read from the record.
-    pub fn adopt(
-        data_dir: impl Into<PathBuf>,
-        deployment: SoloDeployment,
-        p2p_listen: SocketAddr,
-    ) -> Result<Self, SoloError> {
-        let mut config = Self::new(data_dir, deployment.identity()?, p2p_listen);
-        config.deployment = Some(deployment);
-        Ok(config)
     }
 
     /// Defaults for a backup of the deployment `record` describes, following
@@ -203,23 +194,17 @@ impl EmbeddedConfig {
         Ok(config)
     }
 
-    /// This configuration for the same device as the deployment's validator,
-    /// with the key material `keys`. The device was configured as a backup,
-    /// or as the active device that renews its term.
+    /// This configuration for the same device as the deployment's validator.
     ///
-    /// [`crate::EmbeddedNode::take_over`] starts a node with it once a term
-    /// certificate names the device. A host uses it directly to start a
-    /// device that already took the deployment over.
-    pub fn activated(&self, keys: SoloKeys) -> Result<Self, TermRefusal> {
-        let record = match (&self.role, &self.deployment) {
-            (DeviceRole::Backup(backup), _) => backup.record.clone(),
-            (DeviceRole::Active, Some(deployment)) => deployment.record().to_vec(),
-            (DeviceRole::Active, None) => return Err(TermRefusal::KeysInFiles),
-        };
+    /// The device votes under its own voter key and holds no other device's
+    /// key material. [`crate::EmbeddedNode::take_over`] starts a node with it
+    /// once a term certificate names the device. A host uses it directly to
+    /// start a device that already took the deployment over.
+    #[must_use]
+    pub fn validating(&self) -> Self {
         let mut config = self.clone();
-        config.deployment = Some(SoloDeployment::new(record, keys));
         config.role = DeviceRole::Active;
-        Ok(config)
+        config
     }
 
     /// This configuration for the same device as a backup of the device
@@ -233,19 +218,27 @@ impl EmbeddedConfig {
         let device = switching
             .device(holder)
             .ok_or_else(|| TermRefusal::UnknownDevice(Box::new(holder.clone())))?;
-        let record = match (&self.role, &self.deployment) {
-            (DeviceRole::Backup(backup), _) => backup.record.clone(),
-            (DeviceRole::Active, Some(deployment)) => deployment.record().to_vec(),
-            (DeviceRole::Active, None) => return Err(TermRefusal::KeysInFiles),
-        };
+        let record = self.record()?;
         let mut config = self.clone();
-        config.deployment = None;
         config.role = DeviceRole::Backup(Box::new(Backup {
             record,
             active: device.address,
             transport_key: Some(switching.device_key.clone()),
         }));
         Ok(config)
+    }
+
+    /// The genesis record a backup holds, or the one in the directory of
+    /// a device that validates.
+    fn record(&self) -> Result<Vec<u8>, TermRefusal> {
+        match &self.role {
+            DeviceRole::Backup(backup) => Ok(backup.record.clone()),
+            DeviceRole::Active => {
+                std::fs::read(self.data_dir.join("solo-genesis.json")).map_err(|error| {
+                    TermRefusal::Policy(format!("cannot read the genesis record: {error}"))
+                })
+            }
+        }
     }
 
     /// The daemon configuration of this node. Its listener may sit on
@@ -271,6 +264,10 @@ impl EmbeddedConfig {
                 ..SnapshotConfig::default()
             }),
             watchdog_stall_seconds: self.watchdog_stall.as_secs(),
+            rpc: RpcConfig {
+                allowed_origins: self.rpc_allowed_origins.clone(),
+                ..RpcConfig::default()
+            },
             ..NodeConfig::default()
         }
     }
@@ -300,6 +297,7 @@ mod tests {
     #[test]
     fn the_node_configuration_states_the_local_discovery_settings() {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_271,
             operators: OperatorPolicy {
                 threshold: 1,
@@ -317,6 +315,7 @@ mod tests {
         assert_eq!(config.network.listen_addr, "127.0.0.1:0");
         assert_eq!(config.network.dialable_addr, None);
         assert_eq!(config.network.discovery, DiscoveryConfig::local());
+        assert!(config.rpc.allowed_origins.is_empty());
         assert_eq!(config.pruning, Some(EmbeddedConfig::RETENTION));
         assert_eq!(
             config.history_retention,
@@ -327,6 +326,7 @@ mod tests {
     #[test]
     fn a_forwarded_address_is_announced_in_place_of_the_listener() {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {
                 threshold: 1,

@@ -1,4 +1,4 @@
-//! Four-node certified registration workload; see docs/native-workload.md for arguments.
+//! Certified registration workload; see docs/native-workload.md for arguments.
 //! Build verad in release mode and set VERAD_BINARY to that binary before running.
 
 #[path = "operation_baseline/driver.rs"]
@@ -34,8 +34,8 @@ const CHAIN_ID: u64 = 9001;
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     assert!(
-        args.len() <= 12,
-        "usage: operation_baseline [count] [arrivals/sec] [max outstanding] [permission reads 0/1] [fast|normal|stress] [RPC connections] [epoch revisions] [retention minimum revision] [fixed update objects, 0 for registrations] [retained consensus revisions, 0 disables pruning] [inherit RPC listener 0/1, Unix default 1] [discovery section in node configuration 0/1, default 1]"
+        args.len() <= 13,
+        "usage: operation_baseline [count] [arrivals/sec] [max outstanding] [permission reads 0/1] [fast|normal|stress] [RPC connections] [epoch revisions] [retention minimum revision] [fixed update objects, 0 for registrations] [retained consensus revisions, 0 disables pruning] [inherit RPC listener 0/1, Unix default 1] [discovery section in node configuration 0/1, default 1] [validators, default 4]"
     );
     let parse = |index: usize, default: usize| {
         args.get(index).map_or(default, |value| {
@@ -80,11 +80,16 @@ async fn main() {
     );
     let discovery_section = parse(11, 1);
     assert!(discovery_section <= 1, "discovery section must be 0 or 1");
+    let validators = parse(12, 4);
+    assert!(
+        (4..=16).contains(&validators),
+        "validators must be within 4..=16"
+    );
     let simplex = vera_domain::SimplexParameters::default();
     let term_length = std::num::NonZeroU64::new(simplex.term_length).unwrap();
     assert!(
-        vera_domain::max_epoch_participants(epoch_length, term_length) >= 4,
-        "epoch is too short for four participants with the configured leader term"
+        vera_domain::max_epoch_participants(epoch_length, term_length) >= validators as u32,
+        "epoch is too short for {validators} participants with the configured leader term"
     );
     let genesis = GenesisBuilder::devnet()
         .blocks_per_epoch(epoch_length.get())
@@ -99,7 +104,11 @@ async fn main() {
         );
     }
     let timing = preset.params();
-    let keys = KeySet::builder().seed(42).build().unwrap();
+    let keys = KeySet::builder()
+        .nodes(validators)
+        .seed(42)
+        .build()
+        .unwrap();
     let trusted = *keys.epoch_info().output.public().public();
     let maximum_count = if update_objects == 0 {
         100_000
@@ -117,7 +126,7 @@ async fn main() {
     assert!((1..=1024).contains(&outstanding));
 
     let cluster = TestCluster::builder()
-        .nodes(4)
+        .nodes(validators)
         .genesis(genesis)
         .seed(42)
         .chain_id(CHAIN_ID)
@@ -270,7 +279,7 @@ async fn main() {
             "client_max_concurrent_requests": 64,
             "client_queue_capacity": client_queue_capacity.get(),
             "client_queue_timeout_ms": client_queue_timeout.as_millis(),
-            "rpc_max_connections": rpc_connections.get(), "nodes": 4, "preset": format!("{preset:?}"),
+            "rpc_max_connections": rpc_connections.get(), "nodes": validators, "preset": format!("{preset:?}"),
             "leader_timeout_ms": timing.leader_timeout.as_millis(),
             "notarization_timeout_ms": timing.notarization_timeout.as_millis(),
             "nullify_retry_ms": timing.nullify_retry.as_millis(), "count": count, "arrivals_per_second": rate,
@@ -279,7 +288,7 @@ async fn main() {
             "signing_seconds": (update_objects == 0).then(|| signing_start.elapsed().as_secs_f64()),
             "update_preparation_seconds": update_preparation_seconds,
             "signed_bytes": requests.iter().map(|r| r.raw.len()).sum::<usize>(),
-            "node_data_dirs": (0..4).map(|i| cluster.node(i).data_dir.display().to_string()).collect::<Vec<_>>(),
+            "node_data_dirs": (0..validators).map(|i| cluster.node(i).data_dir.display().to_string()).collect::<Vec<_>>(),
         })
     );
 
@@ -362,7 +371,7 @@ async fn main() {
     println!(
         "{}",
         serde_json::json!({
-            "kind": "verification", "replicas": 4, "verified": reconciled, "unresolved": unresolved,
+            "kind": "verification", "replicas": validators, "verified": reconciled, "unresolved": unresolved,
             "concurrency": verification_concurrency,
         })
     );
@@ -396,13 +405,14 @@ async fn main() {
         }
         println!(
             "{}",
-            serde_json::json!({"kind": "retention", "replicas": 4,
+            serde_json::json!({"kind": "retention", "replicas": validators,
             "selected_revision": setup_receipt.block_number, "minimum_head": retention_height,
-            "queries_per_replica": 6, "certified_receipts": 4})
+            "queries_per_replica": 6, "certified_receipts": validators})
         );
     }
 
-    cluster.kill_node(3);
+    let recovery_node = validators - 1;
+    cluster.kill_node(recovery_node);
     let probe = setup
         .sign_native_tx(
             ACP_ADDRESS,
@@ -423,10 +433,12 @@ async fn main() {
             .unwrap()
     })
     .await
-    .expect("three-node write timed out");
+    .expect("write while one validator was unavailable timed out");
     assert!(probe_receipt.success);
     let restart = Instant::now();
-    cluster.restart_node(3).expect("restart replica");
+    cluster
+        .restart_node(recovery_node)
+        .expect("restart replica");
     if let Err(error) = cluster.wait_ready(driver::REQUEST_TIMEOUT).await {
         println!(
             "{}",
@@ -437,7 +449,7 @@ async fn main() {
         panic!("restarted RPC ready: {error}");
     }
     let rpc_ready_ms = restart.elapsed().as_secs_f64() * 1000.0;
-    let recovered = VeraClient::new(cluster.node(3).rpc_url());
+    let recovered = VeraClient::new(cluster.node(recovery_node).rpc_url());
     let recovered_receipt = tokio::time::timeout(
         driver::REQUEST_TIMEOUT,
         recovered.wait_for_receipt(probe_receipt.transaction_hash, driver::POLL_INTERVAL, 600),

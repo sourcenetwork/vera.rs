@@ -139,11 +139,26 @@ the 32-byte secret in the validator's key file and the record's admission and
 sequence, which `getValidator` returns. An inactive member may still
 update its address.
 
+### A solo validator's successor
+
+A single-validator deployment replaces its only member by another device of
+the account at an epoch boundary, under keys the device made itself
+(`StageSoloSuccessor`). An embedded home does not use it: every listed device
+votes with its own key, and a term certificate moves the active role (see
+[post-quantum](post-quantum.md#device-keys-and-switching)).
+While the nomination waits for its epoch `E`, `addValidator`,
+`removeValidator` and `setValidatorStatus` are refused. The rosters of `E`
+and `E + 1` name the device; at the last block of `E - 1` the registry
+deletes the outgoing member and records the device (address: the last 20
+bytes of the Keccak-256 of its key, `consensus_address`) under the next
+admission with the outgoing member's network address, so later rosters
+follow the registry.
+
 ### Device records
 
 The devices of an account are listed in state, in the vera module's
-partition next to the validator records. Two devices that count approve a
-switch of the active device
+partition next to the validator records. A majority of the devices that
+count approves a switch of the active device
 ([active-term.md](active-term.md#who-signs)); a device key carries no weight
 in an administrative request or anywhere else.
 
@@ -225,6 +240,32 @@ switch it follows the takeover: once a backup has taken over from a lost
 device, removing that device is one account-key request to the new active
 device. An embedded node follows the list as blocks finalize; see
 [embedded-node.md](embedded-node.md#how-devices-are-listed).
+
+### Device voter keys
+
+In a home (a single-validator deployment whose committee uses the home
+rule, see [post-quantum](post-quantum.md#home-committees)) each listed device
+votes with its own ML-DSA-65 key. `EnrollDeviceVoterKey(enrollment)`,
+approved by the operator policy, stores it under
+`device/home-voter/v1/<32-byte device key>` as Borsh (`genesis_id`,
+`admission`, `public_key`). The enrollment (`DeviceVoterEnrollment`) is the
+device key, the key record and an ML-DSA-65 signature by the voter key over
+`vera/device-mldsa65-voter-possession/v1\0`, the genesis identifier, the
+request's operator sequence, the device key, its admission and the voter
+key; genesis devices sign at sequence 0. It is refused for another
+deployment, sequence or admission, for a device that already has a voter
+key, and for a key enrolled before for any device or purpose (the shared
+ML-DSA key registry, assignment tag 3). `RemoveDevice` deletes the voter
+record with the device; a home refuses to remove the device that holds its
+only voter key (`DeviceError::LastVoter`). A restored snapshot whose voter
+record has no matching admission is refused.
+
+A device is paired in two account-approved steps: `AddDevice` lists it, and
+`EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`
+enrolls the voter key the device generated in its own directory. The record
+of an epoch lists keys enrolled before that epoch began, so a key counts
+from the epoch after the one that executes the enrollment; until then the
+device cannot take a term over (`TermRefusal::NotListed { epoch }`).
 
 ### Operator keys
 

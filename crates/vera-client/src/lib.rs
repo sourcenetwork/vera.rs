@@ -15,6 +15,8 @@
 
 /// Operator approval types, signing and submission.
 pub mod administration;
+#[cfg(feature = "post-quantum")]
+mod administration_evidence;
 /// Certified ownership-amendment history.
 pub mod amendments;
 /// Anchors in another deployment and policy snapshots verified against them.
@@ -23,6 +25,8 @@ pub mod anchoring;
 pub mod assignments;
 mod bearer;
 mod bls_signer;
+mod certified_receipt;
+pub use certified_receipt::CertifiedReceipt;
 /// Certified bulletin records and bounded listings.
 pub mod bulletin;
 mod client;
@@ -31,7 +35,9 @@ pub mod decisions;
 /// The deployment's device list in certified state.
 pub mod devices;
 mod error;
+mod held_term;
 mod native_tx;
+pub use native_tx::{CertifiedPolicy, CreatedPolicy};
 /// Signed threshold-service node commands and certified records.
 pub mod nodes;
 /// Certified live, archived or absent registration of one object.
@@ -54,17 +60,38 @@ pub mod relationships;
 pub mod relays;
 /// Threshold-service ring commands and certified state.
 pub mod rings;
+#[cfg(feature = "post-quantum")]
+pub use vera_permission::{HybridTermEvidence, HybridTermProofError};
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+mod rpc_endpoint;
+#[cfg(feature = "post-quantum")]
+pub use rpc_endpoint::{HybridRpcEndpoint, hybrid_rpc_url};
+
+#[cfg(all(test, feature = "post-quantum"))]
+mod hybrid_term_tests;
+
 /// Term certificates: approving and verifying a switch of the active device.
 pub mod term;
 /// Encrypted documents and signing derivations.
 pub mod threshold_objects;
 /// Certified token lifecycle reads.
 pub mod tokens;
+/// Authenticated validator transport directories.
+#[cfg(feature = "post-quantum")]
+pub mod validator_transport;
+pub use vera_domain::{
+    ConsensusPublicKey, FinalityTrust, GenesisTrust, GenesisTrustError, decode_consensus_key,
+    encode_consensus_key,
+};
 pub use vera_domain::{
     ExecutionReceipt, MAX_REFUSAL_MESSAGE_BYTES, NativeCallRequest, NativeCallSimulation,
     ReceiptResponse, ReceiptResponseError, Refusal, RefusalKind, RefusingModule, SimulatedLog,
     ViewCallResult,
 };
+#[cfg(feature = "post-quantum")]
+pub use vera_domain::{Mldsa65ActivationPin, Mldsa65PinError, Mldsa65TransitionTrust};
 pub use vera_permission::{
     AccessRequest, Actor, AssignmentSelector, ModuleId, Object, ObjectRegistration, Operation,
     PERMISSION_LIMITS, PermissionLimits, PermissionProof, PermissionRead, PermissionResponse,
@@ -75,6 +102,7 @@ pub use vera_permission::{
 mod policy_id;
 mod policy_operation;
 mod subject;
+mod transport_status;
 mod types;
 pub use policy_id::{PolicyMarshalingType, PolicyNonce, predict_policy_id, random_policy_nonce};
 pub use policy_operation::{PolicyOperation, PolicyOperationLead};
@@ -100,6 +128,7 @@ pub use error::ClientError;
 pub use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 pub use readiness::{ReadinessError, VerifiedReadiness};
 pub use subject::RelationshipSubject;
+pub use transport_status::{PeerRole, PeerTransport, TransportStatus, TransportSuite};
 pub use types::{Log, NodeStatus, TransactionReceipt};
 pub use unsigned_token::UnsignedToken;
 pub use vera_crypto::jwt::DelegationScope;

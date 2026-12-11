@@ -1,0 +1,396 @@
+//! Measurement, not a check: one local four-validator deployment runs the same
+//! classical and hybrid command load under BLS threshold finality, moves to
+//! ML-DSA-65 finality and runs it again. Ignored by default; run it alone with
+//! a release `verad`, see docs/post-quantum-measurements.md.
+
+#[path = "support/administration.rs"]
+mod administration;
+#[path = "support/receipt.rs"]
+mod receipt;
+
+#[path = "pq_dissemination_load/activation.rs"]
+mod activation;
+#[path = "pq_dissemination_load/load.rs"]
+mod load;
+#[path = "pq_dissemination_load/snapshots.rs"]
+mod snapshots;
+
+use std::{fmt::Write as _, fs, time::Duration};
+
+use load::{Account, Envelope, Run};
+use serde_json::{Value, json};
+use vera_client::{BlsSigner, VeraClient};
+use vera_crypto::mldsa65::SigningKey;
+use vera_domain::HybridSigningContext;
+use vera_e2e::cluster::{GenesisBuilder, KeySet, TestCluster};
+use vera_genesis::HybridCommandKey;
+
+const DEPLOYMENT: u64 = 9131;
+const VALIDATORS: usize = 4;
+const EPOCH_LENGTH: u64 = 64;
+const SIGNERS: [usize; 3] = [1, 8, 32];
+/// Hybrid signers take the ML-DSA seeds 1 to this count.
+const HYBRID_SIGNERS: u8 = 32;
+const _: () = assert!(HYBRID_SIGNERS < activation::FINALITY_SEED);
+
+fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |value| value.parse().expect(name))
+}
+
+#[tokio::test]
+#[ignore = "measurement: run alone, with a release verad"]
+async fn bls_and_mldsa65_finality_under_the_same_load() {
+    let rate = u32::try_from(setting("PQ_LOAD_RATE", 40)).unwrap();
+    let seconds = setting("PQ_LOAD_SECONDS", 15);
+    let idle_seconds = setting("PQ_IDLE_SECONDS", 65);
+    let keys = KeySet::builder()
+        .nodes(VALIDATORS)
+        .seed(DEPLOYMENT)
+        .build()
+        .unwrap();
+    let trusted = *keys.epoch_info().output.public().public();
+    let mut hybrid: Vec<_> = (1..=HYBRID_SIGNERS)
+        .map(|seed| Account {
+            bls: BlsSigner::new((99 + u64::from(seed)).into(), DEPLOYMENT).unwrap(),
+            mldsa: Some(SigningKey::from_seed(&[seed; 32])),
+            next: 0,
+        })
+        .collect();
+    let mut classical: Vec<_> = (0..32u64)
+        .map(|index| Account {
+            bls: BlsSigner::new((200 + index).into(), DEPLOYMENT).unwrap(),
+            mldsa: None,
+            next: 0,
+        })
+        .collect();
+    let enrollments: Vec<_> = hybrid
+        .iter()
+        .map(|account| HybridCommandKey {
+            bls_public_key: hex::encode(account.bls.pubkey_bytes()),
+            mldsa65_public_key: hex::encode(account.mldsa.as_ref().unwrap().public_key()),
+        })
+        .collect();
+    let builder = TestCluster::builder()
+        .nodes(VALIDATORS)
+        .chain_id(DEPLOYMENT)
+        .seed(DEPLOYMENT)
+        .genesis(
+            GenesisBuilder::new()
+                .operators(administration::operators())
+                .blocks_per_epoch(EPOCH_LENGTH)
+                .simplex(vera_domain::SimplexParameters {
+                    term_length: 2,
+                    optimistic_views: 1,
+                    ..Default::default()
+                }),
+        )
+        .node_initializer(move |dir, _| {
+            let path = dir.join("genesis.json");
+            let mut genesis: vera_genesis::VeraGenesis =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            genesis.hybrid_command_keys = enrollments.clone();
+            fs::write(path, serde_json::to_vec(&genesis).unwrap()).unwrap();
+        })
+        .rust_log("warn,vera_resource_diagnostics=debug");
+    let mut cluster = builder.build().await.unwrap();
+    let deadline = vera_e2e::readiness_deadline();
+    cluster.wait_ready(deadline).await.unwrap();
+    let url = cluster.node(0).rpc_url();
+    let client = VeraClient::new(url.clone());
+    let genesis = administration::genesis_id(&client).await;
+    let context = HybridSigningContext {
+        genesis_id: genesis.0,
+        generation: 1,
+    };
+
+    let mut report = Report::default();
+    for finality in ["BLS threshold", "ML-DSA-65"] {
+        if finality == "ML-DSA-65" {
+            let boundary = activation::activate(
+                &mut cluster,
+                &keys,
+                DEPLOYMENT,
+                &trusted,
+                EPOCH_LENGTH,
+                deadline,
+            )
+            .await;
+            report.boundary = Some(boundary);
+        }
+        let idle_from = client.block_number().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(idle_seconds)).await;
+        let idle_to = client.block_number().await.unwrap();
+        report
+            .windows
+            .push(window(&cluster, finality, "idle", idle_from, idle_to, 0));
+        report
+            .client_reads
+            .push(client_reads(&url, finality, idle_to).await);
+
+        let load_from = client.block_number().await.unwrap();
+        let mut committed = 0;
+        for envelope in [Envelope::Bls, Envelope::Hybrid] {
+            for signers in SIGNERS {
+                let accounts = match envelope {
+                    Envelope::Bls => &mut classical[..signers],
+                    Envelope::Hybrid => &mut hybrid[..signers],
+                };
+                let label = format!("{finality}-{envelope:?}-{signers}-").replace(' ', "");
+                let requests =
+                    load::sign(accounts, rate as usize * seconds as usize, &context, &label);
+                let run =
+                    measure(&url, finality, envelope, signers, rate, requests, deadline).await;
+                committed += run.commands - run.refused - run.unfinished;
+                report.runs.push(run);
+            }
+        }
+        let label = format!("{finality}-burst-").replace(' ', "");
+        let requests = load::sign(&mut hybrid, 1024, &context, &label);
+        let run = measure(
+            &url,
+            finality,
+            Envelope::Hybrid,
+            32,
+            1_000,
+            requests,
+            deadline,
+        )
+        .await;
+        committed += run.commands - run.refused - run.unfinished;
+        report.runs.push(run);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        let load_to = client.block_number().await.unwrap();
+        report.windows.push(window(
+            &cluster, finality, "loaded", load_from, load_to, committed,
+        ));
+    }
+    let summary = report.markdown();
+    let raw = json!({ "runs": report.runs, "windows": report.windows, "client_reads": report.client_reads });
+    match std::env::var_os("PQ_LOAD_SUMMARY") {
+        Some(path) => {
+            fs::write(&path, &summary).unwrap();
+            fs::write(format!("{}.json", path.to_string_lossy()), raw.to_string()).unwrap();
+        }
+        None => println!("{summary}\n{raw}"),
+    }
+}
+
+async fn measure(
+    url: &str,
+    finality: &'static str,
+    envelope: Envelope,
+    signers: usize,
+    rate: u32,
+    requests: Vec<Vec<u8>>,
+    deadline: Duration,
+) -> Run {
+    let commands = requests.len();
+    let request_bytes = requests.iter().map(Vec::len).sum::<usize>() / commands;
+    let load = load_average();
+    let offered = load::offer(url, requests, rate, deadline * 2).await;
+    let (refused, blocks) = (offered.refused, offered.blocks);
+    let (unfinished, committed, [p50, p95, p99]) =
+        load::summarize(&offered.latencies, offered.span);
+    Run {
+        finality,
+        envelope,
+        signers,
+        offered_per_second: rate,
+        commands,
+        refused,
+        unfinished: unfinished - refused,
+        request_bytes,
+        committed_per_second: committed,
+        p50_ms: p50,
+        p95_ms: p95,
+        p99_ms: p99,
+        blocks,
+        load_average: load,
+    }
+}
+
+/// Counter growth per block summed over the four validators' last snapshots.
+fn window(
+    cluster: &TestCluster,
+    finality: &str,
+    kind: &str,
+    from: u64,
+    to: u64,
+    committed: usize,
+) -> Value {
+    let mut totals = std::collections::BTreeMap::<String, f64>::new();
+    let mut blocks = Vec::new();
+    for index in 0..cluster.node_count() {
+        let logs = &cluster.node(index).log_dir;
+        let mut snapshots = snapshots::read(&logs.join("stdout.log"));
+        snapshots.extend(snapshots::read(&logs.join("stderr.log")));
+        snapshots.sort_by_key(|snapshot| snapshot.height);
+        if let Some((counted, deltas)) = snapshots::per_block(&snapshots, from, to) {
+            blocks.push(counted);
+            for (key, value) in deltas {
+                *totals.entry(key).or_insert(0.0) += value;
+            }
+        }
+    }
+    json!({
+        "finality": finality, "kind": kind, "from": from, "to": to,
+        "committed_commands": committed, "nodes_counted": blocks.len(),
+        "blocks_counted": blocks, "per_block_all_nodes": totals,
+        "load_average": load_average(),
+    })
+}
+
+/// Response sizes of a light block and of current record evidence.
+async fn client_reads(url: &str, finality: &str, height: u64) -> Value {
+    let http = reqwest::Client::new();
+    let call = async |method: &str, params: Value| {
+        let body = http
+            .post(url)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        (body.len(), parsed["result"].clone())
+    };
+    let (light_bytes, light) = call("vera_getLightBlock", json!([format!("0x{height:x}")])).await;
+    let hex_bytes = |value: &Value| {
+        value
+            .as_str()
+            .map_or(0, |hex| hex.len().saturating_sub(2) / 2)
+    };
+    let (record_bytes, _) = call(
+        "vera_getCurrentRecordProof",
+        json!([
+            vera_domain::ModuleId::Vera,
+            alloy_primitives::Bytes::copy_from_slice(vera_modules::vera::administration::STATE_KEY),
+            height
+        ]),
+    )
+    .await;
+    json!({
+        "finality": finality, "height": height,
+        "light_block_response_bytes": light_bytes,
+        "block_bytes": hex_bytes(&light["block"]),
+        "finalization_bytes": hex_bytes(&light["finalization"]),
+        "epoch_material_bytes": hex_bytes(&light["epoch_material"]),
+        "record_proof_response_bytes": record_bytes,
+    })
+}
+
+fn load_average() -> Option<[f64; 3]> {
+    let mut load = [0.0; 3];
+    // SAFETY: `load` has room for the three samples requested.
+    let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+    (read == 3).then_some(load)
+}
+
+#[derive(Default)]
+struct Report {
+    boundary: Option<u64>,
+    runs: Vec<Run>,
+    windows: Vec<Value>,
+    client_reads: Vec<Value>,
+}
+
+impl Report {
+    fn markdown(&self) -> String {
+        let mut out = String::new();
+        if let Some(boundary) = self.boundary {
+            writeln!(out, "ML-DSA-65 finality from height {}.\n", boundary + 1).unwrap();
+        }
+        out.push_str(
+            "| Finality | Envelope | Signers | Offered/s | Commands | Refused | Unfinished | Request bytes | Committed/s | p50 ms | p95 ms | p99 ms | Blocks | Load average 1/5/15 |\n\
+             | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n",
+        );
+        for run in &self.runs {
+            writeln!(
+                out,
+                "| {} | {:?} | {} | {} | {} | {} | {} | {} | {:.1} | {:.0} | {:.0} | {:.0} | {} | {} |",
+                run.finality,
+                run.envelope,
+                run.signers,
+                run.offered_per_second,
+                run.commands,
+                run.refused,
+                run.unfinished,
+                run.request_bytes,
+                run.committed_per_second,
+                run.p50_ms,
+                run.p95_ms,
+                run.p99_ms,
+                run.blocks,
+                load_text(run.load_average),
+            )
+            .unwrap();
+        }
+        out.push_str(
+            "\n| Finality | Window | Blocks counted per node | Commands | All validators' outbound bytes per block | Vote messages sent per block | Certificate messages sent per block | Load average 1/5/15 |\n\
+             | --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n",
+        );
+        for window in &self.windows {
+            let totals = window["per_block_all_nodes"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let sum = |predicate: &dyn Fn(&str) -> bool| -> f64 {
+                totals
+                    .iter()
+                    .filter(|(key, _)| predicate(&key.to_lowercase()))
+                    .filter_map(|(_, value)| value.as_f64())
+                    .sum()
+            };
+            let outbound = sum(&|key| key.contains("outbound_bandwidth"));
+            let votes = sum(&|key| key.contains("messages_sent") && key.contains("\"data_0\""));
+            let certificates =
+                sum(&|key| key.contains("messages_sent") && key.contains("\"data_1\""));
+            let load = window["load_average"]
+                .as_array()
+                .map(|values| values.iter().filter_map(Value::as_f64).collect::<Vec<_>>());
+            writeln!(
+                out,
+                "| {} | {} | {} | {} | {:.0} | {:.1} | {:.1} | {} |",
+                window["finality"].as_str().unwrap_or_default(),
+                window["kind"].as_str().unwrap_or_default(),
+                window["blocks_counted"],
+                window["committed_commands"],
+                outbound,
+                votes,
+                certificates,
+                load.and_then(|values| values.try_into().ok())
+                    .map_or("unavailable".into(), |values: [f64; 3]| load_text(Some(
+                        values
+                    ))),
+            )
+            .unwrap();
+        }
+        out.push_str(
+            "\n| Finality | Height | Light block response bytes | Block bytes | Finalization bytes | Epoch material bytes | Record proof response bytes |\n\
+             | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+        );
+        for read in &self.client_reads {
+            writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                read["finality"].as_str().unwrap_or_default(),
+                read["height"],
+                read["light_block_response_bytes"],
+                read["block_bytes"],
+                read["finalization_bytes"],
+                read["epoch_material_bytes"],
+                read["record_proof_response_bytes"],
+            )
+            .unwrap();
+        }
+        out
+    }
+}
+
+fn load_text(load: Option<[f64; 3]>) -> String {
+    load.map_or("unavailable".into(), |[one, five, fifteen]| {
+        format!("{one:.2} / {five:.2} / {fifteen:.2}")
+    })
+}

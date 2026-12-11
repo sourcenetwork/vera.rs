@@ -9,6 +9,7 @@ repository.workspace = true
 description = "RPC server for vera nodes"
 
 [features]
+post-quantum = ["vera-permission/post-quantum"]
 nuclei-rpc = ["dep:nuclei", "dep:tokio-util"]
 
 [lints]
@@ -20,6 +21,8 @@ workspace = true
 # JSON-RPC
 jsonrpsee.workspace = true
 jsonrpsee-server = { path = "../../vendor/jsonrpsee-server" }
+http.workspace = true
+tower.workspace = true
 
 # Alloy types
 alloy-primitives = { workspace = true, features = ["serde"] }

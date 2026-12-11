@@ -1,15 +1,16 @@
 use alloy_primitives::B256;
-use vera_domain::{ConsensusPublicKey, RECEIPT_RESPONSE_BYTES, ReceiptResponse};
+use vera_domain::{FinalityTrust, RECEIPT_RESPONSE_BYTES, ReceiptResponse};
 
 use crate::{ClientError, VeraClient};
 
 impl VeraClient {
     /// Fetch and verify execution results for an exact locally computed submission ID.
+    /// Finality is established by the caller's deployment policy.
     /// `None` means no evidence is available; it does not authorize sequence reuse.
     pub async fn read_receipt(
         &self,
         submission: B256,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Option<ReceiptResponse>, ClientError> {
         self.verified_receipt(submission, serde_json::json!([submission]), trusted)
             .await
@@ -26,7 +27,7 @@ impl VeraClient {
         &self,
         submission: B256,
         after: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Option<ReceiptResponse>, ClientError> {
         let params = serde_json::json!([submission, format!("{after:#x}")]);
         self.verified_receipt(submission, params, trusted).await
@@ -36,13 +37,13 @@ impl VeraClient {
         &self,
         submission: B256,
         params: serde_json::Value,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Option<ReceiptResponse>, ClientError> {
         let response: Option<ReceiptResponse> = self
             .rpc_call_bounded("vera_getReceiptProof", params, RECEIPT_RESPONSE_BYTES)
             .await?;
         if let Some(response) = &response {
-            response.verify(submission, trusted)?;
+            response.verify_with_finality(submission, &self.holder_checked(trusted))?;
         }
         Ok(response)
     }

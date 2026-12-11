@@ -9,6 +9,9 @@ pub mod administration;
 /// Anchors of other deployments' finalized revisions.
 #[cfg(feature = "runtime")]
 pub mod anchors;
+/// Enrolled native signer keys and post-quantum key changes.
+#[cfg(feature = "runtime")]
+pub mod command_keys;
 #[cfg(feature = "runtime")]
 mod delegation;
 #[cfg(feature = "runtime")]
@@ -24,6 +27,9 @@ pub mod keys;
 /// Finalized rosters selected for future consensus epochs.
 #[cfg(feature = "runtime")]
 pub mod membership;
+/// Operator-published post-quantum finality checkpoints.
+#[cfg(feature = "runtime")]
+pub mod mldsa65;
 /// Threshold-service node registration and controller authority.
 #[cfg(feature = "runtime")]
 pub mod nodes;
@@ -40,6 +46,9 @@ pub mod relay;
 mod restoration;
 /// Ring lifecycle and participant attestations.
 pub mod rings;
+/// Device-bound proof of possession for a solo validator successor.
+#[cfg(feature = "runtime")]
+pub mod solo_successor;
 #[cfg(feature = "runtime")]
 mod token_expiry;
 #[cfg(feature = "runtime")]
@@ -87,6 +96,10 @@ type Result<T> = std::result::Result<T, VeraError>;
 #[derive(Clone, Debug, Default)]
 pub struct VeraModule {
     pub(crate) store: InMemoryKvStore,
+    /// Consensus identity that proposed the block being executed: in a home,
+    /// the device holding the block's term. Not state; the executor sets it
+    /// for each block and a dry run leaves it unset.
+    proposer: Option<[u8; 32]>,
 }
 
 #[cfg(feature = "runtime")]
@@ -96,6 +109,16 @@ impl VeraModule {
         Self::default()
     }
 
+    /// Name the consensus identity that proposed the block about to execute.
+    pub const fn set_block_proposer(&mut self, proposer: Option<[u8; 32]>) {
+        self.proposer = proposer;
+    }
+
+    /// The consensus identity that proposed the block being executed.
+    pub(crate) const fn block_proposer(&self) -> Option<[u8; 32]> {
+        self.proposer
+    }
+
     /// Read access to the underlying KV store (for serialization).
     pub const fn store(&self) -> &InMemoryKvStore {
         &self.store
@@ -103,7 +126,10 @@ impl VeraModule {
 
     /// Reconstruct from a deserialized store.
     pub const fn from_store(store: InMemoryKvStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            proposer: None,
+        }
     }
 
     // ── Msg handlers ────────────────────────────────────────────────────

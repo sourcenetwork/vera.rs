@@ -11,10 +11,11 @@ description = "Block execution of native requests against the vera modules"
 fault-injection = []
 
 [dependencies]
-vera-crypto = { workspace = true, default-features = false, features = ["bls-verify"] }
-vera-domain.workspace = true
+borsh.workspace = true
+vera-crypto = { workspace = true, features = ["post-quantum"] }
+vera-domain = { workspace = true, features = ["post-quantum"] }
 vera-modules.workspace = true
-vera-permission.workspace = true
+vera-permission = { workspace = true, features = ["post-quantum"] }
 
 sourcenetwork-acp.workspace = true
 commonware-codec.workspace = true
@@ -29,6 +30,11 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+vera-backend.workspace = true
+commonware-glue.workspace = true
+commonware-runtime.workspace = true
+commonware-utils.workspace = true
+futures.workspace = true
 vera-crypto = { workspace = true, features = ["testing"] }
 sha2.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
@@ -42,6 +48,7 @@ ark-serialize.workspace = true
 ark-std.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
+rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 
 [lints]
 workspace = true

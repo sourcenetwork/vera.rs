@@ -154,8 +154,8 @@ where
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// The identifier of this device's finalized block at `height`, or
     /// `None` when history holds no block there.
@@ -202,16 +202,21 @@ where
         else {
             return Ok(());
         };
-        let address = holder.address;
+        let holder = holder.clone();
+        let probe = probe
+            .prepare()
+            .await
+            .map_err(|error| TermRefusal::Transport(error.to_string()))?;
         let floor = (self.history_floor)().map_err(|error| TermRefusal::history(&error))?;
         let context = self.context.child("term_probes");
         let ask = |heights: Vec<u64>| {
             let (probe, context) = (probe.clone(), context.child("term_ancestry"));
+            let holder = holder.clone();
             async move {
                 probe
                     .exchange(
                         context,
-                        address,
+                        &holder,
                         &Message::Ancestry { heights },
                         |message| match message {
                             Message::Blocks { floor, blocks } => Some((floor, blocks)),

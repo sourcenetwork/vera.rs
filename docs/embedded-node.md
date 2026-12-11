@@ -4,8 +4,8 @@
 same node `verad` runs: the same consensus, execution, storage and recovery.
 The host calls its JSON-RPC methods in-process instead of over a socket.
 
-This first version hosts a single-validator deployment. Adding validators to an
-embedded deployment and changing its membership are not implemented yet. Other
+It hosts a single-validator deployment. Adding validators to an
+embedded deployment and changing its membership are not implemented. Other
 devices of the account can follow the deployment as
 [backups](#backup-devices), which validate nothing.
 
@@ -42,7 +42,7 @@ holder of that lock alone that arrives in between is waited for instead.
 `SoloGenesis` fixes the deployment when its directory is first used:
 
 - `operators` is the administrator: the account's administrative policy. It,
-  not the device's validator key, is the authority for administrative
+  not a device's key, is the authority for administrative
   changes, the device list among them, and it may approve a term change. Its
   keys may be secp256k1, Ed25519 or P-256; see
   [operator keys](consensus-membership.md#operator-keys). For a personal
@@ -51,32 +51,44 @@ holder of that lock alone that arrives in between is waited for instead.
   runs headless. Device keys are not listed in it.
 - `devices` lists the transport keys of the account's first devices,
   normally one: this device's `DeviceKey`. They are seeded as the
-  deployment's [device list](consensus-membership.md#device-records), whose
-  members approve a switch of the active device two at a time
-  ([active-term.md](active-term.md#who-signs)). Later devices are admitted
+  deployment's [device list](consensus-membership.md#device-records), a
+  majority of whose members approves a switch of the active device
+  ([active-term.md](active-term.md#who-signs)): with one device listed the
+  account key approves, two listed devices both approve, and of three or
+  more `n / 2 + 1` do. `EmbeddedNode::term_approvals_required(&change)`
+  gives the count for a change. Later devices are admitted
   with `AddDevice` under the account key. The node adds no key: the host
   lists this device's own transport key itself, and a deployment created
   without it does not list its first device. A key listed twice, or more
   than 16 keys, fails the first start with `SoloError::Genesis`.
-- The device's validator key (`validator.key`) is created in the directory and
-  becomes the only validator.
-- The consensus share is dealt once from operating-system randomness and stored
-  in `secrets.json`. `verad devnet` instead derives its share from a fixed
-  public seed, which is suitable only for local test networks.
+- The device's transport key (`DeviceKey`, `transport.key`) is its
+  consensus and network identity and becomes the registry's only member:
+  the deployment's creator, the holder of term 0.
+- The device generates its ML-DSA-65 voter key in `mldsa65-voters/` and the
+  genesis record lists it as the committee of epoch 0: the deployment is a
+  home and finalizes under the home rule from its first block
+  ([post-quantum](post-quantum.md#home-committees)). The record's BLS
+  sharing is dealt and its only share dropped; no device holds a consensus
+  share.
 - The genesis uses pipelined, native-only consensus with 256-block epochs.
 
-Reopening the directory reuses the stored genesis (`solo-genesis.json`) and
-share. A different chain identifier, operator policy, device list
-(`SoloError::Mismatch("devices")`) or validator key is rejected, and so is a
-directory that holds a genesis without its share. The device list is
+Reopening the directory reuses the stored genesis (`solo-genesis.json`). A
+different chain identifier, operator policy or device list
+(`SoloError::Mismatch("devices")`) is rejected, and so is a directory that
+keeps a `validator.key` or `secrets.json` (`SoloError::Incomplete`), or
+another device's voter seed or more than one seed. The device list is
 compared in the order given, so a host passes `devices` in the same order at
-every start. A first
-start interrupted after the share is stored leaves the genesis as
-`solo-genesis.pending`; the next start publishes it. Losing
-`secrets.json` or `validator.key` makes the deployment unrecoverable; back them
-up with the rest of the directory.
+every start. A first start writes the voter seed, then the genesis as
+`solo-genesis.pending`, then publishes it; a start interrupted between those
+steps finishes them with the same seed. Losing `mldsa65-voters/` or
+`transport.key` loses this device's vote; the deployment goes on under
+another listed device ([active term](active-term.md)).
 
-Finality proofs verify against `EmbeddedNode::consensus_key()`.
+Finality proofs verify against the home's trust root: `home_activation_pin`
+or `home_trust_root` (`HomeTrustRoot`) of the genesis record and
+`EmbeddedNode::genesis_id()`, or `EmbeddedNode::finality_pin()`, which every
+device returns alike. A signature by any device voter key the epoch's
+record lists finalizes a block.
 
 `EmbeddedNode::genesis_id()` is the identifier of the deployment's genesis
 block, the parent of block 1, which term changes, device approvals and
@@ -85,117 +97,49 @@ anchor registrations name. The node reads it from its genesis record
 report the same value from `start` on, also once history retention has
 pruned block 1 and its light block is no longer served.
 
-## Key material held by the host
+## Device keys
 
-By default the validator key and the consensus share are plaintext files in the
-directory, protected only by their permissions. A host that keeps secrets in
-the operating system's keystore holds them itself instead:
-
-```rust
-let deployment = SoloDeployment::create(&genesis, p2p_listen)?;
-// Store deployment.record(), deployment.keys().validator_key() and
-// deployment.keys().share() in the keystore before the first start.
-let node = EmbeddedNode::start(EmbeddedConfig::adopt(data_dir, deployment, p2p_listen)?).await?;
-```
-
-`SoloDeployment` is an existing deployment as its host holds it: the genesis
-record, which is the content of `solo-genesis.json`, and `SoloKeys`, the
-validator key and consensus share. `SoloGenesis` still describes the identity;
-`SoloDeployment::create` deals a deployment for one in memory and writes
-nothing, and `EmbeddedConfig::adopt` reads the identity back from the record.
-On later starts the host rebuilds the value from its keystore with
-`SoloDeployment::new(record, SoloKeys::decode(validator_key, share)?)`.
-
-A node started this way signs from memory. It writes the genesis record to the
-directory and never the validator key or the share: there is no `validator.key`
-and no `secrets.json`. `SoloKeys` prints only the validator's public key, its
-byte accessors return buffers that are erased when dropped, and no error
-carries key material. The node does not lock or protect its own memory.
-
-The share is checked against the record before anything is stored. Everything
-else is checked as for a deployment kept in files: the chain identifier,
-operator policy, genesis devices, seeded policies and the validator derived
-from the supplied key.
-
-- An empty directory receives the genesis record, written under
-  `solo-genesis.pending`, synchronized and renamed, and the node starts that
-  deployment from its genesis.
-- A directory that already holds the same deployment is opened unchanged.
-  Key files left there by an earlier start that kept them in files are not
-  removed; the host removes them once the keystore holds the material.
-- A directory that holds another deployment fails with `SoloError::Mismatch`,
-  and one that holds node state without a genesis with `SoloError::Incomplete`.
-- A share that the record's genesis was not dealt with fails with
-  `SoloError::ShareMismatch`, and nothing is written.
-
-### The share after the first epoch
-
-Each epoch ends with a resharing ceremony, and the node looks its share up by
-epoch. With one validator the ceremony's polynomial is constant, so the dealing
-the validator sends itself and the share of the next epoch both equal the share
-it started with. A node that keeps its keys in files stores that same value
-under each new epoch. The host therefore holds one share for the life of the
-deployment, and the node serves it for every epoch.
-
-Two parts of the ceremony are not kept across a restart when the host holds the
-keys. The dealer's random seed is drawn again, which changes nothing because a
-constant polynomial has no random coefficient. The dealing the validator
-received from itself is rebuilt from the share; without it a node restarted
-after its dealing was finalized would finish the epoch as an observer and hold
-no signing scheme for the next one.
-
-This holds for one validator only. A ceremony that yields a different share,
-as one with a second validator does, stops the node: a share that exists only
-in the node's memory would be lost with it.
+Every key a device signs with stays on that device: its transport key, its
+voter key and its ML-DSA-65 transport key. No API returns one, a device
+started with another device's voter seed or a consensus share refuses to
+start (`TermRefusal::ForeignKeys`), and moving the active role between
+devices moves no key. A host that keeps the transport key in its keystore
+supplies it (`DeviceKey::generate`, `encode`, `decode`); the voter key is
+always generated in the directory.
 
 ### A second device
 
-`EmbeddedNode::export()` returns the running deployment as a `SoloDeployment`:
-the genesis record with the validator key and the newest share, read from the
-files or from the material the host supplied. The record names the genesis
-devices by their public transport keys, so the export holds no secret beyond
-the validator key and the share; a device's transport key never leaves it.
-It can be called only in the host process, is not an RPC method and logs
-nothing. The host carries the result to another device over its own
-protected channel, and that device opens it with `EmbeddedConfig::adopt`.
+A new device starts as a [backup](#backup-devices) from the genesis record
+alone (`EmbeddedNode::record()`; `SoloGenesis::of_record` returns the
+identity a joining device configures). The account key lists it with
+`AddDevice` and then enrolls its voter key with
+`EnrollDeviceVoterKey(EmbeddedNode::voter_enrollment(sequence).encode())`;
+`voter_enrollment` creates the key in the device's directory and signs a
+proof of possession bound to the deployment, the sequence and the device's
+admission. The key counts from the epoch after the one that executes the
+enrollment: from then on a term certificate may name the device
+([active term](active-term.md)), and before then `take_over` refuses with
+`TermRefusal::NotListed { epoch }`.
 
-- The export carries no state. A device that adopts it has the same chain
-  identifier, consensus key and validator identity, and an empty chain at
-  height 0. Adopting runs the device as the deployment's validator; a device
-  that should hold the deployment's state without validating it runs as a
-  [backup](#backup-devices) instead, and needs only the genesis record.
-- Nothing stops two devices from running the deployment as validator at the
-  same time. Each then finalizes its own blocks under the same key, the two
-  histories diverge, and both verify against the deployment's consensus key.
-  Run the deployment on one device at a time, and move it between devices
-  with a [term certificate](active-term.md).
-- Without `EmbeddedConfig::switching`, nothing detects it: neither device
-  asks the other, neither stops, and a client sees both histories verify.
-  With it, each device asks the account's other devices at the addresses its
-  host gives, and two that both validate notice each other as soon as one
-  can reach the other: a device asks before its first proposal after every
-  start and does not propose while another answers as the validator, and an
-  active device asks again every `Switching::freshness`. One of the two then stops
-  proposing and reports it (`EmbeddedNode::contested`, or
-  `EmbeddedNode::demoted` when the other holds a later term), and the host
-  settles it with a certificate; the device that follows drops what it
-  finalized alone and reports it (`EmbeddedNode::discarded`). Blocks both
-  finalized before they reached each other are not prevented. See
-  [The wake check](active-term.md#the-wake-check).
-- Every copy is a full signing capability. A copy cannot be revoked short of
-  creating a new deployment.
+Only the creator validates in term 0, and later only the holder a term
+certificate names: a device starts as validator only under those
+conditions (`TermRefusal::NotCertified` otherwise), and every node's engine
+accepts votes from that holder alone. Two devices therefore do not validate
+one term through the API. The wake check
+([The wake check](active-term.md#the-wake-check)) remains a defence against
+a directory copied outside it.
 
 ## Backup devices
 
 A backup is a second device of the account that keeps the deployment's state
 current without validating it. It connects to the active device, the one that
 runs as validator, catches up from an empty directory, then receives every
-finalized block, verifies its certificate against the deployment's consensus
-key, re-executes it and serves reads and proofs from the result. It builds no
+finalized block, verifies its certificate under the committee record of its
+epoch ([post-quantum](post-quantum.md#home-committees)), re-executes it and serves reads and proofs from the result. It builds no
 block, casts no vote and takes no part in resharing.
 
 ```rust
-// On the backup. `record` is SoloDeployment::record() of the deployment.
+// On the backup. `record` is EmbeddedNode::record() of the active device.
 let key = DeviceKey::load_or_create(&data_dir)?;
 let backup = EmbeddedNode::start(
     EmbeddedConfig::backup(data_dir, record, p2p_listen, active_address)?,
@@ -213,12 +157,11 @@ device's consensus listener.
 
 ### What a backup holds
 
-A backup holds the genesis record and its own transport key. It holds neither
-the validator key nor the consensus share, in memory or on disk: a start that
-names a `deployment` together with the backup role fails with
-`EmbedError::Config`, and a directory that keeps `validator.key` or
-`secrets.json` fails with `SoloError::Mismatch`. Its consensus scheme can
-verify certificates and cannot sign, and `EmbeddedNode::export()` fails on it.
+A backup holds the genesis record, its own transport key and, once
+enrolled, its own voter key. It holds no consensus share and no other
+device's key: a directory that keeps `validator.key` or `secrets.json` fails
+with `SoloError::Incomplete`. Its consensus scheme verifies certificates and
+does not sign until a term certificate names the device.
 
 The transport key (`DeviceKey`) authenticates the device to the active device
 and signs the device's approvals of term changes
@@ -231,15 +174,7 @@ its owner; `DeviceKey::load_or_create` returns it before the node starts so
 the host can read its public key. A host that keeps keys in a keystore
 supplies it instead (`DeviceKey::generate`, `encode`, `decode`), and no file
 is written. `EmbeddedNode::identity()` returns the key other devices know a
-node by: the transport key on a backup, the validator key on the active
-device.
-
-The active device has no separate transport key. Commonware identifies a
-validator on the network by its consensus key: a node blocks a peer that sends
-votes under a key outside the committee, and the catch-up probe asks the
-committee's keys and blocks any other peer that answers. The validator key is
-therefore the active device's network identity, and only a backup, which is
-in no committee, runs under a key of its own.
+node by: its transport key, on a backup and on the active device alike.
 
 ### How devices are listed
 
@@ -301,9 +236,13 @@ that cut the two apart with a relay observed. An active device whose host
 gives it a backup's address (`Switching::devices`) reaches that backup when
 the backup does not find it; see
 [An active device that moved](#an-active-device-that-moved). Backups do not
-connect to each other, and a backup admits no device. A backup that follows an active device keeps
-receiving its blocks after state removes that device: blocks are delivered
-under the validator key, and the device list names transport keys.
+connect to each other, and a backup admits no device. Every node refuses the finality
+signatures of a device its state holds as removed. The device that holds the
+term is not removed: `RemoveDevice` naming the device that proposed the
+block is refused (`DeviceError::TermHolder`), since its voter key would leave
+the next committee and the home would finalize nothing until a term change.
+The host moves the term to another device first, with the account key when
+the holder is lost, and removes the device then.
 
 A device joins an account in this order:
 
@@ -410,7 +349,7 @@ let address = backup.active_moved(configured).await;
   holds that certificate or a block above its cut.
 - A follower that has not answered for one interval is dialed: the active
   device opens a connection of its own to the address its host gave for
-  that device, apart from its network and under the validator key. It dials
+  that device, apart from its network and under its own key. It dials
   again after 10, 20 and 40 seconds and then once a minute, each attempt
   lasting at most ten seconds, until the device answers on the node's
   network. A backup that returns after a long absence with an address that
@@ -419,9 +358,9 @@ let address = backup.active_moved(configured).await;
   dialed. It may hold what the term voids, such as the certificate of a
   block it never received, and `follow` clears that before the device takes
   a block of the term; dialed first, it would keep both.
-- The backup accepts that connection because it comes from the deployment's
-  validator, its only peer. Commonware takes the address the connection's
-  greeting announces under the validator key as the validator's address,
+- The backup accepts that connection because it comes from the device it
+  follows, its only primary peer. Commonware takes the address the connection's
+  greeting announces under the active device's key as that peer's address,
   and the backup dials it when the connection closes. From there it follows
   as it did before.
 - Over that connection the active device first asks the backup where it
@@ -463,9 +402,9 @@ is stored: the host keeps the address and passes it at the next start, in
 found again after each start, as above.
 
 What decides which address a backup dials is Commonware's rule, not the
-announcement: the newest address signed by the validator key. Every device
-that holds the validator key can therefore point a backup that is not
-connected at itself, as it could already finalize blocks; the announcement's
+announcement: the newest address signed by the key of the validator it
+follows. Only the holder of the newest term the backup knows can therefore
+point a backup that is not connected at itself; the announcement's
 signature decides only what `active_address` reports. Among devices that
 keep to the rules, the checks above are what keeps a replaced device from
 taking a backup from the device that replaced it.
@@ -519,7 +458,7 @@ dropped and opened again.
 
 A forwarded address that changes takes a restart. A device learns another
 device's address from that device once they connect and keeps it until it
-restarts, and Commonware 2026.10's discovery network has no call that
+restarts, and Commonware's discovery network has no call that
 replaces a known peer's address while it runs. A new address therefore needs
 a restart of the device that announces it, with the new `p2p_dialable`. A
 backup whose address the active device's host names is then
@@ -534,7 +473,9 @@ restarts would take a network that the host can give a peer's current
 address while it runs, such as Commonware's lookup network, which takes every
 peer's address from the application instead of from the peer.
 
-A listed backup is a secondary peer of every epoch. It receives what the
+A listed backup is a secondary peer of every epoch, and the holder of the
+newest term a node knows (for a backup, the device it follows) is the only
+primary peer, so a node dials no device that only follows. A backup receives what the
 active device sends to all connected peers (votes, certificates, new blocks
 and gossiped requests, the last of which it drops) and the answers to its own
 requests for blocks, state ranges, history chunks and the epoch probe. Each
@@ -637,17 +578,15 @@ on any node, against its own state.
 
 ### Limits of this version
 
-- A backup becomes active only through a term certificate; see
-  [Terms and the active device](active-term.md). Opening a backup's directory
-  as the validator with `EmbeddedConfig::adopt` alone records no switch, and
-  the device that was active does not learn of it.
-- Nothing enforces a single active device beyond the term. Two devices
-  started as active each finalize their own blocks under the same key and
-  fork the deployment while they cannot reach each other, as described under
-  [A second device](#a-second-device). Both use the validator key as their
-  network identity, so they cannot connect to each other as validators; they
-  find each other only through the term check of devices configured with
-  `switching`.
+- A backup becomes active only through a term certificate naming it; see
+  [Terms and the active device](active-term.md). A directory that last ran
+  as a backup, or a device that did not create the home, refuses to start as
+  validator otherwise (`TermRefusal::NotCertified`).
+- A home's block finalized by a device other than the holder of its term,
+  when the node knows that holder (term 0, or its newest certificate's
+  term), stops a validator or a backup with
+  `TermRefusal::NotTermHolder { height, term, signer }` before the block is
+  applied.
 - A backup is as current as its connection. A request finalized on the active
   device while a backup is disconnected is absent from that backup until it
   reconnects, and a device lost before then takes the request with it.
@@ -694,8 +633,55 @@ on any node, against its own state.
 - An active device that moved finds only the backups that followed it in
   the term it holds and whose current address its host has, and only while
   it runs with `switching`. A backup that is not connected follows
-  whichever device holding the validator key reaches it first; see
+  the holder of the newest term it knows when that device reaches it; see
   [An active device that moved](#an-active-device-that-moved).
+
+## Post-quantum finality and credentials
+
+`EmbeddedConfig::finality_pin` carries the deployment's
+`Mldsa65ActivationPin`; a node started with one verifies finality across the
+ML-DSA-65 activation and stores the pin beside its evidence.
+`EmbeddedConfig::transport` (`HostTransport`) hands the node its validator
+and device transport seeds in memory, the anchor of its certified device
+binding and the RPC source a backup refreshes that binding from. The source
+establishes no trust: the node verifies what it fetches under the
+deployment's finality.
+
+A home's devices finalize under their own ML-DSA-65 voter keys from
+genesis, and `finality_pin` is the home's pin, which `home_activation_pin`
+derives from the genesis record. A term moves no key: `take_over` and
+`follow` take a `TermAuthorization` (a `TermCertificate` the account key
+approved, or a `HybridTermAuthorization` a majority of the listed devices
+approved), and `take_over_routed` and `follow_routed` also restore the
+hybrid RPC route. See [post-quantum](post-quantum.md#home-committees) and
+[active term](active-term.md).
+
+### Moving a deployment to hybrid transport
+
+A deployment created without a validator transport seed starts classical.
+To move it to hybrid transport, the operator enrolls the validator's
+transport key (`EnrollMldsa65TransportKey`) and each backup's device key
+(`EnrollDeviceTransportKey`) and chooses the activation epoch `A`; the
+digest of the directory of epoch `A` is the pin's commitment. The host
+stops the active device, writes the pin as `transport-activation.json`
+(`activation_epoch` `A`, `commitment`) in its data directory, and starts
+it again with the validator seed in `HostTransport::validator`; each
+backup with a device key does the same with its device seed in
+`HostTransport::device`. The directory is published during epoch `A - 2`
+(`PublishMldsa65TransportCheckpoint`). See
+[operating](operating.md) for the file.
+
+A backup without a certified device binding is reached over the classical
+suite during epoch `A` and cut off from epoch `A + 1`. During epoch `A` the
+active device lists it: `vera_nodeStatus.transport` names the epoch in the
+device's `cutOffAt`, `EmbeddedNode::transport_cut_offs` returns it as a
+`TransportCutOff` (device key, role, epoch, `CutOffReason::Unbound`),
+`EmbeddedNode::transport_cut_off_watch` lets the host wait for one with
+`TransportCutOffs::due`, and the node logs a warning naming the device and
+the epoch. A device listed with a binding is not reported. The host keeps
+the device by enrolling its key and giving it the seed before epoch `A + 1`;
+a device cut off follows again once it does. The list empties once the
+epoch evicts the classical suite.
 
 ## Calling the node
 
@@ -750,8 +736,9 @@ parallelism, at most four, which is what the daemon uses. The field holds the
 resolved number, so the count does not change if the host later narrows the
 CPUs the node may use.
 
-The node starts no Commonware dedicated thread. In Commonware 2026.10 only the
-partitioned QMDB index build spawns them, and Vera's stores build their indexes
+The node starts no Commonware dedicated thread. In the pinned Commonware only
+QMDB recovery on more than one task (the partitioned index build and the
+authenticated journal's replay) spawns them, and Vera's stores recover
 serially. Storage operations, name resolution, history reads and the reshare
 verification task use the blocking threads, and so does the replacement worker
 that the runtime starts when a worker blocks in place. The node uses no
@@ -857,9 +844,10 @@ points and what the next start was shown to do:
 
 | Killed | Next start |
 | --- | --- |
-| first start in files, after the share and the pending genesis are stored (`solo-dealt`) | publishes the genesis and starts |
+| first start, after the voter seed is stored and before the genesis is recorded (`voter-seed`) | records the genesis with the same seed and starts |
+| first start, after the pending genesis is stored (`solo-dealt`) | publishes the genesis and starts |
 | first start, after the state journals are initialized under the genesis intent and before `native-genesis.bin` (`native-genesis`) | initializes again under the intent and starts |
-| adoption, or a backup's first start, after the record is stored as pending (`solo-record`) | publishes the record and starts; no key file is written |
+| a backup's first start, after the record is stored as pending (`solo-record`) | publishes the record and starts; no key file is written |
 | after a block carrying a request was proposed (`proposed`) | the request either finalized once or was dropped with the pool, and is taken again unchanged |
 | while a finalized block is committed, after the ACP journal and before the others (the daemon's `module-commit-crash`) | applies the block once |
 | after finalized history is written and before the index publishes it (`history-before-index`) | serves the request once |
@@ -890,21 +878,26 @@ blocks, so idleness is not a stall.
 
 ## Files and ports
 
-Everything is under `EmbeddedConfig::data_dir`: `validator.key`, `secrets.json`,
+Everything is under `EmbeddedConfig::data_dir`: `transport.key` (unless the
+host supplies the device key), `mldsa65-voters/` (this device's voter seed),
 `solo-genesis.json`, `native-genesis.bin`, `commonware/` and
 `history/regolith/`, and `term.json`, which records the
 [term](active-term.md#what-a-device-stores) and the role consensus storage was
 last opened in. A start that clears consensus storage for a switch also keeps
 `kept-finalizations` there until it is done; see
 [Consensus storage across a switch](active-term.md#consensus-storage-across-a-switch).
-The first two are absent when
-[the host holds the key material](#key-material-held-by-the-host) and on a
-[backup](#backup-devices), which keeps `transport.key` instead unless the host
-holds that key too. The directory must not be shared with another store; a host
+A home's directory never holds `validator.key` or `secrets.json`. The directory must not be shared with another store; a host
 that also embeds DefraDB gives each its own directory.
 
+With the `post-quantum` feature the directory may also hold
+`mldsa65-activation.json` and `committee-evidence/` (the finality pin and the
+committees verified under it), `mldsa65-transport/` (owner-only ML-DSA-65
+transport seeds the host did not supply in memory) and
+`device-transport-proof.json` (a backup's certified transport binding); see
+[Post-quantum finality and credentials](#post-quantum-finality-and-credentials).
+
 A single validator dials no peers, but the consensus network still binds
-`p2p_listen`. The listener cannot be switched off: Commonware 2026.10's
+`p2p_listen`. The listener cannot be switched off: Commonware's
 `authenticated::discovery` network takes a required listen address, always
 starts its listener actor, treats a failed bind as fatal and stops when the
 listener stops. The node's other actors are wired to that network, so it
@@ -1232,12 +1225,15 @@ are not a capacity or multi-validator measurement.
 
 - One validator. A stopped or lost device stops the deployment until a
   backup takes it over with a term certificate; see
-  [Terms and the active device](active-term.md). Two listed devices approve
-  the certificate; a home with a single remaining device needs the account
-  key.
-- Running a second device as validator forks the deployment while the two
-  cannot reach each other, and without `switching` for as long as both run;
-  see [A second device](#a-second-device).
+  [Terms and the active device](active-term.md). A majority of the listed
+  devices approves the certificate, so the devices of one side of a
+  partition move the role only when they are a majority; a home with a
+  single listed device, or whose reachable devices are not a majority,
+  needs the account key.
+- A second device validates only under a term certificate naming it, and
+  every node's engine accepts votes from the term's holder alone; a
+  directory copied to another device outside the API is detected only by
+  the wake check of devices configured with `switching`.
 - An idle deployment still produces a heartbeat block about every 10 s. With
   the default history retention the history store stops growing once it holds
   16,384 revisions; receipts and light blocks older than that are unavailable

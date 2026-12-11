@@ -218,7 +218,7 @@ and expiry semantics. See [permission proofs](permission-proofs.md) and
 A deployment can anchor a finalized revision in another deployment, which
 verifies its certificate and keeps the latest anchor per deployment in order.
 A policy captured at that revision then travels as a self-contained snapshot
-that a reader verifies with the anchoring deployment's key alone. See
+that a reader verifies with the anchoring deployment's finality alone. See
 [anchored policy snapshots](anchoring.md).
 
 ## Pipelined term handoffs
@@ -273,6 +273,29 @@ protocols. Commonware's DKG primitives do not supply those protocols wholesale;
 consensus secrets must never serve as application keys. See
 [threshold capabilities](threshold-capabilities.md).
 
+## Post-quantum finality and transport
+
+Finality uses the BLS threshold scheme until an operator-approved activation
+epoch and ML-DSA-65 attributable certificates after it; marshal holds both
+and each epoch's Simplex runs on its own scheme. Committees after activation
+are published in state and verified one epoch at a time from an
+independently provisioned pin. Peers authenticate with SAKE V2 in a
+classical (X25519, Ed25519) or hybrid (X-Wing, ML-DSA-65) suite that each
+tracked peer set registers per peer from the certified transport directory
+of its epoch, so the suites change one epoch at a time; devices use their own enrolled
+ML-DSA-65 transport keys. Node status reports the suite of every peer, so an
+operator sees which validators are still classical. An embedded
+single-validator deployment finalizes from genesis with one ML-DSA-65
+signature by a device voter key its epoch's committee record lists; each
+device keeps its own keys, and a term certificate names the device that
+votes. Enrolled native signers send hybrid commands, signed with BLS and
+ML-DSA-65 over one genesis-bound message
+([hybrid native commands](hybrid-native-commands.md)), and bulletin posts
+can be sealed to the reader keys of listed devices
+([sealed bulletin](sealed-bulletin.md)). The line runs on a temporary Commonware fork pin
+whose storage formats differ from Commonware 2026.10. See
+[post-quantum](post-quantum.md).
+
 ## Snapshot recovery
 
 ```mermaid
@@ -317,6 +340,8 @@ See [snapshot recovery](snapshot-recovery.md) and [history storage](history-stor
 | Proposal execution and finalized state | [`vera-app`](../crates/vera-app/src), [`vera-executor`](../crates/vera-executor/src) |
 | Product rules | [`vera-modules`](../crates/vera-modules/src) |
 | Native requests and verified reads | [`vera-client`](../crates/vera-client/src) |
+| Per-epoch finality scheme and activation | [`runtime_scheme.rs`](../crates/vera-node/src/runtime_scheme.rs), [`activation.rs`](../crates/vera-node/src/activation.rs), [`checkpoint_capture.rs`](../crates/vera-node/src/checkpoint_capture.rs) |
+| Hybrid peer transport | [`validator_transport.rs`](../crates/vera-node/src/validator_transport.rs), [`peer_kem.rs`](../crates/vera-node/src/peer_kem.rs) |
 
 For deployment and diagnostics, start with [operating](operating.md). Performance
 claims must distinguish submission capacity, finality latency, certified receipt

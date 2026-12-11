@@ -11,13 +11,15 @@ use commonware_parallel::{Rayon, Sequential, Strategy};
 use tracing::warn;
 #[cfg(test)]
 use vera_crypto::bls;
+use vera_domain::NativeRequest;
+#[cfg(test)]
 use vera_domain::NativeTx;
 use vera_modules::acp::AcpModule;
 use vera_modules::bulletin::BulletinModule;
 use vera_modules::module_state::{ModuleState, SharedModuleState};
 use vera_modules::native_account::NativeNonceStore;
 use vera_modules::types::{BlockExecCtx, Timestamp, TxExecCtx};
-use vera_modules::vera::VeraModule;
+use vera_modules::vera::{VeraModule, solo_successor::SoloSuccessorContext};
 
 mod gas_budget;
 pub(crate) mod native_authentication;
@@ -25,7 +27,9 @@ pub(crate) mod native_dispatch;
 pub(crate) mod native_outcome;
 
 use gas_budget::BlockGasBudget;
-use native_authentication::{AuthenticatedNativeTx, authenticate_native_tx};
+use native_authentication::{
+    AuthenticatedNativeTx, authenticate_native_tx, check_command_binding, command_key,
+};
 use native_dispatch::{NATIVE_TX_GAS_LIMIT, NativeCall, dispatch_native_call};
 use native_outcome::native_outcome;
 
@@ -156,7 +160,8 @@ impl VeraExecutor {
         nonce_store: &mut NativeNonceStore,
     ) -> Result<ExecutionReceipt, ExecutionError> {
         self.execute_authenticated_native_tx(
-            authenticate_native_tx(self.config.chain_id, tx_bytes)?,
+            authenticate_native_tx(&self.config, tx_bytes, |signer| command_key(vera, signer))?,
+            None,
             block_ctx,
             acp,
             bulletin,
@@ -169,6 +174,7 @@ impl VeraExecutor {
     fn execute_authenticated_native_tx(
         &self,
         authenticated: AuthenticatedNativeTx,
+        solo: Option<&SoloSuccessorContext>,
         block_ctx: &BlockExecCtx,
         acp: &mut AcpModule,
         bulletin: &mut BulletinModule,
@@ -178,7 +184,9 @@ impl VeraExecutor {
         let AuthenticatedNativeTx {
             native_tx,
             signer_did,
+            command_key,
         } = authenticated;
+        check_command_binding(vera, &native_tx.bls_pubkey.0, command_key)?;
         nonce_store.check_and_increment(&signer_did, native_tx.nonce)?;
 
         let tx_hash = native_tx.tx_id().0;
@@ -193,6 +201,7 @@ impl VeraExecutor {
                 target: native_tx.target,
                 calldata: &native_tx.calldata,
                 limits: self.config.membership_limits(),
+                solo,
                 gas_limit: NATIVE_TX_GAS_LIMIT,
             },
             block_ctx,
@@ -239,6 +248,7 @@ impl VeraExecutor {
         parent: ModuleSnapshot,
     ) -> Result<(ExecutionOutcome, ModuleSnapshot), ExecutionError> {
         let ModuleSnapshot { mut modules } = parent;
+        modules.vera.set_block_proposer(context.proposer);
 
         let block_ctx = BlockExecCtx {
             genesis_id: self.config.genesis_id,
@@ -247,6 +257,22 @@ impl VeraExecutor {
                 seconds: context.timestamp,
                 block_height: context.height,
             },
+        };
+
+        let solo = match (self.config.membership_epoch_length, context.term) {
+            (Some(blocks_per_epoch), Some(holder_term)) => {
+                let epoch = context.height / blocks_per_epoch;
+                modules
+                    .vera
+                    .current_solo_mldsa65_identity(self.config.genesis_id, epoch)
+                    .map_err(|error| ExecutionError::TxExecution(error.to_string()))?
+                    .map(|outgoing_identity| SoloSuccessorContext {
+                        blocks_per_epoch,
+                        holder_term,
+                        outgoing_identity,
+                    })
+            }
+            _ => None,
         };
 
         let mut outcome = ExecutionOutcome::new();
@@ -260,9 +286,12 @@ impl VeraExecutor {
         let authenticate = |(i, bytes): (usize, &Bytes)| {
             let authenticated = if bytes
                 .first()
-                .is_some_and(|byte| NativeTx::is_native_tx(*byte))
+                .is_some_and(|byte| NativeRequest::is_request_type(*byte))
             {
-                authenticate_native_tx(self.config.chain_id, bytes).map(Some)
+                authenticate_native_tx(&self.config, bytes, |signer| {
+                    command_key(&modules.vera, signer)
+                })
+                .map(Some)
             } else {
                 Ok(None)
             };
@@ -294,6 +323,7 @@ impl VeraExecutor {
             let execution = authenticated.and_then(|authenticated| {
                 self.execute_authenticated_native_tx(
                     authenticated.expect("non-native requests are handled above"),
+                    solo.as_ref(),
                     &block_ctx,
                     &mut modules.acp,
                     &mut modules.bulletin,
@@ -330,15 +360,9 @@ impl VeraExecutor {
         if let Some(length) = self.config.membership_epoch_length {
             let height = context.height;
             if height % length == length.get() - 1 {
-                let epoch = (height / length).checked_add(3).ok_or_else(|| {
-                    ExecutionError::TxExecution("membership epoch overflow".into())
-                })?;
-                let keys =
-                    crate::dispatch::validator_registry::active_consensus_keys(&modules.vera)
-                        .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
                 modules
                     .vera
-                    .record_consensus_roster(epoch, &keys)
+                    .close_membership_epoch(height / length, self.config.genesis_id)
                     .map_err(|error| ExecutionError::TxExecution(error.to_string()))?;
             }
         }
@@ -575,7 +599,10 @@ mod tests {
     fn parallel_native_authentication_preserves_execution_and_error_order() {
         let sequential = test_executor();
         let parallel = test_executor().with_native_verification_strategy(
-            Rayon::new(std::num::NonZeroUsize::new(2).unwrap()).unwrap(),
+            Rayon::new(commonware_parallel::rayon::ThreadPoolBuilder::new(
+                std::num::NonZeroUsize::new(2).unwrap(),
+            ))
+            .unwrap(),
         );
         let (sk, pk) = test_bls_keypair();
         let mut txs: Vec<Bytes> = (0..64)
@@ -626,6 +653,129 @@ mod tests {
             Err(ExecutionError::NonceMismatch { .. })
         ));
         assert_eq!(parallel.snapshot().modules.serialize_stores(), before);
+    }
+
+    #[test]
+    fn command_key_enrollment_invalidates_an_earlier_authentication() {
+        let executor = test_executor();
+        let (secret, public) = test_bls_keypair();
+        let bytes = signed_native_tx(&secret, &public, 0);
+        let mut vera = VeraModule::new();
+        let authenticated = authenticate_native_tx(&executor.config, &bytes, |signer| {
+            command_key(&vera, signer)
+        })
+        .unwrap();
+        let signer = authenticated.signer_did.clone();
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(&[19; 32]);
+        vera.seed_command_keys([(authenticated.native_tx.bls_pubkey.0, key.public_key())])
+            .unwrap();
+
+        let mut nonces = NativeNonceStore::default();
+        let result = executor.execute_authenticated_native_tx(
+            authenticated,
+            None,
+            &test_block_ctx(),
+            &mut AcpModule::new(),
+            &mut BulletinModule::new(),
+            &mut vera,
+            &mut nonces,
+        );
+        assert!(matches!(result, Err(ExecutionError::InvalidTx(message))
+            if message == "native command key generation changed"));
+        assert_eq!(nonces.get_nonce(&signer).unwrap(), 0);
+    }
+
+    #[test]
+    fn command_key_rotation_invalidates_an_earlier_authentication() {
+        use rand10::{SeedableRng as _, rngs::StdRng};
+        use vera_crypto::mldsa65::SigningKey;
+        use vera_domain::{HybridNativeTx, HybridSigningContext};
+        use vera_modules::vera::command_keys::CommandKeyChange;
+
+        let executor = test_executor().with_genesis_id([11; 32]);
+        let (secret, public) = test_bls_keypair();
+        let native = NativeTx::decode_wire(&signed_native_tx(&secret, &public, 0)).unwrap();
+        let worker = native.bls_pubkey.0;
+        let old_key = SigningKey::from_seed(&[19; 32]);
+        let new_key = SigningKey::from_seed(&[20; 32]);
+        let mut rng = StdRng::from_seed([21; 32]);
+        let mut vera = VeraModule::new();
+        vera.seed_command_keys([(worker, old_key.public_key())])
+            .unwrap();
+        let signed = HybridNativeTx::sign(
+            native,
+            &HybridSigningContext {
+                genesis_id: executor.config.genesis_id,
+                generation: 1,
+            },
+            |message| bls::sign(&secret, message),
+            &old_key,
+            &mut rng,
+        )
+        .unwrap()
+        .encode_wire()
+        .unwrap();
+        let authenticated = authenticate_native_tx(&executor.config, &signed, |signer| {
+            command_key(&vera, signer)
+        })
+        .unwrap();
+        let signer = authenticated.signer_did.clone();
+        let block = BlockExecCtx {
+            genesis_id: executor.config.genesis_id,
+            ..test_block_ctx()
+        };
+        let rotation =
+            CommandKeyChange::sign(&block.genesis_id, worker, 1, &new_key, &mut rng).unwrap();
+        vera.rotate_command_key(
+            &rotation,
+            &block.genesis_id,
+            block.timestamp.block_height,
+            &signer,
+        )
+        .unwrap();
+
+        let mut nonces = NativeNonceStore::default();
+        let result = executor.execute_authenticated_native_tx(
+            authenticated,
+            None,
+            &block,
+            &mut AcpModule::new(),
+            &mut BulletinModule::new(),
+            &mut vera,
+            &mut nonces,
+        );
+        assert!(matches!(result, Err(ExecutionError::InvalidTx(message))
+            if message == "native command key generation changed"));
+        assert_eq!(nonces.get_nonce(&signer).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_proposal_with_a_stripped_hybrid_command_is_invalid() {
+        let (secret, public) = test_bls_keypair();
+        let classical = signed_native_tx(&secret, &public, 0);
+        let native = NativeTx::decode_wire(&classical).unwrap();
+        let enrolled = vera_crypto::mldsa65::SigningKey::from_seed(&[19; 32]);
+        let executor = test_executor().with_genesis_id([11; 32]);
+        executor
+            .modules
+            .write()
+            .unwrap()
+            .vera
+            .seed_command_keys([(native.bls_pubkey.0, enrolled.public_key())])
+            .unwrap();
+        let context = BlockContext::new(1, 0, 30_000_000);
+        let requests = [Bytes::from(classical)];
+        let before = executor.snapshot().modules.serialize_stores();
+        let proposed = execute(&executor, &context, &requests).unwrap();
+        assert!(proposed.receipts.is_empty());
+        assert_eq!(proposed.executed_tx_indices, Some(vec![]));
+        let error = execute(&executor, &context.with_verification(), &requests).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must use a hybrid command signature")
+        );
+        assert_eq!(executor.snapshot().modules.serialize_stores(), before);
     }
 
     #[test]

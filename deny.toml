@@ -15,3 +15,10 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained with no successor release; alloy-primitives and other macro crates depend on it at build time" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained with no successor release; hyper 1 depends on it" },
 ]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Temporary: Commonware's post-quantum stack plus Vera's Glue entry points, pinned by
+# revision until a published Commonware carries them. A release takes no git source.
+allow-git = ["https://github.com/iverc/commonware-upstream"]

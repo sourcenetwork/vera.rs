@@ -7,6 +7,9 @@
 mod archive;
 pub use archive::{ArchiveReader, IndexLookup};
 
+mod cors;
+pub use cors::{CorsOrigins, PREFLIGHT_MAX_AGE_SECS};
+
 mod error;
 pub use error::{RpcError, TxSubmitError, codes as error_codes};
 
@@ -16,8 +19,11 @@ pub use tx_submit::TxSubmitCallback;
 mod header_subscribe;
 
 mod vera_api;
+#[cfg(feature = "post-quantum")]
+pub use vera_api::HybridTermQueryCallback;
 pub use vera_api::{
-    AncestryProofLookup, LightBlockLookup, ReceiptProofLookup, VeraApiImpl, VeraApiServer,
+    AncestryProofLookup, LightBlockLookup, Mldsa65EvidenceLookup, ReceiptProofLookup, VeraApiImpl,
+    VeraApiServer,
 };
 
 #[cfg(feature = "nuclei-rpc")]
@@ -33,6 +39,11 @@ mod simulation_slots;
 
 mod state;
 pub use state::{NodeState, NodeStatus};
+
+mod transport_status;
+pub use transport_status::{
+    PeerRole, PeerTransport, TransportSource, TransportStatus, TransportSuite,
+};
 
 mod state_provider;
 pub use state_provider::{NoopStateProvider, StateProvider};

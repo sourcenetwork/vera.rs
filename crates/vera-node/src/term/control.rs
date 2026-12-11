@@ -7,9 +7,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use vera_app::TermGuard;
 use vera_domain::{PublicKey, TermCertificate, TermChange};
 
-use super::TermRefusal;
+use super::{Authorization, TermRefusal};
 
 type Reply<T> = oneshot::Sender<Result<T, TermRefusal>>;
+
+#[cfg(feature = "post-quantum")]
+const MAX_PENDING_HYBRID_TERM_QUERIES: usize = 4;
 
 /// How a device accepts a term certificate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,14 +35,49 @@ pub(crate) enum Command {
     Offer { reply: Reply<TermChange> },
     /// Verify a certificate against this device's state and store it.
     Accept {
-        certificate: Box<TermCertificate>,
+        certificate: Box<Authorization>,
         role: Accept,
         reply: Reply<()>,
+    },
+    /// Device approvals a device certificate of a change needs.
+    Required {
+        change: TermChange,
+        reply: Reply<usize>,
     },
     /// Sign a change with this device's transport key.
     Approve {
         change: TermChange,
         reply: Reply<vera_domain::DeviceApproval>,
+    },
+    #[cfg(feature = "post-quantum")]
+    ApproveHybrid {
+        change: TermChange,
+        evidence: Box<vera_permission::HybridTermEvidence>,
+        reply: Reply<vera_domain::HybridDeviceApproval>,
+    },
+    #[cfg(feature = "post-quantum")]
+    RpcRoute {
+        address: std::net::SocketAddr,
+        challenge: alloy_primitives::B256,
+        request: Option<Box<vera_domain::HybridRpcRequest>>,
+        reply: Reply<vera_domain::HybridRpcRoute>,
+    },
+    #[cfg(feature = "post-quantum")]
+    DiscoverHybridTerm {
+        address: std::net::SocketAddr,
+        query: Box<vera_domain::HybridTermQuery>,
+        admission: tokio::sync::OwnedSemaphorePermit,
+        reply: Reply<crate::HybridTermAuthorization>,
+    },
+    #[cfg(feature = "post-quantum")]
+    RestoreRpcRoute {
+        endpoint: vera_client::HybridRpcEndpoint,
+        address: Option<std::net::SocketAddr>,
+        reply: Reply<()>,
+    },
+    HolderHead {
+        challenge: alloy_primitives::B256,
+        reply: Reply<vera_domain::TermCut>,
     },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
@@ -55,8 +93,8 @@ pub(crate) enum Command {
 pub(crate) enum Asked {
     /// Nobody answered as the deployment's validator.
     Clear,
-    /// Another device validates, and this one holds no certificate that
-    /// names it. It does not propose and asks again at its next turn.
+    /// Another device may still validate. This device holds proposals
+    /// until it can authenticate a probe and establish who is active.
     Contested,
     /// Another device holds a later term, and its certificate is stored.
     Replaced,
@@ -66,7 +104,9 @@ pub(crate) enum Asked {
 #[derive(Debug, Default)]
 pub(crate) struct View {
     pub(crate) guard: TermGuard,
-    pub(crate) certificate: RwLock<Option<TermCertificate>>,
+    pub(crate) certificate: RwLock<Option<Authorization>>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term_queries: std::sync::OnceLock<Arc<tokio::sync::Semaphore>>,
     pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
     /// Where the active device last announced its consensus listener to
@@ -96,7 +136,17 @@ impl std::fmt::Debug for Command {
             Self::Resume { .. } => "Resume",
             Self::Offer { .. } => "Offer",
             Self::Accept { .. } => "Accept",
+            Self::Required { .. } => "Required",
             Self::Approve { .. } => "Approve",
+            #[cfg(feature = "post-quantum")]
+            Self::ApproveHybrid { .. } => "ApproveHybrid",
+            #[cfg(feature = "post-quantum")]
+            Self::RpcRoute { .. } => "RpcRoute",
+            #[cfg(feature = "post-quantum")]
+            Self::DiscoverHybridTerm { .. } => "DiscoverHybridTerm",
+            #[cfg(feature = "post-quantum")]
+            Self::RestoreRpcRoute { .. } => "RestoreRpcRoute",
+            Self::HolderHead { .. } => "HolderHead",
             Self::Probe { .. } => "Probe",
             Self::Devices { .. } => "Devices",
         })
@@ -104,6 +154,14 @@ impl std::fmt::Debug for Command {
 }
 
 impl TermControl {
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn for_seat(seat: &TermSeat) -> Self {
+        Self {
+            commands: seat.sender.clone(),
+            view: seat.view.clone(),
+        }
+    }
+
     pub(crate) fn new() -> (Self, TermSeat) {
         let (sender, commands) = mpsc::unbounded_channel();
         let view = Arc::new(View::default());
@@ -124,17 +182,40 @@ impl TermControl {
         self.view.guard.term()
     }
 
+    pub(crate) fn accepted_change(&self) -> Option<TermChange> {
+        self.view
+            .certificate
+            .read()
+            .as_ref()
+            .map(|authorization| *authorization.change())
+    }
+
     pub(crate) fn certificate(&self) -> Option<TermCertificate> {
-        self.view.certificate.read().clone()
+        self.view
+            .certificate
+            .read()
+            .as_ref()
+            .and_then(Authorization::classical)
+            .cloned()
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid_authorization(&self) -> Option<super::HybridTermAuthorization> {
+        match self.view.certificate.read().as_ref()? {
+            Authorization::Classical(_) | Authorization::Account(_) => None,
+            Authorization::Hybrid(authorization) => Some(authorization.as_ref().clone()),
+        }
     }
 
     /// Resolves with the certificate of a later term held by another device.
     pub(crate) async fn demoted(&self) -> TermCertificate {
         let mut demoted = self.view.demoted.subscribe();
-        match demoted.wait_for(Option::is_some).await {
-            Ok(certificate) => certificate
-                .clone()
-                .expect("a demotion carries its certificate"),
+        let certificate = demoted
+            .wait_for(Option::is_some)
+            .await
+            .map(|value| value.clone());
+        match certificate {
+            Ok(certificate) => certificate.expect("a demotion carries its certificate"),
             Err(_) => std::future::pending().await,
         }
     }
@@ -143,8 +224,12 @@ impl TermControl {
     /// certificate this device could verify and store.
     pub(crate) async fn contested(&self) -> crate::Contest {
         let mut contested = self.view.contested.subscribe();
-        match contested.wait_for(Option::is_some).await {
-            Ok(contest) => contest.clone().expect("a contest carries its answer"),
+        let contest = contested
+            .wait_for(Option::is_some)
+            .await
+            .map(|value| value.clone());
+        match contest {
+            Ok(contest) => contest.expect("a contest carries its answer"),
             Err(_) => std::future::pending().await,
         }
     }
@@ -161,7 +246,8 @@ impl TermControl {
         let mut active = self.view.active.subscribe();
         let moved = active
             .wait_for(|address| address.is_some() && *address != known)
-            .await;
+            .await
+            .map(|address| *address);
         match moved {
             Ok(address) => address.expect("an announced address"),
             Err(_) => std::future::pending().await,
@@ -183,7 +269,7 @@ impl TermControl {
 
     pub(crate) async fn accept(
         &self,
-        certificate: TermCertificate,
+        certificate: Authorization,
         role: Accept,
     ) -> Result<(), TermRefusal> {
         self.ask(|reply| Command::Accept {
@@ -194,11 +280,86 @@ impl TermControl {
         .await
     }
 
+    pub(crate) async fn required(&self, change: TermChange) -> Result<usize, TermRefusal> {
+        self.ask(|reply| Command::Required { change, reply }).await
+    }
+
     pub(crate) async fn approve(
         &self,
         change: TermChange,
     ) -> Result<vera_domain::DeviceApproval, TermRefusal> {
         self.ask(|reply| Command::Approve { change, reply }).await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn approve_hybrid(
+        &self,
+        change: TermChange,
+        evidence: vera_permission::HybridTermEvidence,
+    ) -> Result<vera_domain::HybridDeviceApproval, TermRefusal> {
+        self.ask(|reply| Command::ApproveHybrid {
+            change,
+            evidence: Box::new(evidence),
+            reply,
+        })
+        .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn rpc_route(
+        &self,
+        address: std::net::SocketAddr,
+        challenge: alloy_primitives::B256,
+        request: Option<Box<vera_domain::HybridRpcRequest>>,
+    ) -> Result<vera_domain::HybridRpcRoute, TermRefusal> {
+        self.ask(|reply| Command::RpcRoute {
+            address,
+            challenge,
+            request,
+            reply,
+        })
+        .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn discover_hybrid_term(
+        &self,
+        address: std::net::SocketAddr,
+        query: vera_domain::HybridTermQuery,
+    ) -> Result<crate::HybridTermAuthorization, TermRefusal> {
+        if query.challenge.is_zero() {
+            return Err(TermRefusal::Policy("invalid term query challenge".into()));
+        }
+        // Keep admission with the command so a disconnected caller cannot
+        // release capacity while its command is still in the mailbox.
+        let admission = self
+            .view
+            .hybrid_term_queries
+            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HYBRID_TERM_QUERIES)))
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| TermRefusal::HybridTermQueryBusy)?;
+        self.ask(|reply| Command::DiscoverHybridTerm {
+            address,
+            query: Box::new(query),
+            admission,
+            reply,
+        })
+        .await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn restore_rpc_route(
+        &self,
+        endpoint: vera_client::HybridRpcEndpoint,
+        address: Option<std::net::SocketAddr>,
+    ) -> Result<(), TermRefusal> {
+        self.ask(|reply| Command::RestoreRpcRoute {
+            endpoint,
+            address,
+            reply,
+        })
+        .await
     }
 
     /// Whether the stored term lets `devices` replace the host's address book.
@@ -211,6 +372,20 @@ impl TermControl {
             .send(Command::Devices { devices, reply })
             .map_err(|_| crate::DeviceRefusal::Stopped)?;
         answer.await.map_err(|_| crate::DeviceRefusal::Stopped)?
+    }
+
+    pub(crate) async fn holder_head(&self) -> Result<vera_domain::TermCut, TermRefusal> {
+        use rand::TryRng as _;
+
+        let mut nonce = [0; 32];
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|error| TermRefusal::Transport(error.to_string()))?;
+        self.ask(|reply| Command::HolderHead {
+            challenge: alloy_primitives::B256::from(nonce),
+            reply,
+        })
+        .await
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, TermRefusal> {

@@ -25,8 +25,13 @@ fn change() -> TermChange {
 
 /// A change that hands the role to device 1, approved by `devices`.
 fn certificate(devices: &[u8]) -> TermCertificate {
+    certificate_for(1, devices)
+}
+
+/// A change that hands the role to `holder`, approved by `devices`.
+fn certificate_for(holder: u8, devices: &[u8]) -> TermCertificate {
     let change = TermChange {
-        holder: key(1),
+        holder: key(holder),
         ..change()
     };
     let approvals = devices
@@ -43,6 +48,7 @@ fn verify(certificate: &TermCertificate, listed: &[u8]) -> Result<(), TermError>
         1,
         1,
         |_, _| false,
+        listed.len(),
         |device| listed.contains(device),
     )
 }
@@ -75,17 +81,69 @@ fn the_device_digest_covers_every_field_under_its_own_namespace() {
 }
 
 #[test]
-fn two_listed_devices_approve_a_listed_holder() {
-    assert_eq!(verify(&certificate(&[1, 2]), &[1, 2, 3]), Ok(()));
-    assert_eq!(verify(&certificate(&[3, 2]), &[1, 2, 3]), Ok(()));
-    assert_eq!(verify(&certificate(&[1, 2, 3]), &[1, 2, 3]), Ok(()));
+fn a_majority_is_half_the_counting_devices_and_one_and_never_below_two() {
+    let required: Vec<usize> = (0..=16).map(crate::term_device_quorum).collect();
+    assert_eq!(
+        required,
+        [2, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9]
+    );
 }
 
 #[test]
-fn one_device_approval_is_refused() {
+fn two_of_three_listed_devices_approve_a_listed_holder() {
+    assert_eq!(verify(&certificate(&[1, 2]), &[1, 2, 3]), Ok(()));
+    assert_eq!(verify(&certificate(&[3, 2]), &[1, 2, 3]), Ok(()));
+    assert_eq!(verify(&certificate(&[1, 2, 3]), &[1, 2, 3]), Ok(()));
+    for alone in [1, 2, 3] {
+        assert_eq!(
+            verify(&certificate(&[alone]), &[1, 2, 3]),
+            Err(TermError::Devices { required: 2 })
+        );
+    }
+}
+
+#[test]
+fn two_listed_devices_both_approve() {
     assert_eq!(
         verify(&certificate(&[1]), &[1, 2]),
         Err(TermError::Devices { required: 2 })
+    );
+    assert_eq!(
+        verify(&certificate(&[2]), &[1, 2]),
+        Err(TermError::Devices { required: 2 })
+    );
+    assert_eq!(verify(&certificate(&[1, 2]), &[1, 2]), Ok(()));
+}
+
+#[test]
+fn one_listed_device_cannot_certify_alone() {
+    assert_eq!(
+        verify(&certificate(&[1]), &[1]),
+        Err(TermError::Devices { required: 2 })
+    );
+}
+
+#[test]
+fn neither_half_of_four_devices_certifies() {
+    let listed = [1, 2, 3, 4];
+    assert_eq!(
+        verify(&certificate_for(1, &[1, 2]), &listed),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(
+        verify(&certificate_for(3, &[3, 4]), &listed),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(verify(&certificate_for(1, &[1, 2, 4]), &listed), Ok(()));
+}
+
+#[test]
+fn three_of_five_devices_certify_and_two_do_not() {
+    let listed = [1, 2, 3, 4, 5];
+    assert_eq!(verify(&certificate(&[1, 4, 5]), &listed), Ok(()));
+    assert_eq!(
+        verify(&certificate(&[4, 5]), &listed),
+        Err(TermError::Devices { required: 3 })
     );
 }
 
@@ -99,17 +157,18 @@ fn duplicate_unordered_and_too_many_device_approvals_are_refused() {
     let all: Vec<u8> = (1..=17).collect();
     for refused in [duplicate, unordered, certificate(&all)] {
         assert_eq!(
-            verify(&refused, &all),
-            Err(TermError::Devices { required: 2 })
+            verify(&refused, &all[..16]),
+            Err(TermError::Devices { required: 9 })
         );
     }
-    assert_eq!(verify(&certificate(&all[..16]), &all), Ok(()));
+    assert_eq!(verify(&certificate(&all[..9]), &all[..16]), Ok(()));
+    assert_eq!(verify(&certificate(&all[..16]), &all[..16]), Ok(()));
 }
 
 #[test]
 fn every_approval_must_be_by_a_device_that_counts() {
     assert_eq!(
-        verify(&certificate(&[1, 2, 3]), &[1, 2]),
+        verify(&certificate(&[1, 2, 3]), &[1, 2, 4]),
         Err(TermError::Device(key(3)))
     );
 }
@@ -152,6 +211,7 @@ fn a_certificate_with_both_kinds_of_approval_is_refused() {
             1,
             1,
             |_, _| true,
+            listed.len(),
             |device| listed.contains(device)
         ),
         Err(TermError::Mixed)
@@ -180,11 +240,11 @@ fn a_device_signature_is_not_an_operator_approval_nor_the_reverse() {
         )
     };
     assert_eq!(
-        by_operator(as_operator.into()).verify(&GENESIS, 1, 1, operator, |_| false),
+        by_operator(as_operator.into()).verify(&GENESIS, 1, 1, operator, 0, |_| false),
         Ok(())
     );
     assert_eq!(
-        by_operator(as_device.signature).verify(&GENESIS, 1, 1, operator, |_| false),
+        by_operator(as_device.signature).verify(&GENESIS, 1, 1, operator, 0, |_| false),
         Err(TermError::Signature(0))
     );
 

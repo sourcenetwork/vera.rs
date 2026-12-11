@@ -264,3 +264,211 @@ fn the_json_form_lists_every_record_in_key_order() {
     reversed.as_array_mut().unwrap().reverse();
     assert!(serde_json::from_value::<DeviceSet>(reversed).is_err());
 }
+
+#[test]
+fn hybrid_device_enrollment_binds_the_deployment_sequence_identity_and_admission() {
+    use rand10::{SeedableRng as _, rngs::StdRng};
+    use vera_crypto::mldsa65::SigningKey;
+
+    let mut module = VeraModule::new();
+    let device = key(1);
+    let genesis = [4; 32];
+    let signer = SigningKey::from_seed(&[16; 32]);
+    let mut rng = StdRng::from_seed([33; 32]);
+    let first = DeviceTransportEnrollment::sign(&genesis, 7, device, 0, &signer, &mut rng).unwrap();
+    module.add_device(&device, 5).unwrap();
+    module.add_device(&key(2), 5).unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&first.encode(), &[8; 32], 7)
+            .is_err()
+    );
+    assert!(
+        module
+            .enroll_device_transport(&first.encode(), &genesis, 8)
+            .is_err()
+    );
+    let mut altered = first.clone();
+    altered.device = key(2);
+    altered.key.admission = 1;
+    assert!(
+        module
+            .enroll_device_transport(&altered.encode(), &genesis, 7)
+            .is_err()
+    );
+    assert_eq!(module.device_transport(&device).unwrap(), None);
+    module
+        .enroll_device_transport(&first.encode(), &genesis, 7)
+        .unwrap();
+    assert_eq!(module.device_transport(&device).unwrap(), Some(first.key));
+    module.validate_restored_device_transport().unwrap();
+
+    let replacement = SigningKey::from_seed(&[17; 32]);
+    let rotate =
+        DeviceTransportEnrollment::sign(&genesis, 8, device, 0, &replacement, &mut rng).unwrap();
+    module
+        .enroll_device_transport(&rotate.encode(), &genesis, 8)
+        .unwrap();
+    let prior = DeviceTransportEnrollment::sign(&genesis, 9, device, 0, &signer, &mut rng).unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&prior.encode(), &genesis, 9)
+            .is_err()
+    );
+    assert_eq!(module.device_transport(&device).unwrap(), Some(rotate.key));
+
+    module.remove_device(&device, 10).unwrap();
+    assert!(!module.store.has(&device_transport_key(&device)));
+    assert!(
+        module
+            .enroll_device_transport(&prior.encode(), &genesis, 9)
+            .is_err()
+    );
+    module.add_device(&device, 11).unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&prior.encode(), &genesis, 9)
+            .is_err()
+    );
+    let rebind =
+        DeviceTransportEnrollment::sign(&genesis, 9, device, 2, &replacement, &mut rng).unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&rebind.encode(), &genesis, 9)
+            .is_err()
+    );
+    assert_eq!(module.device_transport(&device).unwrap(), None);
+    module.validate_restored_device_transport().unwrap();
+}
+
+#[test]
+fn hybrid_device_transport_cannot_reuse_an_existing_validator_key() {
+    use rand10::{SeedableRng as _, rngs::StdRng};
+    use vera_crypto::mldsa65::SigningKey;
+
+    let mut module = VeraModule::new();
+    let device = key(3);
+    let signer = SigningKey::from_seed(&[20; 32]);
+    module.add_device(&device, 5).unwrap();
+    module
+        .seed_validator_transport_keys([(key(1), signer.public_key())])
+        .unwrap();
+    let genesis = [8; 32];
+    let mut rng = StdRng::from_seed([44; 32]);
+    let enrollment =
+        DeviceTransportEnrollment::sign(&genesis, 0, device, 0, &signer, &mut rng).unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&enrollment.encode(), &genesis, 0)
+            .is_err()
+    );
+    assert_eq!(module.device_transport(&device).unwrap(), None);
+}
+
+#[test]
+fn hybrid_device_transport_and_command_enrollment_require_distinct_keys() {
+    use rand10::{SeedableRng as _, rngs::StdRng};
+    use vera_crypto::mldsa65::SigningKey;
+
+    let mut module = VeraModule::new();
+    let device = key(5);
+    let signer = SigningKey::from_seed(&[26; 32]);
+    let command_signer = blst::min_pk::SecretKey::key_gen(&[7; 32], &[])
+        .unwrap()
+        .sk_to_pk()
+        .to_bytes();
+    let genesis = [8; 32];
+    let mut rng = StdRng::from_seed([44; 32]);
+    let enrollment =
+        DeviceTransportEnrollment::sign(&genesis, 0, device, 0, &signer, &mut rng).unwrap();
+
+    module.add_device(&device, 5).unwrap();
+    module
+        .enroll_device_transport(&enrollment.encode(), &genesis, 0)
+        .unwrap();
+    assert!(
+        module
+            .seed_command_keys([(command_signer, signer.public_key())])
+            .is_err()
+    );
+    assert!(module.command_key(&command_signer).unwrap().is_none());
+
+    let mut module = VeraModule::new();
+    module.add_device(&device, 5).unwrap();
+    module
+        .seed_command_keys([(command_signer, signer.public_key())])
+        .unwrap();
+    assert!(
+        module
+            .enroll_device_transport(&enrollment.encode(), &genesis, 0)
+            .is_err()
+    );
+    assert!(module.device_transport(&device).unwrap().is_none());
+}
+
+#[test]
+fn validator_and_command_keys_require_distinct_keys() {
+    use vera_crypto::mldsa65::SigningKey;
+
+    let command_signer = blst::min_pk::SecretKey::key_gen(&[7; 32], &[])
+        .unwrap()
+        .sk_to_pk()
+        .to_bytes();
+    let validator = [9; 32];
+    let transport = SigningKey::from_seed(&[27; 32]).public_key();
+
+    // A validator's transport key does not become a command key.
+    let mut module = VeraModule::new();
+    module
+        .seed_validator_transport_keys([(validator, transport)])
+        .unwrap();
+    assert!(
+        module
+            .seed_command_keys([(command_signer, transport)])
+            .is_err()
+    );
+    assert!(module.command_key(&command_signer).unwrap().is_none());
+
+    // Nor does a validator's finality voter key.
+    let mut module = VeraModule::new();
+    let mut finality = [0; 33];
+    finality[1..].copy_from_slice(&validator);
+    assert!(module.claim_mldsa65_key(&transport, &finality).unwrap());
+    assert!(
+        module
+            .seed_command_keys([(command_signer, transport)])
+            .is_err()
+    );
+
+    // A command key does not become a validator's transport key.
+    let mut module = VeraModule::new();
+    module
+        .seed_command_keys([(command_signer, transport)])
+        .unwrap();
+    assert!(
+        module
+            .seed_validator_transport_keys([(validator, transport)])
+            .is_err()
+    );
+    assert!(module.mldsa65_key_binding(&transport).is_none());
+}
+
+#[test]
+fn the_device_that_holds_the_term_is_not_removed() {
+    let mut module = VeraModule::new();
+    for device in 0..2 {
+        module.add_device(&key(device), 1).unwrap();
+    }
+    module.set_block_proposer(Some(key(0)));
+    assert_eq!(
+        module.remove_device(&key(0), 2),
+        Err(DeviceError::TermHolder)
+    );
+    assert_eq!(record(&module, 0).unwrap().removed, None);
+    module.remove_device(&key(1), 2).unwrap();
+
+    // Once the term moved, the block's proposer is the other device.
+    module.add_device(&key(1), 3).unwrap();
+    module.set_block_proposer(Some(key(1)));
+    module.remove_device(&key(0), 4).unwrap();
+}

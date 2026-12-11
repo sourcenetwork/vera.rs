@@ -7,8 +7,9 @@ use std::{
 };
 
 use crate::{ApplicationState, ordered_state::OrderedState};
-use commonware_consensus::{Handoff, marshal::ancestry::Ancestry};
-use commonware_cryptography::Digestible as _;
+use commonware_codec::Read;
+use commonware_consensus::{Handoff, marshal::ancestry::Ancestry, simplex::scheme::EpochCfg};
+use commonware_cryptography::{Digestible as _, certificate::Scheme};
 use commonware_glue::stateful::{Application, Finality, Input, Proposed};
 use commonware_runtime::Clock as _;
 use futures::StreamExt as _;
@@ -27,9 +28,12 @@ pub const MAX_TIMESTAMP_STEP_SECS: u64 = 5;
 const MAX_PENDING_ANCESTORS: usize = 64;
 
 /// Vera block production and verification on top of glue-managed state.
-#[derive(Clone)]
-pub struct StatefulVeraApp<S: FinalizedSink, D: ApplicationState = OrderedState> {
-    storage: PhantomData<D>,
+pub struct StatefulVeraApp<
+    S: FinalizedSink,
+    D: ApplicationState = OrderedState,
+    F: Scheme = ConsensusScheme,
+> {
+    types: PhantomData<fn() -> (D, F)>,
     executor: VeraExecutor,
     genesis: Block,
     mempool: InMemoryMempool,
@@ -42,7 +46,27 @@ pub struct StatefulVeraApp<S: FinalizedSink, D: ApplicationState = OrderedState>
     term: crate::TermGuard,
 }
 
-impl<S: FinalizedSink, D: ApplicationState> std::fmt::Debug for StatefulVeraApp<S, D> {
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Clone for StatefulVeraApp<S, D, F> {
+    fn clone(&self) -> Self {
+        Self {
+            types: PhantomData,
+            executor: self.executor.clone(),
+            genesis: self.genesis.clone(),
+            mempool: self.mempool.clone(),
+            sink: self.sink.clone(),
+            max_txs: self.max_txs,
+            gas_limit: self.gas_limit,
+            proposal_batch_wait: self.proposal_batch_wait,
+            settled_batch_wait: self.settled_batch_wait,
+            timestamp_step: self.timestamp_step,
+            term: self.term.clone(),
+        }
+    }
+}
+
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> std::fmt::Debug
+    for StatefulVeraApp<S, D, F>
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StatefulVeraApp")
             .field("max_txs", &self.max_txs)
@@ -51,7 +75,7 @@ impl<S: FinalizedSink, D: ApplicationState> std::fmt::Debug for StatefulVeraApp<
     }
 }
 
-impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> {
     /// Create the application around an executor and the genesis block.
     pub fn new(
         executor: VeraExecutor,
@@ -66,7 +90,7 @@ impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
             "genesis storage layout does not match application"
         );
         Self {
-            storage: PhantomData,
+            types: PhantomData,
             executor,
             genesis,
             mempool,
@@ -121,8 +145,18 @@ impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
         self
     }
 
-    const fn block_context(&self, height: u64, timestamp: u64) -> BlockContext {
+    fn block_context(
+        &self,
+        consensus: &ConsensusContext,
+        height: u64,
+        timestamp: u64,
+        term: u64,
+    ) -> BlockContext {
+        let mut proposer = [0; 32];
+        proposer.copy_from_slice(consensus.leader.as_ref());
         BlockContext::new(height, timestamp, self.gas_limit)
+            .with_term(term)
+            .with_proposer(proposer)
     }
 
     async fn re_execute(
@@ -134,7 +168,7 @@ impl<S: FinalizedSink, D: ApplicationState> StatefulVeraApp<S, D> {
             return Err(AppError::RootMismatch("storage layout"));
         }
         let context = self
-            .block_context(block.height, block.timestamp)
+            .block_context(&block.context, block.height, block.timestamp, block.term)
             .with_verification()
             .with_expected_module_state_root(block.module_state_root);
         let executed = Box::pin(D::execute(&self.executor, batches, &context, &block.txs)).await?;
@@ -177,8 +211,11 @@ fn require_validity_decision(error: &AppError) {
     );
 }
 
-impl<S: FinalizedSink, D: ApplicationState> Application<Ctx> for StatefulVeraApp<S, D> {
-    type SigningScheme = ConsensusScheme;
+impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx> for StatefulVeraApp<S, D, F>
+where
+    F: Scheme<Certificate: Read<Cfg: EpochCfg>>,
+{
+    type SigningScheme = F;
     type Context = ConsensusContext;
     type Block = Block;
     type Databases = D;
@@ -266,7 +303,7 @@ impl<S: FinalizedSink, D: ApplicationState> Application<Ctx> for StatefulVeraApp
         let timestamp = now_secs()
             .max(parent.timestamp)
             .min(parent.timestamp.saturating_add(self.timestamp_step));
-        let block_context = self.block_context(height, timestamp);
+        let block_context = self.block_context(&consensus_context, height, timestamp, term);
         let exec_start = Instant::now();
         let executed =
             match Box::pin(D::execute(&self.executor, batches, &block_context, &txs)).await {
@@ -459,12 +496,20 @@ impl<S: FinalizedSink, D: ApplicationState> Application<Ctx> for StatefulVeraApp
         _context: (Ctx, Self::Context),
         block: &Self::Block,
         captured: Self::Captured,
-        _readers: D::Readers,
+        readers: D::Readers,
     ) {
+        let requests = self.sink.records_to_capture(block);
+        let records = if requests.is_empty() {
+            Vec::new()
+        } else {
+            D::finalized_records(readers, block, requests)
+                .await
+                .expect("capture the requested records at the finalized revision")
+        };
         let ids: Vec<TxId> = block.txs.iter().map(vera_domain::Tx::id).collect();
         self.mempool.prune(&ids);
         self.term.observe(block.height, block.term);
-        self.sink.finalized(block, captured).await;
+        self.sink.finalized(block, captured, records).await;
     }
 }
 

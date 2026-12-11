@@ -7,9 +7,16 @@ use vera_domain::{PublicKey, TermCertificate, TermChange, TermError};
 /// Why a device refuses to hand over, take over, follow or start in a term.
 #[derive(Debug, thiserror::Error)]
 pub enum TermRefusal {
+    /// The hybrid term query mailbox is at capacity.
+    #[cfg(feature = "post-quantum")]
+    #[error("hybrid term query service busy; retry later")]
+    HybridTermQueryBusy,
     /// The node was started without [`crate::Switching`].
     #[error("switching the active device is not configured")]
     NotConfigured,
+    /// A device could not authenticate its term probe.
+    #[error("cannot authenticate term probe: {0}")]
+    Transport(String),
     /// The key is not a device this one may switch with: the host gave no
     /// address for it, or the device list in state does not list it.
     #[error("device {0} is not one of the account's devices")]
@@ -20,9 +27,20 @@ pub enum TermRefusal {
     /// Only a backup takes the deployment over.
     #[error("this device is the active device")]
     Active,
-    /// A node keeps its keys in files, which a backup's directory must not hold.
-    #[error("switching needs key material held by the host")]
-    KeysInFiles,
+    /// A home's device was given another device's key material, or its
+    /// directory keeps another device's voter seed or a consensus share. It
+    /// signs with its own keys alone.
+    #[error("a home's device validates with its own keys and takes no other device's key material")]
+    ForeignKeys,
+    /// The committee of the epoch the device would validate in does not
+    /// list its voter key. A key enrolled during an epoch counts from the
+    /// next one: the device can hold the term once a later epoch's committee
+    /// lists it.
+    #[error("the committee of epoch {epoch} does not list this device's voter key; a key enrolled now counts from epoch {next}", next = epoch.saturating_add(1))]
+    NotListed {
+        /// The epoch the device would validate in.
+        epoch: u64,
+    },
     /// The successor did not report the handover's final block in time.
     #[error("the successor did not confirm block {height} in time")]
     SuccessorNotCurrent {
@@ -47,6 +65,9 @@ pub enum TermRefusal {
         /// The newest term this device holds or has seen in a block.
         held: u64,
     },
+    /// No higher term can be represented.
+    #[error("the deployment has exhausted its term numbers")]
+    TermExhausted,
     /// This device approved another change for the term, or a change for a
     /// later term. It approves one change per term, and none below a term it
     /// approved a change for.
@@ -66,11 +87,16 @@ pub enum TermRefusal {
     /// Another device holds a later term than this device is active in.
     #[error("another device holds term {}", .0.change.term)]
     Superseded(Box<TermCertificate>),
-    /// This device followed the deployment as a backup and has accepted no
-    /// certificate naming it since. It becomes active through a term
+    /// Another device holds a later hybrid-authorized term.
+    #[cfg(feature = "post-quantum")]
+    #[error("another device holds hybrid term {}", .0.term)]
+    SupersededHybrid(Box<TermChange>),
+    /// This device followed the deployment as a backup, or did not create
+    /// it, and has accepted no certificate naming it since. It becomes
+    /// active through a term
     /// certificate, or by resuming as the holder of its term
     /// (`EmbeddedNode::resume_stopped`).
-    #[error("this device was a backup and has accepted no term certificate naming it since")]
+    #[error("this device has accepted no term certificate naming it as the validator")]
     NotCertified,
     /// This device holds the newest term it knows of and was marked to take
     /// its stores again from another device. Its stores hold the votes and
@@ -96,6 +122,70 @@ pub enum TermRefusal {
         term: u64,
         /// The term this device holds.
         held: u64,
+    },
+    /// A home's finalized block is signed by a device that does not hold
+    /// the block's term: a deposed device, or one that never held it,
+    /// certified it. The node does not apply it.
+    #[error(
+        "block {height} in term {term} is signed by device {signer}, which does not hold the term"
+    )]
+    NotTermHolder {
+        /// Height of the refused block.
+        height: u64,
+        /// The block's term.
+        term: u64,
+        /// The device whose voter key signed the block's finalization.
+        signer: Box<PublicKey>,
+    },
+    /// A home's finalized block is in an earlier term than the newest this
+    /// device holds, and the device never held that term's certificate: it
+    /// cannot check who signed. It takes its stores again from the holder
+    /// instead of applying the block.
+    #[error("block {height} is in term {term}, whose holder this device does not know")]
+    HolderUnknown {
+        /// Height of the refused block.
+        height: u64,
+        /// The block's term.
+        term: u64,
+    },
+    /// A home's finalized block is not one the holder of its term signed:
+    /// the terms this device holds place no block of that term at its
+    /// height, its finalization does not verify, or no finalization
+    /// certifies it.
+    #[error("block {height} is not certified by the holder of its term: {reason}")]
+    Unheld {
+        /// Height of the refused block.
+        height: u64,
+        /// What the certification lacks.
+        #[source]
+        reason: vera_domain::LightBlockError,
+    },
+    /// The committee a finalized boundary block publishes does not verify
+    /// against the committees and terms this device holds.
+    #[error("block {height} publishes a committee that does not verify: {reason}")]
+    CommitteeRefused {
+        /// Height of the publishing block.
+        height: u64,
+        /// Why the committee was refused.
+        reason: String,
+    },
+    /// A home's finalized block has no finalization of its own, and marshal
+    /// holds none above it that certifies it.
+    #[error("block {height} has no finalization that certifies it")]
+    Uncertified {
+        /// Height of the refused block.
+        height: u64,
+    },
+    /// The committee evidence this device kept for an epoch names another
+    /// committee than the one its own finalized block publishes. The kept
+    /// evidence was removed; the next start certifies the committee from
+    /// the block.
+    #[error("the committee kept for epoch {epoch} is not the one block {height} publishes")]
+    CommitteeConflict {
+        /// The epoch whose committee the block publishes.
+        epoch: u64,
+        /// Height of the publishing block.
+        height: u64,
     },
     /// A finalized block of a later term than this device holds does not
     /// extend the device's newest block: the device was replaced, and the
@@ -189,5 +279,17 @@ impl TermRefusal {
                 floor: pruned.floor,
             },
         )
+    }
+}
+
+impl TermRefusal {
+    /// The accepted term that prevents this device from starting as holder.
+    pub fn superseding_change(&self) -> Option<&TermChange> {
+        match self {
+            Self::Superseded(certificate) => Some(&certificate.change),
+            #[cfg(feature = "post-quantum")]
+            Self::SupersededHybrid(change) => Some(change),
+            _ => None,
+        }
     }
 }

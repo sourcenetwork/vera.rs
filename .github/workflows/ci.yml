@@ -96,6 +96,30 @@ jobs:
       - name: Clippy
         run: cargo clippy --frozen --all --all-targets -- -D warnings
 
+      - name: Check browser verification crates for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --frozen -p vera-domain -p vera-permission --target wasm32-unknown-unknown --features vera-domain/post-quantum,vera-permission/post-quantum
+          cargo check --frozen -p vera-light-client --target wasm32-unknown-unknown
+          cargo clippy --frozen -p vera-light-client --all-targets --target wasm32-unknown-unknown --features post-quantum -- -D warnings
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Test the light client in WebAssembly under Node.js
+        env:
+          WASM_BINDGEN_VERSION: 0.2.127
+          WASM_BINDGEN_SHA256: 61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a
+        run: |
+          archive="wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/$archive.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/$archive.tar.gz"
+          echo "$WASM_BINDGEN_SHA256  $RUNNER_TEMP/$archive.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive.tar.gz" -C "$RUNNER_TEMP"
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$RUNNER_TEMP/$archive/wasm-bindgen-test-runner" \
+            cargo test --frozen -p vera-light-client --features post-quantum --target wasm32-unknown-unknown --test memory_transport
+
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Build & Test
@@ -129,6 +153,7 @@ jobs:
         run: |
           cargo test --frozen --workspace --exclude vera-e2e
           cargo test --frozen -p vera-domain --example verify_status
+          cargo test --frozen -p vera-light-client --features post-quantum
 
       - name: Build verad
         run: cargo build --frozen -p verad
@@ -210,6 +235,12 @@ jobs:
 
       - name: Run e2e tests
         run: cargo test --frozen -p vera-e2e --test vera_e2e_canonical -- --nocapture
+        timeout-minutes: 15
+
+      - name: SDK consumer against a devnet
+        run: |
+          cargo build --frozen -p vera-light-client --example sdk_consumer
+          bash .github/scripts/run-sdk-consumer.sh "$VERAD_BINARY" target/debug/examples/sdk_consumer
         timeout-minutes: 15
 
       - name: Cleanup
@@ -505,7 +536,7 @@ jobs:
           - suite: lifecycle
             exact: ""
             binary-features: ""
-            test-features: ""
+            test-features: "--features sealed-bulletin,post-quantum"
             tests: >-
               --test native_permission
               --test native_signed_operation
@@ -526,6 +557,15 @@ jobs:
               --test native_nodes
               --test native_refusals
               --test parent_baby_anchoring
+          - suite: post-quantum
+            exact: ""
+            binary-features: ""
+            test-features: "--features sealed-bulletin,post-quantum"
+            tests: >-
+              --test native_hybrid_commands
+              --test hybrid_genesis
+              --test validator_bootstrap
+              --test hybrid_transport_rollout
           - suite: snapshot-catchup
             exact: ""
             binary-features: ""
@@ -595,6 +635,10 @@ jobs:
         if: matrix.suite == 'sync-failure'
         run: cargo clippy --frozen -p vera-e2e --test sync_failure --test disk_full -- -D warnings
 
+      - name: Check sealed bulletin cryptography
+        if: matrix.suite == 'lifecycle'
+        run: cargo test --frozen -p vera-client --features sealed-bulletin --lib bulletin::sealed::tests
+
       - name: Run suite
         env:
           RUST_LOG: ${{ matrix.suite == 'lifecycle' && 'warn,vera_storage=info,vera_node=debug,vera_node::tx_gossip=trace,vera_diagnostics=debug' || 'warn,vera_storage=info' }}
@@ -605,6 +649,10 @@ jobs:
           cargo test --frozen -p vera-e2e ${{ matrix.test-features }}
           ${{ matrix.tests }}
           -- --test-threads=1 ${{ matrix.exact }}
+
+      - name: Run embedded hybrid transport rollout
+        if: matrix.suite == 'post-quantum'
+        run: cargo test --frozen -p vera-node --test embedded_hybrid_rollout -- --test-threads=1
 
       - name: Collect bounded recovery evidence
         if: always()

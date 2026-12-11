@@ -1,12 +1,16 @@
 //! A baby deployment: one embedded validator on a user's device, holding its own policy.
 
-use std::{net::SocketAddr, path::Path, time::Duration};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use alloy_primitives::B256;
-use vera_client::{BlsSigner, VeraClient};
-use vera_domain::{ConsensusPublicKey, LightBlock, TermCertificate, TermChange};
+use vera_client::{
+    BlsSigner, VeraClient,
+    administration::{Mldsa65EvidenceStore, Mldsa65LiveFinality},
+    anchoring::{DeploymentRegistration, KeylessDeployment},
+};
+use vera_domain::{LightBlock, TermCertificate, TermChange};
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis};
+use vera_node::{EmbeddedConfig, EmbeddedNode, SOLO_BLOCKS_PER_EPOCH, SoloGenesis};
 
 const POLICY: &str = "\
 name: shared-home
@@ -24,8 +28,13 @@ const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f
 pub(crate) struct Baby {
     pub(crate) node: EmbeddedNode,
     pub(crate) client: VeraClient,
-    pub(crate) key: ConsensusPublicKey,
+    /// The home as anchors name it, by its genesis block and first committee,
+    /// with the committees its revisions verify under.
+    pub(crate) home: KeylessDeployment<Mldsa65LiveFinality>,
+    /// How the parent's operators register the home.
+    pub(crate) registration: DeploymentRegistration,
     pub(crate) chain_id: u64,
+    _evidence: tempfile::TempDir,
 }
 
 fn loopback() -> SocketAddr {
@@ -52,9 +61,10 @@ pub(crate) fn operators() -> OperatorPolicy {
     }
 }
 
-/// A new deployment dealt in memory, as a host keeps it in its keystore.
-pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
-    let identity = SoloGenesis {
+/// The identity of a new home, which the device that opens it creates.
+pub(crate) fn deal(chain_id: u64) -> SoloGenesis {
+    SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,
@@ -63,33 +73,61 @@ pub(crate) fn deal(chain_id: u64) -> SoloDeployment {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs(),
-    };
-    SoloDeployment::create(&identity, loopback()).unwrap()
+    }
 }
 
 impl Baby {
-    /// Open `deployment` in `directory`. `continuous` proposes at the daemon's
-    /// cadence instead of waiting for requests, so the chain grows on its own.
-    pub(crate) async fn open(
-        directory: &Path,
-        deployment: SoloDeployment,
-        continuous: bool,
-    ) -> Self {
-        let chain_id = deployment.identity().unwrap().chain_id;
-        let mut config = EmbeddedConfig::adopt(directory, deployment, loopback()).unwrap();
+    /// Open the home `identity` names in `directory`, creating it there.
+    /// `continuous` proposes at the daemon's cadence instead of waiting for
+    /// requests, so the chain grows on its own.
+    pub(crate) async fn open(directory: &Path, identity: SoloGenesis, continuous: bool) -> Self {
+        let chain_id = identity.chain_id;
+        let mut config = EmbeddedConfig::new(directory, identity, loopback());
         config.rpc_listen = Some(loopback());
         if continuous {
             config.pacing = None;
         }
         let node = EmbeddedNode::start(config).await.unwrap();
-        let client = VeraClient::new(format!("http://{}", node.rpc_addr().unwrap()));
-        let key = *node.consensus_key();
+        let url = format!("http://{}", node.rpc_addr().unwrap());
+        let root = vera_node::home_trust_root(&node.record().unwrap(), node.genesis_id())
+            .unwrap()
+            .expect("an embedded node runs a home");
+        let (registration, deployment) = root.anchor_registration(operators());
+        let evidence = tempfile::tempdir().unwrap();
+        let store = Mldsa65EvidenceStore::new(evidence.path());
+        store
+            .store_genesis_activation(&root.anchor, &root.committee)
+            .unwrap();
+        let schedule = store.restore(&root.anchor, 0).unwrap();
+        let finality = Mldsa65LiveFinality::new(schedule, Arc::new(VeraClient::new(&url)), store);
         Self {
             node,
-            client,
-            key,
+            client: VeraClient::new(url),
+            home: KeylessDeployment {
+                deployment,
+                finality,
+            },
+            registration,
             chain_id,
+            _evidence: evidence,
         }
+    }
+
+    /// The deployment's identifier, as its anchors carry it.
+    pub(crate) const fn id(&self) -> B256 {
+        self.home.deployment
+    }
+
+    /// Verify the committees through the epoch of `height`.
+    pub(crate) async fn trust_through(&self, height: u64) {
+        assert!(
+            self.home
+                .finality
+                .refresh_through(height / SOLO_BLOCKS_PER_EPOCH)
+                .await
+                .unwrap(),
+            "the home serves its committees through height {height}"
+        );
     }
 
     /// Create the policy, register `notes` under it and grant `reader` read access.
@@ -98,12 +136,13 @@ impl Baby {
             .client
             .native_create_policy(
                 author,
-                POLICY.as_bytes(),
-                1,
+                POLICY,
+                vera_client::PolicyMarshalingType::ShortYaml,
                 vera_client::random_policy_nonce(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .receipt;
         assert!(created.success);
         let policy = self.client.get_policy_ids().await.unwrap().remove(0);
         let id = vera_client::parse_policy_id(&policy).unwrap();
@@ -149,9 +188,10 @@ impl Baby {
                 .finalized_height
                 .unwrap_or(0);
             if reached >= height {
+                self.trust_through(height).await;
                 return self
                     .client
-                    .read_finalized_revision(height, &self.key)
+                    .read_finalized_revision_with_trust(height, &self.home)
                     .await
                     .unwrap();
             }
@@ -160,6 +200,21 @@ impl Baby {
                 "baby stalled at height {reached}"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// Copy the directory of a stopped device: the copy is the same device, its
+/// voter key included, and finalizes a history of its own once both run.
+pub(crate) fn copy_device(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_device(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
         }
     }
 }

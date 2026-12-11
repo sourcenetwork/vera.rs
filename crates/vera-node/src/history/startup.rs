@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use super::*;
-use vera_domain::{ConsensusPublicKey, PublicKey, verify_finalized_block};
+use vera_domain::{ConsensusPublicKey, PublicKey};
 
 pub(crate) struct SnapshotHistory {
     pub history: Arc<FinalizedHistory>,
@@ -15,11 +15,70 @@ pub(crate) struct SnapshotHistory {
     /// Whether an empty store imports only the selected revision's epoch
     /// before it publishes, and backfills the older history afterwards.
     pub defer: bool,
+    /// Allow background history import when a certified rejoin has a pruned gap.
+    pub defer_pruned_rejoin: bool,
+    /// Supplies the ML-DSA committees of epochs the verified schedule has not reached.
+    pub committees: Option<crate::checkpoint_capture::CommitteeSource>,
     #[cfg(feature = "fault-injection")]
     pub crash_marker: std::path::PathBuf,
 }
 
 impl SnapshotHistory {
+    async fn cannot_extend_prefix(
+        &self,
+        client: &mut HistoryPeer,
+        peers: &[PublicKey],
+        next: u64,
+    ) -> bool {
+        if peers.is_empty() {
+            return false;
+        }
+        for peer in peers {
+            match client
+                .record_from(peer, next, self.limits, self.deadline)
+                .await
+            {
+                Err(error) if error.downcast_ref::<HistoryPruned>().is_some() => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn home_snapshot_signer(
+        &self,
+        client: &mut HistoryPeer,
+        peers: &[PublicKey],
+        selected: &Block,
+        capture: &crate::checkpoint_capture::CheckpointCapture,
+    ) -> Result<vera_domain::HomeSigner> {
+        let mut result = Err(anyhow::anyhow!("no history peers available"));
+        for peer in peers {
+            result = async {
+                let proof = client
+                    .proof_from(peer, selected.height, self.deadline)
+                    .await?;
+                if let Some(committees) = &self.committees {
+                    let certified_height = selected
+                        .height
+                        .saturating_add(proof.descendants.len() as u64);
+                    committees
+                        .cover(certified_height / self.epochs.epoch_length())
+                        .await?;
+                }
+                let (block, signer) = capture.home_finality(&proof)?;
+                ensure!(block == *selected, "snapshot history selection mismatch");
+                Ok(signer)
+            }
+            .await;
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
+    }
+
     pub(crate) async fn recover(
         &self,
         client: &mut HistoryPeer,
@@ -27,12 +86,31 @@ impl SnapshotHistory {
         selected: &Block,
     ) -> Result<()> {
         if self.history.import_anchor()?.is_some() || self.history.head.lock().0 < selected.height {
+            // The snapshot may be certified in an epoch past the committees this node
+            // verified. A snapshot of an epoch's last block is not executed here, so the
+            // next epoch's committee does not come from its own boundary either.
+            if let Some(committees) = &self.committees {
+                let next = (selected.height + 1) / self.epochs.epoch_length();
+                committees
+                    .cover(next.max(selected.context.round.epoch().get()))
+                    .await?;
+            }
             let length = self.epochs.epoch_length();
-            // The anchor's epoch and the block before it carry what recovery
-            // at the anchor reads; an empty store takes them and no more.
-            let deferred_floor = (self.defer && self.history.head_height() == 0)
-                .then(|| selected.height - selected.height % length)
-                .filter(|floor| *floor > 1);
+            let head = self.history.head_height();
+            let epoch_start = selected.height - selected.height % length;
+            let can_defer = epoch_start > 1 && head < epoch_start - 1;
+            // A disconnected prefix cannot be completed. Publish the anchor
+            // with its epoch and fill in earlier available history in the background.
+            let deferred_floor = if can_defer
+                && ((self.defer && head == 0)
+                    || (self.defer_pruned_rejoin
+                        && self.cannot_extend_prefix(client, peers, head + 1).await))
+            {
+                Some(epoch_start)
+            } else {
+                None
+            };
+            let trust_id = self.history.history_trust_id(&self.trusted);
             let mut selection = Err(anyhow::anyhow!("no history peers available"));
             let mut preferred = 0;
             for (index, peer) in peers.iter().enumerate() {
@@ -41,7 +119,7 @@ impl SnapshotHistory {
                         .proof_from(peer, selected.height, self.deadline)
                         .await?;
                     ensure!(
-                        verify_finalized_block(&proof, &self.trusted)? == *selected,
+                        self.history.verify_history_finality(&proof, &trust_id)? == *selected,
                         "snapshot history selection mismatch"
                     );
                     self.history.begin_import(&proof, &self.trusted)

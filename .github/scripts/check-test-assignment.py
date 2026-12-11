@@ -3,7 +3,8 @@
 A target is a top-level file in one of TEST_DIRECTORIES. CI runs it when the
 workflow names it with `--test`, iterates over it with a `crates/<crate>/tests/<glob>.rs`
 loop, or runs `cargo test --workspace` without excluding its package. Ignored
-cases and cases gated by a Cargo feature are checked individually.
+cases and cases gated by a Cargo feature are checked individually; a default
+feature of the target's package is enabled wherever the target runs.
 """
 
 import fnmatch
@@ -22,6 +23,10 @@ EXCLUDED_TARGETS = {
         'release-mode overload and network-fault suite with resource evidence; '
         'native-pressure.yml runs it on pull requests that change its paths and on dispatch'
     ),
+    'pq_dissemination_load': (
+        'release-mode four-validator measurement; pq-measurements.yml runs it on pull requests '
+        'that change its paths and on dispatch'
+    ),
 }
 
 IGNORED_CASES = {
@@ -29,12 +34,18 @@ IGNORED_CASES = {
         'needs explicitly enabled network fault injection; native-pressure.yml runs it with --include-ignored'
     ),
     'embedded_solo_profile::profile_solo_writes_and_idle_cost': 'measurement, run explicitly in release mode',
+    'pq_dissemination_load::bls_and_mldsa65_finality_under_the_same_load': (
+        'measurement, run explicitly in release mode; pq-measurements.yml runs it with --ignored'
+    ),
     'embedded_commit_latency::commit_latency_breakdown': 'measurement, run explicitly in release mode',
     'embedded_backup_profile::profile_backup_catch_up_and_idle_cost': 'measurement, run explicitly in release mode',
     'embedded_backup_busy_profile::profile_backup_catch_up_from_a_busy_active_device': (
         'measurement, run explicitly in release mode'
     ),
     'embedded_history_disk::history_disk_use_as_the_window_fills_and_moves': 'measurement, run explicitly',
+    'native_hybrid_commands::stale_validator_restarts_after_its_next_block_is_pruned_from_regolith': (
+        'advances through the full Regolith retention window; run explicitly'
+    ),
 }
 
 IGNORE = re.compile(r'#\[ignore\b[^\]]*\]')
@@ -87,6 +98,15 @@ def feature_cases(root):
             if TEST_ATTRIBUTE.search(match[2]):
                 cases.add((module.split('::')[0], match[3], match[1]))
     return cases
+
+
+def default_features(root, relative):
+    manifest = root / pathlib.Path(relative).parent.parent / 'Cargo.toml'
+    if not manifest.exists():
+        return set()
+    features = re.search(r'^\[features\]\n(.*?)(?:^\[|\Z)', manifest.read_text(), re.M | re.S)
+    default = features and re.search(r'^default\s*=\s*\[([^\]]*)\]', features[1], re.M)
+    return set(re.findall(r'"([^"]+)"', default[1])) if default else set()
 
 
 def command_lines(workflow):
@@ -143,7 +163,11 @@ def problems(root, workflow):
         found.append(f'ignored case {case} is not listed in IGNORED_CASES with a reason')
     for case in sorted(set(IGNORED_CASES) - ignored):
         found.append(f'listed ignored case {case} is no longer ignored')
+    paths = targets(root)
     for target, case, feature in sorted(feature_cases(root)):
+        relative = paths.get(target)
+        if relative and feature in default_features(root, relative) and covered(workflow, relative):
+            continue
         if not feature_case_run(workflow, target, feature):
             found.append(f'{target}::{case} needs feature {feature}; no CI suite runs {target} with it')
     return found

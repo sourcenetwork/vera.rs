@@ -24,6 +24,11 @@ pub use unsupported_version::UnsupportedVersion;
 mod ancestry;
 pub use ancestry::{Ancestry, AncestryError, AncestryProof, MAX_ANCESTRY_PROOF_BYTES};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod portable_dkg;
+#[cfg(target_arch = "wasm32")]
+pub use portable_dkg::EpochInfo as DkgEpochInfo;
+
 mod block;
 pub use block::{
     BLOCK_FORMAT_VERSION, Block, BlockCfg, DKG_PAYLOAD_CFG, DkgDirectory, DkgPayload,
@@ -39,13 +44,39 @@ pub use term_certificate::{
     TermPasskeyAssertion,
 };
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_route;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_route::{HybridRpcRequest, HybridRpcRoute, HybridRpcRouteError, HybridTermQuery};
+
+#[cfg(feature = "post-quantum")]
+mod hybrid_term;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_term::{HybridDeviceApproval, HybridTermCertificate, HybridTermDevice};
+
+/// Most hybrid device approvals a term certificate carries: one for each
+/// device a deployment lists.
+pub const MAX_HYBRID_APPROVALS: usize = MAX_TERM_DEVICE_APPROVALS;
+
+/// Longest JSON encoding of a hybrid term certificate, in bytes: it holds
+/// [`MAX_HYBRID_APPROVALS`] hex-encoded ML-DSA-65 approvals.
+pub const MAX_HYBRID_TERM_CERTIFICATE_BYTES: usize = 128 << 10;
+
 mod term_device;
-pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, TERM_DEVICE_APPROVALS};
+pub use term_device::{DeviceApproval, MAX_TERM_DEVICE_APPROVALS, term_device_quorum};
 
 mod idents;
 pub use idents::{BlockId, Idents, TxId};
 
+#[cfg(feature = "post-quantum")]
+mod hybrid_native;
+mod native_request;
 mod native_tx;
+#[cfg(feature = "post-quantum")]
+pub use hybrid_native::{
+    HYBRID_NATIVE_TX_TYPE, HybridNativeError, HybridNativeTx, HybridSigningContext,
+};
+pub use native_request::{NativeRequest, NativeRequestError};
 pub use native_tx::{NATIVE_TX_TYPE, NativeTx, NativeTxDecodeError, NativeTxPayload};
 
 mod native_simulation;
@@ -53,13 +84,32 @@ pub use native_simulation::{NativeCallRequest, NativeCallSimulation, SimulatedLo
 mod view_call;
 pub use view_call::ViewCallResult;
 
+mod genesis_trust;
+pub use genesis_trust::{
+    DEFAULT_BLOCKS_PER_EPOCH, GenesisTrust, GenesisTrustError, MAX_GENESIS_RECORD_BYTES,
+    consensus_key_from_epoch_info, decode_consensus_key, encode_consensus_key,
+};
+
 mod light_block;
 pub use light_block::{
     ConsensusPublicKey, EpochMaterial, FinalityTrust, FinalizedArtifacts,
     LIGHT_BLOCK_MAX_ARTIFACT_BYTES, LIGHT_BLOCK_MAX_DESCENDANTS, LIGHT_BLOCK_MAX_PARTICIPANTS,
     LIGHT_BLOCK_NAMESPACE, LIGHT_BLOCK_RESPONSE_BYTES, LightBlock, LightBlockError,
-    LightConsensusScheme, verify_finalized_artifacts, verify_finalized_block,
-    verify_finalized_block_unless, verify_light_block,
+    LightConsensusScheme, decode_light_block_unverified, verify_finalized_artifacts,
+    verify_finalized_block, verify_finalized_block_unless, verify_light_block,
+};
+#[cfg(feature = "post-quantum")]
+pub use light_block::{
+    HOME_SIGNATURE_BYTES, HomeSigner, HomeStanding, HomeTerms, MAX_HOME_VOTERS, Mldsa65Checkpoint,
+    Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+    verify_before_mldsa65_activation,
+};
+pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
+#[cfg(feature = "post-quantum")]
+mod mldsa65_pin;
+#[cfg(feature = "post-quantum")]
+pub use mldsa65_pin::{
+    MAX_ACTIVATION_PIN_BYTES, Mldsa65ActivationPin, Mldsa65EvidenceArchive, Mldsa65PinError,
 };
 
 #[cfg(any(test, feature = "testing"))]

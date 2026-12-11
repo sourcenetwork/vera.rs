@@ -1,4 +1,5 @@
 use alloy_primitives::{Address, Bytes, FixedBytes};
+use vera_crypto::bls;
 
 use super::*;
 use crate::dispatch::VALIDATOR_REGISTRY_ADDRESS;
@@ -39,6 +40,39 @@ fn signed_native_tx(sk: &ark_bls12_381::Fr, pk_bytes: &[u8], nonce: u64) -> Vec<
     let sig = bls::sign(sk, &signing_data).unwrap();
     tx.signature = FixedBytes::from_slice(&sig);
     tx.encode_wire()
+}
+
+#[test]
+fn cached_bls_admission_is_invalid_after_certified_enrollment() {
+    let (secret, public) = test_bls_keypair();
+    let wire = signed_native_tx(&secret, &public, 0);
+    let modules = SharedModuleState::default();
+    let config = test_config();
+    let pending = MempoolValidator::pre_validate_native(&config, &wire, Some(&modules)).unwrap();
+    let mut validator = MempoolValidator::new(config).with_committed_modules(modules.clone());
+    validator.admit_native(&pending).unwrap();
+    validator.reset(NativeNonceStore::default());
+
+    let new_key = vera_crypto::mldsa65::SigningKey::from_seed(&[27; 32]);
+    modules
+        .write()
+        .unwrap()
+        .vera
+        .seed_command_keys([(public.try_into().unwrap(), new_key.public_key())])
+        .unwrap();
+    let error = validator.admit_native(&pending).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("native command key generation changed")
+    );
+    assert!(
+        validator
+            .recheck_pending_tx(&wire)
+            .unwrap_err()
+            .to_string()
+            .contains("must use a hybrid command signature")
+    );
 }
 
 #[test]
@@ -171,7 +205,7 @@ fn native_membership_admission_and_recheck() {
     request.signature = FixedBytes::from_slice(&bls::sign(&key, &request.signing_data()).unwrap());
     let wire = request.encode_wire();
     let mut validator = MempoolValidator::new(test_config());
-    let validated = MempoolValidator::pre_validate_native(CHAIN_ID, &wire).unwrap();
+    let validated = MempoolValidator::pre_validate_native(&test_config(), &wire, None).unwrap();
     validator.admit_native(&validated).unwrap();
     validator.reset(NativeNonceStore::default());
     validator.recheck_pending_tx(&wire).unwrap();
@@ -312,9 +346,10 @@ fn reset_recheck_preserves_pending_native_nonce_reservations() {
 fn rejected_native_request_admits_after_peer_catches_up() {
     let (key, public) = test_bls_keypair();
     let predecessor = signed_native_tx(&key, &public, 0);
-    let predecessor = MempoolValidator::pre_validate_native(CHAIN_ID, &predecessor).unwrap();
+    let predecessor =
+        MempoolValidator::pre_validate_native(&test_config(), &predecessor, None).unwrap();
     let request = signed_native_tx(&key, &public, 1);
-    let request = MempoolValidator::pre_validate_native(CHAIN_ID, &request).unwrap();
+    let request = MempoolValidator::pre_validate_native(&test_config(), &request, None).unwrap();
     let mut source = MempoolValidator::new(test_config());
     source.admit_native(&predecessor).unwrap();
     let finalized_nonces = source.native_nonces.clone();
@@ -462,7 +497,8 @@ mod anchors {
         let key = vec![5u8; 96];
         let deployment = deployment_id(&key);
         let registration = AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-            consensus_key: hex::encode(&key),
+            consensus_key: Some(hex::encode(&key)),
+            finality: None,
             genesis_id: [9; 32],
             devices: Vec::new(),
             operators: OperatorPolicy {
@@ -543,7 +579,8 @@ mod anchors {
         let deployment = deployment_id(&key);
         let granted = committed(vec![
             AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(&key),
+                consensus_key: Some(hex::encode(&key)),
+                finality: None,
                 genesis_id: [9; 32],
                 devices: Vec::new(),
                 operators: OperatorPolicy {

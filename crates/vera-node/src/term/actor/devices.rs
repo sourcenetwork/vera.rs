@@ -2,7 +2,7 @@
 
 use alloy_primitives::B256;
 use commonware_p2p::{Receiver, Sender};
-use vera_domain::{PublicKey, TermCertificate};
+use vera_domain::{PublicKey, TermCertificate, TermChange};
 use vera_modules::vera::devices::DeviceSet;
 
 use super::{Actor, Device, TermRefusal, device_id};
@@ -10,8 +10,8 @@ use crate::DeviceRefusal;
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Whether `devices` may replace the host's address book: it keeps the
     /// devices the stored term needs, the holder of the newest term and the
@@ -28,9 +28,9 @@ where
         let kept =
             |id: &B256| *id == this || devices.iter().any(|device| device_id(&device.key) == *id);
         if let Some(certificate) = self.record.deciding()
-            && !kept(&certificate.change.holder)
+            && !kept(&certificate.change().holder)
         {
-            return Err(DeviceRefusal::Holder(certificate.change.holder));
+            return Err(DeviceRefusal::Holder(certificate.change().holder));
         }
         if let Some(change) = &self.record.handed_over
             && !kept(&change.holder)
@@ -40,9 +40,21 @@ where
         Ok(())
     }
 
+    /// Device approvals a certificate of `change` by devices needs: a
+    /// majority of the devices that count at its cut in the device list of
+    /// this node's finalized state, read in the term of its newest block, as
+    /// [`Self::verify`] judges it.
+    pub(super) fn required(&self, change: &TermChange) -> Result<usize, TermRefusal> {
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        let counting = self
+            .listed()?
+            .counting(change.cut.height, change.term, term);
+        Ok(vera_domain::term_device_quorum(counting))
+    }
+
     /// Refuse a successor the host gave no address for, or that the device
-    /// list in state does not list: two devices could not hand the role on
-    /// from it, and no device would follow it.
+    /// list in state does not list: no device certificate could hand the
+    /// role on from it, and no device would follow it.
     pub(super) fn admits_successor(&self, successor: &PublicKey) -> Result<(), TermRefusal> {
         if self.devices.device(successor).is_none() || !self.lists(&device_id(successor))? {
             return Err(TermRefusal::UnknownDevice(Box::new(successor.clone())));
@@ -69,12 +81,39 @@ where
 
     /// Verify `certificate` against the operator policy and the device list
     /// of this node's finalized state, read in the term of its newest block.
+    ///
+    /// After a hybrid term, and once every listed device holds a transport
+    /// key, devices approve only hybrid certificates; the operators' approval
+    /// is accepted in either case.
     pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
+        if let Some(held) = self
+            .record
+            .deciding()
+            .filter(|held| held.classical().is_none())
+        {
+            certificate.check_after_hybrid(held.change().term)?;
+        }
         super::super::verify(
             &self.modules,
             &self.genesis_id,
             &self.view.guard,
             certificate,
         )
+    }
+
+    /// Judge the devices of a hybrid certificate, whose evidence proved them
+    /// at its cut, again under the device list of this node's finalized
+    /// state, read in the term of its newest block: a removal above the cut
+    /// that this node finalized defeats the removed device, as it does a
+    /// classical certificate's.
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn verify_hybrid_devices(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), TermRefusal> {
+        let devices = self.listed()?;
+        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
+        vera_permission::judge_hybrid_term_devices(certificate, &devices, term)?;
+        Ok(())
     }
 }

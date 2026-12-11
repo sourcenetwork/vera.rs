@@ -34,6 +34,7 @@ fn devices(genesis: &VeraGenesis) -> Result<Vec<PublicKey>, SoloError> {
 /// The identity a genesis describes.
 pub(super) fn identity(genesis: VeraGenesis) -> Result<SoloGenesis, SoloError> {
     Ok(SoloGenesis {
+        sealed_bulletin: genesis.sealed_bulletin,
         devices: devices(&genesis)?,
         chain_id: genesis.chain_id,
         operators: genesis

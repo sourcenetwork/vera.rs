@@ -4,7 +4,7 @@ exclude = ["vendor/jsonrpsee-server"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -52,39 +52,47 @@ strip = "symbols"
 
 [workspace.dependencies]
 # Core crates
-vera-backend = { path = "crates/vera-backend", version = "=0.2.1" }
-vera-modules = { path = "crates/vera-modules", version = "=0.2.1" }
-vera-cli = { path = "crates/vera-cli", version = "=0.2.1" }
-vera-config = { path = "crates/vera-config", version = "=0.2.1" }
-vera-consensus = { path = "crates/vera-consensus", version = "=0.2.1" }
-vera-crypto = { path = "crates/vera-crypto", version = "=0.2.1" }
-vera-domain = { path = "crates/vera-domain", version = "=0.2.1" }
-vera-indexer = { path = "crates/vera-indexer", version = "=0.2.1" }
-vera-jsonrpc = { path = "crates/vera-jsonrpc", version = "=0.2.1" }
+vera-backend = { path = "crates/vera-backend", version = "=0.3.0" }
+vera-modules = { path = "crates/vera-modules", version = "=0.3.0" }
+vera-cli = { path = "crates/vera-cli", version = "=0.3.0" }
+vera-config = { path = "crates/vera-config", version = "=0.3.0" }
+vera-consensus = { path = "crates/vera-consensus", version = "=0.3.0" }
+vera-crypto = { path = "crates/vera-crypto", version = "=0.3.0" }
+vera-domain = { path = "crates/vera-domain", version = "=0.3.0" }
+vera-indexer = { path = "crates/vera-indexer", version = "=0.3.0" }
+vera-jsonrpc = { path = "crates/vera-jsonrpc", version = "=0.3.0" }
 
-vera-app = { path = "crates/vera-app", version = "=0.2.1" }
-vera-node = { path = "crates/vera-node", version = "=0.2.1" }
-vera-client = { path = "crates/vera-client", version = "=0.2.1" }
-vera-permission = { path = "crates/vera-permission", version = "=0.2.1" }
-vera-executor = { path = "crates/vera-executor", version = "=0.2.1" }
-vera-genesis = { path = "crates/vera-genesis", version = "=0.2.1" }
-vera-harness = { path = "crates/vera-harness", version = "=0.2.1" }
-vera-test-infra = { path = "crates/vera-test-infra", version = "=0.2.1" }
+vera-app = { path = "crates/vera-app", version = "=0.3.0" }
+vera-node = { path = "crates/vera-node", version = "=0.3.0" }
+vera-client = { path = "crates/vera-client", version = "=0.3.0" }
+vera-light-client = { path = "crates/vera-light-client", version = "=0.3.0" }
+vera-permission = { path = "crates/vera-permission", version = "=0.3.0" }
+vera-executor = { path = "crates/vera-executor", version = "=0.3.0" }
+vera-genesis = { path = "crates/vera-genesis", version = "=0.3.0" }
+vera-harness = { path = "crates/vera-harness", version = "=0.3.0" }
+vera-test-infra = { path = "crates/vera-test-infra", version = "=0.3.0" }
 
-# Commonware (calver 2026.9.0)
-commonware-actor = { version = "=2026.10.0" }
-commonware-p2p = { version = "=2026.10.0" }
-commonware-utils = { version = "=2026.10.0" }
-commonware-codec = { version = "=2026.10.0" }
-commonware-runtime = { version = "=2026.10.0" }
-commonware-consensus = { version = "=2026.10.0" }
-commonware-cryptography = { version = "=2026.10.0" }
-commonware-parallel = { version = "=2026.10.0" }
-commonware-storage = { version = "=2026.10.0" }
-commonware-broadcast = { version = "=2026.10.0" }
-commonware-resolver = { version = "=2026.10.0" }
-commonware-glue = { version = "=2026.10.0" }
-commonware-stream = { version = "=2026.10.0" }
+# Commonware: Commonware's post-quantum stack (head of commonwarexyz/monorepo#6041,
+# df32e88326) plus the Glue entry points Vera needs (per-epoch engine, per-epoch probe
+# verification, plan certificate codecs, boundary from marshal), on the temporary fork
+# branch iverc/commonware-upstream `vera/pq-glue-v2`. Vera 0.3.0 binaries use the
+# qualified fork. Crates.io publication requires a compatible published Commonware.
+commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-cryptography-ml-dsa = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 
 orbis-reporting = "=0.0.3"
 
@@ -92,7 +100,7 @@ orbis-reporting = "=0.0.3"
 sourcenetwork-acp = "=0.0.1"
 
 # Shared Defra types and policy evaluation
-vera-identity = { path = "crates/vera-identity", version = "=0.2.1" }
+vera-identity = { path = "crates/vera-identity", version = "=0.3.0" }
 
 # Alloy
 alloy-primitives = "1.7"
@@ -142,7 +150,9 @@ zeroize = "1.8"
 
 # HTTP / RPC
 axum = "0.8"
-jsonrpsee = { version = "0.26", features = ["server-core", "macros"] }
+http = "1"
+tower = { version = "0.5", features = ["limit"] }
+jsonrpsee = { version = "0.26", features = ["server-core", "macros", "ws-client"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json"] }
 tokio-tungstenite = "0.26"
 

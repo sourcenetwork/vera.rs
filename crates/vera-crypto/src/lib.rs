@@ -10,7 +10,10 @@ mod did_key;
 pub mod actor;
 #[cfg(feature = "bls-verify")]
 pub mod bls;
+pub mod committee_scheme;
 pub mod jwt;
+#[cfg(feature = "post-quantum")]
+pub mod mldsa65;
 pub mod operation;
 pub mod secp256k1;
 #[cfg(feature = "threshold")]

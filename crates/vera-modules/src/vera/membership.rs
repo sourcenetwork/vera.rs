@@ -17,6 +17,16 @@ impl VeraModule {
         self.store.get_ref(&roster_key(epoch))
     }
 
+    /// The newest frozen roster, for an epoch that has yet to begin.
+    pub(super) fn next_checkpoint_roster(&self, epoch: u64) -> Option<&[u8]> {
+        let expected = roster_key(epoch);
+        self.store
+            .prefix_iter(ROSTER_PREFIX)
+            .last()
+            .filter(|(key, _)| *key == expected.as_slice())
+            .map(|(_, value)| value)
+    }
+
     /// Retain the latest three epoch selections without replacing or resurrecting one.
     pub fn record_consensus_roster(
         &mut self,

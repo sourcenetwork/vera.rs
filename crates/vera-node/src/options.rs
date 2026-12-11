@@ -39,15 +39,18 @@ pub struct NodeOptions {
     pub sizing: crate::NodeSizing,
     /// Lets the host stop the node between views.
     pub hold: Option<crate::ProposalHold>,
-    /// Key material of a lone validator held by the host. `None` reads the
-    /// validator key and the shares from files in the data directory.
-    pub keys: Option<crate::SoloKeys>,
     /// Network identity of a node that follows the deployment as a backup.
     ///
     /// Such a node is in no committee: it verifies and re-executes finalized
     /// blocks, serves reads, and neither proposes, votes nor deals. `None`
     /// runs a validator, whose network identity is its validator key.
     pub backup: Option<crate::DeviceKey>,
+    /// Validate a home under this device key, which the home's committee
+    /// lists with the device's own voter key, holding no consensus share.
+    /// Refused together with [`Self::backup`].
+    pub home: Option<crate::DeviceKey>,
+    /// Where a home's node shares the committees it verified with its host.
+    pub(crate) committees: crate::home_committees::HomeCommittees,
     /// Network identities of backups, accepted as peers of every epoch.
     /// The host may replace them while the node runs.
     pub devices: crate::devices::DeviceList,
@@ -58,8 +61,15 @@ pub struct NodeOptions {
     /// The account's devices, for a node that may hand the deployment over
     /// or take it over.
     pub switching: Option<crate::Switching>,
+    /// In-memory hybrid keys and the endpoint for refreshing backup evidence.
+    pub transport: crate::HostTransport,
+    /// The host's authenticated finality configuration for this deployment.
+    pub finality_pin: Option<crate::Mldsa65ActivationPin>,
     /// Where the host reads the node's term and asks it to change.
     pub term: Option<crate::term::TermSeat>,
+    /// Where the node reports the peers it is about to cut off at a
+    /// transport change.
+    pub cut_offs: crate::TransportCutOffs,
 }
 
 /// Verification parallelism when the host does not choose one.
@@ -112,12 +122,16 @@ impl NodeOptions {
             history_memory: None,
             sizing: crate::NodeSizing::DAEMON,
             hold: None,
-            keys: None,
             backup: None,
+            home: None,
+            committees: crate::home_committees::HomeCommittees::default(),
             devices: crate::devices::DeviceList::new(Vec::new()),
             roster: None,
             switching: None,
+            transport: crate::HostTransport::default(),
+            finality_pin: None,
             term: None,
+            cut_offs: crate::TransportCutOffs::default(),
         }
     }
 }

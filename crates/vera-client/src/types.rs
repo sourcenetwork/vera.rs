@@ -84,9 +84,18 @@ pub struct NodeStatus {
     /// Entered consensus view, or null when live consensus telemetry is unavailable.
     pub current_view: Option<u64>,
     /// Latest published finalized execution height, including restored durable history.
+    ///
+    /// `None` until the node has published a finalized revision in this run:
+    /// a deployment before its first finalization, or a node still opening
+    /// its storage. Once set it is not cleared again in the same run.
+    /// [`VeraClient::wait_for_finalized_height`](crate::VeraClient::wait_for_finalized_height)
+    /// waits for a first value; the height is the node's unproven word, and
+    /// [`VeraClient::wait_for_finalized_revision`](crate::VeraClient::wait_for_finalized_revision)
+    /// verifies the revision's certificate.
     pub finalized_height: Option<u64>,
     /// Newest revision in the execution index that serves receipt, revision and
-    /// proof reads, or null on a node without an index.
+    /// proof reads: `None` on a node that serves no index, `Some(0)` before the
+    /// index holds a revision.
     pub head_height: Option<u64>,
     /// Epoch of `finalized_height`; reported together with its view.
     pub finalized_epoch: Option<u64>,
@@ -112,6 +121,10 @@ pub struct NodeStatus {
     /// serves, or null before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_floor: Option<u64>,
+    /// The suite each peer of the node's newest tracked set is registered
+    /// under, or absent before it tracks a set with peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<crate::TransportStatus>,
 }
 
 /// Serde helper for hex-encoded u64 fields in RPC responses.
@@ -183,6 +196,7 @@ mod tests {
             backfilling: false,
             snapshot_revision: Some(450),
             history_floor: None,
+            transport: None,
         };
         let json = serde_json::to_string(&status).unwrap();
         let parsed: NodeStatus = serde_json::from_str(&json).unwrap();

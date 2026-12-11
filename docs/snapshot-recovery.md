@@ -159,8 +159,11 @@ verify revision certificates and permission evidence independently.
 
 ## Commonware integration
 
-Commonware packages select the official `2026.10.0` registry release. It
-includes the upstream [epoch-boundary recovery change](https://github.com/commonwarexyz/monorepo/pull/5328).
+Commonware packages select a temporary fork revision of Commonware's
+post-quantum stack ([pin](post-quantum.md#commonware-pin)). It includes the
+upstream [epoch-boundary recovery change](https://github.com/commonwarexyz/monorepo/pull/5328)
+and serves an epoch boundary from marshal's archive when the state-sync plan
+never reached it.
 The updated integration still requires Vera's focused DKG and snapshot-recovery
 qualification; inclusion upstream alone does not establish the behavior of this
 Vera release candidate.

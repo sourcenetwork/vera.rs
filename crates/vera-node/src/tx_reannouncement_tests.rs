@@ -27,19 +27,19 @@ struct Observations {
 struct MockSender(Arc<parking_lot::Mutex<Observations>>);
 
 impl LimitedSender for MockSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
     type Checked<'a> = Self;
 
-    fn check(&mut self, recipients: Recipients<Self::PublicKey>) -> Result<Self, SystemTime> {
+    fn check(&mut self, recipients: Recipients<Self::Name>) -> Result<Self, SystemTime> {
         assert!(matches!(recipients, Recipients::All));
         Ok(self.clone())
     }
 }
 
 impl CheckedSender for MockSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
 
-    fn recipients(&self) -> Vec<Self::PublicKey> {
+    fn recipients(&self) -> Vec<Self::Name> {
         vec![ed25519::PrivateKey::from_seed(1).public_key()]
     }
 
@@ -75,7 +75,8 @@ fn dropped_and_peer_rejected_initial_delivery_remains_retryable() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(tx.id(), tx.clone()).await;
@@ -112,7 +113,8 @@ fn peer_transactions_and_pruned_local_entries_are_not_reannounced() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(local.id(), local.clone()).await;

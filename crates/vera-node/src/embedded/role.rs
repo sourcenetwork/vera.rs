@@ -7,7 +7,8 @@ use crate::DeviceKey;
 /// The part an embedded node takes in the deployment it opens.
 #[derive(Clone, Debug, Default)]
 pub enum DeviceRole {
-    /// The deployment's validator: it proposes and finalizes every block.
+    /// The deployment's validator: it proposes and finalizes every block,
+    /// under its own device key and the voter key the home's committee lists.
     #[default]
     Active,
     /// A follower of the active device. See [`Backup`].
@@ -16,13 +17,14 @@ pub enum DeviceRole {
 
 /// What a backup needs to follow its account's deployment.
 ///
-/// A backup holds the deployment's genesis record and none of its key
-/// material. It verifies each finalized block against the consensus key the
-/// record names, re-executes it, and serves reads and proofs from the result.
-/// It proposes nothing, votes for nothing and refuses submissions.
+/// A backup holds the deployment's genesis record and no other device's key.
+/// It verifies each finalized block against the committee of its epoch, which
+/// starts from the genesis record, re-executes it, and serves reads and proofs
+/// from the result. It proposes nothing, votes for nothing and refuses
+/// submissions.
 #[derive(Clone, Debug)]
 pub struct Backup {
-    /// The deployment's genesis record, as [`crate::SoloDeployment::record`] returns it.
+    /// The deployment's genesis record, as [`crate::EmbeddedNode::record`] returns it.
     pub record: Vec<u8>,
     /// Where the active device's consensus listener is reached.
     pub active: SocketAddr,

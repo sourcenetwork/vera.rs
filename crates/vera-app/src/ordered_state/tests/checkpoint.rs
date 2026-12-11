@@ -121,7 +121,7 @@ fn checkpoint_rejects_bad_evidence_and_checks_rebuilt_state_before_publication()
                 );
 
                 // A certificate can bind internally inconsistent state; verify the rebuilt bitmap too.
-                let mut witness = db.0.read().await.ops_root_witness().await.unwrap();
+                let mut witness = db.0.read().await.ops_root_witness().clone();
                 witness.grafted_root.0[0] ^= 1;
                 let mut encoded = proof.encode().to_vec();
                 encoded[Digest::SIZE] ^= 1;

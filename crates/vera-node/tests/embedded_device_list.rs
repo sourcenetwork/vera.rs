@@ -3,10 +3,10 @@
 #[expect(dead_code, reason = "these tests stop no followed device")]
 #[path = "support/device_terms.rs"]
 mod device_terms;
-#[expect(dead_code, reason = "these tests take over after a handover")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -14,28 +14,40 @@ mod support;
 use std::time::Duration;
 
 use device_terms::{administer, approve, listed_key, record};
-use devices::{Paired, devices_listing, hand_over};
+use devices::{Paired, devices_keyed, hand_over};
 use short_epochs::height;
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::{BlsSigner, administration::AdministrativeCommand};
 use vera_domain::TermCertificate;
-use vera_node::{Device, DeviceKey, EmbedError, EmbeddedNode, SoloDeployment, TermRefusal};
+use vera_modules::vera::administration::OperatorPolicy;
+use vera_node::{Device, DeviceKey, EmbedError, EmbeddedNode, TermRefusal};
 
 const WINDOW: Duration = Duration::from_secs(30);
 
-/// Two devices of `dealt`, whose genesis lists the first alone.
-fn listed_first(directories: &[tempfile::TempDir; 2], dealt: &SoloDeployment) -> [Paired; 2] {
-    let keys = [(); 2].map(|()| DeviceKey::generate().unwrap());
-    let addresses = [0, 1]
-        .map(|device| short_epochs::settings(directories[device].path(), dealt, true).p2p_listen);
-    let listed = [keys[0].public_key()];
-    devices_listing(
+/// A home whose genesis lists its creator alone.
+fn creator_alone(chain_id: u64, seed: u64) -> short_epochs::Home {
+    short_epochs::home(
+        chain_id,
+        seed,
+        OperatorPolicy {
+            threshold: 1,
+            keys: vec!["0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into()],
+        },
+        1,
+        &[],
+    )
+}
+
+/// Two devices of `dealt`: its creator and a device its genesis does not list.
+fn listed_first(directories: &[tempfile::TempDir; 2], dealt: &short_epochs::Home) -> [Paired; 2] {
+    let keys = [dealt.creator().clone(), DeviceKey::generate().unwrap()];
+    let addresses = [0, 1].map(|device| support::config(directories[device].path(), 0).p2p_listen);
+    devices_keyed(
         [directories[0].path(), directories[1].path()],
         dealt,
         WINDOW,
         keys,
         addresses,
-        &listed,
     )
 }
 
@@ -54,6 +66,20 @@ fn address(device: &Paired) -> Device {
     }
 }
 
+/// The height of the block that finalized `submission`.
+fn finalized_at(node: &EmbeddedNode, submission: alloy_primitives::B256) -> u64 {
+    use vera_domain::FinalityTrust as _;
+    let proof: vera_domain::ReceiptResponse = block_on(
+        node.rpc()
+            .request("vera_getReceiptProof", vec![serde_json::json!(submission)]),
+    )
+    .unwrap();
+    support::HomeTrust::of(node)
+        .finalized_block(&proof.revision)
+        .unwrap()
+        .height
+}
+
 /// Whether `node` finalizes nothing for `quiet` while its active device
 /// keeps finalizing at the daemon's cadence.
 fn cut_off(node: &EmbeddedNode, quiet: Duration) -> bool {
@@ -68,7 +94,7 @@ fn cut_off(node: &EmbeddedNode, quiet: Duration) -> bool {
 fn a_listed_device_is_admitted_unnamed_and_a_removed_one_refused_though_named() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_731;
-    let dealt = short_epochs::deployment(chain_id, 331);
+    let dealt = creator_alone(chain_id, 331);
     let [first, second] = listed_first(&directories, &dealt);
     let signer = BlsSigner::new(131u64.into(), chain_id).unwrap();
     let phone_key = second.key.public_key();
@@ -132,7 +158,7 @@ fn a_listed_device_is_admitted_unnamed_and_a_removed_one_refused_though_named() 
 fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_732;
-    let dealt = short_epochs::deployment(chain_id, 332);
+    let dealt = creator_alone(chain_id, 332);
     let [first, second] = listed_first(&directories, &dealt);
     let signer = BlsSigner::new(132u64.into(), chain_id).unwrap();
     let phone_key = second.key.public_key();
@@ -151,16 +177,55 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     let learned = record(&phone, &phone_key).unwrap();
     assert!(learned.admitted > 0 && learned.removed.is_none());
 
+    // An added device holds no voter key the committee lists, and is no
+    // successor until the account key enrolls one and an epoch's committee
+    // lists it: the refusal names the epoch.
+    block_on(laptop.set_devices(Vec::new(), vec![address(&second)])).unwrap();
+    assert_eq!(
+        laptop.successor_voter(&phone_key, height(&laptop)).unwrap(),
+        Some(false),
+    );
+    assert_eq!(laptop.successor_voter(&phone_key, u64::MAX).unwrap(), None,);
+    match block_on(laptop.hand_over(&phone_key)) {
+        Err(EmbedError::Term(TermRefusal::NotListed { epoch })) => {
+            assert_eq!(
+                epoch,
+                (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let enrollment = block_on(phone.voter_enrollment(1)).unwrap();
+    let enrolled = administer(
+        &laptop,
+        &signer,
+        1,
+        AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode()),
+    );
+    let enrolled_in = finalized_at(&laptop, enrolled) / short_epochs::BLOCKS_PER_EPOCH;
+    // The key counts from the next epoch: a handover within this one is refused.
+    if (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH == enrolled_in {
+        assert!(matches!(
+            block_on(laptop.hand_over(&phone_key)),
+            Err(EmbedError::Term(TermRefusal::NotListed { epoch })) if epoch == enrolled_in
+        ));
+    }
+    short_epochs::run_until(&laptop, |reached| {
+        (reached + 1) / short_epochs::BLOCKS_PER_EPOCH > enrolled_in
+    });
     // The two devices switch on their own approvals: each counts the added
     // device by the list in its own state.
-    block_on(laptop.set_devices(Vec::new(), vec![address(&second)])).unwrap();
+    assert_eq!(
+        laptop.successor_voter(&phone_key, height(&laptop)).unwrap(),
+        Some(true),
+    );
     let change = hand_over(&laptop, &phone_key);
     assert!(change.cut.height >= learned.admitted);
     let certificate = TermCertificate::by_devices(
         change,
         vec![approve(&laptop, &change), approve(&phone, &change)],
     );
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     block_on(laptop.follow(certificate)).unwrap();
     await_certified_receipt(&laptop, finalize_a_write(&phone, &signer));
     assert_eq!((laptop.term(), phone.term()), (1, 1));
@@ -172,7 +237,7 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
 fn a_restarted_device_admits_and_refuses_by_its_state_whatever_its_host_names() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_733;
-    let dealt = short_epochs::deployment(chain_id, 333);
+    let dealt = creator_alone(chain_id, 333);
     let [first, second] = listed_first(&directories, &dealt);
     let signer = BlsSigner::new(133u64.into(), chain_id).unwrap();
     let phone_key = second.key.public_key();

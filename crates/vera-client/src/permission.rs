@@ -12,6 +12,16 @@ impl VeraClient {
         height: u64,
         trusted_key: &ConsensusPublicKey,
     ) -> Result<LightBlock, ClientError> {
+        self.read_finalized_revision_with_trust(height, &self.established(trusted_key))
+            .await
+    }
+
+    /// Fetch and verify an exact revision using the caller's finality authority.
+    pub async fn read_finalized_revision_with_trust(
+        &self,
+        height: u64,
+        trust: &impl vera_domain::FinalityTrust,
+    ) -> Result<LightBlock, ClientError> {
         if height == 0 {
             return Err(ClientError::InvalidResponse("revision must be positive"));
         }
@@ -25,7 +35,7 @@ impl VeraClient {
         if revision.height != height {
             return Err(ClientError::InvalidResponse("finality revision mismatch"));
         }
-        self.established(trusted_key).finalized_block(&revision)?;
+        self.holder_checked(trust).finalized_block(&revision)?;
         Ok(revision)
     }
 
@@ -38,6 +48,25 @@ impl VeraClient {
         request: &AccessRequest,
         minimum_height: u64,
         trusted_key: &ConsensusPublicKey,
+        limits: PermissionLimits,
+    ) -> Result<(LightBlock, bool), ClientError> {
+        self.verify_current_access_with_trust(
+            policy,
+            request,
+            minimum_height,
+            &self.established(trusted_key),
+            limits,
+        )
+        .await
+    }
+
+    /// Fetch and verify current permission evidence under the caller's finality policy.
+    pub async fn verify_current_access_with_trust(
+        &self,
+        policy: &str,
+        request: &AccessRequest,
+        minimum_height: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
         limits: PermissionLimits,
     ) -> Result<(LightBlock, bool), ClientError> {
         validate_request(policy, request, limits)?;
@@ -54,7 +83,7 @@ impl VeraClient {
             policy,
             request,
             minimum_height,
-            &self.established(trusted_key),
+            &self.holder_checked(trusted),
             limits,
         )?;
         Ok((response.revision, allowed))

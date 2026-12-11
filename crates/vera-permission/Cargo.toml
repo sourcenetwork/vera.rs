@@ -24,9 +24,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+borsh.workspace = true
 vera-crypto = { workspace = true, features = ["testing"] }
 k256.workspace = true
 hex.workspace = true
+
+[features]
+post-quantum = ["vera-domain/post-quantum"]
 
 [lints]
 workspace = true

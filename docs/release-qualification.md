@@ -6,6 +6,181 @@ Regolith history. Orbis provides the separate application threshold protocols.
 The first-release scope below separates package publication from the later
 [four-host WAN qualification](wan-gates.md).
 
+## Vera 0.3.0 post-quantum candidate
+
+The release record must identify the exact Commonware fork revision,
+the Vera, DefraDB, and Gents revisions, and the signed ACP and encrypted
+bulletin results. Acceptance requires a fresh two-device home, a certified
+stopped promotion using only the replacement's local keys, and verified
+post-cut history on both devices after restart. Record finality latency,
+network traffic, and certificate verification costs for the qualified build.
+Keep the existing opt-in sealed bulletin as the encrypted payload showcase.
+Its current publication, replica and readback checks remain in qualification.
+See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
+and [candidate measurements](post-quantum-measurements.md).
+
+Use one qualified Commonware fork revision across the Vera, DefraDB, and
+Gents lockfiles for the 0.3.0 daemon and consumer builds. Refresh candidates
+are tested separately before changing those pins.
+See the [Commonware migration checklist](post-quantum.md#upstream-migration).
+Crates.io publication follows once a compatible registry release is available.
+Dispatch the
+post-quantum measurements workflow on the selected release ref. Record both
+successful jobs and verify that their artifact revisions and `Cargo.lock`
+digests match the release checkout. The cluster artifact also records the
+digest of the daemon used for the measurements.
+
+### Development qualification on the pinned source
+
+The two-device Gents acceptance test
+`a_stale_stopped_backup_recovers_after_an_uncertified_attempt` passed in
+157.76 seconds with the following graph:
+
+| Component | Revision |
+| --- | --- |
+| Vera | `20b3b58b89` |
+| DefraDB | `c356c7d6e3` |
+| Gents | `080a2b3abc865404366c664fbbe824eb090fa301` |
+| Commonware | `d3966e7189e9043e3a012eeed133c6c0f32538d4` |
+
+This locked development run used local Vera and DefraDB source overrides.
+It exercised stopped promotion using the replacement's keys, restart of the
+former holder, agreement on the new history, settlement of a pending signed
+request once, new ACP grants and revocations, and sealed bulletin readback.
+The later DefraDB merge in [#4005](https://github.com/sourcenetwork/defradb.rs/pull/4005)
+is outside this result. Align the DefraDB compatibility changes with the
+Vera revision in the same update. The newer Vera term authorization includes
+account recovery. DefraDB must consume the certified change through Vera's
+shared accessor and carry the committee-history verification and hosted
+recovery APIs used by Gents. Qualify the final fork-backed graph using the
+procedure below.
+
+The same acceptance test passed again in 161.39 seconds with DefraDB
+`07d82a12872795e868fddde490790b00c3e3ec8a` (tree
+`1633bbd36f32285e3c7a25257b41f1097c4dd841`). This is the #4005 head
+`57127d50a` plus the account-recovery alignment and a Regolith first-open
+fix for data directories that already contain host metadata. Vera, Gents
+and Commonware revisions stayed as listed above. The SHA-256 of the
+resolved Gents lockfile was
+`a707d1b24e7e7896b91aa56e18d84d76f21f3f94df1d07996e813153de56f768`.
+
+After merging current DefraDB main into #4005, the locked two-device
+test passed in 156.54 seconds on DefraDB
+`d5aa718f228106e3ed1580cad1d4f3618c74c86d` (tree
+`322ae1ba4f88304087ca8a1034d4c3a21ba60787`). This run used the
+same Vera, Commonware and Gents revisions and resolved Gents lockfile.
+
+The four-validator Vera harness also passed with the external Gents rotation
+probe enabled. Vera `20b3b58b89` completed the full harness in 71.22 seconds
+and Gents `61e168f8c6dbd653f9dad4e132448dfec078c417` passed its external
+home activation, rotation and reopen test in 13.75 seconds on Gents' checked-in
+lockfile. The signer restart regression passed in 7.80 seconds on the same
+daemon. The development daemon SHA-256 was
+`f50c0763d0635b1c4a7952f63e0237155077613eb73af9cf9ea15036f237dd22`.
+
+Both checks then passed from the same Gents test binary at
+`1a66315fe8555ccc6cf51c7f30ebd66f07a078ba` with DefraDB `d5aa718f2`,
+Vera `20b3b58b89`, and Commonware `d3966e7189`. The resolved Gents lockfile
+SHA-256 matched the value above. The stopped two-device case took 195.54
+seconds and the four-validator harness took 85.82 seconds, including its
+17.14-second external Gents subprocess. The two cases ran concurrently on
+one host.
+
+### Final integration run
+
+Use the locked dependencies in three clean checkouts, with no local Cargo
+patches, with the selected Commonware fork revision in each lockfile. Record `git rev-parse HEAD` and
+the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
+--locked --format-version 1` output as `vera.json`, `defra.json`, and
+`gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
+for Gents. Verify that all resolved Commonware packages use the selected fork revision,
+that each graph has one version per Commonware crate, and that the graphs
+agree on versions for every Commonware crate they share.
+
+```sh
+jq -es --arg rev "$COMMONWARE_REV" '
+  def expected: "git+https://github.com/iverc/commonware-upstream?rev=" + $rev + "#" + $rev;
+  map([.packages[] | select(.name | startswith("commonware-"))]) as $graphs
+  | ($rev | test("^[0-9a-f]{40}$"))
+    and ($graphs | length == 3)
+    and ($graphs | all(all(.source == expected)))
+    and ($graphs | all(map(select(.name == "commonware-codec")) | length == 1))
+    and ($graphs | all(group_by(.name) | all(length == 1)))
+    and ($graphs | flatten | group_by(.name) | all(map(.version) | unique | length == 1))
+' vera.json defra.json gents.json
+```
+
+For crates.io qualification, repeat the graph check with the registry source
+`registry+https://github.com/rust-lang/crates.io-index` in place of the fork.
+Run the [bounded handoff and epoch transition models](../proofs/README.md).
+Retain the safety results, the expected counterexamples with guards disabled,
+and the successor-finalization witnesses alongside the runtime evidence.
+
+Run each command from the named repository. Save its output with the revision
+and lockfile digest for that checkout.
+
+**Vera**
+
+```sh
+cargo test --frozen -p vera-node --test embedded_term \
+  an_announced_handover_loses_no_block_and_the_successor_crosses_the_epoch -- --exact
+cargo test --frozen -p vera-node --features fault-injection --test embedded_crash_term -- --test-threads=1
+VERAD_BINARY="$RELEASE_VERAD" \
+  cargo test --frozen -p vera-e2e --features post-quantum \
+  --test native_hybrid_commands enrolled_signer_requires_both_signatures_after_restart -- --exact
+RUST_LOG=warn,vera_storage=info VERAD_BINARY="$RELEASE_VERAD" \
+  cargo test --frozen -p vera-e2e --features sealed-bulletin,post-quantum \
+  --test native_hybrid_commands hybrid_transport_recovers_mldsa65_finality_and_sealed_bulletin -- --exact
+```
+
+The announced handover case verifies that the successor starts on the certified
+cut, crosses another epoch, and the former holder cannot restart as a validator.
+The signer restart case checks both signatures, withdrawal and key generation
+changes against the packaged daemon.
+Use the selected daemon binary for the four-validator case. It verifies the
+historical-to-ML-DSA transition, snapshot recovery and delivery of the same
+sealed envelope to the submitting node and a replica.
+
+To include the external Gents consumer in the four-validator run, build its
+Vera-enabled unit-test binary with `cargo test --frozen -p gents-store
+--features vera --lib --no-run` at the selected Gents revision. Set
+`GENTS_VERA_ROTATION_TEST_BINARY` to the absolute path Cargo prints before
+running the four-validator case above. The Vera harness creates the rotation
+fixture and runs the Gents test through activation, committee rotation and
+reopen. Require the Gents subprocess to pass as well as the Vera test.
+
+**DefraDB**
+
+```sh
+cargo test --frozen -p defra-node --features embedded-vera --test embedded_vera offline_recovery_ -- --test-threads=1
+cargo test --frozen -p vera-embedded --features node --test hosted_node \
+  a_cold_host_verifies_committee_history_before_its_first_device_change -- --ignored --exact
+```
+
+These cases check backup recovery and cold committee verification through the
+first device change. The second test deliberately runs across 65 short epochs.
+
+**Gents**
+
+```sh
+cargo test --frozen -p gents-store --features vera --lib \
+  local::document_acp::offline_recovery::tests::a_stale_stopped_backup_recovers_after_an_uncertified_attempt -- --exact
+cargo test --frozen -p gents-store --features vera --lib \
+  local::document_acp::device_desk::account_recovery::tests::a_backup_accepts_only_the_accounts_approval_of_its_current_recovery_proposal -- --exact
+```
+
+The account recovery case rejects stale and forged approvals and checks that
+the former holder resumes as a backup after learning of the successor. It
+must verify the successor's new policy and read back the encrypted bulletin.
+
+Record both devices' certified term, holder, cut height and cut block. Record
+that the replacement had no historical validator key files after pairing,
+after stopped promotion and after restart. Include the exact-once signed
+request result, the former holder's verified ACP decisions before and after
+revocation, and the bulletin fence independently verified by both devices.
+Save the wrong-fence and revoked-reader results
+alongside the successful readback.
+
 ## First release: crates and daemon artifacts
 
 The initial release targets native ACP v1, bulletin, identity, operator-managed
@@ -28,13 +203,19 @@ repeats them for its own candidate:
 
 | Gate | Required result |
 | --- | --- |
-| Official Commonware source | Qualify the official `2026.10.0` registry release, including its upstream archive, synchronization and DKG boundary changes, against the selected Vera candidate. |
-| Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the closure has no Git dependency. |
+| Official Commonware source | Qualify the selected official Commonware registry release, including its archive, synchronization and DKG boundary behavior, against the selected Vera candidate. |
+| Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the closure has no Git dependency apart from the post-quantum line's Commonware pin. |
 | Release automation | Validate versions and packages and produce tagged daemon assets with checksums and provenance from the same commit. The release workflow builds and compares two clean daemon artifacts and creates a draft GitHub release for an existing matching version tag. Keep crate uploads manual; CI needs no crates.io publishing credentials. |
 | Candidate validation | Run focused native authorization, membership, receipt and recovery checks affected by the dependency change. Verify the packaged client from a clean registry consumer, independent trust configuration, and the chosen daemon artifact. Reuse earlier source-bound evidence for unchanged code. |
 | Publication handoff | Record exact source, versions, dependencies, target and limitations. Provide package checksums and dependency-ordered commands for the maintainer to publish manually, followed by registry installation and download checks. Crate uploads belong to the maintainer, not the automated workflow. |
 
-The candidate selects official Commonware `2026.10.0` registry packages and
+The post-quantum line pins Commonware by Git revision to a temporary fork
+(see [Commonware pin](post-quantum.md#commonware-pin)), so its client
+closure has a Git dependency and its crates are not publishable; the crates.io publication gate needs published Commonware packages. Its trust boundaries are reviewed in
+[post-quantum trust boundaries](post-quantum-trust-boundaries.md) and its
+sizes and load in [post-quantum measurements](post-quantum-measurements.md).
+
+A publishable candidate selects official Commonware registry packages and
 SDK access from a qualified Vera Git commit. The updated dependency set and
 daemon must be qualified at the selected candidate revision. The upload gates
 below remain requirements for the maintainer's later crates.io publication.

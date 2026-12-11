@@ -11,13 +11,13 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use alloy_primitives::B256;
 use commonware_p2p::{Receiver, Recipients, Sender};
 use commonware_runtime::{Supervisor as _, tokio::Context};
-use vera_domain::{PublicKey, TermCertificate, TermChange, TermCut};
+use vera_domain::{PublicKey, TermChange, TermCut};
 use vera_executor::SharedModuleState;
 use vera_indexer::BlockIndex;
 use vera_jsonrpc::NodeState;
 
 use super::{
-    Accept, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
+    Accept, Authorization, Device, Switching, TermRecord, TermRefusal, TermSeat, WakeGate,
     control::{Asked, Command, View},
     device_id,
     probe::{Herald, Probe},
@@ -62,6 +62,7 @@ pub(crate) struct Parts<S, R> {
     pub devices: crate::DeviceRoster,
     /// Whether this node follows the deployment instead of validating it.
     pub backup: bool,
+    pub followed_holder: Option<PublicKey>,
     pub genesis_id: B256,
     pub hold: ProposalHold,
     pub index: Arc<BlockIndex>,
@@ -69,6 +70,10 @@ pub(crate) struct Parts<S, R> {
     pub blocks: Blocks,
     pub history_floor: HistoryFloor,
     pub modules: SharedModuleState,
+    #[cfg(feature = "post-quantum")]
+    pub device_seed: Option<crate::TransportSeed>,
+    #[cfg(feature = "post-quantum")]
+    pub finality: Arc<crate::validator_transport::TransportFinality>,
     pub status: NodeState,
     pub network: (S, R),
     /// What a wake check dials the other devices with.
@@ -89,6 +94,8 @@ struct Actor<S, R> {
     switching: Option<Switching>,
     devices: crate::DeviceRoster,
     backup: bool,
+    followed_holder: Option<PublicKey>,
+    head_query: Option<HeadQuery>,
     genesis_id: B256,
     hold: ProposalHold,
     index: Arc<BlockIndex>,
@@ -96,6 +103,10 @@ struct Actor<S, R> {
     blocks: Blocks,
     history_floor: HistoryFloor,
     modules: SharedModuleState,
+    #[cfg(feature = "post-quantum")]
+    device_seed: Option<crate::TransportSeed>,
+    #[cfg(feature = "post-quantum")]
+    finality: Arc<crate::validator_transport::TransportFinality>,
     status: NodeState,
     sender: S,
     receiver: R,
@@ -128,11 +139,23 @@ struct Actor<S, R> {
     yielded: Option<(PublicKey, Status)>,
 }
 
+struct HeadQuery {
+    challenge: B256,
+    term: u64,
+    reply: tokio::sync::oneshot::Sender<Result<TermCut, TermRefusal>>,
+}
+
+impl HeadQuery {
+    fn accepts(&self, challenge: B256, term: u64, current_term: u64) -> bool {
+        self.challenge == challenge && self.term == term && term == current_term
+    }
+}
+
 /// Answer the host and the other devices until the node stops.
 pub(crate) async fn run<S, R>(context: Context, parts: Parts<S, R>)
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     let TermSeat {
         mut commands, view, ..
@@ -146,6 +169,8 @@ where
         switching: parts.switching,
         devices: parts.devices,
         backup: parts.backup,
+        followed_holder: parts.followed_holder,
+        head_query: None,
         genesis_id: parts.genesis_id,
         hold: parts.hold,
         index: parts.index,
@@ -153,6 +178,10 @@ where
         blocks: parts.blocks,
         history_floor: parts.history_floor,
         modules: parts.modules,
+        #[cfg(feature = "post-quantum")]
+        device_seed: parts.device_seed,
+        #[cfg(feature = "post-quantum")]
+        finality: parts.finality,
         status: parts.status,
         sender: parts.network.0,
         receiver: parts.network.1,
@@ -219,8 +248,8 @@ where
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     async fn handle(&mut self, command: Command) {
         match command {
@@ -246,8 +275,85 @@ where
             Command::Probe { reply } => {
                 let _ = reply.send(self.probe(true).await);
             }
+            Command::Required { change, reply } => {
+                let _ = reply.send(self.required(&change));
+            }
             Command::Approve { change, reply } => {
                 let _ = reply.send(self.approve(&change));
+            }
+            #[cfg(feature = "post-quantum")]
+            Command::ApproveHybrid {
+                change,
+                evidence,
+                reply,
+            } => {
+                let _ = reply.send(self.approve_hybrid(&change, &evidence));
+            }
+            #[cfg(feature = "post-quantum")]
+            Command::RpcRoute {
+                address,
+                challenge,
+                request,
+                reply,
+            } => {
+                let _ = reply.send(self.rpc_route(address, &challenge, request.as_deref()));
+            }
+            #[cfg(feature = "post-quantum")]
+            Command::DiscoverHybridTerm {
+                address,
+                query,
+                admission: _admission,
+                reply,
+            } => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.discover_hybrid_term(address, &query));
+                }
+            }
+            #[cfg(feature = "post-quantum")]
+            Command::RestoreRpcRoute {
+                endpoint,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(self.restore_rpc_route(&endpoint, address));
+            }
+            Command::HolderHead { challenge, reply } => {
+                if reply.is_closed() {
+                    return;
+                }
+                let Some(holder) = &self.followed_holder else {
+                    let _ = reply.send(Err(TermRefusal::Holder));
+                    return;
+                };
+                if self
+                    .head_query
+                    .as_ref()
+                    .is_some_and(|query| !query.reply.is_closed())
+                {
+                    let _ = reply.send(Err(TermRefusal::Transport(
+                        "holder head query already in progress".into(),
+                    )));
+                    return;
+                }
+                if !self
+                    .sender
+                    .send(
+                        Recipients::One(holder.clone()),
+                        Message::HolderHeadQuery { challenge }.encode(),
+                        true,
+                    )
+                    .contains(holder)
+                {
+                    let _ = reply.send(Err(TermRefusal::Transport(
+                        "holder head query could not be sent".into(),
+                    )));
+                    return;
+                }
+                self.head_query = Some(HeadQuery {
+                    challenge,
+                    term: self.view.guard.term(),
+                    reply,
+                });
             }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));
@@ -271,7 +377,7 @@ where
                 // The asker may hold a later term than this device: a device
                 // replaced while it could not reach the others learns it here.
                 if !self.backup
-                    && let Some(certificate) = asking.certificate.clone()
+                    && let Some(certificate) = asking.authorization()
                     && self.learn(certificate)
                 {
                     return;
@@ -282,6 +388,31 @@ where
                 self.judge(&peer, &status);
                 self.notice(&status);
                 self.heard.insert(peer, status);
+            }
+            Some(Message::HolderHeadQuery { challenge }) if !self.backup && !self.holds_back() => {
+                let answer = Message::HolderHead {
+                    challenge,
+                    term: self.view.guard.term(),
+                    head: self.head(),
+                };
+                let _ = self
+                    .sender
+                    .send(Recipients::One(peer), answer.encode(), true);
+            }
+            Some(Message::HolderHead {
+                challenge,
+                term,
+                head,
+            }) => {
+                if self.followed_holder.as_ref() == Some(&peer)
+                    && self
+                        .head_query
+                        .as_ref()
+                        .is_some_and(|query| query.accepts(challenge, term, self.view.guard.term()))
+                    && let Some(query) = self.head_query.take()
+                {
+                    let _ = query.reply.send(Ok(head));
+                }
             }
             // A partial answer would read as a fork to the asking device;
             // without an answer it records nothing.
@@ -299,7 +430,7 @@ where
                 ),
             },
             Some(Message::Active(announcement)) => self.heed(peer, &announcement),
-            Some(Message::Blocks { .. }) | None => {}
+            Some(Message::HolderHeadQuery { .. } | Message::Blocks { .. }) | None => {}
         }
     }
 
@@ -325,7 +456,10 @@ where
 
     /// Store a certificate of a later term held by another device, if it
     /// verifies, and stop proposing for good. Returns whether it did.
-    fn learn(&mut self, certificate: TermCertificate) -> bool {
+    fn learn(&mut self, authorization: Authorization) -> bool {
+        let Some(certificate) = authorization.classical().cloned() else {
+            return false;
+        };
         let Ok(this) = self.this_device() else {
             return false;
         };
@@ -336,11 +470,11 @@ where
         let stored = self.record.change().map_or(0, |held| held.term);
         if change.term <= self.seen().max(stored)
             || change.holder == this
-            || self.verify(&certificate).is_err()
+            || self.verify_authorization(&authorization).is_err()
         {
             return false;
         }
-        if let Err(error) = self.store(certificate.clone()) {
+        if let Err(error) = self.store(authorization) {
             tracing::error!(%error, "term certificate could not be stored");
             return false;
         }
@@ -393,8 +527,20 @@ where
         Status {
             height: head.height,
             block: head.block,
-            certificate: self.record.certificate.clone(),
-            waiting: self.holds_back(),
+            certificate: self
+                .record
+                .certificate
+                .as_ref()
+                .and_then(Authorization::classical)
+                .cloned(),
+            #[cfg(feature = "post-quantum")]
+            account_transport: match &self.record.certificate {
+                Some(Authorization::Account(account)) => Some(Box::new(account.evidence.clone())),
+                _ => None,
+            },
+            // A backup answers under its own key and proposes nothing: its
+            // answer must not read as a device that validates.
+            waiting: self.backup || self.holds_back(),
         }
     }
 
@@ -422,14 +568,20 @@ where
     /// Why this device may not act as the active device, if it may not:
     /// another device holds a later term, or this one announced a handover.
     fn displaced(&self, this: &B256) -> Option<TermRefusal> {
-        let later = self.view.demoted.borrow().clone().or_else(|| {
-            self.record
-                .certificate
-                .clone()
-                .filter(|certificate| certificate.change.holder != *this)
-        });
+        let later = self
+            .view
+            .demoted
+            .borrow()
+            .clone()
+            .map(Authorization::Classical)
+            .or_else(|| {
+                self.record
+                    .certificate
+                    .clone()
+                    .filter(|certificate| certificate.change().holder != *this)
+            });
         if let Some(certificate) = later {
-            return Some(TermRefusal::Superseded(Box::new(certificate)));
+            return Some(certificate.superseded());
         }
         self.record
             .handed_over
@@ -477,7 +629,7 @@ where
         }
         let change =
             self.record
-                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut);
+                .next_change(self.genesis_id, self.seen(), device_id(&successor), cut)?;
         let mut record = self.record.clone();
         record.handed_over = Some(change);
         record.store(&self.data_dir)?;
@@ -518,7 +670,9 @@ where
         if self.backup {
             return Err(TermRefusal::Backup);
         }
-        if let Some(refusal @ TermRefusal::Superseded(_)) = self.displaced(&this) {
+        if let Some(refusal) = self.displaced(&this)
+            && !matches!(refusal, TermRefusal::HandedOver(_))
+        {
             return Err(refusal);
         }
         let mut record = self.record.clone();
@@ -535,9 +689,8 @@ where
             return Err(TermRefusal::Active);
         }
         let cut = self.executed(self.switching()?.answer_timeout).await?;
-        Ok(self
-            .record
-            .next_change(self.genesis_id, self.seen(), holder, cut))
+        self.record
+            .next_change(self.genesis_id, self.seen(), holder, cut)
     }
 
     /// The newest block, once execution has reached every finalized block
@@ -570,12 +723,23 @@ where
 
     async fn accept(
         &mut self,
-        certificate: TermCertificate,
+        certificate: Authorization,
         role: Accept,
     ) -> Result<(), TermRefusal> {
+        // A host may follow using the account certificate it was notified
+        // about. Keep the transport proof already learned for that certificate.
+        #[cfg(feature = "post-quantum")]
+        let certificate = match (&certificate, &self.record.certificate) {
+            (Authorization::Classical(bare), Some(Authorization::Account(held)))
+                if bare == &held.certificate =>
+            {
+                Authorization::Account(held.clone())
+            }
+            _ => certificate,
+        };
         let this = self.this_device()?;
         let wait = self.switching()?.answer_timeout;
-        let change = certificate.change;
+        let change = *certificate.change();
         match role {
             Accept::TakeOver => {
                 let renewal = self.record.handed_over == Some(change);
@@ -599,7 +763,22 @@ where
                 }
                 self.reach(&change.cut, wait).await?;
                 // The policy is read at the cut: a block on the way to it may have rotated the operators.
-                self.verify(&certificate)?;
+                self.verify_authorization(&certificate)?;
+                #[cfg(feature = "post-quantum")]
+                if let Some(seed) = self.device_seed.as_ref() {
+                    let holder = certificate
+                        .verified_holder_transport(&self.genesis_id, self.finality.as_ref())?
+                        .ok_or_else(|| {
+                            TermRefusal::Policy(
+                                "takeover with an enrolled transport key requires a certified holder proof".into(),
+                            )
+                        })?;
+                    if holder.public_key != seed.public_key() {
+                        return Err(TermRefusal::Policy(
+                            "local transport key differs from the certified successor key".into(),
+                        ));
+                    }
+                }
                 let mut record = self.record.clone();
                 record.approved = record.approved_above(change.term);
                 record.taking_over = Some(certificate);
@@ -612,7 +791,7 @@ where
             Accept::Follow => {
                 // A wake check or another device's question may have stored it already.
                 if self.record.certificate.as_ref() != Some(&certificate) {
-                    self.verify(&certificate)?;
+                    self.verify_authorization(&certificate)?;
                     if change.holder == this {
                         return Err(TermRefusal::Holder);
                     }
@@ -621,6 +800,17 @@ where
                     // given the certificate of the term its newest blocks are in.
                     let stored = self.record.change().map_or(0, |held| held.term);
                     let seen = self.seen();
+                    let refresh = self.backup
+                        && certificate.replaces_route_of(self.record.certificate.as_ref());
+                    if refresh && change.term >= seen {
+                        let mut record = self.record.clone();
+                        record.certificate = Some(certificate.clone());
+                        record.store(&self.data_dir)?;
+                        self.record = record;
+                        certificate.publish_term_certificate(&self.status);
+                        *self.view.certificate.write() = Some(certificate);
+                        return Ok(());
+                    }
                     if change.term <= stored || change.term < seen {
                         return Err(TermRefusal::Stale {
                             offered: change.term,
@@ -665,12 +855,33 @@ where
 
     /// Keep a verified certificate of another device's term. The node
     /// refuses the blocks it voids from its next start on.
-    fn store(&mut self, certificate: TermCertificate) -> Result<(), TermRefusal> {
+    fn verify_authorization(&self, authorization: &Authorization) -> Result<(), TermRefusal> {
+        match authorization {
+            Authorization::Classical(certificate) => {
+                #[cfg(feature = "post-quantum")]
+                super::verify::require_holder_proof(&self.modules, &certificate.change.holder)?;
+                self.verify(certificate)
+            }
+            #[cfg(feature = "post-quantum")]
+            Authorization::Account(account) => {
+                super::wire::check_account_transport_size(account)?;
+                self.verify(&account.certificate)?;
+                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())
+            }
+            #[cfg(feature = "post-quantum")]
+            Authorization::Hybrid(hybrid) => {
+                authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())?;
+                self.verify_hybrid_devices(&hybrid.certificate)
+            }
+        }
+    }
+
+    fn store(&mut self, certificate: Authorization) -> Result<(), TermRefusal> {
         let record = self.record.under(certificate.clone());
         record.store(&self.data_dir)?;
         self.record = record;
         *self.view.certificate.write() = Some(certificate.clone());
-        self.status.set_term_certificate(certificate);
+        certificate.publish_term_certificate(&self.status);
         Ok(())
     }
 
@@ -695,7 +906,21 @@ where
             return Asked::Clear;
         };
         let this = device_id(&switching.device_key.public_key());
-        let (devices, probe) = (self.devices.devices(), probe.clone());
+        let devices = self.devices.devices();
+        if devices.is_empty() {
+            self.view.contested.send_replace(None);
+            if held {
+                self.gate.cleared();
+            }
+            return Asked::Clear;
+        }
+        let probe = match probe.prepare().await {
+            Ok(probe) => probe,
+            Err(error) => {
+                tracing::warn!(%error, "cannot authenticate term probes");
+                return Asked::Contested;
+            }
+        };
         self.asking = held;
         self.yielded = None;
         let asking = self.standing();
@@ -706,15 +931,10 @@ where
             let context = context.child("term_probe");
             async move {
                 let answer = probe
-                    .exchange(
-                        context,
-                        device.address,
-                        &question,
-                        |message| match message {
-                            Message::Status(status) => Some(status),
-                            _ => None,
-                        },
-                    )
+                    .exchange(context, &device, &question, |message| match message {
+                        Message::Status(status) => Some(status),
+                        _ => None,
+                    })
                     .await;
                 answer.map(|status| (device.key, status))
             }
@@ -738,12 +958,24 @@ where
         let seen = self.seen();
         let later = answers
             .iter()
-            .filter_map(|(_, status)| status.certificate.clone())
-            .filter(|certificate| {
-                let change = &certificate.change;
-                change.term > seen && change.holder != this && self.verify(certificate).is_ok()
+            .filter_map(|(_, status)| status.authorization())
+            .filter(|authorization| {
+                let change = authorization.change();
+                change.term > seen
+                    && change.holder != this
+                    && self
+                        .verify_authorization(authorization)
+                        .inspect_err(|error| {
+                            tracing::debug!(
+                                term = change.term,
+                                cut = change.cut.height,
+                                %error,
+                                "rejected a peer's later term authorization",
+                            );
+                        })
+                        .is_ok()
             })
-            .max_by_key(|certificate| certificate.change.term);
+            .max_by_key(|authorization| authorization.change().term);
         if let Some(certificate) = later
             && self.learn(certificate)
         {
@@ -756,6 +988,9 @@ where
             })
             .or_else(|| self.yielded.take());
         let Some((device, status)) = contest else {
+            if !probe.is_current() {
+                return Asked::Contested;
+            }
             self.view.contested.send_replace(None);
             // A device asked from here on must hear that this one proposes.
             if held {
@@ -771,5 +1006,25 @@ where
             certificate: status.certificate,
         }));
         Asked::Contested
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_holder_head_reply_must_match_the_live_query_and_term() {
+        let challenge = B256::repeat_byte(7);
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        let query = HeadQuery {
+            challenge,
+            term: 3,
+            reply,
+        };
+        assert!(query.accepts(challenge, 3, 3));
+        assert!(!query.accepts(B256::repeat_byte(6), 3, 3));
+        assert!(!query.accepts(challenge, 2, 3));
+        assert!(!query.accepts(challenge, 3, 4));
     }
 }

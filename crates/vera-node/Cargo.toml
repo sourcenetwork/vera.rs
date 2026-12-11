@@ -8,6 +8,8 @@ license.workspace = true
 description = "Vera validator node assembly on commonware glue"
 
 [features]
+default = ["post-quantum"]
+post-quantum = ["vera-domain/post-quantum", "vera-jsonrpc/post-quantum", "vera-permission/post-quantum"]
 nuclei-rpc = ["vera-jsonrpc/nuclei-rpc"]
 fault-injection = ["vera-app/fault-injection"]
 
@@ -31,6 +33,7 @@ vera-app.workspace = true
 vera-backend.workspace = true
 vera-config.workspace = true
 vera-cli.workspace = true
+vera-client = { workspace = true, features = ["post-quantum"] }
 vera-consensus.workspace = true
 vera-crypto = { workspace = true, default-features = false, features = ["bls-verify"] }
 vera-domain.workspace = true
@@ -47,7 +50,10 @@ commonware-broadcast.workspace = true
 commonware-codec.workspace = true
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
+commonware-cryptography-ml-dsa.workspace = true
 commonware-glue.workspace = true
+commonware-macros.workspace = true
+commonware-math.workspace = true
 commonware-p2p.workspace = true
 commonware-stream.workspace = true
 commonware-parallel.workspace = true
@@ -61,16 +67,20 @@ alloy-rlp.workspace = true
 anyhow.workspace = true
 borsh.workspace = true
 bytes.workspace = true
+ed25519-dalek.workspace = true
 futures.workspace = true
 hex.workspace = true
+hpke = { version = "=0.15.2", default-features = false, features = ["chacha", "mlkem", "x25519"] }
 parking_lot.workspace = true
 rand.workspace = true
+rand_core10 = { package = "rand_core", version = "0.10", default-features = false }
 regolith = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
 tracing.workspace = true
 zeroize = "1.8"
 
@@ -79,12 +89,11 @@ libc.workspace = true
 
 [dev-dependencies]
 vera-crypto = { workspace = true, features = ["testing"] }
-vera-domain = { workspace = true, features = ["testing"] }
+vera-domain = { workspace = true, features = ["testing", "post-quantum"] }
 tokio = { workspace = true, features = ["test-util"] }
 alloy-sol-types.workspace = true
 ed25519-dalek.workspace = true
 p256.workspace = true
-vera-client.workspace = true
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]

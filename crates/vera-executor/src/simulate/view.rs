@@ -86,6 +86,7 @@ pub fn view_call(
             target: call.target,
             calldata: &call.calldata,
             limits: context.limits,
+            solo: None,
             gas_limit: context.view_gas_limit,
         },
         &context.block(),

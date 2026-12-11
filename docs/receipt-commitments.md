@@ -223,8 +223,11 @@ version's rules, and none falls back to a default.
 | Format | Marker | Current | Refusal |
 |--------|--------|---------|---------|
 | Block encoding | First byte, `vera_domain::BLOCK_FORMAT_VERSION` | 2 | `UnsupportedVersion`, the source of the codec error |
-| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 2 | `UnsupportedVersion`; the marker and journals are left unchanged |
+| State layout | First byte of `native-genesis.bin` and `native-genesis.intent`, `vera_backend::native::STATE_LAYOUT_VERSION` | 3 | `UnsupportedVersion` (`EmbedError::UnsupportedVersion` for an embedded node), before any journal is opened; the marker and journals are left unchanged |
 | Native request | First byte, `vera_domain::NATIVE_TX_TYPE` | `0x45` | `NativeTxDecodeError::UnsupportedType` |
+| Hybrid native request (`post-quantum`) | First byte, `vera_domain::HYBRID_NATIVE_TX_TYPE`; signing domain `vera/native-command-hybrid/v2` | `0x47` | `NativeTxDecodeError::UnsupportedType` for `0x46` and any other type |
+| Sealed bulletin envelope | Fourth byte of the `VSB` prefix, `vera_modules::bulletin::sealed::FORMAT_VERSION` | `2` | `EnvelopeError::UnsupportedVersion`, by the client and at execution |
+| Module calls | Solidity selector of the call's signature, such as `setSealedReader(string,bytes32,bytes,bytes)` | Per method | Refused receipt, `UnknownSelector` |
 | Receipt commitment | Hash domain | `vera/receipts/v3` | Re-execution and history reject the block's commitment |
 | Genesis fingerprint | Hash domain | `vera/native-genesis/v3` | The genesis record does not match the node's configuration |
 | Finalized history | `format` key | 1 (appended), 3 (imported) | `UnsupportedHistoryFormat` |
@@ -234,8 +237,16 @@ Light blocks, history records, block backfill and snapshot handoffs carry
 encoded blocks and take the block's version with them. A finality certificate
 signs the block identifier, so it binds the version as well.
 
-State layout 2 is four ordered current-QMDB partitions, `acp`, `bulletin`,
-`vera` and `nonces`, sealed into each block in that order. The `vera`
+State layout 3 is four ordered current-QMDB partitions, `acp`, `bulletin`,
+`vera` and `nonces`, sealed into each block in that order, in the storage
+format of the pinned Commonware post-quantum stack. Layout 2 is the same
+partitions under Commonware 2026.10, whose QMDB operations use another tag
+table and whose authenticated journal stores Merkle digests; a directory of
+that layout is refused by its marker instead of failing inside Commonware's
+decoding. Finalized history keeps its markers: its records hold Vera's block
+encoding and the certificates' own encodings, which are the same under both,
+and its genesis binding already differs because the fingerprint hashes the
+layout version. The `vera`
 partition holds the
 [device records](consensus-membership.md#device-records), which
 administrative commands change, and an anchored deployment's registration
@@ -248,6 +259,20 @@ deployment identity and of every block identifier.
 The request type fixes a native request's signing scheme and field layout. The
 type byte leads both the wire encoding and the signed bytes, so a signature
 under one type does not verify under another.
+
+The hybrid request's type is `0x47`: both halves sign the hybrid message,
+which binds the genesis. A signing scheme that changes takes its own type
+byte, so type `0x46`, whose BLS half signs the native signing data alone,
+is refused by its type instead of failing signature verification. Sealed
+envelope version 2 carries the content-key commitment in its header, and
+`setSealedReader`'s selector covers the device's possession proof. None of
+these is a block field, a record's placement, a receipt field or the genesis
+configuration, so `BLOCK_FORMAT_VERSION`, `STATE_LAYOUT_VERSION`, the
+receipt commitment domain and the genesis fingerprint do not depend on them: blocks
+carry requests and post payloads as opaque bytes, the sealed reader record
+keeps its layout, and the possession refusal uses the existing
+`InvalidProof` kind. BLS-only requests keep type `0x45` and their signing
+data.
 
 ### Adding a component
 
@@ -262,6 +287,8 @@ is kept.
   operation-log target joins the block's targets, which raises the block
   version too.
 - Records placed differently within the partitions raise
+  `STATE_LAYOUT_VERSION` alone.
+- A Commonware storage format that changes under the partitions raises
   `STATE_LAYOUT_VERSION` alone.
 - A second signing scheme or request layout takes its own request type byte
   beside `0x45`.

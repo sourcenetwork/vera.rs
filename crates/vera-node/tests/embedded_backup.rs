@@ -2,6 +2,16 @@
 
 #[path = "support/backup.rs"]
 mod backup;
+#[allow(
+    dead_code,
+    reason = "this test shares administration helpers with device handover tests"
+)]
+#[path = "support/device_terms.rs"]
+mod device_terms;
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
+#[path = "support/devices.rs"]
+mod devices;
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -12,10 +22,11 @@ use alloy_primitives::B256;
 use alloy_sol_types::SolCall as _;
 use backup::await_height;
 use serde_json::json;
-use short_epochs::{BLOCKS_PER_EPOCH, deployment, height, run_until, store_in_files};
-use support::{await_certified_receipt, block_on, finalize_a_write};
+use short_epochs::{BLOCKS_PER_EPOCH, deployment, height, run_until};
+use support::{HomeTrust, await_certified_receipt, block_on, finalize_a_write};
 use vera_client::{ACP_ADDRESS, BlsSigner};
 use vera_config::PruningConfig;
+use vera_domain::FinalityTrust as _;
 use vera_jsonrpc::NodeStatus;
 use vera_modules::acp::abi::IAcp;
 use vera_node::{DeviceKey, EmbedError, EmbeddedNode, SoloError};
@@ -48,11 +59,8 @@ fn a_backup_catches_up_from_empty_follows_across_epochs_and_serves_proofs() {
     .unwrap();
     assert_eq!(follower.consensus_key(), active.consensus_key());
     assert_eq!(*follower.identity(), key.public_key());
-    assert_eq!(*active.identity(), dealt.keys().public_key());
-    assert!(matches!(
-        follower.export(),
-        Err(SoloError::Incomplete("a backup holds no key material"))
-    ));
+    assert_eq!(*active.identity(), dealt.creator().public_key());
+    assert!(!second.path().join("mldsa65-voters").exists());
     assert!(
         epoch(height(&follower)) >= 2,
         "a backup starts from the active device's state"
@@ -99,10 +107,7 @@ fn block_id(node: &EmbeddedNode, height: u64) -> B256 {
         );
         match proof {
             Ok(proof) => {
-                return vera_domain::verify_finalized_block(&proof, node.consensus_key())
-                    .unwrap()
-                    .id()
-                    .0;
+                return HomeTrust::of(node).finalized_block(&proof).unwrap().id().0;
             }
             Err(error) => assert!(Instant::now() < deadline, "{error}"),
         }
@@ -224,10 +229,7 @@ fn two_backups_follow_one_active_device() {
         DeviceKey::generate().unwrap(),
         DeviceKey::load_or_create(directories[2].path()).unwrap(),
     ];
-    // This active device keeps its keys in files, as one started without a keystore does.
-    store_in_files(directories[0].path(), &dealt);
-    let mut active_settings = backup::active(directories[0].path(), &dealt, &[&keys[0], &keys[1]]);
-    active_settings.deployment = None;
+    let active_settings = backup::active(directories[0].path(), &dealt, &[&keys[0], &keys[1]]);
     let active = block_on(EmbeddedNode::start(active_settings.clone())).unwrap();
     let signer = BlsSigner::new(73u64.into(), chain_id).unwrap();
     let before = finalize_a_write(&active, &signer);
@@ -279,22 +281,158 @@ fn a_device_that_is_not_listed_is_not_admitted() {
 }
 
 #[test]
-fn a_backup_is_configured_without_key_material() {
-    let directory = tempfile::tempdir().unwrap();
+fn a_backup_refuses_a_directory_with_a_validators_key_material() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dealt = deployment(9_446, 86);
     let key = DeviceKey::generate().unwrap();
-    let active_settings = backup::active(directory.path(), &dealt, &[]);
-    let mut settings = backup::backup(directory.path(), &dealt, &active_settings, &key);
-    settings.deployment = Some(dealt);
+    let active_settings = backup::active(first.path(), &dealt, &[&key]);
+    let settings = backup::backup(second.path(), &dealt, &active_settings, &key);
+    for file in ["validator.key", "secrets.json"] {
+        std::fs::write(second.path().join(file), b"{}").unwrap();
+        assert!(matches!(
+            block_on(EmbeddedNode::start(settings.clone())),
+            Err(EmbedError::Deployment(SoloError::Incomplete(_)))
+        ));
+        assert!(!second.path().join("solo-genesis.json").exists());
+        std::fs::remove_file(second.path().join(file)).unwrap();
+    }
+}
 
-    assert!(matches!(
-        block_on(EmbeddedNode::start(settings)),
-        Err(EmbedError::Config("a backup takes no key material"))
-    ));
+#[test]
+fn a_cold_hybrid_backup_connects_with_a_certified_device_key() {
+    use vera_client::{
+        administration::AdministrativeCommand,
+        devices::{DeviceTransportEvidence, device_transport_key},
+    };
+    use vera_genesis::GenesisTransportKey;
+    use vera_node::TransportSeed;
+    use zeroize::Zeroizing;
+
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let chain = 9_452;
+    let base = deployment(chain, 82);
+    let device = base.device(1).clone();
+    let listed = device_terms::listed_key(&device.public_key());
+    let mut genesis = base.genesis();
+    let validator = TransportSeed::new(Zeroizing::new([89; 32]));
+    genesis.validator_transport = Some(vec![GenesisTransportKey {
+        consensus_pubkey: genesis.validators[0].consensus_pubkey.clone(),
+        mldsa65_public_key: hex::encode(validator.public_key()),
+    }]);
+    let dealt = base.with_genesis(&genesis);
+
+    let mut settings = backup::active(first.path(), &dealt, &[&device]);
+    settings.transport.validator = Some(validator);
+    settings.rpc_listen = Some("127.0.0.1:0".parse().unwrap());
+    let active = block_on(EmbeddedNode::start(settings.clone())).unwrap();
+    settings.p2p_listen = active.p2p_addr();
+    let signer = BlsSigner::new(81u64.into(), chain).unwrap();
+    let before = finalize_a_write(&active, &signer);
+    let genesis_id = devices::block(&active, 1).parent.0.0;
+
+    let mut follower = backup::backup(second.path(), &dealt, &settings, &device);
+    let rejected = block_on(EmbeddedNode::start(follower.clone())).unwrap_err();
     assert!(
-        std::fs::read_dir(directory.path())
-            .unwrap()
-            .next()
-            .is_none()
+        format!("{rejected:#}")
+            .contains("hybrid backup requires a certified device transport proof"),
+        "{rejected:#}"
     );
+
+    let pq = TransportSeed::new(Zeroizing::new([90; 32]));
+    let admission = device_terms::record(&active, &device.public_key())
+        .unwrap()
+        .admission;
+    let enrolled = pq
+        .device_enrollment(&genesis_id, 0, listed, admission)
+        .unwrap();
+    device_terms::administer(
+        &active,
+        &signer,
+        0,
+        AdministrativeCommand::EnrollDeviceTransportKey(enrolled.encode()),
+    );
+    let proof_at = |minimum| -> DeviceTransportEvidence {
+        block_on(active.rpc().request(
+            "vera_getCurrentRecordProof",
+            vec![
+                json!(vera_domain::ModuleId::Vera),
+                json!(alloy_primitives::Bytes::from(device_transport_key(&listed))),
+                json!(minimum),
+            ],
+        ))
+        .unwrap()
+    };
+    let evidence = proof_at(0);
+    let trust = HomeTrust::of(&active);
+    let certified = evidence
+        .verify(&genesis_id, &listed, admission, &trust)
+        .unwrap();
+    assert_eq!(certified, Some(enrolled.key));
+    assert!(
+        evidence
+            .verify(&[5; 32], &listed, admission, &trust)
+            .is_err()
+    );
+    assert!(
+        evidence
+            .verify(&genesis_id, &listed, evidence.height() + 1, &trust)
+            .is_err()
+    );
+    assert!(evidence.verify(&genesis_id, &[3; 32], 0, &trust).is_err());
+    let path = second.path().join("device-transport-proof.json");
+    let recorded = || -> DeviceTransportEvidence {
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    };
+    assert!(!path.exists());
+    follower.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
+    follower.transport.device = Some(pq);
+
+    let backup = block_on(EmbeddedNode::start(follower.clone())).unwrap();
+    assert_eq!(*backup.identity(), device.public_key());
+    await_certified_receipt(&backup, before);
+    await_certified_receipt(&backup, finalize_a_write(&active, &signer));
+    let recovered = height(&backup);
+    let initial_proof = recorded().height();
+    assert!(recovered > initial_proof);
+    block_on(backup.stop()).unwrap();
+
+    follower.transport.proof_rpc = None;
+    let backup = block_on(EmbeddedNode::start(follower)).expect("recover local transport proof");
+    assert!(recorded().height() >= recovered);
+    assert!(!first.path().join("mldsa65-transport").exists());
+    assert!(!second.path().join("mldsa65-transport").exists());
+    await_certified_receipt(&backup, finalize_a_write(&active, &signer));
+    block_on(backup.stop()).unwrap();
+    block_on(active.stop()).unwrap();
+}
+
+#[test]
+fn a_backup_joins_in_the_same_epoch_after_the_active_device_restarts() -> anyhow::Result<()> {
+    use vera_node::SoloPacing;
+    let active_dir = tempfile::tempdir()?;
+    let backup_dir = tempfile::tempdir()?;
+    let dealt = deployment(9_463, 83);
+    let key = DeviceKey::generate()?;
+    let mut settings = backup::active(active_dir.path(), &dealt, &[&key]);
+    let active = block_on(EmbeddedNode::start(settings.clone()))?;
+    run_until(&active, |height| height > BLOCKS_PER_EPOCH);
+    block_on(active.stop())?;
+
+    // Keep the same epoch for the whole join, so it must use the boundary
+    // finalized before the restart.
+    settings.pacing = Some(SoloPacing {
+        idle: Duration::from_secs(2),
+        batch: SoloPacing::BATCH,
+        settled: SoloPacing::SETTLED,
+    });
+    let mut follower = backup::backup(backup_dir.path(), &dealt, &settings, &key);
+    follower.catch_up_timeout = Duration::from_secs(10);
+    let active = block_on(EmbeddedNode::start(settings))?;
+    let start_height = height(&active);
+    assert_eq!(epoch(start_height), 1);
+    let follower = block_on(EmbeddedNode::start(follower))?;
+    assert_eq!(epoch(height(&follower)), 1);
+    block_on(follower.stop())?;
+    block_on(active.stop())?;
+    Ok(())
 }

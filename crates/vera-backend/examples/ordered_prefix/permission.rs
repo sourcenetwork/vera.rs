@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use commonware_cryptography::sha256::Digest;
 use commonware_storage::{
     mmr,
-    qmdb::{any::value::VariableEncoding, current::ordered::proof::constant::ExclusionProof},
+    qmdb::{current::ordered::proof::constant::ExclusionProof, value::VariableEncoding},
 };
-use vera_modules::acp::types::{Relationship, Subject};
+use vera_modules::acp::types::Subject;
 use vera_modules::{
     acp::{
         AcpModule,
@@ -40,7 +40,7 @@ async fn prove_reads(db: &Store, reads: Vec<RecordRead>) -> Reads {
                 Some(value) => Witness::Present(proof::Entry {
                     key: key.clone(),
                     value,
-                    proof: db.key_value_proof(key.clone()).await.unwrap(),
+                    proof: db.key_value_proof(key).await.unwrap().0,
                 }),
                 None => Witness::Absent(db.exclusion_proof(key).await.unwrap()),
             },

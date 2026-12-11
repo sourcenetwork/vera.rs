@@ -96,8 +96,20 @@ pub async fn run_bootstrap(
         .filter(|(key, _)| *key != local)
         .map(|(key, address)| (key.clone(), Ingress::Socket(*address)))
         .collect();
-    let p2p_config = crate::peer_discovery::config(
-        signing_key.clone(),
+    let scope = crate::validator_transport::TransportScope::Bootstrap(
+        crate::native_genesis::bootstrap_transport_id(&settings.genesis)?,
+    );
+    let upgrader = crate::validator_transport::ValidatorUpgrader::new(signing_key.clone(), scope);
+    if let Some(directory) = settings.genesis.validator_transport_keys()? {
+        anyhow::ensure!(
+            directory.len() == participants.len()
+                && participants.iter().all(|peer| directory.contains_key(peer)),
+            "genesis transport directory does not match the bootstrap participants"
+        );
+        upgrader.install_directory(&settings.config.data_dir, scope, 0, directory)?;
+    }
+    let p2p_config = crate::peer_discovery::with_upgrader(
+        upgrader.clone(),
         listen,
         dial,
         bootstrappers,
@@ -117,7 +129,7 @@ pub async fn run_bootstrap(
         context.child("bootstrap"),
         bootstrap::Config {
             signer: signing_key,
-            manager: oracle.clone(),
+            manager: crate::validator_transport::SuiteManager::new(oracle.clone(), upgrader),
             blocker: oracle,
             secret_store: store,
             strategy: Sequential,

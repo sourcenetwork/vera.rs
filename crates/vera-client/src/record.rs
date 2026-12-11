@@ -1,4 +1,4 @@
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_domain::{ConsensusPublicKey, FinalityTrust, ModuleId};
 use vera_permission::{
     PermissionError, RECORD_PROOF_BYTES, RecordResponse,
     current::{MAX_KEY_BYTES, PrefixEvidence},
@@ -15,6 +15,25 @@ impl VeraClient {
         key: &[u8],
         minimum_height: u64,
         trusted: &ConsensusPublicKey,
+        maximum_bytes: usize,
+    ) -> Result<RecordResponse, ClientError> {
+        self.read_current_record_with_trust(
+            module,
+            key,
+            minimum_height,
+            &self.established(trusted),
+            maximum_bytes,
+        )
+        .await
+    }
+
+    /// Read a native record under the caller's deployment finality policy.
+    pub async fn read_current_record_with_trust(
+        &self,
+        module: ModuleId,
+        key: &[u8],
+        minimum_height: u64,
+        trusted: &(impl FinalityTrust + Sync),
         maximum_bytes: usize,
     ) -> Result<RecordResponse, ClientError> {
         if key.len() > MAX_KEY_BYTES {
@@ -36,7 +55,7 @@ impl VeraClient {
             module,
             key,
             minimum_height,
-            &self.established(trusted),
+            &self.holder_checked(trusted),
             maximum_bytes,
         )?;
         Ok(response)
@@ -54,6 +73,25 @@ impl VeraClient {
         trusted: &ConsensusPublicKey,
         maximum_bytes: usize,
     ) -> Result<vera_permission::PrefixResponse, ClientError> {
+        self.read_current_prefix_with_trust(
+            module,
+            prefix,
+            minimum_height,
+            &self.established(trusted),
+            maximum_bytes,
+        )
+        .await
+    }
+
+    /// Read a complete native prefix under the caller's deployment finality policy.
+    pub async fn read_current_prefix_with_trust(
+        &self,
+        module: ModuleId,
+        prefix: &[u8],
+        minimum_height: u64,
+        trusted: &(impl FinalityTrust + Sync),
+        maximum_bytes: usize,
+    ) -> Result<vera_permission::PrefixResponse, ClientError> {
         let (response, _) = self
             .verified_prefix(module, prefix, minimum_height, trusted, maximum_bytes)
             .await?;
@@ -66,7 +104,7 @@ impl VeraClient {
         module: ModuleId,
         prefix: &[u8],
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         maximum_bytes: usize,
     ) -> Result<(vera_permission::PrefixResponse, PrefixEvidence), ClientError> {
         if prefix.len() > MAX_KEY_BYTES {
@@ -88,7 +126,7 @@ impl VeraClient {
             module,
             prefix,
             minimum_height,
-            &self.established(trusted),
+            &self.holder_checked(trusted),
             maximum_bytes,
         )?;
         Ok((response, evidence))
@@ -104,6 +142,23 @@ impl VeraClient {
         trusted: &ConsensusPublicKey,
         maximum_bytes: usize,
     ) -> Result<vera_permission::PrefixPageResponse, ClientError> {
+        self.read_current_prefix_page_with_trust(
+            request,
+            minimum_height,
+            &self.established(trusted),
+            maximum_bytes,
+        )
+        .await
+    }
+
+    /// Read one certified page under the caller's deployment finality policy.
+    pub async fn read_current_prefix_page_with_trust(
+        &self,
+        request: &vera_permission::PrefixPageRequest,
+        minimum_height: u64,
+        trusted: &(impl FinalityTrust + Sync),
+        maximum_bytes: usize,
+    ) -> Result<vera_permission::PrefixPageResponse, ClientError> {
         let (response, _) = self
             .verified_prefix_page(request, minimum_height, trusted, maximum_bytes)
             .await?;
@@ -115,7 +170,7 @@ impl VeraClient {
         &self,
         request: &vera_permission::PrefixPageRequest,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
         maximum_bytes: usize,
     ) -> Result<
         (
@@ -136,7 +191,7 @@ impl VeraClient {
         let page = response.verify(
             request,
             minimum_height,
-            &self.established(trusted),
+            &self.holder_checked(trusted),
             maximum_bytes,
         )?;
         Ok((response, page))
