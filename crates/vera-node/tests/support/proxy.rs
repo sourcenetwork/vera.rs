@@ -5,7 +5,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -16,6 +16,7 @@ pub(crate) struct Relay {
     address: SocketAddr,
     open: Arc<AtomicBool>,
     live: Arc<Mutex<Vec<TcpStream>>>,
+    accepted: Arc<AtomicUsize>,
 }
 
 impl Relay {
@@ -24,7 +25,8 @@ impl Relay {
         let address = listener.local_addr().unwrap();
         let open = Arc::new(AtomicBool::new(true));
         let live = Arc::new(Mutex::new(Vec::new()));
-        let (accepting, tracked) = (open.clone(), live.clone());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (accepting, tracked, count) = (open.clone(), live.clone(), accepted.clone());
         std::thread::spawn(move || {
             for inbound in listener.incoming() {
                 let Ok(inbound) = inbound else { continue };
@@ -41,6 +43,7 @@ impl Relay {
                 live.push(inbound.try_clone().unwrap());
                 live.push(outbound.try_clone().unwrap());
                 drop(live);
+                count.fetch_add(1, Ordering::Release);
                 pump(inbound.try_clone().unwrap(), outbound.try_clone().unwrap());
                 pump(outbound, inbound);
             }
@@ -49,12 +52,18 @@ impl Relay {
             address,
             open,
             live,
+            accepted,
         }
     }
 
     /// The address devices dial instead of the target's.
     pub(crate) const fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Number of connections this relay has established to its target.
+    pub(crate) fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::Acquire)
     }
 
     pub(crate) fn close(&self) {

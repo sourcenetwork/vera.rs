@@ -2,13 +2,17 @@
 
 #[path = "support/devices.rs"]
 mod devices;
+#[expect(dead_code, reason = "these tests relay, they do not forward")]
+#[path = "support/proxy.rs"]
+mod proxy;
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
 
 use std::time::Duration;
 
-use devices::{block, certify, hand_over, pair, takeover_change};
+use devices::{block, certify, hand_over, pair, reach_at, takeover_change};
+use proxy::Relay;
 use short_epochs::{BLOCKS_PER_EPOCH, height, run_until, store_in_files};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
@@ -668,6 +672,112 @@ fn a_backup_that_synchronized_by_snapshot_takes_over_before_another_block() {
     await_certified_receipt(&phone, after);
     assert_eq!(block(&phone, joined + 1).term, 1);
     run_until(&phone, |reached| reached >= joined + 3);
+    block_on(phone.stop()).unwrap();
+}
+
+#[test]
+fn a_handover_confirms_a_behind_backup_on_the_first_attempt() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_511;
+    let dealt = short_epochs::deployment(chain_id, 101);
+    let [mut first, mut second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        WINDOW,
+    );
+    let relay = Relay::new(first.active.p2p_listen);
+    first.active.p2p_dialable = Some(relay.address());
+    first.active.pacing = Some(vera_node::SoloPacing {
+        idle: vera_node::EmbeddedConfig::HEARTBEAT,
+        batch: vera_node::SoloPacing::BATCH,
+        settled: vera_node::SoloPacing::SETTLED,
+    });
+    reach_at(&mut second, &first.key, relay.address());
+
+    let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let signer = BlsSigner::new(81u64.into(), chain_id).unwrap();
+    let synced = finalize_a_write(&laptop, &signer);
+    await_certified_receipt(&phone, synced);
+    let before = height(&phone);
+
+    // Cut the backup off so it misses the finalization broadcasts of the next
+    // blocks, then reconnect while the active device is idle.
+    relay.close();
+    for _ in 0..3 {
+        finalize_a_write(&laptop, &signer);
+    }
+    let cut = height(&laptop);
+    assert!(cut >= before + 3);
+    assert_eq!(height(&phone), before);
+
+    let connections = relay.accepted();
+    relay.open();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while relay.accepted() == connections {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the backup did not reconnect through the relay"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        height(&phone) < cut,
+        "backup must still be behind before handover hints marshal"
+    );
+
+    // A single handover call must hint marshal on the backup and confirm `cut`
+    // within ANSWER_TIMEOUT without any retry loop.
+    let change = block_on(laptop.hand_over(&second.key.public_key())).unwrap();
+    assert_eq!(change.cut.height, cut);
+    assert_eq!(height(&phone), cut);
+
+    let certificate = certify(change);
+    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(laptop.follow(certificate)).unwrap();
+    let after = finalize_a_write(&phone, &signer);
+    await_certified_receipt(&laptop, after);
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
+#[test]
+fn a_handover_succeeds_on_the_first_attempt_after_embedded_burst_writes() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_512;
+    let dealt = short_epochs::deployment(chain_id, 102);
+    let [mut first, second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        WINDOW,
+    );
+    first.active.pacing = Some(vera_node::SoloPacing {
+        idle: vera_node::EmbeddedConfig::HEARTBEAT,
+        batch: vera_node::SoloPacing::BATCH,
+        settled: vera_node::SoloPacing::SETTLED,
+    });
+    assert_eq!(
+        first.active.sizing.channel_burst,
+        vera_node::NodeSizing::EMBEDDED.channel_burst
+    );
+
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let signer = BlsSigner::new(82u64.into(), chain_id).unwrap();
+    let first_write = finalize_a_write(&laptop, &signer);
+    await_certified_receipt(&phone, first_write);
+
+    for _ in 0..3 {
+        for _ in 0..5 {
+            finalize_a_write(&laptop, &signer);
+        }
+        let change = block_on(laptop.hand_over(&second.key.public_key())).unwrap();
+        assert_eq!(change.cut.height, height(&laptop));
+        assert_eq!(height(&phone), change.cut.height);
+        block_on(laptop.resume()).unwrap();
+    }
+
+    block_on(laptop.stop()).unwrap();
     block_on(phone.stop()).unwrap();
 }
 

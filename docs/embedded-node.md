@@ -601,12 +601,13 @@ The channel a catching-up device fetches finalized blocks and certificates
 on keeps at least the daemon's burst on every node with a peer, whatever
 `channel_burst` says: with a burst of one, all but one of the answers to its
 parallel requests are dropped and it advances by one fetch timeout per
-block. The four channels that transfer state and the one that transfers
-history keep a burst of at least eight on such a node, the requests a
-transfer keeps outstanding for each database, for the same reason, and the
-epoch probe channel, on which a backup first learns where the deployment
-stands, a burst of at least four; see
-[snapshot recovery](snapshot-recovery.md).
+block. The consensus channels (votes, certificates, resolver, block broadcast),
+the term channel, the four state-transfer channels and the history-transfer
+channel keep a burst of at least eight on such a node so sub-millisecond bursts
+(such as a solo validator's notarization and finalization certificates) and
+parallel transfer requests are not dropped, and the epoch probe channel, on
+which a backup first learns where the deployment stands, keeps a burst of at
+least four; see [snapshot recovery](snapshot-recovery.md).
 
 While the active device is away a backup keeps serving the state it has.
 Once it has finalized the blocks it already holds certificates for, it
@@ -1059,10 +1060,9 @@ connects. A solo deployment tracks 100 peers, so a burst of 64 reserves about
 56 MiB for a validator that has none. The embedded sizes assume no peers; a
 deployment that gains validators needs the daemon's. A node with a backup or
 an active device to follow keeps the daemon's burst on the block-fetch
-channel, about 3.5 MiB of it, and a burst of eight on the eight state and
-history transfer channels, by the same proportion about 3.5 MiB more, and a
-burst of four on the epoch probe channel, about 0.2 MiB more, so a backup can
-catch up. The last two figures are computed, not measured.
+channel, about 3.5 MiB of it, a burst of eight on the consensus, term, state
+and history transfer channels, and a burst of four on the epoch probe channel,
+about 0.2 MiB more, so a backup can catch up and follow consensus bursts. The last two figures are computed, not measured.
 
 Measured with
 `PROFILE_WRITES=1000 cargo test --release -p vera-node --test embedded_solo_profile -- --ignored --nocapture`
