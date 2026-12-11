@@ -77,23 +77,31 @@ impl EmbeddedNode {
         .map_err(|error| TermRefusal::Policy(error.to_string()).into())
     }
 
-    /// Check whether the locally verified committee after `cut` lists
-    /// `device` as a voter.
+    /// Whether the committee after `cut` lists `device` as a voter.
     ///
-    /// Hosts can use this before selecting a successor or asking peers to
-    /// approve a term. An unknown committee is refused. A successful check
-    /// leaves the node running in its current role and grants no term.
-    pub fn check_successor_voter(&self, device: &PublicKey, cut: u64) -> Result<(), EmbedError> {
+    /// Returns `None` if this node has yet to verify the committee.
+    /// This query grants no term and leaves the node's role unchanged.
+    pub fn successor_voter(
+        &self,
+        device: &PublicKey,
+        cut: u64,
+    ) -> Result<Option<bool>, EmbedError> {
         self.running()?;
-        Ok(self.check_listed(device, cut)?)
+        Ok(self
+            .node
+            .committees
+            .lists(self.successor_epoch(cut), device))
     }
 
     pub(super) fn check_listed(&self, device: &PublicKey, cut: u64) -> Result<(), TermRefusal> {
-        let length = self.node.genesis.blocks_per_epoch.max(1);
-        let epoch = cut.saturating_add(1) / length;
+        let epoch = self.successor_epoch(cut);
         match self.node.committees.lists(epoch, device) {
             Some(true) => Ok(()),
             _ => Err(TermRefusal::NotListed { epoch }),
         }
+    }
+
+    fn successor_epoch(&self, cut: u64) -> u64 {
+        cut.saturating_add(1) / self.node.genesis.blocks_per_epoch.max(1)
     }
 }

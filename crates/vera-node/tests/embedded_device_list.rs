@@ -181,12 +181,11 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     // successor until the account key enrolls one and an epoch's committee
     // lists it: the refusal names the epoch.
     block_on(laptop.set_devices(Vec::new(), vec![address(&second)])).unwrap();
-    let cut = height(&laptop);
-    assert!(matches!(
-        laptop.check_successor_voter(&phone_key, cut),
-        Err(EmbedError::Term(TermRefusal::NotListed { epoch }))
-            if epoch == (cut + 1) / short_epochs::BLOCKS_PER_EPOCH
-    ));
+    assert_eq!(
+        laptop.successor_voter(&phone_key, height(&laptop)).unwrap(),
+        Some(false),
+    );
+    assert_eq!(laptop.successor_voter(&phone_key, u64::MAX).unwrap(), None,);
     match block_on(laptop.hand_over(&phone_key)) {
         Err(EmbedError::Term(TermRefusal::NotListed { epoch })) => {
             assert_eq!(
@@ -216,9 +215,10 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     });
     // The two devices switch on their own approvals: each counts the added
     // device by the list in its own state.
-    laptop
-        .check_successor_voter(&phone_key, height(&laptop))
-        .unwrap();
+    assert_eq!(
+        laptop.successor_voter(&phone_key, height(&laptop)).unwrap(),
+        Some(true),
+    );
     let change = hand_over(&laptop, &phone_key);
     assert!(change.cut.height >= learned.admitted);
     let certificate = TermCertificate::by_devices(
