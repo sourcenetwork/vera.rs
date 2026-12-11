@@ -77,8 +77,17 @@ impl EmbeddedNode {
         .map_err(|error| TermRefusal::Policy(error.to_string()).into())
     }
 
-    /// Refuse a term whose cut is `cut` unless `device` votes in the epoch
-    /// after it: the committee of that epoch lists the device's voter key.
+    /// Check whether the locally verified committee after `cut` lists
+    /// `device` as a voter.
+    ///
+    /// Hosts can use this before selecting a successor or asking peers to
+    /// approve a term. An unknown committee is refused. A successful check
+    /// leaves the node running in its current role and grants no term.
+    pub fn check_successor_voter(&self, device: &PublicKey, cut: u64) -> Result<(), EmbedError> {
+        self.running()?;
+        Ok(self.check_listed(device, cut)?)
+    }
+
     pub(super) fn check_listed(&self, device: &PublicKey, cut: u64) -> Result<(), TermRefusal> {
         let length = self.node.genesis.blocks_per_epoch.max(1);
         let epoch = cut.saturating_add(1) / length;
