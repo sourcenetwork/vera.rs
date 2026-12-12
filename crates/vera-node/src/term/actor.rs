@@ -6,7 +6,7 @@ mod approve;
 mod devices;
 mod voided;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use alloy_primitives::B256;
 use commonware_p2p::{Receiver, Recipients, Sender};
@@ -52,6 +52,9 @@ pub(crate) type Blocks = Arc<dyn Fn(u64) -> anyhow::Result<Option<B256>> + Send 
 /// [`Blocks`] fails for a height below it.
 pub(crate) type HistoryFloor = Arc<dyn Fn() -> anyhow::Result<u64> + Send + Sync>;
 
+/// Hints to marshal that `peer` reports a finalized block at `height`.
+pub(crate) type HintFinalized = Arc<dyn Fn(u64, PublicKey) + Send + Sync>;
+
 /// What the term actor works with.
 pub(crate) struct Parts<S, R> {
     pub seat: TermSeat,
@@ -63,9 +66,11 @@ pub(crate) struct Parts<S, R> {
     /// Whether this node follows the deployment instead of validating it.
     pub backup: bool,
     pub genesis_id: B256,
+    pub blocks_per_epoch: NonZeroU64,
     pub hold: ProposalHold,
     pub index: Arc<BlockIndex>,
     pub finalized: Finalized,
+    pub hint_finalized: HintFinalized,
     pub blocks: Blocks,
     pub history_floor: HistoryFloor,
     pub modules: SharedModuleState,
@@ -90,9 +95,11 @@ struct Actor<S, R> {
     devices: crate::DeviceRoster,
     backup: bool,
     genesis_id: B256,
+    blocks_per_epoch: NonZeroU64,
     hold: ProposalHold,
     index: Arc<BlockIndex>,
     finalized: Finalized,
+    hint_finalized: HintFinalized,
     blocks: Blocks,
     history_floor: HistoryFloor,
     modules: SharedModuleState,
@@ -147,9 +154,11 @@ where
         devices: parts.devices,
         backup: parts.backup,
         genesis_id: parts.genesis_id,
+        blocks_per_epoch: parts.blocks_per_epoch,
         hold: parts.hold,
         index: parts.index,
         finalized: parts.finalized,
+        hint_finalized: parts.hint_finalized,
         blocks: parts.blocks,
         history_floor: parts.history_floor,
         modules: parts.modules,
@@ -275,6 +284,17 @@ where
                     && self.learn(certificate)
                 {
                     return;
+                }
+                if let Some(height) = handover_hint_height(
+                    self.backup,
+                    self.seen(),
+                    self.record.certificate.as_ref().map(|cert| &cert.change),
+                    answer.height,
+                    asking.certificate.as_ref().map(|cert| &cert.change),
+                    asking.height,
+                    self.blocks_per_epoch,
+                ) {
+                    (self.hint_finalized)(height, peer.clone());
                 }
                 self.yield_to(peer, asking, &answer);
             }
@@ -497,15 +517,24 @@ where
                 Message::Query(self.standing()).encode(),
                 true,
             );
-            if let Ok(Ok((peer, bytes))) = tokio::time::timeout(POLL, self.receiver.recv()).await {
-                self.hear(peer, bytes.as_ref());
-            }
-            if self
-                .heard
-                .get(device)
-                .is_some_and(|status| status.height == cut.height && status.block == cut.block)
-            {
-                return true;
+            let next_query = (tokio::time::Instant::now() + POLL).min(deadline);
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= next_query {
+                    break;
+                }
+                match tokio::time::timeout(next_query - now, self.receiver.recv()).await {
+                    Ok(Ok((peer, bytes))) => {
+                        self.hear(peer, bytes.as_ref());
+                        if self.heard.get(device).is_some_and(|status| {
+                            status.height == cut.height && status.block == cut.block
+                        }) {
+                            return true;
+                        }
+                    }
+                    Ok(Err(_)) => return false,
+                    Err(_) => break,
+                }
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -771,5 +800,130 @@ where
             certificate: status.certificate,
         }));
         Asked::Contested
+    }
+}
+
+/// The finalized height a backup should hint to marshal when a peer in the same
+/// term queries from a higher height, capped at the end of the backup's next
+/// verifiable epoch.
+pub(crate) fn handover_hint_height(
+    backup: bool,
+    local_term: u64,
+    local_certificate: Option<&TermChange>,
+    local_height: u64,
+    asking_certificate: Option<&TermChange>,
+    asking_height: u64,
+    blocks_per_epoch: NonZeroU64,
+) -> Option<u64> {
+    if !backup || asking_height <= local_height {
+        return None;
+    }
+    let asking_term = asking_certificate.map_or(0, |change| change.term);
+    if asking_term != local_term {
+        return None;
+    }
+    if let (Some(local), Some(asking)) = (local_certificate, asking_certificate)
+        && local != asking
+    {
+        return None;
+    }
+    let next_height = local_height.saturating_add(1);
+    let epoch_len = blocks_per_epoch.get();
+    let epoch_last = (next_height / epoch_len)
+        .saturating_add(1)
+        .saturating_mul(epoch_len)
+        .saturating_sub(1);
+    Some(asking_height.min(epoch_last))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use alloy_primitives::B256;
+    use vera_domain::{TermChange, TermCut};
+
+    use super::handover_hint_height;
+
+    fn change(term: u64, holder_byte: u8, cut: u64) -> TermChange {
+        TermChange {
+            genesis_id: B256::repeat_byte(1),
+            term,
+            holder: B256::repeat_byte(holder_byte),
+            cut: TermCut {
+                height: cut,
+                block: B256::repeat_byte(2),
+            },
+        }
+    }
+
+    #[test]
+    fn backup_hints_asking_height_in_the_same_term() {
+        let epoch = NonZeroU64::new(60_480).unwrap();
+        assert_eq!(
+            handover_hint_height(true, 0, None, 20, None, 21, epoch),
+            Some(21)
+        );
+        let term1 = change(1, 7, 10);
+        assert_eq!(
+            handover_hint_height(true, 1, Some(&term1), 20, Some(&term1), 21, epoch),
+            Some(21)
+        );
+        // A backup synced directly into term 1 without storing the certificate
+        // still follows term 1 and hints the asking height.
+        assert_eq!(
+            handover_hint_height(true, 1, None, 20, Some(&term1), 21, epoch),
+            Some(21)
+        );
+    }
+
+    #[test]
+    fn hint_is_suppressed_for_active_devices_current_backups_and_mismatched_terms() {
+        let epoch = NonZeroU64::new(60_480).unwrap();
+        let term1 = change(1, 7, 10);
+        let other_term1 = change(1, 8, 10);
+        assert_eq!(
+            handover_hint_height(false, 0, None, 20, None, 21, epoch),
+            None
+        );
+        assert_eq!(
+            handover_hint_height(true, 0, None, 21, None, 21, epoch),
+            None
+        );
+        assert_eq!(
+            handover_hint_height(true, 0, None, 22, None, 21, epoch),
+            None
+        );
+        assert_eq!(
+            handover_hint_height(true, 0, None, 20, Some(&term1), 21, epoch),
+            None
+        );
+        assert_eq!(
+            handover_hint_height(true, 1, Some(&term1), 20, None, 21, epoch),
+            None
+        );
+        assert_eq!(
+            handover_hint_height(true, 1, Some(&term1), 20, Some(&other_term1), 21, epoch),
+            None
+        );
+    }
+
+    #[test]
+    fn hint_caps_at_the_next_verifiable_epoch_boundary() {
+        let epoch = NonZeroU64::new(20).unwrap();
+        // Backup at 18 only has epoch 0's scheme (heights 0..=19); fetch 19 first.
+        assert_eq!(
+            handover_hint_height(true, 0, None, 18, None, 21, epoch),
+            Some(19)
+        );
+        // Once block 19 is applied, epoch 1's scheme (heights 20..=39) is verifiable.
+        assert_eq!(
+            handover_hint_height(true, 0, None, 19, None, 21, epoch),
+            Some(21)
+        );
+        assert_eq!(
+            handover_hint_height(true, 0, None, 20, None, 21, epoch),
+            Some(21)
+        );
     }
 }

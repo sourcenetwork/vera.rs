@@ -286,7 +286,6 @@ pub async fn run_node_with_options(
         max_peers_per_set,
         &config.network.discovery,
     )?;
-    let channel_rate = sizing.channel_rate();
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
     let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
     let manager = crate::devices::DeviceManager::new(
@@ -299,35 +298,41 @@ pub async fn run_node_with_options(
             peers: has_peers,
         },
     );
-    let vote_network = p2p.register(VOTE_CHANNEL, channel_rate);
-    let certificate_network = p2p.register(CERTIFICATE_CHANNEL, channel_rate);
-    let resolver_network = p2p.register(RESOLVER_CHANNEL, channel_rate);
+    let vote_network = p2p.register(
+        VOTE_CHANNEL,
+        sizing.channel_rate_for(VOTE_CHANNEL, has_peers),
+    );
+    let certificate_network = p2p.register(
+        CERTIFICATE_CHANNEL,
+        sizing.channel_rate_for(CERTIFICATE_CHANNEL, has_peers),
+    );
+    let resolver_network = p2p.register(
+        RESOLVER_CHANNEL,
+        sizing.channel_rate_for(RESOLVER_CHANNEL, has_peers),
+    );
     let backfill_network = p2p.register(
         BACKFILL_CHANNEL,
-        if has_peers {
-            sizing.backfill_rate()
-        } else {
-            channel_rate
-        },
+        sizing.channel_rate_for(BACKFILL_CHANNEL, has_peers),
     );
-    let broadcast_network = p2p.register(BROADCAST_CHANNEL, channel_rate);
-    let dkg_network = p2p.register(DKG_CHANNEL, channel_rate);
+    let broadcast_network = p2p.register(
+        BROADCAST_CHANNEL,
+        sizing.channel_rate_for(BROADCAST_CHANNEL, has_peers),
+    );
+    let dkg_network = p2p.register(DKG_CHANNEL, sizing.channel_rate_for(DKG_CHANNEL, has_peers));
     let dkg_probe_network = p2p.register(
         DKG_PROBE_CHANNEL,
-        if has_peers {
-            sizing.probe_rate()
-        } else {
-            channel_rate
-        },
+        sizing.channel_rate_for(DKG_PROBE_CHANNEL, has_peers),
     );
-    let (mempool_sender, mempool_receiver) = p2p.register(MEMPOOL_CHANNEL, channel_rate);
-    let transfer_rate = if has_peers {
-        sizing.transfer_rate()
-    } else {
-        channel_rate
-    };
-    let history_network = p2p.register(crate::HISTORY_CHANNEL, transfer_rate);
-    let term_network = p2p.register(crate::TERM_CHANNEL, channel_rate);
+    let (mempool_sender, mempool_receiver) = p2p.register(
+        MEMPOOL_CHANNEL,
+        sizing.channel_rate_for(MEMPOOL_CHANNEL, has_peers),
+    );
+    let history_network = p2p.register(
+        crate::HISTORY_CHANNEL,
+        sizing.channel_rate_for(crate::HISTORY_CHANNEL, has_peers),
+    );
+    let term_rate = sizing.channel_rate_for(crate::TERM_CHANNEL, has_peers);
+    let term_network = p2p.register(crate::TERM_CHANNEL, term_rate);
     let mut state_resolver_handles = Vec::new();
     macro_rules! state_channel {
         ($id:literal, $db:ty) => {{
@@ -346,8 +351,10 @@ pub async fn run_node_with_options(
                     priority_responses: false,
                 },
             );
-            state_resolver_handles
-                .push(actor.start(p2p.register(crate::QMDB_CHANNELS[$id], transfer_rate)));
+            state_resolver_handles.push(actor.start(p2p.register(
+                crate::QMDB_CHANNELS[$id],
+                sizing.channel_rate_for(crate::QMDB_CHANNELS[$id], has_peers),
+            )));
             StateResolver::<$db>::new(mailbox)
         }};
     }
@@ -1105,7 +1112,7 @@ pub async fn run_node_with_options(
                     signer: switching.device_key.signer(),
                     validator: peers.participants[0].clone(),
                     max_peers: max_peers_per_set,
-                    rate: channel_rate,
+                    rate: term_rate,
                     timeout: crate::term::Herald::TIMEOUT,
                 },
                 devices: switching.devices.clone(),
@@ -1405,7 +1412,7 @@ pub async fn run_node_with_options(
             signer: switching.device_key.signer(),
             validator: peers.participants[0].clone(),
             max_peers: max_peers_per_set,
-            rate: channel_rate,
+            rate: term_rate,
             timeout: switching.answer_timeout,
         });
         // Only a device that may switch has the transport key an
@@ -1414,7 +1421,7 @@ pub async fn run_node_with_options(
             signer: signing_key.clone(),
             dialable: dial,
             max_peers: max_peers_per_set,
-            rate: channel_rate,
+            rate: term_rate,
             timeout: crate::term::Herald::TIMEOUT,
         });
         let parts = crate::term::Parts {
@@ -1425,6 +1432,7 @@ pub async fn run_node_with_options(
             devices: roster.unwrap_or_default(),
             backup: is_backup,
             genesis_id: genesis_block.id().0,
+            blocks_per_epoch,
             hold,
             index: block_index.clone(),
             finalized: {
@@ -1432,6 +1440,15 @@ pub async fn run_node_with_options(
                 Arc::new(move |height| {
                     let marshal = marshal.clone();
                     Box::pin(crate::term::archived(marshal, height))
+                })
+            },
+            hint_finalized: {
+                let marshal = marshal.clone();
+                Arc::new(move |height, peer| {
+                    marshal.hint_finalized(
+                        Height::new(height),
+                        commonware_utils::vec::NonEmptyVec::new(peer),
+                    );
                 })
             },
             blocks: {

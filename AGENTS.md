@@ -102,8 +102,8 @@ stops:
   256 within 1 MiB, and
   replays them once marshal has processed the epoch's last block. Nodes with
   a peer keep the daemon's burst on the block-fetch channel, a burst of at
-  least eight on the state and history transfer channels and of at least
-  four on the epoch probe channel. A start returns
+  least eight on the consensus, term, state and history transfer channels and
+  of at least four on the epoch probe channel. A start returns
   once the node has applied the finalized blocks its archive holds or after
   30 seconds, whichever comes first, and the
   snapshot floor refresh waits while the synchronization handoff runs.
