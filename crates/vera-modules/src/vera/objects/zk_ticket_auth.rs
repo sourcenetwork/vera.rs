@@ -38,6 +38,17 @@ pub struct ZkTicketAuthPayload {
     /// Content-addressed digest (hex) of this configuration's proving
     /// artifacts, held in artifact storage elsewhere.
     pub proving_artifacts_digest: Option<String>,
+    /// When true, a redemption against this object must *also* carry and
+    /// independently verify a second, ACP-resolvable identity alongside
+    /// the ticket itself -- see orbis-rs's `docs/zk-ticket-authorization.md`
+    /// and `orbis_zk_ticket_core::ZkTicketAuth::require_acp`. Opaque to
+    /// this module either way, same as every other field here -- the
+    /// chain only stores and returns it, never interprets it. `#[serde(default)]`
+    /// so an already-stored record predating this field (JSON, not
+    /// protobuf -- this struct's own `deny_unknown_fields` only rejects
+    /// *extra* fields, not missing ones) still deserializes, as `false`.
+    #[serde(default)]
+    pub require_acp: bool,
 }
 
 impl ZkTicketAuthPayload {
