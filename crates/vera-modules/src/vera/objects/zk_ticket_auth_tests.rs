@@ -100,6 +100,7 @@ fn payload(commitment: &str) -> ZkTicketAuthPayload {
         circuit_version: 1,
         verifying_key: "bb".into(),
         proving_artifacts_digest: Some("cc".into()),
+        require_acp: false,
     }
 }
 
@@ -120,6 +121,32 @@ fn retire_request(object_id: &str, expected_revision: u64) -> RetireZkTicketAuth
         object_id: object_id.to_string(),
         expected_revision,
     }
+}
+
+#[test]
+fn require_acp_defaults_to_false_when_absent_from_already_stored_json() {
+    // Simulates a record written before `require_acp` existed: no such key
+    // in the JSON at all, not even `"require_acp":false`. `#[serde(default)]`
+    // is what makes this still deserialize, as `false`, rather than fail on
+    // a missing-field error.
+    let json = r#"{
+        "owner_secret_commitment": "aa",
+        "suite_id": "groth16-bls12-381-v1",
+        "circuit_version": 1,
+        "verifying_key": "bb",
+        "proving_artifacts_digest": null
+    }"#;
+    let decoded: ZkTicketAuthPayload = serde_json::from_str(json).unwrap();
+    assert!(!decoded.require_acp);
+}
+
+#[test]
+fn require_acp_true_round_trips_through_json() {
+    let mut value = payload("aa");
+    value.require_acp = true;
+    let json = serde_json::to_string(&value).unwrap();
+    let decoded: ZkTicketAuthPayload = serde_json::from_str(&json).unwrap();
+    assert!(decoded.require_acp);
 }
 
 #[test]
