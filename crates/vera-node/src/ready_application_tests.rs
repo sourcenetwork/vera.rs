@@ -1,7 +1,7 @@
 //! Proposals held back by recovery, a hold and the wake check.
 
 use super::*;
-use commonware_consensus::marshal::ancestry;
+use commonware_consensus::simplex::marshal::ancestry;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use std::sync::{
     Arc,

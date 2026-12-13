@@ -60,6 +60,10 @@ pub(super) fn launch(
     rpc_socket: Option<RpcSocket>,
 ) -> Result<(Launched, oneshot::Receiver<LocalRpc>), EmbedError> {
     let threads = config.thread_budget();
+    let worker_threads = std::num::NonZeroUsize::new(threads.workers)
+        .ok_or(EmbedError::Config("worker thread count must be positive"))?;
+    let max_blocking_threads = std::num::NonZeroUsize::new(threads.max_blocking)
+        .ok_or(EmbedError::Config("blocking thread count must be positive"))?;
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
     }
@@ -258,8 +262,8 @@ pub(super) fn launch(
             }
             let runtime = commonware_runtime::tokio::Config::default()
                 .with_storage_directory(storage)
-                .with_worker_threads(threads.workers)
-                .with_max_blocking_threads(threads.max_blocking);
+                .with_worker_threads(worker_threads)
+                .with_max_blocking_threads(max_blocking_threads);
             let table = Arc::new(OnceLock::new());
             let served = table.clone();
             let decided = Arc::new(std::sync::Mutex::new(None));

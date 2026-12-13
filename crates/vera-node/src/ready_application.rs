@@ -1,6 +1,8 @@
 //! Keep speculative DKG work behind recovered execution state.
 
-use commonware_consensus::{Application, Handoff, Heightable as _, marshal::ancestry::Ancestry};
+use commonware_consensus::{
+    Application, Handoff, Heightable as _, simplex::marshal::ancestry::Ancestry,
+};
 use commonware_cryptography::Digested;
 use commonware_runtime::tokio::Context;
 use tokio::sync::watch;

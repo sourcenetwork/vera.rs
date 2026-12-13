@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use commonware_consensus::{
-    marshal::{
+    simplex::marshal::{
         Identifier,
         core::{Mailbox, Variant},
     },

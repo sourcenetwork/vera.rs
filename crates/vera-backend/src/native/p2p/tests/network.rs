@@ -62,7 +62,7 @@ impl Peers {
                 MAX_MESSAGE_BYTES,
                 NZUsize!(1000),
             );
-            cfg.dial_frequency = Duration::from_millis(10);
+            cfg.dial_frequency = commonware_utils::NZDuration!(Duration::from_millis(10));
             cfg.peer_connection_cooldown = Duration::from_millis(10);
             let (mut network, mut oracle) =
                 lookup::Network::new(context.child(["network_source", "network_replica"][i]), cfg);

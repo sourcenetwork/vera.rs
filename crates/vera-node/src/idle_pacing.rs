@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use commonware_consensus::{Application, Handoff, marshal::ancestry::Ancestry};
+use commonware_consensus::{Application, Handoff, simplex::marshal::ancestry::Ancestry};
 use commonware_cryptography::Digested;
 use commonware_runtime::tokio::Context;
 use futures::StreamExt as _;

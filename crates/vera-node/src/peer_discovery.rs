@@ -95,13 +95,17 @@ fn apply(config: &mut PeerDiscovery, stated: &DiscoveryConfig) -> Result<(), Dis
         config.allowed_handshake_rate_per_subnet = quota("handshakes_per_subnet", rate)?;
     }
     if let Some(interval) = stated.dial_interval_ms {
-        config.dial_frequency = Duration::from_millis(interval);
+        config.dial_frequency =
+            commonware_utils::NonZeroDuration::new(Duration::from_millis(interval))
+                .ok_or(DiscoveryConfigError::Zero("dial_interval_ms"))?;
     }
     if let Some(failures) = stated.dial_failures_before_refresh {
         config.dial_fail_limit = failures as usize;
     }
     if let Some(interval) = stated.peer_gossip_interval_ms {
-        config.gossip_bit_vec_frequency = Duration::from_millis(interval);
+        config.gossip_bit_vec_frequency =
+            commonware_utils::NonZeroDuration::new(Duration::from_millis(interval))
+                .ok_or(DiscoveryConfigError::Zero("peer_gossip_interval_ms"))?;
     }
     if let Some(duration) = stated.block_duration_seconds {
         config.block_duration = Duration::from_secs(duration);

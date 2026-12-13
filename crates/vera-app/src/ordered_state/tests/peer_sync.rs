@@ -72,7 +72,7 @@ fn all_partitions_sync_over_authenticated_peers_and_reopen() {
                         MAX_MESSAGE_BYTES,
                         commonware_utils::NZUsize!(1000),
                     );
-                    cfg.dial_frequency = Duration::from_millis(10);
+                    cfg.dial_frequency = commonware_utils::NZDuration!(Duration::from_millis(10));
                     cfg.peer_connection_cooldown = Duration::from_millis(10);
                     let (mut network, mut oracle) = lookup::Network::new(
                         context

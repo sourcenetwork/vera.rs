@@ -18,7 +18,7 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use commonware_consensus::{
     Application, Handoff, Heightable as _,
-    marshal::ancestry::Ancestry,
+    simplex::marshal::ancestry::Ancestry,
     types::{Epoch, Epocher as _, FixedEpocher, Height},
 };
 use commonware_cryptography::{Digested, ed25519::PrivateKey};

@@ -1109,7 +1109,7 @@ dependencies = [
 [[package]]
 name = "commonware-actor"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "cfg-if",
  "commonware-macros",
@@ -1122,7 +1122,7 @@ dependencies = [
 [[package]]
 name = "commonware-broadcast"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "commonware-actor",
  "commonware-codec",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "commonware-codec"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "bytes",
  "cfg-if",
@@ -1153,7 +1153,7 @@ dependencies = [
 [[package]]
 name = "commonware-codec-macros"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1164,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "commonware-coding"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "bytes",
  "commonware-codec",
@@ -1179,7 +1179,7 @@ dependencies = [
 [[package]]
 name = "commonware-consensus"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "bytes",
  "cfg-if",
@@ -1210,7 +1210,7 @@ dependencies = [
 [[package]]
 name = "commonware-cryptography"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1252,7 +1252,7 @@ dependencies = [
 [[package]]
 name = "commonware-cryptography-fn-dsa"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "bytes",
  "commonware-codec",
@@ -1268,7 +1268,7 @@ dependencies = [
 [[package]]
 name = "commonware-cryptography-ml-dsa"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -1278,6 +1278,7 @@ dependencies = [
  "commonware-formatting",
  "commonware-macros",
  "commonware-math",
+ "commonware-simd",
  "commonware-utils",
  "ml-dsa",
  "rand_core 0.10.1",
@@ -1287,7 +1288,7 @@ dependencies = [
 [[package]]
 name = "commonware-formatting"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "commonware-macros",
  "const-hex",
@@ -1296,7 +1297,7 @@ dependencies = [
 [[package]]
 name = "commonware-glue"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "bytes",
@@ -1323,7 +1324,7 @@ dependencies = [
 [[package]]
 name = "commonware-macros"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "commonware-macros-impl",
  "tokio",
@@ -1332,7 +1333,7 @@ dependencies = [
 [[package]]
 name = "commonware-macros-impl"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1344,7 +1345,7 @@ dependencies = [
 [[package]]
 name = "commonware-math"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "bytes",
  "commonware-codec",
@@ -1357,7 +1358,7 @@ dependencies = [
 [[package]]
 name = "commonware-p2p"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "commonware-actor",
  "commonware-codec",
@@ -1381,7 +1382,7 @@ dependencies = [
 [[package]]
 name = "commonware-parallel"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "cfg-if",
  "commonware-macros",
@@ -1396,7 +1397,7 @@ dependencies = [
 [[package]]
 name = "commonware-resolver"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "bytes",
@@ -1416,7 +1417,7 @@ dependencies = [
 [[package]]
 name = "commonware-runtime"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "axum",
@@ -1454,7 +1455,7 @@ dependencies = [
 [[package]]
 name = "commonware-runtime-macros"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1463,9 +1464,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "commonware-simd"
+version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
+dependencies = [
+ "commonware-macros",
+]
+
+[[package]]
 name = "commonware-storage"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "bytes",
@@ -1488,7 +1497,7 @@ dependencies = [
 [[package]]
 name = "commonware-stream"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -1504,7 +1513,7 @@ dependencies = [
 [[package]]
 name = "commonware-utils"
 version = "2026.11.0"
-source = "git+https://github.com/iverc/commonware-upstream?rev=3119000eb5d7ead83ee0ebc0d35e20812314a859#3119000eb5d7ead83ee0ebc0d35e20812314a859"
+source = "git+https://github.com/iverc/commonware-upstream?rev=0e93722f93a00191d2d8d6021de9c3dc186efd2d#0e93722f93a00191d2d8d6021de9c3dc186efd2d"
 dependencies = [
  "ahash",
  "bytes",

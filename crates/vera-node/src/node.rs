@@ -10,7 +10,7 @@ use commonware_broadcast::buffered;
 use commonware_codec::Encode as _;
 use commonware_consensus::{
     Reporters,
-    marshal::{
+    simplex::marshal::{
         self, Identifier, core::Actor as MarshalActor, resolver::p2p as marshal_resolver,
         standard::Deferred,
     },
@@ -1696,9 +1696,9 @@ pub async fn run_node_with_options(
                 replay_buffer: IO_BUFFER_SIZE,
                 write_buffer: IO_BUFFER_SIZE,
                 page_cache: page_cache.clone(),
-                leader_timeout,
+                leader_timeout: commonware_utils::NonZeroDuration::new_panic(leader_timeout),
                 certification_timeout,
-                timeout_retry,
+                timeout_retry: commonware_utils::NonZeroDuration::new_panic(timeout_retry),
                 fetch_timeout: commonware_utils::NZDuration!(Duration::from_secs(2)),
                 fetch_retry_delay: Duration::from_millis(100),
                 view_retention: ViewDelta::new(10),

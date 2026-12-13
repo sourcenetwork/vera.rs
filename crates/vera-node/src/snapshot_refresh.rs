@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-use commonware_consensus::{marshal::Identifier, types::Height};
+use commonware_consensus::{simplex::marshal::Identifier, types::Height};
 
 use crate::marshal::VeraMarshal;
 

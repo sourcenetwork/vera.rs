@@ -1,7 +1,7 @@
 //! When a lone validator's proposal request waits for a first request.
 
 use super::*;
-use commonware_consensus::marshal::ancestry;
+use commonware_consensus::simplex::marshal::ancestry;
 use commonware_cryptography::Digestible as _;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

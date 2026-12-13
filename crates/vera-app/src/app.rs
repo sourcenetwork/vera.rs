@@ -8,7 +8,9 @@ use std::{
 
 use crate::{ApplicationState, ordered_state::OrderedState};
 use commonware_codec::Read;
-use commonware_consensus::{Handoff, marshal::ancestry::Ancestry, simplex::scheme::EpochCfg};
+use commonware_consensus::{
+    Handoff, simplex::marshal::ancestry::Ancestry, simplex::scheme::EpochCfg,
+};
 use commonware_cryptography::{Digestible as _, certificate::Scheme};
 use commonware_glue::stateful::{Application, Finality, Input, Proposed};
 use commonware_runtime::Clock as _;
@@ -517,7 +519,7 @@ where
 mod processing_failure_tests {
     use super::{StatefulVeraApp, require_validity_decision};
     use crate::{AppError, ApplicationState, NoopSink, StateExecution};
-    use commonware_consensus::marshal::ancestry;
+    use commonware_consensus::simplex::marshal::ancestry;
     use commonware_cryptography::{Digested, Digestible as _};
     use commonware_glue::stateful::{
         Application, Finality,

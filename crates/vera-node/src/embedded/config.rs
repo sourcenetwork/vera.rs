@@ -278,10 +278,12 @@ impl EmbeddedConfig {
         let runtime = commonware_runtime::tokio::Config::default();
         ThreadBudget {
             node: 1,
-            workers: self.worker_threads.unwrap_or(runtime.worker_threads()),
+            workers: self
+                .worker_threads
+                .unwrap_or(runtime.worker_threads().get()),
             max_blocking: self
                 .max_blocking_threads
-                .unwrap_or(runtime.max_blocking_threads()),
+                .unwrap_or(runtime.max_blocking_threads().get()),
             verification: self.verification_threads,
             history: crate::history::BACKGROUND_THREADS,
         }

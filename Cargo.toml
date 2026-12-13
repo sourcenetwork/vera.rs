@@ -72,27 +72,24 @@ vera-genesis = { path = "crates/vera-genesis", version = "=0.3.0" }
 vera-harness = { path = "crates/vera-harness", version = "=0.3.0" }
 vera-test-infra = { path = "crates/vera-test-infra", version = "=0.3.0" }
 
-# Commonware: Commonware's post-quantum stack (head of commonwarexyz/monorepo#6041,
-# df32e88326) plus the Glue entry points Vera needs (per-epoch engine, per-epoch probe
-# verification, plan certificate codecs, boundary from marshal), on the temporary fork
-# branch iverc/commonware-upstream `vera/pq-glue-v2`. Vera 0.3.0 binaries use the
-# qualified fork. Crates.io publication requires a compatible published Commonware.
-commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-cryptography-ml-dsa = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
-commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+# Commonware main at c0a2c46f plus the Vera Glue and handshake extensions.
+# Published Vera crates require a compatible Commonware release.
+commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-cryptography-ml-dsa = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
+commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "0e93722f93a00191d2d8d6021de9c3dc186efd2d" }
 
 orbis-reporting = "=0.0.3"
 
