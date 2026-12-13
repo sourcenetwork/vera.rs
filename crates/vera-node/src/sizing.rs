@@ -10,6 +10,15 @@ use crate::consts::{MESSAGE_RATE, PAGE_CACHE_SIZE};
 /// Requests a state transfer keeps outstanding for each database.
 pub(crate) const TRANSFER_REQUESTS: NonZeroU32 = NZU32!(8);
 
+/// Minimum burst for consensus and term channels on a node with peers.
+///
+/// On a solo validator with a backup (quorum 1), Simplex emits a notarization
+/// certificate and its finalization certificate microseconds apart on the
+/// certificate channel, and votes, resolver traffic, block broadcasts and term
+/// exchanges arrive in sub-millisecond bursts. A burst of one drops the second
+/// message in the same millisecond window.
+pub(crate) const CONSENSUS_BURST: NonZeroU32 = NZU32!(8);
+
 /// Messages a device catching up and the device it asks exchange at once
 /// on the epoch probe: the latest finalization, the epoch's boundary
 /// finalization and its block.
@@ -75,11 +84,35 @@ impl NodeSizing {
     pub(crate) fn probe_rate(self) -> Quota {
         MESSAGE_RATE.allow_burst(self.channel_burst.max(PROBE_MESSAGES))
     }
+
+    /// The rate of the consensus and term channels, for a node with peers.
+    pub(crate) fn consensus_rate(self) -> Quota {
+        MESSAGE_RATE.allow_burst(self.channel_burst.max(CONSENSUS_BURST))
+    }
+
+    /// The per-peer rate limit for `channel`, sized for whether this node has peers.
+    pub(crate) fn channel_rate_for(self, channel: u64, has_peers: bool) -> Quota {
+        if !has_peers {
+            return self.channel_rate();
+        }
+        match channel {
+            crate::BACKFILL_CHANNEL => self.backfill_rate(),
+            crate::HISTORY_CHANNEL => self.transfer_rate(),
+            ch if crate::QMDB_CHANNELS.contains(&ch) => self.transfer_rate(),
+            crate::DKG_PROBE_CHANNEL => self.probe_rate(),
+            crate::VOTE_CHANNEL
+            | crate::CERTIFICATE_CHANNEL
+            | crate::RESOLVER_CHANNEL
+            | crate::BROADCAST_CHANNEL
+            | crate::TERM_CHANNEL => self.consensus_rate(),
+            _ => self.channel_rate(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeSizing, PROBE_MESSAGES, TRANSFER_REQUESTS};
+    use super::{CONSENSUS_BURST, NodeSizing, PROBE_MESSAGES, TRANSFER_REQUESTS};
 
     #[test]
     fn a_transfer_burst_covers_the_requests_a_transfer_keeps_outstanding() {
@@ -102,6 +135,60 @@ mod tests {
         assert_eq!(
             NodeSizing::DAEMON.probe_rate().burst_size(),
             NodeSizing::DAEMON.channel_burst
+        );
+    }
+
+    #[test]
+    fn peer_consensus_and_term_channels_never_use_burst_one_when_peers_exist() {
+        let consensus_and_term = [
+            crate::VOTE_CHANNEL,
+            crate::CERTIFICATE_CHANNEL,
+            crate::RESOLVER_CHANNEL,
+            crate::BROADCAST_CHANNEL,
+            crate::TERM_CHANNEL,
+        ];
+        for channel in consensus_and_term {
+            let rate = NodeSizing::EMBEDDED.channel_rate_for(channel, true);
+            assert_eq!(rate.burst_size(), CONSENSUS_BURST);
+            assert!(rate.burst_size().get() >= 8);
+            assert_eq!(
+                NodeSizing::EMBEDDED
+                    .channel_rate_for(channel, false)
+                    .burst_size(),
+                NodeSizing::EMBEDDED.channel_burst
+            );
+            assert_eq!(
+                NodeSizing::DAEMON
+                    .channel_rate_for(channel, true)
+                    .burst_size(),
+                NodeSizing::DAEMON.channel_burst
+            );
+        }
+        assert_eq!(
+            NodeSizing::EMBEDDED
+                .channel_rate_for(crate::BACKFILL_CHANNEL, true)
+                .burst_size(),
+            NodeSizing::DAEMON.channel_burst
+        );
+        for channel in [
+            crate::HISTORY_CHANNEL,
+            crate::QMDB_CHANNELS[0],
+            crate::QMDB_CHANNELS[1],
+            crate::QMDB_CHANNELS[2],
+            crate::QMDB_CHANNELS[3],
+        ] {
+            assert_eq!(
+                NodeSizing::EMBEDDED
+                    .channel_rate_for(channel, true)
+                    .burst_size(),
+                TRANSFER_REQUESTS
+            );
+        }
+        assert_eq!(
+            NodeSizing::EMBEDDED
+                .channel_rate_for(crate::DKG_PROBE_CHANNEL, true)
+                .burst_size(),
+            PROBE_MESSAGES
         );
     }
 }
