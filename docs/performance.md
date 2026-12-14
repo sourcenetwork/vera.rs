@@ -1,5 +1,12 @@
 # Performance measurements
 
+[Watch the recorded replays](post-quantum-measurements.md#recorded-replays) · [Compare wake latency](post-quantum-measurements.md#one-hundred-wake-ups) · [Run the extended benchmark](post-quantum-measurements.md#run-the-extended-benchmark)
+
+For the 0.3.0 preview see [post-quantum measurements](post-quantum-measurements.md),
+including separate figures for first writes after idle and subsequent
+writes. Repeat capacity qualification with the selected binaries before
+applying older workload budgets to this release.
+
 For the current local operating budgets and their measured margins, see
 [qualified workload and storage envelope](storage-resource-envelope.md).
 It combines completion, verified receipt/read latency, restart, sampled RSS and
