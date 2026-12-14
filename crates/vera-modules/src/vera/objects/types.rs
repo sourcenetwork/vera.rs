@@ -77,6 +77,79 @@ pub struct StoredObject {
     pub revision: Timestamp,
 }
 
+/// The owner-supplied configuration half of a `ZkTicketAuthRecord`. Plain
+/// data, like every other type in this file -- defined here rather than in
+/// `zk_ticket_auth` (which is `runtime`-gated) because `DelegatedOperation`
+/// (`acp::delegated_operation`, not itself `runtime`-gated) and
+/// `vera-client`'s own `zk_ticket_auth` module both need it unconditionally.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZkTicketAuthPayload {
+    /// `C = H(protocol_domain, account_scope, K)`, hex-encoded. Public -- a
+    /// commitment to the owner's secret `K`, never `K` itself.
+    pub owner_secret_commitment: String,
+    /// Identifies the approved ZK proof suite (e.g. "groth16-bls12-381-v1").
+    pub suite_id: String,
+    /// Identifies the approved circuit construction within `suite_id`.
+    pub circuit_version: u64,
+    /// The verifying key, hex-encoded, in the backend's own canonical form.
+    pub verifying_key: String,
+    /// Content-addressed digest (hex) of this configuration's proving
+    /// artifacts, held in artifact storage elsewhere.
+    pub proving_artifacts_digest: Option<String>,
+    /// When true, a redemption against this object must *also* carry and
+    /// independently verify a second, ACP-resolvable identity alongside
+    /// the ticket itself -- see orbis-rs's `docs/zk-ticket-authorization.md`
+    /// and `orbis_zk_ticket_core::ZkTicketAuth::require_acp`. Opaque to
+    /// this module either way, same as every other field here -- the
+    /// chain only stores and returns it, never interprets it. `#[serde(default)]`
+    /// so an already-stored record predating this field (JSON, not
+    /// protobuf -- this struct's own `deny_unknown_fields` only rejects
+    /// *extra* fields, not missing ones) still deserializes, as `false`.
+    #[serde(default)]
+    pub require_acp: bool,
+}
+
+/// The stored ZK ticket-authorization side-record for one object id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZkTicketAuthRecord {
+    pub object_id: String,
+    /// Bumped on every owner-authorized change; absent is revision 0.
+    pub revision: u64,
+    pub payload: ZkTicketAuthPayload,
+}
+
+/// Request to install or update a [`ZkTicketAuthRecord`], as decoded from
+/// the precompile's opaque `bytes request` for `setZkTicketAuth`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetZkTicketAuthRequest {
+    pub object_id: String,
+    /// Compare-and-swap precondition: 0 to install for the first time, or
+    /// the revision the caller believes is current to update it.
+    pub expected_revision: u64,
+    pub payload: ZkTicketAuthPayload,
+}
+
+/// Request to delete a [`ZkTicketAuthRecord`], as decoded from the
+/// precompile's opaque `bytes request` for `retireZkTicketAuth`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireZkTicketAuthRequest {
+    pub object_id: String,
+    pub expected_revision: u64,
+}
+
+/// Store key for `object_id`'s side-record, exposed so clients can issue
+/// certified reads against it directly (see `vera_client::zk_ticket_auth`).
+/// Unconditional for the same reason the types above are: `vera-client`
+/// calls this regardless of whether `vera-modules`'s own `runtime` feature
+/// is enabled for that build.
+pub fn zk_ticket_auth_key(object_id: &str) -> Vec<u8> {
+    format!("orbis/zk_ticket_auth/v1/{object_id}").into_bytes()
+}
+
 #[cfg(feature = "runtime")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

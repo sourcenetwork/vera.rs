@@ -7,9 +7,11 @@
 //! owner-authorized change, retired by deletion. See
 //! `docs/zk-ticket-authorization.md` in orbis-rs.
 
-use serde::{Deserialize, Serialize};
-
-use super::{MAX_OBJECT_RECORD_BYTES, ObjectKind, ThresholdObject, VeraError, VeraModule};
+use super::{
+    MAX_OBJECT_RECORD_BYTES, ObjectKind, RetireZkTicketAuthRequest, SetZkTicketAuthRequest,
+    ThresholdObject, VeraError, VeraModule, ZkTicketAuthPayload, ZkTicketAuthRecord,
+    zk_ticket_auth_key,
+};
 use crate::acp::types::{AccessRequest, Actor, Object, Operation, Subject};
 use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
 use crate::kv_store::ModuleKvStore;
@@ -24,35 +26,9 @@ fn invalid(error: impl std::fmt::Display) -> VeraError {
     }
 }
 
-/// The owner-supplied configuration half of a [`ZkTicketAuthRecord`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ZkTicketAuthPayload {
-    /// `C = H(protocol_domain, account_scope, K)`, hex-encoded. Public -- a
-    /// commitment to the owner's secret `K`, never `K` itself.
-    pub owner_secret_commitment: String,
-    /// Identifies the approved ZK proof suite (e.g. "groth16-bls12-381-v1").
-    pub suite_id: String,
-    /// Identifies the approved circuit construction within `suite_id`.
-    pub circuit_version: u64,
-    /// The verifying key, hex-encoded, in the backend's own canonical form.
-    pub verifying_key: String,
-    /// Content-addressed digest (hex) of this configuration's proving
-    /// artifacts, held in artifact storage elsewhere.
-    pub proving_artifacts_digest: Option<String>,
-    /// When true, a redemption against this object must *also* carry and
-    /// independently verify a second, ACP-resolvable identity alongside
-    /// the ticket itself -- see orbis-rs's `docs/zk-ticket-authorization.md`
-    /// and `orbis_zk_ticket_core::ZkTicketAuth::require_acp`. Opaque to
-    /// this module either way, same as every other field here -- the
-    /// chain only stores and returns it, never interprets it. `#[serde(default)]`
-    /// so an already-stored record predating this field (JSON, not
-    /// protobuf -- this struct's own `deny_unknown_fields` only rejects
-    /// *extra* fields, not missing ones) still deserializes, as `false`.
-    #[serde(default)]
-    pub require_acp: bool,
-}
-
+/// Pure request/record validation, kept beside the chain logic that calls
+/// it even though the types themselves live in `objects::types` (see that
+/// module for why).
 impl ZkTicketAuthPayload {
     fn validate(&self) -> Result<()> {
         if self.suite_id.is_empty() {
@@ -71,43 +47,6 @@ impl ZkTicketAuthPayload {
         }
         Ok(())
     }
-}
-
-/// The stored ZK ticket-authorization side-record for one object id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ZkTicketAuthRecord {
-    pub object_id: String,
-    /// Bumped on every owner-authorized change; absent is revision 0.
-    pub revision: u64,
-    pub payload: ZkTicketAuthPayload,
-}
-
-/// Request to install or update a [`ZkTicketAuthRecord`], as decoded from
-/// the precompile's opaque `bytes request` for `setZkTicketAuth`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetZkTicketAuthRequest {
-    pub object_id: String,
-    /// Compare-and-swap precondition: 0 to install for the first time, or
-    /// the revision the caller believes is current to update it.
-    pub expected_revision: u64,
-    pub payload: ZkTicketAuthPayload,
-}
-
-/// Request to delete a [`ZkTicketAuthRecord`], as decoded from the
-/// precompile's opaque `bytes request` for `retireZkTicketAuth`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RetireZkTicketAuthRequest {
-    pub object_id: String,
-    pub expected_revision: u64,
-}
-
-/// Store key for `object_id`'s side-record, exposed so clients can issue
-/// certified reads against it directly (see `vera_client::zk_ticket_auth`).
-pub fn zk_ticket_auth_key(object_id: &str) -> Vec<u8> {
-    format!("orbis/zk_ticket_auth/v1/{object_id}").into_bytes()
 }
 
 /// Full authority check `set_zk_ticket_auth`/`retire_zk_ticket_auth`
