@@ -525,30 +525,37 @@ of any epoch (boundary 1).
 - `vera-client/tests/mldsa65_successor.rs`
 - the wasm check in CI
 
+### Freshness after an idle period
+
+A finalized header authenticates a revision even when the header is old.
+A native read can renew freshness only after verifying the block and a
+response bound to the epoch commitment, block identifier and fresh nonce.
+The timer includes transit time. A four-member committee needs three
+distinct voters. A home needs the holder authenticated by its current term.
+The RPC status supplies a candidate height and cannot appoint a signer.
+
+The backup checks its authenticated peer, challenge and term before relaying
+the proof. The active device rechecks its hold and head after signing.
+An unanswered challenge cannot refresh the cache. The first certified
+revision after takeover prevents a client from relying on the prior
+holder's signature at the cut. See [the protocol](post-quantum.md#on-demand-proposals)
+and [the regression commands](release-qualification.md#december-15-runtime-checks).
+
 ## 7. Commonware fork pin and storage format
 
 **Supply chain.**
 
-- Every `commonware-*` crate pins
-  `https://github.com/iverc/commonware-upstream` at revision
-  `d3966e7189e9043e3a012eeed133c6c0f32538d4`.
-- The repository is public, a fork of `commonwarexyz/monorepo`, and the
-  revision is on branch `vera/pq-glue-v2`.
-- Above upstream's post-quantum stack (head of `commonwarexyz/monorepo`
-  #6041, `df32e88326`), the revision adds four commits, all in Glue:
-  - each epoch's engine started by an application function;
-  - probe finalizations verified under their epoch's scheme;
-  - state-sync plans opened with a supplied certificate codec;
-  - a boundary served from marshal.
-- `Cargo.lock` records the same revision for every Commonware crate.
-- `deny.toml` denies unknown registries and git sources, and allows only
-  this repository.
-- The Glue commits are not upstream; a release depends only on a published
-  Commonware.
+- On the December 15 integration branch all Commonware packages resolve to
+  `iverc/commonware-upstream` at `f8bbe9195547799ce3435f707c90150271ff3f88`.
+  Check each consumer lockfile using the [release procedure](release-qualification.md#final-integration-run).
+- `deny.toml` permits the Commonware fork and `sourcenetwork/regolith`.
+  The node uses Regolith tag `v0.2.6`.
+- Requalify [epoch selection and synchronization](post-quantum.md#upstream-migration)
+  after a fork refresh. SDK publication requires compatible registry packages.
 
 **Storage format.**
 
-- `STATE_LAYOUT_VERSION` is 3 (`vera-backend/src/native.rs:167`).
+- `STATE_LAYOUT_VERSION` is 3 (`vera-backend/src/native.rs`).
 - A 2026.10 directory carries layout 2 in `native-genesis.bin` or
   `native-genesis.intent`. It is refused with `UnsupportedVersion` before
   any journal opens, and nothing in it changes.
@@ -807,8 +814,8 @@ its boundary is.
   staging and for genesis transport keys, cleared when the validator is
   removed), and a key bound to the identity that is not its current key is
   refused.
-- **The fork pin.** The Glue commits under the pin are not upstream. A
-  release takes no git source.
+- **The fork pin.** Source builds use the exact tested revision. The SDK
+  release must resolve its production dependencies from the registry.
 - **Verifiers that hold a term.** `VeraClient` holds the newest term
   certificate it verified (or one the caller gives it with `hold_term`), its
   certified reads refuse a revision of that term signed by another device

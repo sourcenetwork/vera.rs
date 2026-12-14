@@ -6,6 +6,9 @@ anchors used to authenticate that evidence.
 
 ## Installation
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
 vera-permission = "0.3.0"

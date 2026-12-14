@@ -85,7 +85,9 @@ stops:
   validators. There is no leader prediction.
 - **RPC:** the `vera-jsonrpc` server over the live committed state (below).
 - **Watchdog:** a finality stall stops the node only while it is connected to
-  enough peers for a voting quorum, or is the only validator. The peer count
+  enough peers for a voting quorum, or is the only validator. After activation,
+  demand-driven idle time is excluded while the request pool is empty
+  and no transition is due. The peer count
   in `vera_nodeStatus` is sampled from the network's connection metric.
 - **Backups:** `NodeOptions::backup` runs the same actors under a network key
   that is in no committee: a verify-only scheme, an observing reshare actor,
@@ -561,9 +563,11 @@ the creating device votes under an ML-DSA-65 voter key it generates, and a tripp
 stops the node without exiting the host. `stop` holds back new proposals and
 waits up to two seconds for proposed blocks to finalize, so the next start
 does not wait out a view. A lone validator waits for a first
-request before proposing, with a ten-second heartbeat. The wait runs before the
+request before proposing, with a ten-second heartbeat by default. With
+`demand_driven` enabled, see [the activation and freshness rules](docs/post-quantum.md#on-demand-proposals).
+A new holder certifies the first successor revision even without a write. The wait runs before the
 proposal request reaches the stateful actor, so a block's finality evidence is
-published as it finalizes. The first proposal after a start does not wait, and
+published as it finalizes. In heartbeat mode the first proposal after a start does not wait, and
 a solo genesis lifts the five-second limit on timestamp steps so an idle or
 paused deployment stays on the clock. `EmbeddedConfig::thread_setup` runs on the node
 thread before its runtime is built, so every node thread is created afterwards
@@ -1040,7 +1044,9 @@ cargo fmt                    # format
 
 ## Development Principles
 
-Vera has not been deployed live. Releases start with fresh state; do not retain
+Preserve stable 0.2.x homes. Test 0.3.0 on a separate directory until the
+[upgrade path](docs/post-quantum.md#upgrading-a-persistent-02x-home) passes
+transfer, proof, restart and rollback checks. Do not retain
 obsolete APIs, build markers or migration scaffolding for development formats.
 Current backup/recovery support and malformed-state validation remain required.
 

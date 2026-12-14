@@ -10,6 +10,9 @@ every target the crate builds for, `wasm32-unknown-unknown` included.
 
 ## Installation
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
 vera-domain = "0.3.0"

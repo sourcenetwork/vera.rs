@@ -7,12 +7,15 @@ The host calls its JSON-RPC methods in-process instead of over a socket.
 It hosts a single-validator deployment. Adding validators to an
 embedded deployment and changing its membership are not implemented. Other
 devices of the account can follow the deployment as
-[backups](#backup-devices), which validate nothing.
+[backups](#backup-devices). Backups follow certified history and do not vote.
 
 ## Starting a node
 
 ```rust
-let genesis = SoloGenesis { chain_id, operators, devices, timestamp, policies };
+let genesis = SoloGenesis {
+    chain_id, operators, devices, timestamp, policies,
+    sealed_bulletin: false,
+};
 let node = EmbeddedNode::start(EmbeddedConfig::new(data_dir, genesis, p2p_listen)).await?;
 let status: NodeStatus = node.rpc().call_empty("vera_nodeStatus").await?;
 node.stop().await?;
@@ -40,6 +43,9 @@ holder of that lock alone that arrives in between is waited for instead.
 ## Deployment identity
 
 `SoloGenesis` fixes the deployment when its directory is first used:
+
+- `sealed_bulletin` opts the deployment into [sealed namespaces](sealed-bulletin.md).
+  Pass the original setting on reopen.
 
 - `operators` is the administrator: the account's administrative policy. It,
   not a device's key, is the authority for administrative
@@ -1124,6 +1130,13 @@ comparable with the table under [Proposal pacing](#proposal-pacing).
 
 ## Proposal pacing
 
+The 0.3.0 DefraDB integration enables demand-driven operation for active
+devices and backups without an external RPC listener. The standalone
+embedded configuration still defaults to heartbeats. After a handoff,
+the new holder finalizes one revision above the certified cut even if
+there are no client requests. Waiting at the cut can leave pending
+operations unable to reconcile against the new term.
+
 `EmbeddedConfig::pacing` controls how the lone validator paces proposals. The
 default has two parts:
 
@@ -1136,7 +1149,7 @@ default has two parts:
 
   Keep the heartbeat for header-only clients. A client that verifies state against
   finalized headers refuses a state older than its freshness limit, which is
-  30 seconds in Backbone's light client. The wait runs before the proposal
+  30 seconds by default in `vera-light-client`. The wait runs before the proposal
   request reaches the actor that processes finalization, so a block's header,
   light block and current evidence are published as it finalizes, tens of
   milliseconds after it is proposed. With the 10 s default an idle node's

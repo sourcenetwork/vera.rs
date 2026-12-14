@@ -14,8 +14,8 @@ reader key is listed only with the device's own Ed25519 proof that it
 accepts the key.
 
 This is a preview line. It runs on a temporary Commonware fork pin (see
-[Commonware pin](#commonware-pin)); a release depends only on a published
-Commonware.
+[Commonware pin](#commonware-pin)); publishing the SDK requires compatible
+Commonware registry packages.
 
 ## Finality schedule
 
@@ -482,12 +482,21 @@ cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
+The December 15 integration uses [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
+across Vera, DefraDB and Gents. Its package version alone cannot identify the
+required code. The fork retains the DKG used by this build and the epoch and
+certificate handling needed for synchronization. Compare the patch set with
+upstream at each refresh and test a candidate separately before updating
+all consumers. See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
+
+### Earlier development pins
+
 The earlier development build pinned every `commonware-*` crate on
 `https://github.com/iverc/commonware-upstream` at revision `d3966e7189`.
 That was Commonware's
 post-quantum stack (`commonwarexyz/monorepo` #6026 to #6041 with #6048 to
 #6050, head `df32e88326`, package version 2026.11.0) plus four Glue commits
-Vera needs and upstream does not carry yet:
+that Vera needed at that revision:
 
 | Upstream stack | Fork commits (Glue only) |
 | --- | --- |
@@ -496,19 +505,11 @@ Vera needs and upstream does not carry yet:
 | `either` marshal across two schemes, scoped certificate decoding | state-sync plans opened with a supplied certificate codec |
 | | a boundary served from marshal while the plan never reached it |
 
-The fork changes no wire or storage format. `deny.toml` allows only this git
-source.
-
 ### Upstream migration
 
-As of December 10, Commonware `main` includes
-[ML-DSA signatures and the Simplex scheme](https://github.com/commonwarexyz/monorepo/pull/6027),
-[generic SAKE key exchange](https://github.com/commonwarexyz/monorepo/pull/6030),
-and [ML-KEM](https://github.com/commonwarexyz/monorepo/pull/6031).
-[SAKE V2](https://github.com/commonwarexyz/monorepo/pull/6033) is open,
-[`sake::Multi`](https://github.com/commonwarexyz/monorepo/pull/6035) remains a
-draft, and [the migration example](https://github.com/commonwarexyz/monorepo/pull/6041)
-is also in draft. The latest published Commonware version is `2026.11.0`.
+Compare the candidate against the exact source revisions in `Cargo.lock`.
+Check SAKE V2, suite selection, DKG and epoch-aware synchronization before
+removing fork changes. The package version does not establish compatibility.
 
 1. Keep the last qualified fork revision pinned while testing a refresh.
 2. Track current `main` and the relevant post-quantum stack. Audit each
@@ -520,7 +521,7 @@ is also in draft. The latest published Commonware version is `2026.11.0`.
    release before publishing the crates.
    See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
 
-The December 10 refresh candidate is fork commit
+The December 10 refresh candidate was fork commit
 [`3119000e`](https://github.com/iverc/commonware-upstream/commit/3119000eb5d7ead83ee0ebc0d35e20812314a859).
 It integrates Commonware main `33e0932c`, lookup and connection replacement
 `046f4fdf` from #6050, and discovery and multi-era certificates `0f9b09c3`
@@ -592,13 +593,17 @@ with the original directory intact.
 Set `demand_driven = true` at the top level of each validator's config for
 an experimental deployment. Embedded hosts use the same field on their
 configuration. Leave it disabled for clients that expect periodic headers.
-The option takes effect after the first two ML-DSA heights. It does not
+The option takes effect once the activation boundary and the following
+revision have finalized. It does not
 change BLS deployments, voting thresholds, or the validity of blocks
 proposed by peers running different configurations.
 
 A proposer waits for a request outside the pending ancestry. A staged solo
 replacement or approved future voter or transport directory keeps proposals
-moving until the transition takes effect. The finality watchdog excludes
+moving until the transition takes effect. A newly certified holder
+also finalizes the revision immediately above its cut before waiting.
+The previous holder signed the cut, so its receipt alone cannot demonstrate
+that the new term is serving requests. The finality watchdog excludes
 time with no pending requests or scheduled transition. Simplex can still
 exchange timeout votes and write consensus journals during idle periods.
 Measure directory growth separately from the number of new blocks.
@@ -614,6 +619,17 @@ signatures suffice in a four-voter committee. For a home only the certified
 holder counts. The freshness interval starts when the challenge is issued.
 Reading the same certificate again cannot extend it. Retry from a newer
 verified height if the deployment advanced while responses were in flight.
+
+For an embedded home, use `HeaderChain::refresh_local_home` with a followed
+schedule. A backup relays the nonce on its authenticated term connection.
+The holder checks its authority and certified tip. The backup checks the
+responding peer, term and challenge, and the client verifies the holder's
+signature. An offline holder cannot renew an expired decision.
+
+The integration build of DefraDB enables this for embedded active devices
+and backups without an external RPC listener. Keep heartbeats for header-only
+clients. See [latency after idle](post-quantum-measurements.md#does-the-first-write-delay-recur)
+before tuning the leader timeout. The longer timeout is experimental.
 
 Run the local four-validator regression with a matching daemon:
 

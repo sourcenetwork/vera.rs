@@ -1,5 +1,11 @@
 # Consensus membership
 
+This page describes the operator-managed validator registry. For
+ML-DSA finality, a registry entry alone cannot authorize a signature.
+Verify the [certified voter directory](post-quantum.md#finality-schedule)
+for the revision's epoch. A home instead has one certified
+[active device](active-term.md) and backups.
+
 Consensus membership changes are native signed submissions to the validator
 registry, authorized by ACP. A rejected command consumes its submission sequence
 and leaves membership unchanged. A member record that does not read back aborts

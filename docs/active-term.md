@@ -946,8 +946,8 @@ still accepts a state at), it asks every device of the account whose address
   own, a newest block dated after the local clock, or a clock set back
   cannot show it is fresh, and asks.
 - The device asks before it builds a block and again when the block is
-  built, before consensus sees it: an idle proposer waits up to the heartbeat
-  for a first request, and a machine can sleep inside that wait.
+  built, before consensus sees it. The wait for a request can outlast the
+  freshness window, and a machine can sleep inside that wait.
 - A device that stays awake asks in the background once every freshness
   window, without holding its proposals back for the answer. Two devices
   that validated while they could not reach each other, after a partition or
@@ -1024,7 +1024,7 @@ still accepts a state at), it asks every device of the account whose address
   certificates since the asker's term: holding is enough to stop the fork,
   and the host resolves it with a certificate the device can verify; see
   [Settling a contest](#settling-a-contest).
-- With no answer the device proposes. An idle deployment's heartbeat keeps
+- With no answer the device proposes. In heartbeat mode the periodic block keeps
   its newest block inside the window, so the check before a proposal runs
   only once after a device starts or wakes; the background check runs every
   window. A device restarted with every other device out of reach therefore
@@ -1045,6 +1045,10 @@ blocks, and each verifies under a key the epoch's committee lists: two
 certified blocks exist at one height. The fork stops growing once they reach
 each other, and its blocks are dropped from the device that follows. Preventing it takes a lease and an always-on
 voter, which this version does not have.
+
+In [demand-driven mode](post-quantum.md#on-demand-proposals), the first
+revision after a switch certifies the new holder. A later read can renew
+freshness through a signed challenge without producing another block.
 
 ### Settling a contest
 

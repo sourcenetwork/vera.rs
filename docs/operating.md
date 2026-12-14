@@ -9,8 +9,9 @@ relationship between consensus, operator-managed membership, and ACP.
 
 ## Deployment
 
-Use the [qualified native source set](native-qualification-20261014.md#native-consumer-checks) when
-reproducing the current consumer checks. Its evidence and outstanding gates are
+Use the [candidate checklist](release-qualification.md#final-integration-run)
+for current consumer checks. The [October source set](native-qualification-20261014.md#native-consumer-checks)
+reproduces the earlier measurements. Its evidence and outstanding gates are
 explicit; green integration checks alone do not establish production readiness.
 
 A network needs one `genesis.json` shared by all nodes, one validator key and
@@ -249,8 +250,7 @@ Checksums detect corruption; they do not authenticate the publisher.
 This artifact targets Linux x86-64 GNU on Ubuntu 24.04. It is dynamically linked;
 use a compatible runtime with the required system libraries. It does not include
 configuration, genesis, keys or validator state. Every node build uses Regolith
-history. Releases start with fresh state; incompatible development data is
-unsupported.
+history. Incompatible development data is unsupported.
 Archive timestamps, owners and member ordering are fixed, so packaging the same
 binary and provenance produces the same bytes. Packaging alone does not establish
 reproducible compilation or qualify an older runtime environment.
@@ -400,6 +400,10 @@ genesis record alongside finalized history is rejected. Restore a complete compa
   operator changes. The check runs every 30 seconds. The timer starts after
   startup has validated finalized history, so the length of that scan does not
   count as a stall; journal alignment and query-state hydration that follow do.
+  [On-demand proposals](post-quantum.md#on-demand-proposals) pause the stall
+  timer when no request or transition is pending after activation. A flat
+  height alone does not identify a failed node. Check pending requests,
+  peer connectivity and the ability to refresh a verified head.
   Multi-validator stalls
   have been exercised in unit tests only, not qualified on a deployment. Snapshot
   initialization has its separate deadline; supervised restart does not guarantee recovery.
@@ -737,7 +741,8 @@ of the RPC endpoint.
 Orbis selects authorization and bulletin adapters
 through the existing traits; its normal native images exclude diagnostic features.
 
-Vera has not been deployed live. The release starts with a fresh deployment.
+For an existing home, follow the [storage compatibility checks](post-quantum.md#upgrading-a-persistent-02x-home).
+For a new deployment, start with a separate directory.
 Provision a new deployment identity and root, matching consensus trust, fresh worker
 journals and the corresponding application state. Signed requests, ring state and
 ciphertexts from development deployments are not release state. After deployment,

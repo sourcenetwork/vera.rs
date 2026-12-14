@@ -552,3 +552,27 @@ PQ_QUIET_DEFAULT_TERMS=1 PQ_QUIET_SECONDS=33 PQ_QUIET_LEADER_MS=3500 \
   --test pq_dissemination_load idle_quorum_with_offline_validator \
   -- --ignored --exact --nocapture
 ```
+
+### Idle traffic with default leader terms
+
+On 15 December 2026 we repeated the four-validator loopback test above
+with `PQ_QUIET_DEFAULT_TERMS=1` on both runs. This selects 16-view terms
+and 128-block epochs. The debug daemon was built from `149083f16a`
+and the test harness from `73015e27bf`. Both runs held height 385 for
+185 seconds, rejected insufficient witnesses, refreshed a verified read
+without advancing height, finalized the write and completed scheduled rotation.
+
+Each row uses five consecutive 30-second intervals per validator at the
+idle height. Rates are per validator. The last column is one observation.
+
+| Leader / notarization timeout | Nullifications/s | Runtime writes/s | Outbound/s | First write to all four |
+| --- | ---: | ---: | ---: | ---: |
+| 500 / 1,000 ms | 1.85 | 37,820 B | 73,915 B | 677 ms |
+| 3,500 / 4,000 ms | 0.28–0.29 | 5,734–5,871 B | 11,231–11,498 B | 504 ms |
+
+Across all four validators the longer timers reduced both byte counters
+by 84.7% over the sampled intervals. History WAL size stayed constant in
+both runs. Retained storage growth needs a longer measurement. Keep the
+current timers until repeated pauses with an offline leader establish the
+tail latency cost of waking up. The burst results above show why one
+successful wake-up is insufficient.

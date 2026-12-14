@@ -8,6 +8,13 @@ The first-release scope below separates package publication from the later
 
 ## Vera 0.3.0 post-quantum candidate
 
+Repeat the [idle and burst tests](post-quantum-measurements.md#idle-traffic-with-default-leader-terms)
+on the pinned build with current timeouts. Require a verified read after
+freshness expires without routine empty blocks, then a successful first
+write and scheduled rotation. Report wake-up latency separately from
+subsequent writes with all validators online and with one offline.
+Measure retained disk over 24 hours separately from runtime I/O.
+
 The release record must identify the exact Commonware fork revision,
 the Vera, DefraDB, and Gents revisions, and the signed ACP and encrypted
 bulletin results. Acceptance requires a fresh two-device home, a certified
@@ -29,6 +36,29 @@ post-quantum measurements workflow on the selected release ref. Record both
 successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
 digest of the daemon used for the measurements.
+
+### December 15 runtime checks
+
+The integration branch `iverc/pq-runtime-20261214` uses Vera `149083f16a`,
+DefraDB `06aa17200831`, Gents `c2ec240c79e4` and Commonware `f8bbe9195547`.
+Vera `73015e27bf` adds the [burst measurement](post-quantum-measurements.md#does-the-first-write-delay-recur)
+without changing the runtime. Local checks covered single-device restart,
+backup ACP reads past expiry, admission, recovery of a voided registration
+exactly once and the first certified revision after takeover. A four-node
+run also covered one offline validator, catch-up and rotation. Repeat the
+full deployment checks below on the exact release artifacts.
+
+Run these focused checks from their respective workspaces.
+
+```sh
+# Vera
+cargo test --locked -p vera-node --features post-quantum --test embedded_backup a_backup_obtains_a_fresh_holder_witness_after_idle -- --exact
+cargo test --locked -p vera-node --features post-quantum --test embedded_term demand_driven_takeover_certifies_the_new_term_before_any_client_write -- --exact
+# DefraDB
+cargo test --locked -p vera-embedded --features node --test hosted_node -- backup idle_local
+# Gents
+cargo test --locked -p gents-store --features vera --lib embedded_vera::tests::switching
+```
 
 ### Development qualification on the pinned source
 

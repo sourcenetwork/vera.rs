@@ -296,6 +296,12 @@ can be sealed to the reader keys of listed devices
 whose storage formats differ from Commonware 2026.10. See
 [post-quantum](post-quantum.md).
 
+With [on-demand proposals](post-quantum.md#on-demand-proposals), a read can
+renew freshness at an unchanged certified height. A committee client gathers
+distinct voter responses. In a home, the certified holder signs the response,
+including when a backup forwards the challenge. The first revision above a
+handoff cut establishes the new holder before the home can pause again.
+
 ## Snapshot recovery
 
 ```mermaid

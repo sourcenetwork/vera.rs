@@ -1,8 +1,10 @@
 # vera-e2e
 
 End-to-end integration tests. Each test stands up a real multi-node `verad`
-cluster (BFT consensus needs ≥4 nodes) and drives it over JSON-RPC with native
-BLS requests (`vera_sendNativeTx`).
+cluster and drives it over JSON-RPC with native BLS or enrolled hybrid
+requests (`vera_sendNativeTx`). The four-validator
+[on-demand tests](../../docs/post-quantum-measurements.md#does-the-first-write-delay-recur)
+exercise idle reads, loss of one validator, catch-up and key rotation.
 
 ## Required pre-build
 

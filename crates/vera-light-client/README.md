@@ -8,6 +8,9 @@ Consumers previously took this crate from the Backbone repository as
 
 ## Installation
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
 vera-light-client = "0.3.0"
@@ -17,7 +20,7 @@ A consumer that keeps its `acp_light_client` imports can rename the package:
 
 ```toml
 [dependencies]
-acp_light_client = { package = "vera-light-client", version = "0.2.0" }
+acp_light_client = { package = "vera-light-client", version = "0.3.0" }
 ```
 
 ## Behaviour
@@ -86,6 +89,15 @@ Header synchronization uses `vera_subscribeHeaders` and accepts `vera_header`
 notifications only for the acknowledged subscription ID. The acknowledgement
 must arrive within ten seconds. Notifications still require independent finality
 verification before they can advance cached state.
+
+### Refreshing a quiet deployment
+
+With the `post-quantum` feature, a native client can call `HeaderChain::refresh_head` with an independently
+verified epoch and validator transports. A home with a followed schedule
+can call `refresh_local_home` through its local node, including a backup.
+The client checks the certified block and a fresh challenge response.
+If it cannot verify the required quorum or holder, keep the decision expired.
+Replaying a header does not renew its lifetime.
 
 ## Following an ML-DSA finality transition
 

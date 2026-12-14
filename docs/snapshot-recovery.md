@@ -1,5 +1,10 @@
 # Snapshot recovery
 
+Use this procedure between compatible builds of one deployment. Snapshot
+catch-up cannot convert a 0.2.x data directory to the 0.3.0 layout. See
+[upgrade checks](post-quantum.md#upgrading-a-persistent-02x-home) before
+changing storage versions.
+
 An admitted member can request initial snapshot catch-up by adding this section
 to its node configuration. Genesis, the member's identity and its bootstrap peer
 configuration must already be provisioned.

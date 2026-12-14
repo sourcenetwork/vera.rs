@@ -277,8 +277,9 @@ data.
 ### Adding a component
 
 A release that adds an execution path, state or block fields takes new
-versions; releases start with fresh state, so no reader of an earlier version
-is kept.
+versions. Document which historical proofs remain verifiable and test
+[storage migration](post-quantum.md#upgrading-a-persistent-02x-home)
+separately before upgrading an existing deployment.
 
 - A block that gains, loses or reorders a field raises `BLOCK_FORMAT_VERSION`.
 - A partition set that changes raises `STATE_LAYOUT_VERSION` and names the new

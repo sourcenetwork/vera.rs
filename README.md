@@ -19,6 +19,16 @@ for permission evaluation, and Commonware QMDB for authenticated state. History
 uses Regolith with synchronous durable writes. Application threshold
 protocols and secrets remain separate from consensus.
 
+## Choosing a release
+
+Keep existing 0.2.x homes on Commonware 2026.10.0. The 0.3.0 preview uses
+different storage and proof formats. See the [migration checks](docs/post-quantum.md#upgrading-a-persistent-02x-home)
+before testing on a copy. Keep the original directory intact.
+
+The preview supports [on-demand proposals](docs/post-quantum.md#on-demand-proposals).
+A quiet home can verify a fresh read without adding a block. Consensus messages
+and journal writes can continue. See the [idle measurements](docs/post-quantum-measurements.md#demand-driven-finality-after-activation).
+
 ## Guides
 
 - [Architecture and flows](docs/architecture.md)
@@ -50,7 +60,7 @@ The fixed and growing resource profiles passed; their measurements do not imply
 a hard RAM ceiling for arbitrary datasets. The
 [first-release checklist](docs/release-qualification.md#first-release-crates-and-daemon-artifacts)
 covers package publication and automated releases. The pending Commonware DKG
-boundary retry, unmerged Orbis service qualification and
+boundary retry, Orbis service qualification on the selected release and
 [four-host WAN test](docs/wan-gates.md) are follow-up work.
 Earlier unexplained readiness/read failures
 retain their documented limits; later passing checks do not establish their cause.

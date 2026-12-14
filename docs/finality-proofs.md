@@ -1,8 +1,14 @@
 # Finality proofs
 
 `vera_getLightBlock(height)` returns the requested revision with evidence that
-it is finalized. Verify it with `vera_domain::verify_light_block` and the
-consensus public key from authenticated deployment configuration.
+it is finalized. For BLS finality, use `vera_domain::verify_light_block`
+with the consensus public key from authenticated deployment configuration.
+Across activation, use `FinalityTrust::finalized_block` with the verified
+[epoch schedule](post-quantum.md#finality-schedule). Home clients also
+check the certified holder. A valid proof may be old. For a quiet deployment
+use a [fresh challenge](post-quantum.md#on-demand-proposals) before
+relying on the head for a current decision.
+
 Every request takes one of the eight shared proof slots while it looks in the
 finalization cache and assembles a cached response. A revision absent from the
 cache is then read from durable history under a history-read slot, with the
@@ -26,7 +32,7 @@ revision returns -32006 with `retryable: true` and the `height`;
 All displayed fields, including `height`, `epoch`, `timestamp` and state roots,
 describe the requested revision. Verification checks those fields against its
 canonical bytes, follows contiguous heights and parent hashes, and verifies
-the final descendant's threshold certificate against the configured key. It
+the final descendant's certificate under the trusted scheme for its epoch. It
 returns the requested revision's roots. A newer descendant does not refresh
 the requested revision's timestamp or change which state a record proof must
 authenticate.
@@ -36,7 +42,7 @@ certificate signs the same canonical digest while its proposal view and parent
 view advance. The verifier accepts this when the certified revision carries
 next-epoch information, the certificate stays in the same epoch, and the parent
 view lies between the original view (inclusive) and the certificate view
-(exclusive). Threshold signature verification remains mandatory. This applies
+(exclusive). Certificate verification remains mandatory. This applies
 to both direct proofs and the last descendant; consumers need the updated
 shared verifier to accept these certificates.
 

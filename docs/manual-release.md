@@ -10,6 +10,11 @@ test harnesses and development tools are not published as crates.
 Publish the SDK crates in dependency order so consumers can resolve the
 selected version. Every validator of a deployment must run the same version.
 
+Keep the 0.2.x branch on Commonware 2026.10.0. Before offering an upgrade
+of an existing home, complete the [storage transfer and rollback checks](post-quantum.md#upgrading-a-persistent-02x-home).
+The 0.3.0 integration pin is for source builds. Verify the registry graph
+before publishing the SDK.
+
 `0.2.0` is not compatible with `0.1.x`, on the wire or on disk:
 
 - **Native only.** EVM execution, EVM transactions and every `eth_*`, `net_*`
