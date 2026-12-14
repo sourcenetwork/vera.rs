@@ -984,11 +984,12 @@ the device's Ed25519 `ReaderPossessionScope` signature over genesis,
 namespace, admission and key digest, refused as `InvalidProof` otherwise
 (docs/sealed-bulletin.md).
 
-Commonware is pinned by revision to the temporary fork branch `vera/pq-glue-v2`
-of `iverc/commonware-upstream` (the post-quantum stack, head of
-commonwarexyz/monorepo#6041, plus four Glue commits: per-epoch engine,
-per-epoch probe verification, plan certificate codecs, boundary from
-marshal). `deny.toml` allows only that git source. Its storage, proof and
+The 0.3 candidate pins `iverc/commonware-upstream` at revision
+`f8bbe919`. It retains the epoch-specific Glue and certificate handling
+and includes runtime shutdown, SIMD CRC and test registration fixes
+through upstream #6223. Upstream #6221 removed the DKG module Vera uses.
+Regolith uses the v0.2.6 tag. These are the two allowed Git sources.
+Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
 consumer move together on fresh state. A release depends only on a published
 Commonware. Falcon-512 is not on this line.
