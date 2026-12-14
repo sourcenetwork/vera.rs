@@ -516,3 +516,39 @@ for timeout in 500 3500; do
     --test pq_dissemination_load idle_quorum -- --ignored --exact --nocapture
 done
 ```
+
+### Does the first-write delay recur?
+
+The debug daemon at `149083f16a` ran three bursts of 32 hybrid-signed ACP
+policy creations each. Every burst followed 33 seconds without writes.
+The same four local processes used 128-block epochs and the default 16-view
+terms. In the outage runs the fourth validator stayed down across all bursts,
+then recovered the last receipt before key rotation. Each run passed recovery
+(where applicable) and rotation.
+
+Elapsed time starts at submission of a pre-signed request and ends when all
+online validators serve successful receipts, polled every 20 ms. The next
+request waits for that result. The first burst followed a verified read.
+The next two resumed directly from idle. All times below are milliseconds.
+
+| Online | Leader / notarization | First write of each burst | Other 93 median | p95 | Max |
+| --- | --- | --- | ---: | ---: | ---: |
+| 4/4 | 3500 / 4000 | 347, 514, 385 | 328 | 384 | 429 |
+| 3/4 | 3500 / 4000 | 286, 2742, 481 | 298 | 331 | 374 |
+| 3/4 | 500 / 1000 | 422, 484, 547 | 293 | 366 | 1085 |
+
+The longest delay occurred after the second idle period with no restart.
+These three samples per configuration cannot establish how often it occurs.
+The earlier idle byte measurements used shorter terms. Measure both traffic
+and tail latency under the deployment's actual leader schedule before tuning.
+
+Set `VERAD_BINARY` and run the following for each timeout. To run with
+all validators online, replace the exact test name with `idle_quorum`.
+
+```sh
+PQ_QUIET_DEFAULT_TERMS=1 PQ_QUIET_SECONDS=33 PQ_QUIET_LEADER_MS=3500 \
+  PQ_QUIET_WRITES=96 PQ_QUIET_BURST=32 \
+  cargo test --locked -p vera-e2e --features post-quantum \
+  --test pq_dissemination_load idle_quorum_with_offline_validator \
+  -- --ignored --exact --nocapture
+```

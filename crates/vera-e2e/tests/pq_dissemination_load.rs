@@ -27,7 +27,6 @@ use vera_genesis::HybridCommandKey;
 
 const DEPLOYMENT: u64 = 9131;
 const VALIDATORS: usize = 4;
-const EPOCH_LENGTH: u64 = 64;
 const SIGNERS: [usize; 3] = [1, 8, 32];
 /// Hybrid signers take the ML-DSA seeds 1 to this count.
 const HYBRID_SIGNERS: u8 = 32;
@@ -86,6 +85,20 @@ async fn run_cluster(demand: bool, outage: bool) {
             mldsa65_public_key: hex::encode(account.mldsa.as_ref().unwrap().public_key()),
         })
         .collect();
+    let (simplex, epoch_length) = if demand && std::env::var_os("PQ_QUIET_DEFAULT_TERMS").is_some()
+    {
+        // Four participants need at least four leader slots in the DKG window.
+        (vera_domain::SimplexParameters::default(), 128_u64)
+    } else {
+        (
+            vera_domain::SimplexParameters {
+                term_length: 2,
+                optimistic_views: 1,
+                ..Default::default()
+            },
+            64,
+        )
+    };
     let builder = TestCluster::builder()
         .nodes(VALIDATORS)
         .chain_id(DEPLOYMENT)
@@ -93,12 +106,8 @@ async fn run_cluster(demand: bool, outage: bool) {
         .genesis(
             GenesisBuilder::new()
                 .operators(administration::operators())
-                .blocks_per_epoch(EPOCH_LENGTH)
-                .simplex(vera_domain::SimplexParameters {
-                    term_length: 2,
-                    optimistic_views: 1,
-                    ..Default::default()
-                }),
+                .blocks_per_epoch(epoch_length)
+                .simplex(simplex),
         )
         .node_initializer(move |dir, _| {
             if demand {
@@ -141,7 +150,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         use vera_light_client::{AcpLightClient, FreshnessPolicy, HttpWsTransport};
         cluster
             .observe(Duration::from_millis(100))
-            .wait_for_height(EPOCH_LENGTH, deadline)
+            .wait_for_height(epoch_length, deadline)
             .await
             .unwrap();
         let boundary = activation::activate(
@@ -149,14 +158,14 @@ async fn run_cluster(demand: bool, outage: bool) {
             &keys,
             DEPLOYMENT,
             &trusted,
-            EPOCH_LENGTH,
+            epoch_length,
             deadline,
         )
         .await;
         let height = boundary + 2;
         let checkpoint = Mldsa65Checkpoint {
             genesis: BlockId(genesis),
-            epoch: height / EPOCH_LENGTH,
+            epoch: height / epoch_length,
             scheme: CommitteeScheme::MlDsa65,
             validators: keys
                 .participants()
@@ -173,7 +182,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         };
         let epoch = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
         let trust =
-            Mldsa65TransitionTrust::new(trusted, epoch.clone(), EPOCH_LENGTH.try_into().unwrap());
+            Mldsa65TransitionTrust::new(trusted, epoch.clone(), epoch_length.try_into().unwrap());
         let acp = AcpLightClient::with_transition(
             std::sync::Arc::new(
                 HttpWsTransport::new(&url, &url.replacen("http://", "ws://", 1)).unwrap(),
@@ -255,30 +264,44 @@ async fn run_cluster(demand: bool, outage: bool) {
         .await
         .unwrap();
         assert_eq!(client.block_number().await.unwrap(), height);
-        let request = load::sign(&mut hybrid[..1], 1, &context, "after-idle-")
-            .pop()
-            .unwrap();
-        let started = std::time::Instant::now();
-        let hash = client.send_native_tx(&request).await.unwrap();
-        cluster
-            .observe(Duration::from_millis(50))
-            .wait_for_height(height + 1, Duration::from_secs(10))
+        // Keep a single write outstanding so batching cannot hide a view change.
+        let count = setting("PQ_QUIET_WRITES", 1);
+        assert!((1..epoch_length - height % epoch_length - 1).contains(&count));
+        let requests = load::sign(&mut hybrid[..1], count as usize, &context, "after-idle-");
+        let clients: Vec<_> = (0..live)
+            .map(|i| VeraClient::new(cluster.node(i).rpc_url()))
+            .collect();
+        let burst = setting("PQ_QUIET_BURST", count);
+        assert!(burst > 0);
+        let mut last_hash = None;
+        for (index, request) in requests.iter().enumerate() {
+            if index != 0 && (index as u64).is_multiple_of(burst) {
+                let tip = client.block_number().await.unwrap();
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                assert_eq!(client.block_number().await.unwrap(), tip);
+            }
+            let started = std::time::Instant::now();
+            let hash = client.send_native_tx(request).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                for peer in &clients {
+                    loop {
+                        if let Some(receipt) = peer.get_transaction_receipt(hash).await.unwrap() {
+                            assert!(receipt.success);
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            })
             .await
-            .unwrap();
-        for i in 0..live {
-            let peer = VeraClient::new(cluster.node(i).rpc_url());
-            assert!(
-                peer.get_transaction_receipt(hash)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .success
+            .expect("all live validators serve the finalized receipt");
+            eprintln!(
+                "live={live} write={index} elapsed_ms={}",
+                started.elapsed().as_millis()
             );
+            last_hash = Some(hash);
         }
-        eprintln!(
-            "{live} validators received first write in {:?}",
-            started.elapsed()
-        );
+        let hash = last_hash.unwrap();
         if outage {
             cluster.restart_node(live).unwrap();
             let recovered = VeraClient::new(cluster.node(live).rpc_url());
@@ -294,9 +317,9 @@ async fn run_cluster(demand: bool, outage: bool) {
             .await
             .expect("restarted validator catches up without another write");
         }
-        let successor = height / EPOCH_LENGTH + 1;
+        let successor = height / epoch_length + 1;
         let next = activation::rotate(&cluster, &keys, successor, DEPLOYMENT).await;
-        let target = successor * EPOCH_LENGTH;
+        let target = successor * epoch_length;
         cluster
             .observe(Duration::from_millis(100))
             .wait_for_height(target, deadline * 2)
@@ -323,7 +346,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         for finality in ["BLS threshold", "ML-DSA-65"] {
             if finality == "ML-DSA-65" {
                 tokio::time::timeout(Duration::from_secs(120), async {
-                    while client.block_number().await.unwrap() < EPOCH_LENGTH {
+                    while client.block_number().await.unwrap() < epoch_length {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 })
@@ -334,7 +357,7 @@ async fn run_cluster(demand: bool, outage: bool) {
                     &keys,
                     DEPLOYMENT,
                     &trusted,
-                    EPOCH_LENGTH,
+                    epoch_length,
                     deadline,
                 )
                 .await;
@@ -399,7 +422,7 @@ async fn run_cluster(demand: bool, outage: bool) {
                 &keys,
                 DEPLOYMENT,
                 &trusted,
-                EPOCH_LENGTH,
+                epoch_length,
                 deadline,
             )
             .await;
