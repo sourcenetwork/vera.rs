@@ -30,7 +30,7 @@ alloy-primitives = { workspace = true, features = ["serde"] }
 # Async
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 async-trait.workspace = true
-nuclei = { version = "=0.5.0", default-features = false, features = ["iouring", "epoll"], optional = true }
+nuclei = { version = "0.5.10", default-features = false, features = ["iouring", "epoll"], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 
 # Serialization

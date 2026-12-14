@@ -74,7 +74,7 @@ hpke = { version = "=0.15.2", default-features = false, features = ["chacha", "m
 parking_lot.workspace = true
 rand.workspace = true
 rand_core10 = { package = "rand_core", version = "0.10", default-features = false }
-regolith = "0.2"
+regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

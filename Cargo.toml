@@ -74,22 +74,22 @@ vera-test-infra = { path = "crates/vera-test-infra", version = "=0.3.0" }
 
 # Commonware main at c0a2c46f plus the Vera Glue and handshake extensions.
 # Published Vera crates require a compatible Commonware release.
-commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-cryptography-ml-dsa = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
-commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "8ba36e6a83c972fa8fa8db0d67dbe7f8c14b3f03" }
+commonware-actor = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-p2p = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-utils = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-runtime = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-consensus = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-cryptography = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-cryptography-ml-dsa = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-math = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-parallel = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-storage = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-broadcast = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-resolver = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-macros = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-glue = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
+commonware-stream = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
 
 orbis-reporting = "=0.0.3"
 
