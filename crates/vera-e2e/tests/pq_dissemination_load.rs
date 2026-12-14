@@ -99,6 +99,7 @@ async fn run_cluster(demand: bool, outage: bool) {
             64,
         )
     };
+    let storage = demand && std::env::var_os("PQ_QUIET_STORAGE").is_some();
     let builder = TestCluster::builder()
         .nodes(VALIDATORS)
         .chain_id(DEPLOYMENT)
@@ -121,7 +122,11 @@ async fn run_cluster(demand: bool, outage: bool) {
             genesis.hybrid_command_keys = enrollments.clone();
             fs::write(path, serde_json::to_vec(&genesis).unwrap()).unwrap();
         })
-        .rust_log("warn,vera_resource_diagnostics=debug");
+        .rust_log(if storage {
+            "warn"
+        } else {
+            "warn,vera_resource_diagnostics=debug"
+        });
     let builder = if demand && std::env::var_os("PQ_QUIET_LEADER_MS").is_some() {
         let leader_timeout = Duration::from_millis(setting("PQ_QUIET_LEADER_MS", 500));
         builder.consensus_params(vera_e2e::cluster::ConsensusParams {
@@ -198,7 +203,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         }
         eprintln!("idle at {height}");
         let seconds = setting("PQ_QUIET_SECONDS", 33).max(33);
-        measure_idle(&cluster, height, seconds).await;
+        measure_idle(&cluster, height, seconds, storage).await;
         for i in 0..VALIDATORS {
             let logs = &cluster.node(i).log_dir;
             for file in ["stdout.log", "stderr.log"] {
@@ -267,7 +272,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         for (index, request) in requests.iter().enumerate() {
             if index != 0 && (index as u64).is_multiple_of(burst) {
                 let tip = client.block_number().await.unwrap();
-                measure_idle(&cluster, tip, seconds).await;
+                measure_idle(&cluster, tip, seconds, storage).await;
                 assert_eq!(client.block_number().await.unwrap(), tip);
             }
             let started = std::time::Instant::now();
@@ -700,19 +705,34 @@ fn load_text(load: Option<[f64; 3]>) -> String {
     })
 }
 
-async fn measure_idle(cluster: &TestCluster, height: u64, seconds: u64) {
+async fn measure_idle(cluster: &TestCluster, height: u64, seconds: u64, storage: bool) {
+    if !storage {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        return;
+    }
+    #[cfg(not(unix))]
+    panic!("idle storage accounting requires Unix file allocation metrics");
+
     #[cfg(unix)]
-    sample_storage(cluster, height, "before").await;
-    tokio::time::sleep(Duration::from_secs(seconds)).await;
-    #[cfg(unix)]
-    sample_storage(cluster, height, "after").await;
+    {
+        let start = tokio::time::Instant::now();
+        sample_storage(cluster, height, "before", 0).await;
+        for offset in (3600..seconds).step_by(3600) {
+            tokio::time::sleep_until(start + Duration::from_secs(offset)).await;
+            sample_storage(cluster, height, "during", start.elapsed().as_secs()).await;
+        }
+        tokio::time::sleep_until(start + Duration::from_secs(seconds)).await;
+        sample_storage(cluster, height, "after", start.elapsed().as_secs()).await;
+    }
 }
 
 #[cfg(unix)]
-async fn sample_storage(cluster: &TestCluster, height: u64, phase: &'static str) {
-    if std::env::var_os("PQ_QUIET_STORAGE").is_none() {
-        return;
-    }
+async fn sample_storage(
+    cluster: &TestCluster,
+    height: u64,
+    phase: &'static str,
+    elapsed_secs: u64,
+) {
     let roots: Vec<_> = (0..VALIDATORS)
         .map(|i| cluster.node(i).data_dir.clone())
         .collect();
@@ -735,7 +755,8 @@ async fn sample_storage(cluster: &TestCluster, height: u64, phase: &'static str)
                     "{}",
                     json!({
                         "kind": "idle_storage", "height": height, "phase": phase,
-                        "node": node, "component": component, "usage": usage, "error": error,
+                        "elapsed_secs": elapsed_secs, "node": node, "component": component,
+                        "usage": usage, "error": error,
                     })
                 );
             }

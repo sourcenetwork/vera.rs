@@ -586,10 +586,17 @@ Allow about an hour per run. Report the nearest-rank p95 and p99 of all
 run cannot establish the tail. Check that the restarted validator recovered
 the final receipt and rotation completed before accepting the run.
 
-For a separate storage run on Unix, set `PQ_QUIET_STORAGE=1`. To observe
+For a separate storage run on Unix, set `PQ_QUIET_STORAGE=1`. This switches
+the validators to warning-level logging and disables debug resource snapshots.
+In the 500 ms offline-validator run, these opt-in snapshots accounted for
+over 99.9% of stdout on each live validator. The storage run therefore
+measures file sizes without collecting the runtime counters used above.
+To observe
 one uninterrupted day at the same height, use `PQ_QUIET_SECONDS=86400`
 and one write. Each `idle_storage` JSON line identifies a node, height,
-component and phase. Compare the before and after samples at the same
+component, phase and elapsed seconds. For runs longer than an hour,
+intermediate samples are taken hourly to show when growth levels off.
+Compare the before and after samples at the same
 height for each live node. Report Commonware and history separately.
 Logs are diagnostic output. Older whole-directory samples included logs
 and should not be used to estimate retained consensus storage.
