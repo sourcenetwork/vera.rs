@@ -198,17 +198,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         }
         eprintln!("idle at {height}");
         let seconds = setting("PQ_QUIET_SECONDS", 33).max(33);
-        let sizes = || {
-            (0..VALIDATORS)
-                .map(|i| directory_bytes(&cluster.node(i).data_dir))
-                .collect::<Vec<_>>()
-        };
-        let before = sizes();
-        tokio::time::sleep(Duration::from_secs(seconds)).await;
-        eprintln!(
-            "idle seconds={seconds} directory bytes before={before:?} after={:?}",
-            sizes()
-        );
+        measure_idle(&cluster, height, seconds).await;
         for i in 0..VALIDATORS {
             let logs = &cluster.node(i).log_dir;
             for file in ["stdout.log", "stderr.log"] {
@@ -277,7 +267,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         for (index, request) in requests.iter().enumerate() {
             if index != 0 && (index as u64).is_multiple_of(burst) {
                 let tip = client.block_number().await.unwrap();
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                measure_idle(&cluster, tip, seconds).await;
                 assert_eq!(client.block_number().await.unwrap(), tip);
             }
             let started = std::time::Instant::now();
@@ -710,17 +700,47 @@ fn load_text(load: Option<[f64; 3]>) -> String {
     })
 }
 
-fn directory_bytes(path: &std::path::Path) -> u64 {
-    fs::read_dir(path)
-        .unwrap()
-        .filter_map(|entry| {
-            let entry = entry.unwrap();
-            let meta = entry.metadata().ok()?;
-            Some(if meta.is_dir() {
-                directory_bytes(&entry.path())
-            } else {
-                meta.len()
-            })
-        })
-        .sum()
+async fn measure_idle(cluster: &TestCluster, height: u64, seconds: u64) {
+    #[cfg(unix)]
+    sample_storage(cluster, height, "before").await;
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    #[cfg(unix)]
+    sample_storage(cluster, height, "after").await;
+}
+
+#[cfg(unix)]
+async fn sample_storage(cluster: &TestCluster, height: u64, phase: &'static str) {
+    if std::env::var_os("PQ_QUIET_STORAGE").is_none() {
+        return;
+    }
+    let roots: Vec<_> = (0..VALIDATORS)
+        .map(|i| cluster.node(i).data_dir.clone())
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        for (node, root) in roots.iter().enumerate() {
+            for component in ["commonware", "history", "logs"] {
+                let usage = vera_e2e::storage::storage_usage(&root.join(component));
+                let (usage, error) = match usage {
+                    Ok(value) => (
+                        Some(json!({
+                            "logical_bytes": value.logical_bytes,
+                            "allocated_file_bytes": value.allocated_file_bytes,
+                            "regular_files": value.regular_files,
+                        })),
+                        None,
+                    ),
+                    Err(error) => (None, Some(error.to_string())),
+                };
+                eprintln!(
+                    "{}",
+                    json!({
+                        "kind": "idle_storage", "height": height, "phase": phase,
+                        "node": node, "component": component, "usage": usage, "error": error,
+                    })
+                );
+            }
+        }
+    })
+    .await
+    .expect("idle storage sampler");
 }

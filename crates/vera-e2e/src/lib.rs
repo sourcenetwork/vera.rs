@@ -3,6 +3,9 @@
 //! Re-exports `vera-harness` (from backbone) and provides workspace-relative
 //! binary resolution so tests can find the locally-built `verad`.
 
+#[cfg(unix)]
+pub mod storage;
+
 use std::time::Duration;
 
 pub use vera_harness::{cluster, observe, resolve_binary};

@@ -576,3 +576,26 @@ both runs. Retained storage growth needs a longer measurement. Keep the
 current timers until repeated pauses with an offline leader establish the
 tail latency cost of waking up. The burst results above show why one
 successful wake-up is insufficient.
+
+### Repeated wake-ups and disk usage
+
+For a wake-only sample, set `PQ_QUIET_WRITES=100` and `PQ_QUIET_BURST=1`
+in the offline-validator command above. Run each timeout separately.
+Allow about an hour per run. Report the nearest-rank p95 and p99 of all
+100 writes, the maximum, and the number exceeding one second. A partial
+run cannot establish the tail. Check that the restarted validator recovered
+the final receipt and rotation completed before accepting the run.
+
+For a separate storage run on Unix, set `PQ_QUIET_STORAGE=1`. To observe
+one uninterrupted day at the same height, use `PQ_QUIET_SECONDS=86400`
+and one write. Each `idle_storage` JSON line identifies a node, height,
+component and phase. Compare the before and after samples at the same
+height for each live node. Report Commonware and history separately.
+Logs are diagnostic output. Older whole-directory samples included logs
+and should not be used to estimate retained consensus storage.
+
+Use `allocated_file_bytes` for filesystem allocation and `logical_bytes`
+for file lengths. Neither counter measures total bytes written. A scan
+with an error has no usable value. Repeat it before drawing conclusions.
+Leave sampling disabled for latency runs because directory scans can
+affect cache state and wake timing.
