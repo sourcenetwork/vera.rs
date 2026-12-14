@@ -1,5 +1,8 @@
 # Post-quantum trust boundaries
 
+> **Vera 0.3.0 preview** · This guide covers [the implementation in #406](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md).
+> The 0.2.1 release does not include these features.
+
 This is the trust-boundary review that release gate 3 of the 0.3.0 line
 requires. It covers the code of the post-quantum line as it is. For each boundary it states the inputs and who
 supplies them, what is trusted, the checks made before use (file:line),
@@ -460,7 +463,7 @@ rewound.
   - the anchoring deployment records only classical term certificates;
   - its registered devices stay as registered until its operators register
     again, so a device removed from the anchored deployment still counts
-    there (documented in [anchoring](anchoring.md)).
+    there (documented in [anchoring](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/anchoring.md)).
 - Light client: it applies the cut evidence and reads in the certificate's
   term, where removals above the cut are allowed, so it cannot apply this
   rule.
@@ -539,7 +542,7 @@ the proof. The active device rechecks its hold and head after signing.
 An unanswered challenge cannot refresh the cache. The first certified
 revision after takeover prevents a client from relying on the prior
 holder's signature at the cut. See [the protocol](post-quantum.md#on-demand-proposals)
-and [the regression commands](release-qualification.md#december-15-runtime-checks).
+and [the regression commands](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#december-15-runtime-checks).
 
 ## 7. Commonware fork pin and storage format
 
@@ -547,7 +550,7 @@ and [the regression commands](release-qualification.md#december-15-runtime-check
 
 - On the December 15 integration branch all Commonware packages resolve to
   `iverc/commonware-upstream` at `f8bbe9195547799ce3435f707c90150271ff3f88`.
-  Check each consumer lockfile using the [release procedure](release-qualification.md#final-integration-run).
+  Check each consumer lockfile using the [release procedure](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#final-integration-run).
 - `deny.toml` permits the Commonware fork and `sourcenetwork/regolith`.
   The node uses Regolith tag `v0.2.6`.
 - Requalify [epoch selection and synchronization](post-quantum.md#upstream-migration)

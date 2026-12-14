@@ -1,5 +1,8 @@
 # Post-quantum measurements
 
+> **Vera 0.3.0 preview** · This guide covers [the implementation in #406](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md).
+> The 0.2.1 release does not include these features.
+
 [Interactive replays](#recorded-replays) · [100 wake-ups](#one-hundred-wake-ups) · [Run the extended benchmark](#run-the-extended-benchmark) · [Programs](#programs)
 
 Two measurement gates of
@@ -69,6 +72,18 @@ per phase illustrate the flow and cannot establish sustained throughput.
 
 ## Programs
 
+The recordings and CSV work on `main`. To run the preview Rust examples,
+tests or extended benchmark, use a separate checkout with the matching
+[measurement harness](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/crates/vera-e2e/tests/pq_dissemination_load.rs).
+Run these commands from the repository root, then run the benchmark
+commands in that checkout. Use fresh test directories.
+
+```sh
+git fetch origin ce4e990bf736bedb96006e44033fb3ec3eb1b9b0
+git worktree add --detach ../vera-measurements ce4e990bf736bedb96006e44033fb3ec3eb1b9b0
+cd ../vera-measurements
+```
+
 | Program | What it does | Command |
 | --- | --- | --- |
 | `crates/vera-e2e/examples/pq_command_auth.rs` | Signs and verifies one command stream per method and signer count, and models when each command is authenticated | `cargo run --release -p vera-e2e --features post-quantum --example pq_command_auth [rounds] [commands]` |
@@ -81,7 +96,7 @@ changes the protocol.
 
 ## Comparing the release with Vera 0.2.0
 
-The **Post-quantum measurements** workflow's manual dispatch also builds
+The [preview measurement workflow](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/.github/workflows/pq-measurements.yml)'s manual dispatch also builds
 Vera 0.2.0 and the candidate from their locked sources. It runs four
 fresh loopback validators for each turn in baseline, candidate, candidate,
 baseline order. Each version uses its own compatible workload driver.
@@ -569,7 +584,7 @@ outage timing and run order before generalizing to real traffic.
 
 ## Run the extended benchmark
 
-From the checkout root with the native [build prerequisites](../README.md#development),
+From the [preview checkout](#programs) with the native [build prerequisites](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md#development),
 choose a new output directory and allow roughly two hours plus compilation.
 
 ```sh

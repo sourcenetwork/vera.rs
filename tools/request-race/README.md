@@ -26,7 +26,7 @@ The recorded runs are illustrative. For performance qualification use optimized 
 
 ## Four-validator replay
 
-Open `cluster.html` to compare policy creation before and after ML-DSA-65 activation on the same 0.3.0 deployment. From the repository root, with Cargo's default target directory, refresh the trace using:
+Open `cluster.html` to compare policy creation before and after ML-DSA-65 activation on the same 0.3.0 deployment. To refresh this trace, use the [preview checkout](../../docs/post-quantum-measurements.md#programs) and Cargo's default target directory. Run these commands from that checkout root.
 
 ```sh
 cargo build --locked -p verad

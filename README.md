@@ -24,7 +24,7 @@ protocols and secrets remain separate from consensus.
 
 ## Choosing a release
 
-Keep existing 0.2.x homes on Commonware 2026.10.0. The 0.3.0 preview uses
+The stable release is **0.2.1**. Keep existing 0.2.x homes on Commonware 2026.10.0. The 0.3.0 preview uses
 different storage and proof formats. See the [migration checks](docs/post-quantum.md#upgrading-a-persistent-02x-home)
 before testing on a copy. Keep the original directory intact.
 
@@ -67,7 +67,7 @@ See [AGENTS.md](AGENTS.md) for implementation structure and development conventi
 
 ## Qualification status
 
-The [0.3.0 qualification record](docs/release-qualification.md#vera-030-post-quantum-candidate)
+The [0.3.0 qualification record](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate)
 lists the checks required on one pinned build across Vera, DefraDB and
 Gents. The [storage and workload results](docs/storage-resource-envelope.md)
 cover specific datasets and revisions. They do not establish a universal

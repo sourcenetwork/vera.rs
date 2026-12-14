@@ -1,5 +1,8 @@
 # Post-quantum finality and transport
 
+> **Vera 0.3.0 preview** · This guide covers [the implementation in #406](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md).
+> The 0.2.1 release does not include these features.
+
 The `post-quantum` feature (on by default in `vera-node`) adds ML-DSA-65
 finality from an operator-approved epoch, hybrid validator and device
 transport, certified device credentials and the device-approved hybrid term.
@@ -78,7 +81,7 @@ An embedded single-validator deployment ("home") finalizes under the home
 rule from genesis (`CommitteeScheme::HomeMlDsa65`, byte 2,
 `"home-ml-dsa-65"`); its activation epoch is 0. The home is one
 voter, every listed device has its own ML-DSA-65 voter key
-([device voter keys](consensus-membership.md#device-voter-keys)), the
+([device voter keys](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/consensus-membership.md#device-voter-keys)), the
 epoch's record lists every device voter key that counts, and one signature
 by a listed key finalizes. Only the device holding a block's term signs it
 or certifies the next committee; a verifier applies that with the term
@@ -209,7 +212,7 @@ bytes, so every signature names the device that made it.
   `VeraClient`'s certified reads for the term it holds
   (`VeraClient::hold_term`, or the newest certificate it verified);
   `VeraClient::verify_signed_revision` returns the signer
-  ([active term](active-term.md#the-signer-of-a-homes-revision)).
+  ([active term](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/active-term.md#the-signer-of-a-homes-revision)).
 
 Trust: a verifier that holds no term information accepts a block finalized
 by any device the epoch's record lists: `Mldsa65TransitionTrust` alone and a
@@ -222,7 +225,7 @@ batching comparison are in [post-quantum measurements](post-quantum-measurements
 
 ### Anchored ML-DSA deployments
 
-A deployment that anchors another ([anchoring.md](anchoring.md)) holds the
+A deployment that anchors another ([anchoring.md](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/anchoring.md)) holds the
 anchored deployment's committee records: the first one at registration (a
 home's genesis record, or the activation record of a deployment that
 finalized with BLS before), and each later one from the same successor
@@ -260,7 +263,7 @@ committee before it and keeps it in memory. `Mldsa65LiveFinality` and
 `vera-client`, which does not build for WebAssembly, so a browser does not sign
 or submit requests. A page on another origin reaches the node's RPC when the
 node lists that origin in `[rpc] allowed_origins` (see
-[operating.md](operating.md#configuration-knobs-operators-own)); without it the
+[operating.md](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/operating.md#configuration-knobs-operators-own)); without it the
 node sends no CORS headers and refuses a WebSocket upgrade that carries an
 `Origin`, so a page needs the same origin for HTTP, for instance through a
 reverse proxy, and its origin listed for a WebSocket. Commonware enables `getrandom`'s JavaScript backend on
@@ -275,7 +278,7 @@ followed schedule across a committee rotation, a home certificate by
 either listed device (a misnamed, unlisted or out-of-range signer refused),
 against an in-memory node whose
 record proofs come from native QMDB storage. See
-[the light client's README](../crates/vera-light-client/README.md#in-a-browser)
+[the light client's README](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/crates/vera-light-client/README.md#in-a-browser)
 for what works in a browser and what does not.
 
 ## Validator transport
@@ -371,7 +374,7 @@ Installing a directory or the node's own key registers the retained sets
 again; no session is cancelled. A node signs the classical suite with its
 Ed25519 identity from the start and adds its ML-DSA-65 key once a directory
 names it and its seed is present. See
-[operating](operating.md#moving-a-running-deployment-to-hybrid-transport).
+[operating](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/operating.md#moving-a-running-deployment-to-hybrid-transport).
 
 ## Device credentials
 
@@ -400,14 +403,14 @@ serve the certified certificate
 and the holder's evidence over `vera_getHybridTermCertificate`,
 `vera_getHybridTermEvidence` and `vera_answerHybridTermQuery`;
 `HybridRpcRoute` authenticates a holder's RPC endpoint to a fresh challenge.
-See [active term](active-term.md#hybrid-term-certificates).
+See [active term](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/active-term.md#hybrid-term-certificates).
 
 ## Device keys and switching
 
 Every device's private keys stay on the device that made them: its Ed25519
 device key (consensus and network identity), its ML-DSA-65 voter key and
 its transport keys. Moving the active role moves no key. A term
-certificate ([active term](active-term.md)) names the holder; the holder
+certificate ([active term](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/active-term.md)) names the holder; the holder
 votes under its own voter key from its first block, and every other node's
 engine accepts only that key. `EmbeddedNode::take_over` refuses with
 `TermRefusal::NotListed { epoch }` until the committee of the epoch after
@@ -487,7 +490,7 @@ across Vera, DefraDB and Gents. Its package version alone cannot identify the
 required code. The fork retains the DKG used by this build and the epoch and
 certificate handling needed for synchronization. Compare the patch set with
 upstream at each refresh and test a candidate separately before updating
-all consumers. See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
+all consumers. See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
 
 ### Earlier development pins
 
@@ -519,7 +522,7 @@ removing fork changes. The package version does not establish compatibility.
    order. Repeat handoff, hybrid transport, recovery and measurement checks
    on the selected revisions. Repeat qualification on a compatible registry
    release before publishing the crates.
-   See [release qualification](release-qualification.md#vera-030-post-quantum-candidate).
+   See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
 
 The December 10 refresh candidate was fork commit
 [`3119000e`](https://github.com/iverc/commonware-upstream/commit/3119000eb5d7ead83ee0ebc0d35e20812314a859).
@@ -580,7 +583,7 @@ the terminal sync proof (unknown variant 211) and the current-record proof.
 Opening a disposable copy failed while decoding journal metadata.
 
 Repeat the check with the final 0.3.0 dependencies. Use the
-[QMDB probe](../crates/vera-backend/examples/qmdb_wire_probe.rs) in both
+[QMDB probe](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/crates/vera-backend/examples/qmdb_wire_probe.rs) in both
 checkouts. Run `capture` and `verify` with the old build, then `verify` and
 `reopen` with the new build on separate copies of that fixture. Never run
 `reopen` against a live home. Before enabling upgrades, test a supported

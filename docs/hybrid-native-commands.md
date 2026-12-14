@@ -1,5 +1,8 @@
 # Hybrid native commands
 
+> **Vera 0.3.0 preview** · This guide covers [the implementation in #406](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md).
+> The 0.2.1 release does not include these features.
+
 A deployment can require BLS and ML-DSA-65 signatures for selected native
 signers. Before starting the deployment, add an entry to
 `hybrid_command_keys` in genesis with the following fields.

@@ -1,5 +1,8 @@
 # Sealed bulletin pilot
 
+> **Vera 0.3.0 preview** · This guide covers [the implementation in #406](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/README.md).
+> The 0.2.1 release does not include these features.
+
 The Rust client's `sealed-bulletin` feature adds client-side protection for
 private bulletin bodies in a single-account deployment. The namespace owner
 enables sealed publishing and grants access to individual enrolled devices.
