@@ -1,5 +1,7 @@
 # Post-quantum measurements
 
+[Interactive replays](#recorded-replays) · [100 wake-ups](#one-hundred-wake-ups) · [Run the extended benchmark](#run-the-extended-benchmark) · [Programs](#programs)
+
 Two measurement gates of
 [#405](https://github.com/sourcenetwork/vera.rs/issues/405) are covered here:
 
@@ -15,6 +17,55 @@ Every figure below is either **computed** from an encoding (the formula or the
 program that encodes it is named) or **measured** by a named command. Timings
 from shared machines are indicative and carry the load average they were
 taken under; byte counts and message counts are not affected by load.
+
+## Recorded replays
+
+These animations slow down recorded events. Use the clocks for elapsed
+time. To scrub, change samples or isolate verification, open the
+[offline replays](../tools/request-race/README.md) in a browser from a checkout.
+
+### DefraDB worker restart
+
+![Two DefraDB workers sign, journal, recover and verify the same 256-byte payload](../tools/request-race/index.gif)
+
+[Interactive worker replay](../tools/request-race/index.html) ·
+[Probe source](../tools/request-race/probe.rs)
+
+Nine paired runs used DefraDB `faa03f4c` with Vera 0.2.1 and DefraDB
+`29231235` with Vera preview `a62c8aa8`. Two local test processes
+received a start signal, signed the same payload, reopened their workers,
+checked that pending bytes matched and verified the signer. No RPC or
+consensus time is included. Each column reports its own median.
+
+| Signing path | Wire bytes | Sign and journal | Recover | Verify | Total |
+|---|---:|---:|---:|---:|---:|
+| BLS | 435 | 11.52 ms | 40.50 ms | 0.60 ms | 52.38 ms |
+| BLS + ML-DSA-65 | 3,753 | 15.55 ms | 40.59 ms | 0.71 ms | 57.53 ms |
+
+The hybrid request added 3,318 bytes. Reopening the worker took about
+40 ms in both builds. The two builds differ, so the 5.15 ms gap in total
+medians cannot be attributed to cryptography alone.
+
+### Four validators and one policy
+
+![Four validators report matching policy receipts under BLS and ML-DSA-65 finality](../tools/request-race/cluster.gif)
+
+[Interactive cluster replay](../tools/request-race/cluster.html) ·
+[Six recorded writes](../tools/request-race/cluster.json)
+
+Both phases ran on one local 0.3.0 development cluster. The replay aligns
+each pair at submission. A spoke marks when the client observed a receipt.
+It does not measure individual votes or the path between validators.
+Each row summarizes three pre-signed policy creations. Times end at the
+last matching receipt. RPC response sizes include JSON encoding.
+
+| Finality | Request | Certificate | Median light block RPC | All four receipts, median |
+|---|---:|---:|---:|---:|
+| BLS threshold | 374 B | 131 B | 3,167 B | 271.9 ms |
+| ML-DSA-65 | 3,692 B | 9,972 B | 28,769 B | 399.4 ms |
+
+The larger certificate is visible in the proof response. Three writes
+per phase illustrate the flow and cannot establish sustained throughput.
 
 ## Programs
 
@@ -487,6 +538,53 @@ One-minute host load during the burst was 3.56 for BLS and 5.28 for
 ML-DSA-65. These are development measurements on the pinned Git dependency.
 Repeat them with the release binary and the registry dependency graph.
 
+## One hundred wake-ups
+
+On 15 December 2026, four local validators activated ML-DSA-65 finality
+and one stopped. Each run submitted 100 signed policy creations, one at
+a time, after 33 seconds of inactivity per write. The first followed a
+verified read. The other 99 resumed directly. Timing starts at submission
+and includes receipt polling every 20 ms on all three live validators.
+The stopped member caught up without a further write and scheduled key
+rotation passed in both runs.
+
+| Leader / notarization | Median | p95 | p99 | Max | Over 1 s |
+|---|---:|---:|---:|---:|---:|
+| 500 / 1,000 ms | 1,014.5 ms | 1,125 ms | 1,569 ms | 1,647 ms | 53/100 |
+| 3,500 / 4,000 ms | 413.5 ms | 482 ms | 489 ms | 501 ms | 0/100 |
+
+[All 200 samples](idle-wakes-20261215.csv) are in milliseconds in
+submission order. The median averages the middle pair. p95 and p99
+use nearest ranks. The debug daemon was built from `149083f16a`
+(SHA-256 `848dafb05e85cb69eeeae2d50e20b4dd00b17bcaeb0e1bfb82552c1fd62a133a`).
+Harness revision `06a25b7a4d` ran the shorter timeout first, with
+16-view terms, 128-block epochs, 2-second nullification retries and
+debug resource snapshots. Each run used a fresh cluster.
+
+**Keep current defaults.** The longer timer performed better on this
+fixed schedule. The [earlier burst test](#does-the-first-write-delay-recur)
+recorded a 2,742 ms wake with the same longer timer. Fixed pauses can
+repeatedly hit a favorable part of a leader term. Vary pause lengths,
+outage timing and run order before generalizing to real traffic.
+
+## Run the extended benchmark
+
+From the checkout root with the native [build prerequisites](../README.md#development),
+choose a new output directory and allow roughly two hours plus compilation.
+
+```sh
+python3 tools/performance/idle_wakes.py target/idle-wakes
+```
+
+The runner builds an optimized daemon and runs the two configurations
+sequentially. It records the revision, working tree status, toolchain,
+lockfile and executable hashes, both logs and a CSV. Rebuild the table
+without starting validators with
+`python3 tools/performance/idle_wakes.py --summarize-only target/idle-wakes`.
+The recorded debug runs above are a reference for the procedure. Keep
+optimized results separate. See [storage measurements](#repeated-wake-ups-and-disk-usage)
+for the independent 24-hour run.
+
 ## Demand-driven finality after activation
 
 Four local validators ran the debug daemon from `f6b75a6d` with ML-DSA-65
@@ -591,9 +689,20 @@ the validators to warning-level logging and disables debug resource snapshots.
 In the 500 ms offline-validator run, these opt-in snapshots accounted for
 over 99.9% of stdout on each live validator. The storage run therefore
 measures file sizes without collecting the runtime counters used above.
-To observe
-one uninterrupted day at the same height, use `PQ_QUIET_SECONDS=86400`
-and one write. Each `idle_storage` JSON line identifies a node, height,
+To observe one uninterrupted day at the same height, run the following
+from the repository root with Cargo's default target directory. Keep
+the host awake and run this separately from latency measurements.
+
+```sh
+cargo build --locked --release -p verad
+VERAD_BINARY="$PWD/target/release/verad" PQ_QUIET_DEFAULT_TERMS=1 \
+  PQ_QUIET_SECONDS=86400 PQ_QUIET_WRITES=1 PQ_QUIET_STORAGE=1 PQ_QUIET_LEADER_MS=500 \
+  cargo test --release --locked -p vera-e2e --features post-quantum \
+    --test pq_dissemination_load idle_quorum -- --ignored --exact --nocapture \
+    >target/idle-storage.log 2>&1
+```
+
+Each `idle_storage` JSON line identifies a node, height,
 component, phase and elapsed seconds. For runs longer than an hour,
 intermediate samples are taken hourly to show when growth levels off.
 Compare the before and after samples at the same
