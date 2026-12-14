@@ -87,6 +87,24 @@ impl WakeGate {
         })
     }
 
+    /// A stale holder must hear an explicit clearance before signing a read.
+    pub(crate) async fn allow_witness(&self) -> bool {
+        if self.fresh() {
+            return true;
+        }
+        let Some(inner) = &self.0 else {
+            return false;
+        };
+        let (reply, answer) = oneshot::channel();
+        if inner.commands.send(Command::Probe { reply }).is_err() {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(Duration::from_secs(4), answer).await,
+            Ok(Ok(Asked::Clear))
+        ) && self.fresh()
+    }
+
     /// Resolves when this device may propose, and never if another device
     /// holds a later term.
     pub(crate) async fn pass(&self) {
@@ -124,6 +142,19 @@ mod tests {
             asked
         });
         (gate, asked)
+    }
+
+    #[tokio::test]
+    async fn a_witness_needs_clearance_from_the_live_term_actor() {
+        for answer in [Asked::Replaced, Asked::Contested] {
+            let (gate, _) = answering(answer);
+            assert!(!gate.allow_witness().await);
+            assert!(!gate.fresh());
+        }
+        let (sender, commands) = mpsc::unbounded_channel();
+        drop(commands);
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        assert!(!gate.allow_witness().await);
     }
 
     #[tokio::test]

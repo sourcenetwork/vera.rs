@@ -43,15 +43,24 @@ pub(crate) enum Message {
     /// Where the sender stands.
     Status(Status),
     /// Ask the active device to identify its currently finalized head.
-    HolderHeadQuery { challenge: B256 },
+    HolderHeadQuery {
+        challenge: B256,
+    },
+    WitnessQuery {
+        challenge: B256,
+    },
     /// The active device's response to a particular query.
     HolderHead {
         challenge: B256,
         term: u64,
         head: TermCut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        witness: Option<(u32, alloy_primitives::Bytes)>,
     },
     /// Asks for the identifiers of the sender's finalized blocks at these heights.
-    Ancestry { heights: Vec<u64> },
+    Ancestry {
+        heights: Vec<u64>,
+    },
     /// The identifiers asked for, at the heights the sender holds a block,
     /// and the oldest block the sender's history retains: it leaves out the
     /// heights below it.
@@ -148,6 +157,7 @@ mod tests {
             Message::HolderHead {
                 challenge: B256::repeat_byte(8),
                 term: 2,
+                witness: None,
                 head: TermCut {
                     height: 9,
                     block: B256::repeat_byte(4),

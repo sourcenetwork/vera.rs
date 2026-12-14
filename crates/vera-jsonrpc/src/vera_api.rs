@@ -38,7 +38,9 @@ use crate::{
 
 /// Sign a challenge only for the local certified tip. The response is a
 /// committee index followed by a fixed-width ML-DSA signature.
-pub type HeadLookup = Arc<dyn Fn(u64, B256) -> Result<(u32, Bytes), RpcError> + Send + Sync>;
+pub type HeadLookup = Arc<dyn Fn(u64, B256) -> HeadResponse + Send + Sync>;
+type HeadResponse =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(u32, Bytes), RpcError>> + Send>>;
 
 /// Durable light-block lookup, executed outside the asynchronous RPC worker.
 /// `Ok(None)` means the revision has no finalization certificate yet.
@@ -743,14 +745,8 @@ impl VeraApiServer for VeraApiImpl {
             .head_lookup
             .clone()
             .ok_or(RpcError::FinalityPending(height))?;
-        let permit = self.state.light_lookup_permit()?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            lookup(height, nonce)
-        })
-        .await
-        .map_err(|_| RpcError::Internal("head witness worker stopped".into()))?
-        .map_err(Into::into)
+        let _permit = self.state.light_lookup_permit()?;
+        lookup(height, nonce).await.map_err(Into::into)
     }
 
     async fn get_light_block(&self, height: U64) -> RpcResult<LightBlock> {

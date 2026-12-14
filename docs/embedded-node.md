@@ -874,8 +874,8 @@ return `LocalRpcError::Stopped`.
 `failed` resolves if the node stops by itself. An embedded node never exits the
 host process: the finality watchdog stops the node with an error instead. It
 trips when the node has finalized before and then finalizes nothing for ten
-minutes, checked every 30 seconds. An idle node keeps finalizing heartbeat
-blocks, so idleness is not a stall.
+minutes, checked every 30 seconds. When demand-driven operation is active, the watchdog
+excludes periods with an empty request pool and no pending transition.
 
 ## Files and ports
 
@@ -1134,7 +1134,7 @@ default has two parts:
   default, and that below the certification timeout and the solo genesis stall
   timeout of 30 s; `start` rejects settings that would not.
 
-  The heartbeat cannot be dropped: a client that verifies state against
+  Keep the heartbeat for header-only clients. A client that verifies state against
   finalized headers refuses a state older than its freshness limit, which is
   30 seconds in Backbone's light client. The wait runs before the proposal
   request reaches the actor that processes finalization, so a block's header,
@@ -1144,7 +1144,18 @@ default has two parts:
   leaves room for one late heartbeat. A host that lengthens the idle wait must
   keep twice the wait inside the limit its clients use.
 
-  The first proposal after a start does not wait for a request, so a node
+  Set `EmbeddedConfig::demand_driven` on the active device and backups only
+  when every client can refresh its verified head. After activation and the
+  first certified revision, a quiet home can remain at one height across
+  restarts. Writes and required committee transitions still advance it.
+  Call `HeaderChain::refresh_local_home` when a verified read needs a fresh
+  head. A backup forwards the nonce over the authenticated term channel.
+  The holder checks its authority after idle and signs only its certified tip.
+  The client checks the signature against the holder and committee in its
+  verified schedule. A disconnected backup cannot renew freshness locally.
+  If the holder has moved ahead, synchronize and request a new witness.
+
+  With heartbeat pacing, the first proposal after a start does not wait for a request, so a node
   that just started publishes a current state at once, after asking its
   other devices if it lists any.
 
@@ -1234,7 +1245,7 @@ are not a capacity or multi-validator measurement.
   every node's engine accepts votes from the term's holder alone; a
   directory copied to another device outside the API is detected only by
   the wake check of devices configured with `switching`.
-- An idle deployment still produces a heartbeat block about every 10 s. With
+- By default an idle deployment produces a heartbeat block about every 10 s. With
   the default history retention the history store stops growing once it holds
   16,384 revisions; receipts and light blocks older than that are unavailable
   on every device. See [Disk](#disk).

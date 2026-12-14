@@ -36,6 +36,22 @@ impl HomeTrust {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
+    #[allow(dead_code, reason = "only backup tests verify holder challenges")]
+    pub(crate) fn authority(
+        &self,
+        epoch: u64,
+    ) -> (vera_domain::Mldsa65EpochTrust, vera_domain::PublicKey) {
+        self.reach(epoch);
+        let schedule = self.schedule.lock().unwrap();
+        let checkpoint = schedule.checkpoint_at(epoch).unwrap();
+        (
+            vera_domain::Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint.clone())
+                .unwrap(),
+            schedule.home_terms().current().unwrap(),
+        )
+    }
+
     /// Install the committees through `epoch` the node serves evidence for.
     fn reach(&self, epoch: u64) {
         let mut schedule = self.schedule.lock().unwrap();

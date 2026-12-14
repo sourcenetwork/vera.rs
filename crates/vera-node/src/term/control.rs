@@ -77,7 +77,8 @@ pub(crate) enum Command {
     },
     HolderHead {
         challenge: alloy_primitives::B256,
-        reply: Reply<vera_domain::TermCut>,
+        witness: bool,
+        reply: Reply<HeadAnswer>,
     },
     /// Ask the other devices for a later term. Answers whether this device may still propose.
     Probe { reply: oneshot::Sender<Asked> },
@@ -152,6 +153,8 @@ impl std::fmt::Debug for Command {
         })
     }
 }
+
+pub(super) type HeadAnswer = (vera_domain::TermCut, Option<(u32, alloy_primitives::Bytes)>);
 
 impl TermControl {
     #[cfg(feature = "post-quantum")]
@@ -383,9 +386,31 @@ impl TermControl {
             .map_err(|error| TermRefusal::Transport(error.to_string()))?;
         self.ask(|reply| Command::HolderHead {
             challenge: alloy_primitives::B256::from(nonce),
+            witness: false,
             reply,
         })
         .await
+        .map(|(head, _)| head)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn witness(
+        &self,
+        height: u64,
+        challenge: alloy_primitives::B256,
+    ) -> Option<(u32, alloy_primitives::Bytes)> {
+        let (head, signature) = self
+            .ask(|reply| Command::HolderHead {
+                challenge,
+                witness: true,
+                reply,
+            })
+            .await
+            .ok()?;
+        if head.height != height {
+            return None;
+        }
+        signature
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, TermRefusal> {

@@ -40,16 +40,22 @@ fn setting(name: &str, default: u64) -> u64 {
 #[tokio::test]
 #[ignore = "measurement: run alone, with a release verad"]
 async fn bls_and_mldsa65_finality_under_the_same_load() {
-    run_cluster(false).await;
+    run_cluster(false, false).await;
 }
 
 #[tokio::test]
 #[ignore = "four local validators, including a full client freshness interval"]
 async fn idle_quorum() {
-    run_cluster(true).await;
+    run_cluster(true, false).await;
 }
 
-async fn run_cluster(demand: bool) {
+#[tokio::test]
+#[ignore = "four local validators with one offline through the first write"]
+async fn idle_quorum_with_offline_validator() {
+    run_cluster(true, true).await;
+}
+
+async fn run_cluster(demand: bool, outage: bool) {
     let rate = u32::try_from(setting("PQ_LOAD_RATE", 40)).unwrap();
     let seconds = setting("PQ_LOAD_SECONDS", 15);
     let idle_seconds = setting("PQ_IDLE_SECONDS", 65);
@@ -177,6 +183,10 @@ async fn run_cluster(demand: bool) {
             FreshnessPolicy::default(),
         )
         .unwrap();
+        let live = VALIDATORS - usize::from(outage);
+        if outage {
+            cluster.kill_node(live);
+        }
         eprintln!("idle at {height}");
         let seconds = setting("PQ_QUIET_SECONDS", 33).max(33);
         let sizes = || {
@@ -213,7 +223,7 @@ async fn run_cluster(demand: bool) {
         }
         assert_eq!(client.block_number().await.unwrap(), height);
         assert!(acp.header_chain().fresh_state().is_err());
-        let peers: Vec<std::sync::Arc<dyn vera_light_client::AcpTransport>> = (0..VALIDATORS)
+        let peers: Vec<std::sync::Arc<dyn vera_light_client::AcpTransport>> = (0..live)
             .map(|i| {
                 std::sync::Arc::new(
                     HttpWsTransport::calls_only(&cluster.node(i).rpc_url()).unwrap(),
@@ -255,7 +265,7 @@ async fn run_cluster(demand: bool) {
             .wait_for_height(height + 1, Duration::from_secs(10))
             .await
             .unwrap();
-        for i in 0..VALIDATORS {
+        for i in 0..live {
             let peer = VeraClient::new(cluster.node(i).rpc_url());
             assert!(
                 peer.get_transaction_receipt(hash)
@@ -266,9 +276,24 @@ async fn run_cluster(demand: bool) {
             );
         }
         eprintln!(
-            "all validators received first write in {:?}",
+            "{live} validators received first write in {:?}",
             started.elapsed()
         );
+        if outage {
+            cluster.restart_node(live).unwrap();
+            let recovered = VeraClient::new(cluster.node(live).rpc_url());
+            tokio::time::timeout(deadline, async {
+                loop {
+                    if let Ok(Some(receipt)) = recovered.get_transaction_receipt(hash).await {
+                        assert!(receipt.success);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("restarted validator catches up without another write");
+        }
         let successor = height / EPOCH_LENGTH + 1;
         let next = activation::rotate(&cluster, &keys, successor, DEPLOYMENT).await;
         let target = successor * EPOCH_LENGTH;

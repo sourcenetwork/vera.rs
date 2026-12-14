@@ -436,3 +436,61 @@ fn a_backup_joins_in_the_same_epoch_after_the_active_device_restarts() -> anyhow
     block_on(active.stop())?;
     Ok(())
 }
+
+#[cfg(feature = "post-quantum")]
+#[test]
+fn a_backup_obtains_a_fresh_holder_witness_after_idle() -> anyhow::Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let home = deployment(9_464, 84);
+    let [mut creator, mut follower] =
+        devices::pair([first.path(), second.path()], &home, Duration::from_secs(3));
+    creator.active.demand_driven = true;
+    follower.backup.demand_driven = true;
+    let active = block_on(EmbeddedNode::start(creator.active))?;
+    let signer = BlsSigner::new(70u64.into(), 9_464)?;
+    let early = finalize_a_write(&active, &signer);
+    let backup = block_on(EmbeddedNode::start(follower.backup))?;
+    await_certified_receipt(&backup, early);
+    let tip = height(&active);
+    std::thread::sleep(Duration::from_secs(5));
+    let witness = |node: &EmbeddedNode, h: u64| {
+        block_on(node.rpc().request::<(u32, alloy_primitives::Bytes)>(
+            "vera_witnessHead",
+            vec![json!(format!("0x{h:x}")), json!(B256::repeat_byte(17))],
+        ))
+    };
+    let reply = witness(&backup, tip)?;
+    use vera_domain::head_witness::{HeadChallenge, HeadWitness};
+    let (committee, holder) = HomeTrust::of(&backup).authority(epoch(tip));
+    let response = HeadWitness {
+        voter: reply.0,
+        signature: reply.1.to_vec().into_boxed_slice().try_into().unwrap(),
+    };
+    let challenge = HeadChallenge {
+        block: vera_domain::BlockId(block_id(&backup, tip)),
+        nonce: B256::repeat_byte(17),
+    };
+    assert!(
+        challenge
+            .quorum(&committee, Some(&holder))?
+            .add(&response)?
+    );
+    let replay = HeadChallenge {
+        nonce: B256::repeat_byte(18),
+        ..challenge
+    };
+    assert!(
+        replay
+            .quorum(&committee, Some(&holder))?
+            .add(&response)
+            .is_err()
+    );
+    assert!(witness(&backup, tip - 1).is_err());
+    assert_eq!(height(&backup), tip);
+    assert_eq!(height(&active), tip);
+    block_on(active.stop())?;
+    assert!(witness(&backup, tip).is_err());
+    block_on(backup.stop())?;
+    Ok(())
+}

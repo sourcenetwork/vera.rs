@@ -65,6 +65,7 @@ pub(crate) struct Parts<S, R> {
     pub devices: crate::DeviceRoster,
     /// Whether this node follows the deployment instead of validating it.
     pub backup: bool,
+    pub witness: vera_jsonrpc::HeadLookup,
     pub followed_holder: Option<PublicKey>,
     pub genesis_id: B256,
     pub blocks_per_epoch: NonZeroU64,
@@ -101,6 +102,8 @@ struct Actor<S, R> {
     backup: bool,
     followed_holder: Option<PublicKey>,
     head_query: Option<HeadQuery>,
+    witness: vera_jsonrpc::HeadLookup,
+    signing: Option<tokio::task::JoinHandle<(PublicKey, Message)>>,
     genesis_id: B256,
     blocks_per_epoch: NonZeroU64,
     hold: ProposalHold,
@@ -149,7 +152,7 @@ struct Actor<S, R> {
 struct HeadQuery {
     challenge: B256,
     term: u64,
-    reply: tokio::sync::oneshot::Sender<Result<TermCut, TermRefusal>>,
+    reply: tokio::sync::oneshot::Sender<Result<super::control::HeadAnswer, TermRefusal>>,
 }
 
 impl HeadQuery {
@@ -178,6 +181,8 @@ where
         backup: parts.backup,
         followed_holder: parts.followed_holder,
         head_query: None,
+        witness: parts.witness,
+        signing: None,
         genesis_id: parts.genesis_id,
         blocks_per_epoch: parts.blocks_per_epoch,
         hold: parts.hold,
@@ -230,6 +235,15 @@ where
     });
     loop {
         tokio::select! {
+            signed = async { actor.signing.as_mut().unwrap().await }, if actor.signing.is_some() => {
+                actor.signing = None;
+                let Ok((peer, answer)) = signed else { continue };
+                if let Message::HolderHead { term, ref head, .. } = answer
+                    && term == actor.view.guard.term() && !actor.holds_back() && !actor.hold.is_held()
+                    && actor.head() == *head {
+                    let _ = actor.sender.send(Recipients::One(peer), answer.encode(), true);
+                }
+            }
             command = commands.recv() => match command {
                 Some(command) => actor.handle(command).await,
                 None => return,
@@ -243,7 +257,9 @@ where
                     Some(interval) => interval.tick().await,
                     None => std::future::pending().await,
                 }
-            } => actor.recheck().await,
+            // A periodic probe can occupy the actor for the full answer
+            // timeout. Deliver the pending proof before starting another.
+            }, if actor.signing.is_none() => actor.recheck().await,
             _ = async {
                 match &mut announce {
                     Some(interval) => interval.tick().await,
@@ -326,7 +342,11 @@ where
             } => {
                 let _ = reply.send(self.restore_rpc_route(&endpoint, address));
             }
-            Command::HolderHead { challenge, reply } => {
+            Command::HolderHead {
+                challenge,
+                witness,
+                reply,
+            } => {
                 if reply.is_closed() {
                     return;
                 }
@@ -348,7 +368,12 @@ where
                     .sender
                     .send(
                         Recipients::One(holder.clone()),
-                        Message::HolderHeadQuery { challenge }.encode(),
+                        (if witness {
+                            Message::WitnessQuery { challenge }
+                        } else {
+                            Message::HolderHeadQuery { challenge }
+                        })
+                        .encode(),
                         true,
                     )
                     .contains(holder)
@@ -409,11 +434,37 @@ where
                 self.notice(&status);
                 self.heard.insert(peer, status);
             }
+            Some(Message::WitnessQuery { challenge }) => {
+                if !self.backup
+                    && !self.asking
+                    && self.signing.is_none()
+                    && !self.hold.is_held()
+                    && self.view.contested.borrow().is_none()
+                    && self.view.demoted.borrow().is_none()
+                {
+                    let term = self.view.guard.term();
+                    let head = self.head();
+                    let lookup = self.witness.clone();
+                    self.signing = Some(tokio::spawn(async move {
+                        let witness = lookup(head.height, challenge).await.ok();
+                        (
+                            peer,
+                            Message::HolderHead {
+                                challenge,
+                                term,
+                                head,
+                                witness,
+                            },
+                        )
+                    }));
+                }
+            }
             Some(Message::HolderHeadQuery { challenge }) if !self.backup && !self.holds_back() => {
                 let answer = Message::HolderHead {
                     challenge,
                     term: self.view.guard.term(),
                     head: self.head(),
+                    witness: None,
                 };
                 let _ = self
                     .sender
@@ -423,6 +474,7 @@ where
                 challenge,
                 term,
                 head,
+                witness,
             }) => {
                 if self.followed_holder.as_ref() == Some(&peer)
                     && self
@@ -431,7 +483,7 @@ where
                         .is_some_and(|query| query.accepts(challenge, term, self.view.guard.term()))
                     && let Some(query) = self.head_query.take()
                 {
-                    let _ = query.reply.send(Ok(head));
+                    let _ = query.reply.send(Ok((head, witness)));
                 }
             }
             // A partial answer would read as a fork to the asking device;

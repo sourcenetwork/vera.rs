@@ -2160,6 +2160,80 @@ pub async fn run_node_with_options(
 
     #[cfg(feature = "post-quantum")]
     let term_query = seat.as_ref().map(crate::term::TermControl::for_seat);
+    let head_lookup: vera_jsonrpc::HeadLookup = {
+        let history = history.clone();
+        let epochs = light_block_index.clone();
+        let enabled = config.demand_driven && !is_backup;
+        let hold = hold.clone();
+        let wake = wake.clone();
+        let sign: vera_jsonrpc::HeadLookup = Arc::new(move |height, nonce| {
+            let (history, epochs, runtime, hold, wake) = (
+                history.clone(),
+                epochs.clone(),
+                runtime.clone(),
+                hold.clone(),
+                wake.clone(),
+            );
+            Box::pin(async move {
+                let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
+                if !enabled || hold.is_held() || !wake.allow_witness().await {
+                    return Err(pending());
+                }
+                ::tokio::task::spawn_blocking(move || {
+                    let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
+                    let ready = || {
+                        enabled
+                            && !hold.is_held()
+                            && wake.fresh()
+                            && history.head_height() == height
+                    };
+                    if !ready() {
+                        return Err(pending());
+                    }
+                    let light = history
+                        .certified_light_block(height, &epochs)
+                        .map_err(|error| {
+                            crate::history::rpc_error(&error, vera_jsonrpc::RpcError::Internal)
+                        })?
+                        .ok_or_else(pending)?;
+                    let challenge = vera_domain::head_witness::HeadChallenge {
+                        block: vera_domain::BlockId(
+                            light.block_hash.parse().map_err(|_| pending())?,
+                        ),
+                        nonce,
+                    };
+                    let reply = runtime
+                        .witness(Epoch::new(light.epoch), challenge)
+                        .ok_or_else(pending)?;
+                    if !ready() {
+                        return Err(pending());
+                    }
+                    Ok(reply)
+                })
+                .await
+                .map_err(|_| pending())?
+            })
+        });
+        sign
+    };
+    #[cfg(feature = "post-quantum")]
+    let head_lookup: vera_jsonrpc::HeadLookup = if is_backup && config.demand_driven {
+        let control = term_query.clone();
+        Arc::new(move |height, nonce| {
+            let control = control.clone();
+            Box::pin(async move {
+                let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
+                let control = control.ok_or_else(pending)?;
+                ::tokio::time::timeout(Duration::from_secs(5), control.witness(height, nonce))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(pending)
+            })
+        })
+    } else {
+        head_lookup
+    };
     let following_announced_handover = is_backup && term_record.handed_over.is_some();
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
@@ -2226,6 +2300,7 @@ pub async fn run_node_with_options(
             finality: transport_verifier,
             status: node_state.clone(),
             network: term_network,
+            witness: head_lookup.clone(),
             probe,
             herald,
             gate: wake.clone(),
@@ -2297,39 +2372,7 @@ pub async fn run_node_with_options(
                     .map_err(|error| crate::history::ancestry_rpc_error(&error))
             })
         })
-        .with_head_lookup({
-            let history = history.clone();
-            let epochs = light_block_index.clone();
-            let enabled = config.demand_driven && !is_backup;
-            let hold = hold.clone();
-            let wake = wake.clone();
-            Arc::new(move |height, nonce| {
-                let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
-                let ready = || {
-                    enabled && !hold.is_held() && wake.fresh() && history.head_height() == height
-                };
-                if !ready() {
-                    return Err(pending());
-                }
-                let light = history
-                    .certified_light_block(height, &epochs)
-                    .map_err(|error| {
-                        crate::history::rpc_error(&error, vera_jsonrpc::RpcError::Internal)
-                    })?
-                    .ok_or_else(pending)?;
-                let challenge = vera_domain::head_witness::HeadChallenge {
-                    block: vera_domain::BlockId(light.block_hash.parse().map_err(|_| pending())?),
-                    nonce,
-                };
-                let reply = runtime
-                    .witness(Epoch::new(light.epoch), challenge)
-                    .ok_or_else(pending)?;
-                if !ready() {
-                    return Err(pending());
-                }
-                Ok(reply)
-            })
-        })
+        .with_head_lookup(head_lookup)
         .with_vera_light_block_lookup({
             let epochs = light_block_index.clone();
             Arc::new(move |height| {

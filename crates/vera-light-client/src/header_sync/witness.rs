@@ -7,7 +7,7 @@ use vera_domain::{
 };
 
 impl HeaderChain {
-    /// Refresh a single-device home over the same channel used for its proofs.
+    /// Refresh a home over the same channel used for its proofs.
     /// Status supplies only a candidate height. The holder and voter must come
     /// from the independently followed schedule.
     pub async fn refresh_local_home(&self) -> eyre::Result<SyncState> {
@@ -30,7 +30,7 @@ impl HeaderChain {
         self.proof_client.verify_finalized_block(&light).await?;
         let (epoch, holder) = schedule
             .local_authority()
-            .ok_or_else(|| eyre::eyre!("expected a single-device home"))?;
+            .ok_or_else(|| eyre::eyre!("expected a certified home holder"))?;
         self.witness_light(
             &light,
             &epoch,

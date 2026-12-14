@@ -105,9 +105,7 @@ impl FollowedSchedule {
     ) -> Option<(vera_domain::Mldsa65EpochTrust, vera_domain::PublicKey)> {
         let schedule = self.schedule.read();
         let checkpoint = schedule.checkpoint_at(schedule.latest_epoch())?;
-        if checkpoint.scheme != vera_domain::CommitteeScheme::HomeMlDsa65
-            || checkpoint.validators.len() != 1
-        {
+        if checkpoint.scheme != vera_domain::CommitteeScheme::HomeMlDsa65 {
             return None;
         }
         let holder = schedule.home_terms().current()?;
