@@ -103,6 +103,79 @@ async fn bls_and_mldsa65_finality_under_the_same_load() {
         generation: 1,
     };
 
+    if let Some(path) = std::env::var_os("VERA_TRACE") {
+        let mut trace = Vec::new();
+        for finality in ["BLS threshold", "ML-DSA-65"] {
+            if finality == "ML-DSA-65" {
+                tokio::time::timeout(Duration::from_secs(120), async {
+                    while client.block_number().await.unwrap() < EPOCH_LENGTH {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                activation::activate(
+                    &mut cluster,
+                    &keys,
+                    DEPLOYMENT,
+                    &trusted,
+                    EPOCH_LENGTH,
+                    deadline,
+                )
+                .await;
+            }
+            for index in 0..3 {
+                let accounts = if finality == "ML-DSA-65" {
+                    &mut hybrid
+                } else {
+                    &mut classical
+                };
+                let request = load::sign(
+                    &mut accounts[..1],
+                    1,
+                    &context,
+                    &format!("demo{}-{index}-", trace.len()),
+                )
+                .pop()
+                .unwrap();
+                let start = std::time::Instant::now();
+                let hash = client.send_native_tx(&request).await.unwrap();
+                let admitted = start.elapsed().as_micros();
+                let mut observers = tokio::task::JoinSet::new();
+                for id in 0..VALIDATORS {
+                    let peer = VeraClient::new(cluster.node(id).rpc_url());
+                    observers.spawn(async move {
+                        loop {
+                            if let Some(receipt) = peer.get_transaction_receipt(hash).await.unwrap()
+                            {
+                                assert!(receipt.success);
+                                return (
+                                    id,
+                                    start.elapsed().as_micros(),
+                                    receipt.block_number,
+                                    receipt.block_hash,
+                                );
+                            }
+                            assert!(start.elapsed() < deadline);
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    });
+                }
+                let mut events = vec![];
+                while let Some(event) = observers.join_next().await {
+                    events.push(event.unwrap());
+                }
+                events.sort_by_key(|e| e.0);
+                let height = events[0].2;
+                assert!(events.iter().all(|e| e.2 == height && e.3 == events[0].3));
+                let read = std::time::Instant::now();
+                let sizes = client_reads(&url, finality, height).await;
+                trace.push(json!({"scheme":finality,"events":events,"request":request.len(),"admission":admitted,"read_us":read.elapsed().as_micros(),"sizes":sizes}));
+                fs::write(&path, serde_json::to_vec_pretty(&trace).unwrap()).unwrap();
+            }
+        }
+        return;
+    }
     let mut report = Report::default();
     for finality in ["BLS threshold", "ML-DSA-65"] {
         if finality == "ML-DSA-65" {
@@ -254,6 +327,10 @@ async fn client_reads(url: &str, finality: &str, height: u64) -> Value {
             .await
             .unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            parsed.get("result").is_some_and(|value| !value.is_null()),
+            "{method}: {parsed}"
+        );
         (body.len(), parsed["result"].clone())
     };
     let (light_bytes, light) = call("vera_getLightBlock", json!([format!("0x{height:x}")])).await;
