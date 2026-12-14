@@ -99,6 +99,24 @@ impl FollowedSchedule {
         self.schedule.read().genesis()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn local_authority(
+        &self,
+    ) -> Option<(vera_domain::Mldsa65EpochTrust, vera_domain::PublicKey)> {
+        let schedule = self.schedule.read();
+        let checkpoint = schedule.checkpoint_at(schedule.latest_epoch())?;
+        if checkpoint.scheme != vera_domain::CommitteeScheme::HomeMlDsa65
+            || checkpoint.validators.len() != 1
+        {
+            return None;
+        }
+        let holder = schedule.home_terms().current()?;
+        let epoch =
+            vera_domain::Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint.clone())
+                .ok()?;
+        Some((epoch, holder))
+    }
+
     /// Newest epoch whose committee the schedule holds.
     pub fn latest_epoch(&self) -> u64 {
         self.schedule.read().latest_epoch()

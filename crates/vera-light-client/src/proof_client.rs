@@ -150,6 +150,14 @@ impl ProofClient {
         self.genesis
     }
 
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    pub(crate) fn local_witness(&self) -> Option<(&FollowedSchedule, &Arc<dyn AcpTransport>)> {
+        match &self.finality {
+            ConfiguredFinality::Followed(schedule) => Some((schedule, &self.transport)),
+            _ => None,
+        }
+    }
+
     /// Fetch a light block without verifying it.
     pub async fn get_light_block(&self, height: u64) -> eyre::Result<LightBlock> {
         rpc::light_block(self.transport.as_ref(), height).await

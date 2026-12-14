@@ -168,7 +168,34 @@ async fn run_cluster(demand: bool) {
         )
         .unwrap();
         eprintln!("idle at {height}");
-        tokio::time::sleep(Duration::from_secs(33)).await;
+        let seconds = setting("PQ_QUIET_SECONDS", 33).max(33);
+        let sizes = || {
+            (0..VALIDATORS)
+                .map(|i| directory_bytes(&cluster.node(i).data_dir))
+                .collect::<Vec<_>>()
+        };
+        let before = sizes();
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        eprintln!(
+            "idle seconds={seconds} directory bytes before={before:?} after={:?}",
+            sizes()
+        );
+        for i in 0..VALIDATORS {
+            let logs = &cluster.node(i).log_dir;
+            for file in ["stdout.log", "stderr.log"] {
+                let samples = snapshots::read(&logs.join(file));
+                let mut idle = samples.iter().filter(|s| s.height == height);
+                if let (Some(first), Some(last)) = (idle.next(), idle.next_back()) {
+                    for (name, end) in &last.counters {
+                        if name.contains("bandwidth")
+                            && let Some(start) = first.counters.get(name)
+                        {
+                            eprintln!("node={i} {name} delta={}", end - start);
+                        }
+                    }
+                }
+            }
+        }
         assert_eq!(client.block_number().await.unwrap(), height);
         assert!(acp.header_chain().fresh_state().is_err());
         let peers: Vec<std::sync::Arc<dyn vera_light_client::AcpTransport>> = (0..VALIDATORS)
@@ -618,4 +645,19 @@ fn load_text(load: Option<[f64; 3]>) -> String {
     load.map_or("unavailable".into(), |[one, five, fifteen]| {
         format!("{one:.2} / {five:.2} / {fifteen:.2}")
     })
+}
+
+fn directory_bytes(path: &std::path::Path) -> u64 {
+    fs::read_dir(path)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().ok()?;
+            Some(if meta.is_dir() {
+                directory_bytes(&entry.path())
+            } else {
+                meta.len()
+            })
+        })
+        .sum()
 }
