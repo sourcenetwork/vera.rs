@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Vera · A signed request</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #edf3fe;
+      background:
+        radial-gradient(ellipse at 65% -50%, #293857, transparent 65%), #090e16;
+      font: 16px system-ui;
+    }
+    main {
+      max-width: 1120px;
+      margin: auto;
+      padding: 5vh 4vw;
+    }
+    header,
+    footer,
+    .line,
+    nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header,
+    b,
+    button,
+    select,
+    small,
+    output {
+      font:
+        13px ui-monospace,
+        monospace;
+      letter-spacing: 0.04em;
+    }
+    header {
+      color: #9baec7;
+    }
+    header strong {
+      font: 700 22px system-ui;
+      color: white;
+      letter-spacing: -1px;
+    }
+    h1 {
+      font-size: clamp(36px, 5vw, 62px);
+      letter-spacing: -0.055em;
+      line-height: 1.1;
+      margin: 5vh 0 12px;
+    }
+    p,
+    footer {
+      color: #9eafc5;
+      line-height: 1.55;
+    }
+    section {
+      background: #101924;
+      border: 1px solid #28374b;
+      border-radius: 22px;
+      padding: 26px;
+      margin: 28px 0 16px;
+    }
+    button,
+    select {
+      background: #172436;
+      border: 1px solid #37465a;
+      border-radius: 9px;
+      color: white;
+      padding: 11px;
+      cursor: pointer;
+    }
+    button:hover,
+    button.active {
+      background: #e2edff;
+      color: #101924;
+    }
+    article {
+      --ink: #65dfc1;
+      padding: 25px 0;
+      border-bottom: 1px solid #293649;
+    }
+    article + article {
+      --ink: #c3a0ff;
+    }
+    h2 {
+      font-size: 21px;
+      margin: 0;
+      color: var(--ink);
+    }
+    small {
+      color: #a4b5cc;
+    }
+    strong {
+      font-variant-numeric: tabular-nums;
+    }
+    output {
+      font-size: 19px;
+      color: var(--ink);
+    }
+    .track {
+      position: relative;
+      height: 18px;
+      margin: 24px 0 15px;
+      background: #253042;
+      border-radius: 8px;
+    }
+    .fill {
+      background: var(--ink);
+      height: 100%;
+      border-radius: 8px;
+      opacity: 0.7;
+    }
+    .dot {
+      position: absolute;
+      top: 0;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: white;
+      box-shadow: 0 0 22px 5px var(--ink);
+      transform: translateX(-50%);
+    }
+    .tick {
+      position: absolute;
+      top: -4px;
+      height: 26px;
+      border-left: 2px solid #101924;
+    }
+    .steps {
+      display: flex;
+      gap: 8px;
+    }
+    .steps button {
+      flex: 1;
+      text-align: left;
+      background: transparent;
+      color: #9eafc5;
+      border-color: transparent;
+      padding: 8px;
+      font-size: 12px;
+    }
+    .steps button.on {
+      color: var(--ink);
+      background: #ffffff09;
+      border-color: #ffffff20;
+    }
+    .steps strong {
+      display: block;
+      margin-top: 8px;
+      font-size: 16px;
+    }
+    .wire {
+      display: inline-block;
+      background: var(--ink);
+      height: 6px;
+      vertical-align: middle;
+      border-radius: 3px;
+      margin-right: 8px;
+    }
+    nav {
+      padding-top: 20px;
+    }
+    input {
+      accent-color: #bfd6ff;
+      flex: 1;
+      min-width: 80px;
+    }
+    footer {
+      font-size: 13px;
+    }
+    details {
+      color: #adbed3;
+      font-size: 14px;
+      margin-top: 25px;
+    }
+    summary {
+      cursor: pointer;
+    }
+    @media (max-width: 650px) {
+      section {
+        padding: 14px;
+      }
+      .steps button {
+        font-size: 11px;
+        padding: 4px;
+      }
+      .steps strong {
+        font-size: 12px;
+      }
+      small {
+        font-size: 11px;
+      }
+    }
+
+    .steps button {
+      position: relative;
+      overflow: hidden;
+    }
+    .steps button:before {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      width: var(--progress, 0%);
+      background: var(--ink);
+    }
+    .steps button.finished {
+      color: var(--ink);
+    }
+    .steps button.finished:after {
+      content: "✓";
+      position: absolute;
+      right: 8px;
+      bottom: 9px;
+    }
+    .track {
+      background: repeating-linear-gradient(
+        90deg,
+        #243347 0,
+        #243347 calc(10% - 1px),
+        #46556a calc(10% - 1px),
+        #46556a 10%
+      );
+    }
+    .fill {
+      background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--ink) 50%, #101924),
+        var(--ink)
+      );
+    }
+    @media (max-width: 600px) {
+      .steps button.finished:after {
+        display: none;
+      }
+    }
+  </style>
+  <main>
+    <header><strong>◈ vera</strong> DEFRADB &nbsp; / &nbsp; REQUEST LAB</header>
+    <h1>One request. Two signing paths.</h1>
+    <p>
+      Two DefraDB workers sign the same 256-byte payload. Watch each request
+      survive a worker restart and pass signature verification.
+    </p>
+    <section>
+      <div class="line">
+        <select id="sample" aria-label="Recorded run"></select>
+        <div>
+          <button id="all" class="active">Full run</button>
+          <button id="only">Verification only</button>
+        </div>
+      </div>
+      <div id="lanes"></div>
+      <nav>
+        <button id="play">Pause</button><button id="again">Replay</button
+        ><input
+          aria-label="Seek"
+          type="range"
+          id="seek"
+          min="0"
+          max="1000"
+          value="0"
+        /><b id="clock"></b>
+      </nav>
+    </section>
+    <footer>
+      <span>Recorded in parallel · local test build · slowed playback</span
+      ><span id="delta"></span>
+    </footer>
+    <details>
+      <summary>How to read this run</summary>
+      <p>
+        Tracks share one time scale. The small bars beside the byte counts
+        compare encoded request sizes. Pick a stage to freeze the replay at its
+        end. Each lane starts its clock immediately after a shared start signal.
+        Key creation and enrollment occur before timing. The first stage
+        includes writing the pending request to disk. Recovery includes
+        reopening the file keyring-backed worker. Verification decodes the wire
+        bytes and checks the returned DID against the original signer.
+      </p>
+      <p>
+        These local debug measurements cover the DefraDB worker and Vera SDK.
+        Consensus, network transport and server execution are outside the timed
+        path. Each sample is one real pair. The initial sample is the median
+        pair by combined duration.
+      </p>
+      <p id="refs"></p>
+    </details>
+  </main>
+  <script>
+    const runs = TRACE_DATA;
+    const get = (id) => document.getElementById(id);
+    const format = (ns) => (ns / 1e6).toFixed(2) + " ms";
+    let playing = true,
+      fraction = 0,
+      previous = 0,
+      verification = false,
+      data,
+      duration;
+    const names = ["Sign + journal", "Recover", "Verify DID"];
+    runs.forEach((_, i) =>
+      get("sample").add(
+        new Option(
+          "Run " + String(i + 1).padStart(2, "0") + " / " + runs.length,
+          i,
+        ),
+      ),
+    );
+    get("sample").selectedIndex = runs
+      .map((r, i) => [r[0][2] + r[1][2], i])
+      .sort((a, b) => a[0] - b[0])[Math.floor(runs.length / 2)][1];
+    function setup() {
+      data = runs[get("sample").selectedIndex].map(([a, b, c, n]) => ({
+        ends: verification ? [c - b] : [a, b, c],
+        n,
+      }));
+      duration = Math.max(...data.map((d) => d.ends.at(-1)));
+      get("lanes").innerHTML = data
+        .map(
+          ({ ends, n }, i) => `<article>
+ <div class="line"><h2>${i ? "0.3.0 · Hybrid" : "0.2.1 · Classical"}</h2><output></output></div>
+ <div class="line"><small>${i ? "BLS + ML-DSA-65" : "BLS12-381"}</small><small><span class="wire" style="width:${(90 * n) / data[1].n}px"></span>${n.toLocaleString("en-US")} B</small></div>
+ <div class="track"><div class="fill"></div>${ends.map((t) => `<i class="tick" style="left:${(100 * t) / duration}%"></i>`).join("")}<div class="dot"></div></div>
+ <div class="steps">${ends.map((t, j) => `<button data-time="${t}">${names[verification ? 2 : j]}<strong>${format(t - (ends[j - 1] || 0))}</strong></button>`).join("")}</div></article>`,
+        )
+        .join("");
+      get("delta").textContent =
+        "Hybrid adds " +
+        (data[1].n - data[0].n).toLocaleString("en-US") +
+        " bytes per request";
+      document
+        .querySelectorAll("[data-time]")
+        .forEach((el) => (el.onclick = () => jump(el.dataset.time / duration)));
+      fraction = 0;
+      playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      draw();
+    }
+    function draw() {
+      const now = fraction * duration;
+      document.querySelectorAll("article").forEach((el, i) => {
+        const ends = data[i].ends,
+          elapsed = Math.min(now, ends.at(-1));
+        const position = (100 * elapsed) / duration + "%";
+        el.querySelector(".fill").style.width = position;
+        el.querySelector(".dot").style.left = position;
+        el.querySelector("output").textContent =
+          (now >= ends.at(-1) ? "✓ " : "") + format(elapsed);
+        el.querySelectorAll("button").forEach((button, j) => {
+          const start = ends[j - 1] || 0;
+          const progress = Math.max(
+            0,
+            Math.min(1, (elapsed - start) / (ends[j] - start)),
+          );
+          button.classList.toggle("on", progress > 0 && progress < 1);
+          button.classList.toggle("finished", progress === 1);
+          button.style.setProperty("--progress", progress * 100 + "%");
+        });
+      });
+      get("clock").textContent = format(now);
+      get("seek").value = fraction * 1000;
+      get("play").textContent = playing ? "Pause" : "Play";
+    }
+    function jump(t) {
+      fraction = t;
+      playing = false;
+      draw();
+    }
+    function frame(t) {
+      if (playing && previous) {
+        fraction = Math.min(1, fraction + (t - previous) / 7000);
+        if (fraction === 1) playing = false;
+        draw();
+      }
+      previous = t;
+      requestAnimationFrame(frame);
+    }
+    get("play").onclick = () => {
+      if (fraction === 1) fraction = 0;
+      playing = !playing;
+      draw();
+    };
+    get("again").onclick = () => {
+      fraction = 0;
+      playing = true;
+    };
+    get("seek").oninput = (e) => jump(e.target.value / 1000);
+    get("sample").onchange = setup;
+    for (const id of ["all", "only"])
+      get(id).onclick = () => {
+        verification = id === "only";
+        get("only").classList.toggle("active", verification);
+        get("all").classList.toggle("active", !verification);
+        setup();
+      };
+    get("refs").textContent =
+      "DefraDB faa03f4c · Vera 0.2.1  ／  DefraDB 29231235 · Vera 0.3.0 a62c8aa8";
+    setup();
+    requestAnimationFrame(frame);
+  </script>
+</html>
