@@ -10,7 +10,7 @@ identities.
 
 ```toml
 [dependencies]
-vera-crypto = "0.2.1"
+vera-crypto = "0.2.2"
 ```
 
 See the [API documentation](https://docs.rs/vera-crypto) and

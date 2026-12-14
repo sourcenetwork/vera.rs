@@ -406,9 +406,9 @@ pub async fn run_node_with_options(
         ),
     }
 
-    let verification_strategy = Rayon::new(
+    let verification_strategy = Rayon::new(commonware_parallel::rayon::ThreadPoolBuilder::new(
         verification_threads.unwrap_or_else(crate::options::default_verification_threads),
-    )?;
+    ))?;
     let executor = VeraExecutor::new(chain_id)
         .with_membership_epochs(blocks_per_epoch, term_length)
         .with_native_verification_strategy(verification_strategy.clone());
@@ -440,6 +440,7 @@ pub async fn run_node_with_options(
     let (broadcast_engine, buffer) = buffered::Engine::new(
         context.child("broadcast"),
         buffered::Config {
+            blocker: oracle.clone(),
             public_key: local.clone(),
             mailbox_size: MAILBOX_SIZE,
             deque_size: 16,
@@ -662,6 +663,7 @@ pub async fn run_node_with_options(
     let state_sync = StateSyncPlan::init(
         context.child("dkg_state_sync_plan"),
         StateSyncConfig {
+            block_codec_config: block_cfg(),
             partition_prefix: PARTITION_PREFIX.to_string(),
             max_participants: MAX_PARTICIPANTS,
             max_supported_mode: MAX_SUPPORTED_MODE,
@@ -676,6 +678,7 @@ pub async fn run_node_with_options(
             StateSyncPlan::init(
                 context.child("consensus_seat"),
                 StateSyncConfig {
+                    block_codec_config: block_cfg(),
                     partition_prefix: format!("{PARTITION_PREFIX}-seat"),
                     max_participants: MAX_PARTICIPANTS,
                     max_supported_mode: MAX_SUPPORTED_MODE,
@@ -1121,7 +1124,7 @@ pub async fn run_node_with_options(
                 genesis_id: genesis_block.id().0,
                 guard: term.clone(),
             });
-    probe_mailbox.attach(marshal.clone());
+    probe_mailbox.attach(marshal.clone(), state_sync);
     if !snapshot_sync {
         let processed_height = marshal
             .get_processed()

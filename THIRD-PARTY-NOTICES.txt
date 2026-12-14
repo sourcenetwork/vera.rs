@@ -8,8 +8,8 @@ Original texts are reproduced below and identified by SHA-256. For texts from
 upstream source trees, the source URL includes the reviewed revision. Aurora's
 package records a dirty source tree; see its package-specific notice below.
 
-Cargo.lock SHA-256: 118550eb94d64f91bf8dbb4f4cc4656c3e38e71ba93a9e9fe00200c2f5ccfde8
-Packages: 421
+Cargo.lock SHA-256: 5843b7bf6e245c6e6d44a450060bba296a5e7636031bb75f959f25bed8eee99c
+Packages: 424
 
 PACKAGE INDEX
 =============
@@ -246,88 +246,88 @@ colorchoice 1.0.4 | MIT OR Apache-2.0
   c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08  LICENSE-APACHE
   6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6  LICENSE-MIT
 
-commonware-actor 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-actor 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-broadcast 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-broadcast 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-codec 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-codec 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-codec-macros 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-codec-macros 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-coding 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-coding 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-consensus 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-consensus 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-cryptography 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-cryptography 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
   22490266f0ca22a226b60b92151eb5e26a990b80324242e2c3d46beb5ce2dd31  src/reed_solomon/LICENSE
 
-commonware-formatting 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-formatting 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-glue 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-glue 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-macros 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-macros 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-macros-impl 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-macros-impl 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-math 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-math 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-p2p 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-p2p 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-parallel 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-parallel 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  src/rayon/LICENSE-APACHE
   0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720  src/rayon/LICENSE-MIT
 
-commonware-resolver 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-resolver 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-runtime 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-runtime 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-runtime-macros 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-runtime-macros 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-storage 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-storage 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-stream 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-stream 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
-commonware-utils 2026.10.0 | MIT OR Apache-2.0
-  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-APACHE
-  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/92a2f68a0e131c8b69de41e84aec37da6280f212/LICENSE-MIT
+commonware-utils 2026.11.0 | MIT OR Apache-2.0
+  335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-APACHE
+  32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/LICENSE-MIT
 
 const-hex 1.19.1 | MIT OR Apache-2.0
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
@@ -518,35 +518,35 @@ fs_extra 1.3.0 | MIT
 funty 2.0.0 | MIT
   f790cc576999f5998c766d3d26d7d64dc368e805a98461484f65e8d961ec6d9f  LICENSE.txt
 
-futures 0.3.32 | MIT OR Apache-2.0
+futures 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-channel 0.3.32 | MIT OR Apache-2.0
+futures-channel 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-core 0.3.32 | MIT OR Apache-2.0
+futures-core 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-executor 0.3.32 | MIT OR Apache-2.0
+futures-executor 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-io 0.3.32 | MIT OR Apache-2.0
+futures-io 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-macro 0.3.32 | MIT OR Apache-2.0
+futures-macro 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-sink 0.3.32 | MIT OR Apache-2.0
+futures-sink 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
-futures-task 0.3.32 | MIT OR Apache-2.0
+futures-task 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
@@ -554,7 +554,7 @@ futures-timer 3.0.3 | MIT/Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397  LICENSE-MIT
 
-futures-util 0.3.32 | MIT OR Apache-2.0
+futures-util 0.3.34 | MIT OR Apache-2.0
   275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427  LICENSE-APACHE
   6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd  LICENSE-MIT
 
@@ -771,7 +771,7 @@ lazy_static 1.5.0 | MIT OR Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720  LICENSE-MIT
 
-libc 0.2.189 | MIT OR Apache-2.0
+libc 0.2.191 | MIT OR Apache-2.0
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
   123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e  LICENSE-MIT
 
@@ -787,6 +787,10 @@ litemap 0.8.1 | Unicode-3.0
   f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2  LICENSE
 
 lock_api 0.4.14 | MIT OR Apache-2.0
+  a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
+  c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
+
+lock_api 0.5.0 | MIT OR Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
 
@@ -892,7 +896,15 @@ parking_lot 0.12.5 | MIT OR Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
 
+parking_lot 0.13.0 | MIT OR Apache-2.0
+  a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
+  c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
+
 parking_lot_core 0.9.12 | MIT OR Apache-2.0
+  a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
+  c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
+
+parking_lot_core 0.10.0 | MIT OR Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5  LICENSE-MIT
 
@@ -1215,7 +1227,7 @@ signature 3.0.0 | Apache-2.0 OR MIT
 slab 0.4.12 | MIT
   8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18  LICENSE
 
-smallvec 1.15.1 | MIT OR Apache-2.0
+smallvec 1.16.6 | MIT OR Apache-2.0
   a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  LICENSE-APACHE
   0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9  LICENSE-MIT
 
@@ -1443,56 +1455,56 @@ utf8parse 0.2.2 | Apache-2.0 OR MIT
   62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a  LICENSE-APACHE
   e4c9b06fa850cb9b540a5e400e9f6394cf15efcf4098144de477d1d3dae10150  LICENSE-MIT
 
-vera-app 0.2.1 | MIT
+vera-app 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-backend 0.2.1 | MIT
+vera-backend 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-cli 0.2.1 | MIT
+vera-cli 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-client 0.2.1 | MIT
+vera-client 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-config 0.2.1 | MIT
+vera-config 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-consensus 0.2.1 | MIT
+vera-consensus 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-crypto 0.2.1 | MIT
+vera-crypto 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-domain 0.2.1 | MIT
+vera-domain 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-executor 0.2.1 | MIT
+vera-executor 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-genesis 0.2.1 | MIT
+vera-genesis 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-identity 0.2.1 | Apache-2.0 OR MIT
+vera-identity 0.2.2 | Apache-2.0 OR MIT
   5adb10269dde2c65f174ce3e2d2e877e70bd3f525ec9f9e0888af53588f73bd5  LICENSE-APACHE
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-indexer 0.2.1 | MIT
+vera-indexer 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-jsonrpc 0.2.1 | MIT
+vera-jsonrpc 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-modules 0.2.1 | MIT
+vera-modules 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-vera-node 0.2.1 | MIT
+vera-node 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
-vera-permission 0.2.1 | MIT
+vera-permission 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  LICENSE-MIT
 
-verad 0.2.1 | MIT
+verad 0.2.2 | MIT
   f7b481209c8afe3f224ba4ad6c2249eb26c7a6061a146f2c5821d60ae6e4ff0f  https://github.com/sourcenetwork/vera.rs/blob/2be99d56e9faeeffaf33658f03840863263744f1/LICENSE-MIT
 
 version_check 0.9.5 | MIT/Apache-2.0

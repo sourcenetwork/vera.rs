@@ -7,8 +7,10 @@ test harnesses and development tools are not published as crates.
 
 ## SDK access
 
-The `0.2.0` crates are published on crates.io. This runbook prepares
-`0.2.1`, which must be published in dependency order before consumers can resolve
+**Publication hold.** Commonware 2026.11 changes the QMDB journal and proof encodings. This candidate uses state layout 3 and refuses layout 2. Keep existing deployments on Vera 0.2.1 until migration is qualified. Use disposable directories for candidate tests.
+
+The `0.2.1` crates are published on crates.io. This runbook prepares
+`0.2.2`, which must be published in dependency order before consumers can resolve
 that version. Every validator of a deployment must run the same version.
 
 `0.2.0` is not compatible with `0.1.x`, on the wire or on disk:
@@ -41,14 +43,14 @@ that version. Every validator of a deployment must run the same version.
 
 Review compatibility and update consumers before release.
 
-The SDK uses official Commonware `2026.10.0` registry packages. Daemon and
+The SDK uses official Commonware `2026.11.0` registry packages. Daemon and
 consumer qualification must identify the exact Vera revision and dependencies.
 
 ## Prerequisites
 
 Before publishing:
 
-- Qualify the selected `2026.10.0` Commonware registry packages against the
+- Qualify the selected `2026.11.0` Commonware registry packages against the
   release candidate. Disclose the deferred DKG midpoint recovery limitation.
 - Verify the selected `orbis-reporting`, `sourcenetwork-acp` and
   `sourcenetwork-zanzi` registry packages and their licenses against the
@@ -150,7 +152,7 @@ checksums, source commit and check results with the release record.
 `vera-modules` depends on acp-rs's `acp` crate, published as `sourcenetwork-acp`
 with its `sourcenetwork-zanzi` engine; both are selected from the registry.
 
-The candidate version is `0.2.1`. Use the dependency order in the generated plan;
+The candidate version is `0.2.2`. Use the dependency order in the generated plan;
 for the current graph it is:
 
 | Order | Package |
@@ -167,7 +169,7 @@ For each package, verify its archive before uploading it. Start with:
 
 ```sh
 cargo package --locked --registry crates-io -p vera-crypto
-shasum -a 256 target/package/vera-crypto-0.2.1.crate
+shasum -a 256 target/package/vera-crypto-0.2.2.crate
 cargo publish --locked --registry crates-io -p vera-crypto
 ```
 
@@ -198,7 +200,7 @@ root using only registry dependencies:
 ```sh
 VERA_RELEASE_SMOKE=$(mktemp -d)
 cargo init --lib --name vera_release_smoke "$VERA_RELEASE_SMOKE"
-cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" 'vera-client@=0.2.1'
+cargo add --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" 'vera-client@=0.2.2'
 printf '%s\n' 'pub use vera_client as client;' > "$VERA_RELEASE_SMOKE/src/lib.rs"
 cargo check --locked --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml"
 cargo metadata --locked --format-version 1 --manifest-path "$VERA_RELEASE_SMOKE/Cargo.toml" > "$VERA_RELEASE_SMOKE/metadata.json"
@@ -259,7 +261,7 @@ version tag yourself:
 
 ```sh
 VERA_RELEASE_SOURCE=$(git rev-parse HEAD)
-VERA_RELEASE_TAG=v0.2.1
+VERA_RELEASE_TAG=v0.2.2
 git tag --annotate "$VERA_RELEASE_TAG" "$VERA_RELEASE_SOURCE" --message "Vera $VERA_RELEASE_TAG"
 git push origin "refs/tags/$VERA_RELEASE_TAG"
 ```

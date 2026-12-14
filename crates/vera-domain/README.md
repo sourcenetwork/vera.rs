@@ -8,7 +8,7 @@ components.
 
 ```toml
 [dependencies]
-vera-domain = "0.2.1"
+vera-domain = "0.2.2"
 ```
 
 See the [API documentation](https://docs.rs/vera-domain) and

@@ -63,7 +63,7 @@ fn native_proof_decoders_bound_keys_values_and_merkle_paths() {
             )
             .await;
             let db = set.0.read().await;
-            let proof = db.key_value_proof(b"p/a".to_vec()).await.unwrap();
+            let (proof, _) = db.key_value_proof(&b"p/a".to_vec()).await.unwrap();
             let encoded = proof.encode();
             assert!(membership(&encoded).is_ok());
             assert!(membership(&encoded[..encoded.len() - 1]).is_err());

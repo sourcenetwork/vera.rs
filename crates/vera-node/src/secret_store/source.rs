@@ -1,14 +1,17 @@
-//! The secret store a node runs with: files in its directory, or the host's memory.
+//! Selects whether the node participates in classical resharing or observes it.
 
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
     PublicKey,
-    bls12381::{dkg::feldman_desmedt::DealerPrivMsg, primitives::group::Share},
+    bls12381::{
+        dkg::feldman_desmedt::{DealerPrivMsg, DealerPubMsg},
+        primitives::{group::Share, variant::Variant},
+    },
     transcript::Summary,
 };
 use commonware_glue::dkg;
 
-use super::{FileSecretStore, HeldSecretStore, ObserverSecretStore};
+use super::{FileSecretStore, held::HeldSecretStore, observer::ObserverSecretStore};
 
 /// One store type for the reshare actor, whichever way the key material is kept.
 pub(crate) enum NodeSecretStore {
@@ -50,23 +53,30 @@ impl dkg::SecretStore for NodeSecretStore {
         }
     }
 
-    async fn put_dealing<P: PublicKey>(&mut self, epoch: Epoch, dealer: P, private: DealerPrivMsg) {
+    async fn put_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        epoch: Epoch,
+        dealer: P,
+        public: &DealerPubMsg<V>,
+        private: DealerPrivMsg,
+    ) {
         match self {
-            Self::File(store) => store.put_dealing(epoch, dealer, private).await,
-            Self::Held(store) => store.put_dealing(epoch, dealer, private).await,
-            Self::Observer(store) => store.put_dealing(epoch, dealer, private).await,
+            Self::File(store) => store.put_dealing(epoch, dealer, public, private).await,
+            Self::Held(store) => store.put_dealing(epoch, dealer, public, private).await,
+            Self::Observer(store) => store.put_dealing(epoch, dealer, public, private).await,
         }
     }
 
-    async fn get_dealing<P: PublicKey>(
+    async fn get_dealing<V: Variant, P: PublicKey>(
         &mut self,
         epoch: Epoch,
         dealer: &P,
+        public: &DealerPubMsg<V>,
     ) -> Option<DealerPrivMsg> {
         match self {
-            Self::File(store) => store.get_dealing(epoch, dealer).await,
-            Self::Held(store) => store.get_dealing(epoch, dealer).await,
-            Self::Observer(store) => store.get_dealing(epoch, dealer).await,
+            Self::File(store) => store.get_dealing(epoch, dealer, public).await,
+            Self::Held(store) => store.get_dealing(epoch, dealer, public).await,
+            Self::Observer(store) => store.get_dealing(epoch, dealer, public).await,
         }
     }
 

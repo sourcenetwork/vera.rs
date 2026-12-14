@@ -28,13 +28,13 @@ repeats them for its own candidate:
 
 | Gate | Required result |
 | --- | --- |
-| Official Commonware source | Qualify the official `2026.10.0` registry release, including its upstream archive, synchronization and DKG boundary changes, against the selected Vera candidate. |
+| Official Commonware source | Qualify the official `2026.11.0` registry release, including its upstream archive, synchronization and DKG boundary changes, against the selected Vera candidate. |
 | Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the closure has no Git dependency. |
 | Release automation | Validate versions and packages and produce tagged daemon assets with checksums and provenance from the same commit. The release workflow builds and compares two clean daemon artifacts and creates a draft GitHub release for an existing matching version tag. Keep crate uploads manual; CI needs no crates.io publishing credentials. |
 | Candidate validation | Run focused native authorization, membership, receipt and recovery checks affected by the dependency change. Verify the packaged client from a clean registry consumer, independent trust configuration, and the chosen daemon artifact. Reuse earlier source-bound evidence for unchanged code. |
 | Publication handoff | Record exact source, versions, dependencies, target and limitations. Provide package checksums and dependency-ordered commands for the maintainer to publish manually, followed by registry installation and download checks. Crate uploads belong to the maintainer, not the automated workflow. |
 
-The candidate selects official Commonware `2026.10.0` registry packages and
+The candidate selects official Commonware `2026.11.0` registry packages and
 SDK access from a qualified Vera Git commit. The updated dependency set and
 daemon must be qualified at the selected candidate revision. The upload gates
 below remain requirements for the maintainer's later crates.io publication.
@@ -49,7 +49,7 @@ adding version strings alone does not establish that the registry packages have
 the APIs or behavior qualified here. See Cargo's
 [published-dependency rules](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations).
 
-Commonware `2026.10.0` includes the upstream
+Commonware `2026.11.0` includes the upstream
 [epoch-boundary recovery fix](https://github.com/commonwarexyz/monorepo/pull/5328),
 which superseded the proposed retry. Vera must still qualify its integration with
 the selected release candidate. Upstream documents that a validator syncing past
@@ -84,7 +84,7 @@ explicit publication settings, complete metadata and registry-sourced runtime
 dependencies. Neither command uploads crates. CI retains the plan; a green
 metadata-report job does not mean `ready` is true.
 
-The selected Commonware `2026.10.0`, `orbis-reporting` 0.0.3,
+The selected Commonware `2026.11.0`, `orbis-reporting` 0.0.3,
 `sourcenetwork-acp` 0.0.1 and `sourcenetwork-zanzi` 0.0.1 packages are
 available in the registry, but the changed dependency set still needs end-to-end
 qualification. See the manual release guide for the

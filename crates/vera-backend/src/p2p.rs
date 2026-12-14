@@ -51,7 +51,7 @@ impl Partition for NativeDb {
                     && record.value.len() <= MAX_VALUE_BYTES
             }
             Operation::Delete(key) => key.len() <= MAX_KEY_BYTES,
-            Operation::CommitFloor(metadata, _) => {
+            Operation::Commit(metadata, _) => {
                 metadata.as_ref().is_none_or(|v| v.len() <= MAX_VALUE_BYTES)
             }
         }

@@ -144,9 +144,10 @@ async fn valid_material_reopens_and_invalid_dealing_keys_fail() {
     let seed = Summary::decode(commonware_codec::Copying(&[7u8; 32][..])).unwrap();
     store.put_seed(Epoch::new(1), seed).await;
     let dealing = hex::encode(DealerPrivMsg::new(Scalar::from(1u64)).encode());
+    let valid = format!("1:abcd:{}", "ab".repeat(32));
     store
         .update(|data| {
-            data.dealings.insert("1:abcd".into(), dealing.clone());
+            data.dealings.insert(valid, dealing.clone());
         })
         .unwrap();
     let mut reopened = FileSecretStore::load(&path).unwrap();
@@ -156,7 +157,16 @@ async fn valid_material_reopens_and_invalid_dealing_keys_fail() {
     );
     assert_eq!(reopened.get_seed(Epoch::new(1)).await.unwrap(), seed);
     assert!(reopened.get_share(Epoch::new(2)).await.is_none());
-    for key in ["bad", "01:abcd", "1:", "1:xyz", "1:ABCD"] {
+    let digest = "ab".repeat(32);
+    for key in [
+        "bad".to_string(),
+        "1:abcd".into(),
+        "1:abcd:00".into(),
+        format!("01:abcd:{digest}"),
+        format!("1::{digest}"),
+        format!("1:xyz:{digest}"),
+        format!("1:ABCD:{digest}"),
+    ] {
         let document = serde_json::json!({"shares": {}, "seeds": {}, "dealings": {key: dealing}});
         let original = serde_json::to_vec(&document).unwrap();
         fs::write(&path, &original).unwrap();

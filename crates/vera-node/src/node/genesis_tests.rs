@@ -438,7 +438,7 @@ fn markers_of_another_state_layout_are_refused_unchanged_with_a_typed_error() {
         ("native-genesis.bin", record.clone()),
         ("native-genesis.intent", record[..33].to_vec()),
     ] {
-        for found in [0, STATE_LAYOUT_VERSION + 1, u8::MAX] {
+        for found in [0, 2, STATE_LAYOUT_VERSION + 1, u8::MAX] {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path();
             let mut other = contents.clone();

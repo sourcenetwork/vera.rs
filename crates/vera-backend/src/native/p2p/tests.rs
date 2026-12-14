@@ -75,11 +75,11 @@ fn wire_codec_bounds_every_variable_field_and_response() {
     for operation in [
         largest,
         Operation::Delete(vec![1; MAX_KEY_BYTES]),
-        Operation::CommitFloor(
+        Operation::Commit(
             Some(Bytes::from(vec![1; MAX_VALUE_BYTES])),
             Location::new(0),
         ),
-        Operation::CommitFloor(None, Location::new(0)),
+        Operation::Commit(None, Location::new(0)),
     ] {
         assert!(NativeDb::accepts(&operation));
         let bytes = operation.encode();
@@ -98,7 +98,7 @@ fn wire_codec_bounds_every_variable_field_and_response() {
         update(0, MAX_VALUE_BYTES + 1, 0),
         update(0, 0, MAX_KEY_BYTES + 1),
         Operation::Delete(vec![1; MAX_KEY_BYTES + 1]),
-        Operation::CommitFloor(
+        Operation::Commit(
             Some(Bytes::from(vec![1; MAX_VALUE_BYTES + 1])),
             Location::new(0),
         ),

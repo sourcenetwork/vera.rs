@@ -28,8 +28,8 @@ pub(crate) fn block_targets_well_formed(block: &Block) -> bool {
 }
 
 pub(crate) fn sync_from_target(target: &DbTarget) -> SyncTarget {
-    Target::new(
-        target.root,
-        non_empty_range!(Location::new(target.floor), Location::new(target.tip)),
-    )
+    Target {
+        root: target.root,
+        range: non_empty_range!(Location::new(target.floor), Location::new(target.tip)),
+    }
 }

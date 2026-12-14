@@ -27,6 +27,7 @@ name = "embedded_crash_term"
 required-features = ["fault-injection"]
 
 [dependencies]
+commonware-math.workspace = true
 vera-app.workspace = true
 vera-backend.workspace = true
 vera-config.workspace = true

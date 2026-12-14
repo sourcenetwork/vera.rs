@@ -20,7 +20,7 @@ fn config(_context: &Context) -> <Databases as DatabaseSet<Context>>::Config {
     // The paged writer requires two pages; fill them without sealing a section.
     macro_rules! small_buffers {
         ($($index:tt),+) => {
-            $(config.$index.journal_config.write_buffer = NZUsize!(2 * 4084);)+
+            $(config.$index.log.write_buffer = NZUsize!(2 * 4084);)+
         };
     }
     small_buffers!(0, 1, 2, 3);
