@@ -30,6 +30,9 @@ EXCLUDED_TARGETS = {
 }
 
 IGNORED_CASES = {
+    'pq_dissemination_load::idle_quorum_with_offline_validator': (
+        'offline validator wake and recovery measurement; pq-measurements.yml runs it with --ignored'
+    ),
     'pq_dissemination_load::idle_quorum': (
         'four validators and a full freshness interval; pq-measurements.yml runs it with --ignored'
     ),
