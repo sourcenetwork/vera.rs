@@ -9,10 +9,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_OBJECT_RECORD_BYTES, ObjectKind, VeraError, VeraModule};
+use super::{MAX_OBJECT_RECORD_BYTES, ObjectKind, ThresholdObject, VeraError, VeraModule};
+use crate::acp::types::{AccessRequest, Actor, Object, Operation, Subject};
 use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
 use crate::kv_store::ModuleKvStore;
 use crate::types::{BlockExecCtx, TxExecCtx};
+use vera_identity::Did;
 
 type Result<T> = std::result::Result<T, VeraError>;
 
@@ -108,6 +110,62 @@ pub fn zk_ticket_auth_key(object_id: &str) -> Vec<u8> {
     format!("orbis/zk_ticket_auth/v1/{object_id}").into_bytes()
 }
 
+/// Full authority check `set_zk_ticket_auth`/`retire_zk_ticket_auth`
+/// apply: `actor` is allowed either as the target's registered ACP owner
+/// (no policy schema change required to use this), or as whichever actor
+/// the target's own `policy_id` grants the `update_zk_ticket_auth`
+/// permission on `(resource, object_id)` -- real ACP-governed delegation
+/// (a declared permission and relation, granted through ACP's own
+/// `SetRelationship` command) instead of a bespoke field on this record,
+/// so a policy's own relation graph is the only place "who besides the
+/// owner can manage this" is ever recorded. A policy that never declares
+/// this permission on the resource simply has no non-owner delegation
+/// available; any error along either path (including "permission not
+/// found", or the policy not existing at all) is treated the same as an
+/// ordinary denial, not propagated raw -- only the final outcome is ever
+/// surfaced to the caller.
+fn ensure_zk_ticket_auth_authorized(
+    acp: &AcpModule,
+    policy_id: &str,
+    resource: &str,
+    object_id: &str,
+    actor: &Did,
+) -> Result<()> {
+    let object = Object {
+        resource: resource.to_string(),
+        id: object_id.to_string(),
+    };
+    let is_owner = acp
+        .query_object_owner(policy_id, &object)
+        .map(|(is_registered, record)| {
+            is_registered
+                && record.is_some_and(|rec| {
+                    matches!(&rec.relationship.subject, Subject::Actor(owner) if owner.id.as_str() == actor.as_str())
+                })
+        })
+        .unwrap_or(false);
+    if is_owner {
+        return Ok(());
+    }
+
+    let access = AccessRequest {
+        actor: Actor(actor.clone()),
+        operations: vec![Operation {
+            object,
+            permission: "update_zk_ticket_auth".into(),
+        }],
+    };
+    if acp
+        .query_verify_access_request(policy_id, &access)
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    Err(VeraError::Unauthorized {
+        reason: "actor is not authorized to update zk_ticket_auth for the target object".into(),
+    })
+}
+
 impl VeraModule {
     /// Returns the installed side-record for `object_id`, or `None` if
     /// absent -- absence is the default, expected state for most objects,
@@ -124,13 +182,17 @@ impl VeraModule {
             .transpose()
     }
 
-    /// The stored creator of `object_id`, found among this module's two
-    /// kinds of ZK-ticket-authorizable object. The only authority check
-    /// `set_zk_ticket_auth`/`retire_zk_ticket_auth` apply.
-    fn zk_ticket_auth_target_creator(&self, object_id: &str) -> Result<String> {
+    /// The policy_id and resource of `object_id`, found among this
+    /// module's two kinds of ZK-ticket-authorizable object -- what
+    /// `ensure_zk_ticket_auth_authorized` checks actor's authority
+    /// against.
+    fn zk_ticket_auth_target(&self, object_id: &str) -> Result<(String, String)> {
         for kind in [ObjectKind::KeyDerivation, ObjectKind::Document] {
             if let Some(record) = self.threshold_object(kind, object_id)? {
-                return Ok(record.creator);
+                return Ok(match &record.object {
+                    ThresholdObject::Document(d) => (d.policy_id.clone(), d.resource.clone()),
+                    ThresholdObject::KeyDerivation(d) => (d.policy_id.clone(), d.resource.clone()),
+                });
             }
         }
         Err(invalid(
@@ -139,12 +201,16 @@ impl VeraModule {
     }
 
     /// Installs or updates the ZK ticket-authorization side-record for an
-    /// existing key derivation or document. Authorized by comparing the
-    /// delegation's actor against that target's own stored creator -- not
-    /// an ACP policy check, since this is the object's owner managing their
-    /// own configuration. `expected_revision` is a compare-and-swap
-    /// precondition: 0 to install for the first time, or the revision the
-    /// caller believes is current to update it.
+    /// existing key derivation or document. Authorized by requiring the
+    /// delegation's actor to be either the target's registered ACP owner,
+    /// or an actor the target's own policy_id grants
+    /// `update_zk_ticket_auth` on (see `ensure_zk_ticket_auth_authorized`)
+    /// -- not a bare creator comparison: this is the object's ACP owner
+    /// (who may delegate routine rotation to others purely through that
+    /// policy's own relation graph) managing their own configuration.
+    /// `expected_revision` is a compare-and-swap precondition: 0 to
+    /// install for the first time, or the revision the caller believes is
+    /// current to update it.
     pub fn set_zk_ticket_auth(
         &mut self,
         acp: &mut AcpModule,
@@ -155,7 +221,7 @@ impl VeraModule {
     ) -> Result<ZkTicketAuthRecord> {
         request.payload.validate()?;
         let object_id = request.object_id.as_str();
-        let target_creator = self.zk_ticket_auth_target_creator(object_id)?;
+        let (policy_id, resource) = self.zk_ticket_auth_target(object_id)?;
         let operation = DelegatedOperation::SetZkTicketAuth(request);
         acp.with_delegation(
             self,
@@ -163,13 +229,9 @@ impl VeraModule {
             submission,
             token,
             (operation.scope(), operation.digest().map_err(invalid)?),
-            |_, vera, actor| {
+            |acp, vera, actor| {
                 let write = || -> Result<(Vec<u8>, Vec<u8>, ZkTicketAuthRecord)> {
-                    if actor.as_str() != target_creator {
-                        return Err(VeraError::Unauthorized {
-                            reason: "actor is not the creator of the target object".into(),
-                        });
-                    }
+                    ensure_zk_ticket_auth_authorized(acp, &policy_id, &resource, object_id, actor)?;
                     let current_revision = vera
                         .zk_ticket_auth(object_id)?
                         .map(|record| record.revision)
@@ -211,7 +273,7 @@ impl VeraModule {
         request: &RetireZkTicketAuthRequest,
     ) -> Result<()> {
         let object_id = request.object_id.as_str();
-        let target_creator = self.zk_ticket_auth_target_creator(object_id)?;
+        let (policy_id, resource) = self.zk_ticket_auth_target(object_id)?;
         let operation = DelegatedOperation::RetireZkTicketAuth(request);
         acp.with_delegation(
             self,
@@ -219,13 +281,9 @@ impl VeraModule {
             submission,
             token,
             (operation.scope(), operation.digest().map_err(invalid)?),
-            |_, vera, actor| {
+            |acp, vera, actor| {
                 let check = || -> Result<Vec<u8>> {
-                    if actor.as_str() != target_creator {
-                        return Err(VeraError::Unauthorized {
-                            reason: "actor is not the creator of the target object".into(),
-                        });
-                    }
+                    ensure_zk_ticket_auth_authorized(acp, &policy_id, &resource, object_id, actor)?;
                     let existing = vera
                         .zk_ticket_auth(object_id)?
                         .ok_or_else(|| invalid("zk ticket auth record not found"))?;

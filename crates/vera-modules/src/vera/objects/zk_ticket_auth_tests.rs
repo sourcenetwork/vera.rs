@@ -1,4 +1,5 @@
 use super::*;
+use crate::acp::types::{Object, PolicyCmd, PolicyMarshalingType};
 use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
 use crate::kv_store::ModuleKvStore;
 use crate::types::{BlockExecCtx, Timestamp, TxExecCtx};
@@ -7,6 +8,64 @@ use k256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use vera_crypto::jwt::JwtClaims;
 use vera_crypto::operation::{OperationClaim, OperationId};
 use vera_identity::Did;
+
+const TEST_POLICY: &str = "name: zk ticket auth test policy\nresources:\n  - name: resource\n    relations:\n      - name: zk_ticket_auth_updater\n        types: [actor]\n    permissions:\n      - name: update_zk_ticket_auth\n        expr: zk_ticket_auth_updater\n";
+
+const TEST_POLICY_NO_PERMISSION: &str =
+    "name: zk ticket auth test policy without delegation\nresources:\n  - name: resource\n";
+
+fn create_test_policy(acp: &mut AcpModule, owner: &Did, policy_yaml: &str) -> String {
+    acp.create_policy(
+        owner,
+        policy_yaml,
+        PolicyMarshalingType::ShortYaml,
+        Default::default(),
+    )
+    .unwrap()
+    .policy
+    .id
+    .to_string()
+}
+
+fn register_zk_ticket_auth_target(
+    acp: &mut AcpModule,
+    owner: &Did,
+    policy_id: &str,
+    object_id: &str,
+) {
+    acp.direct_policy_cmd(
+        owner,
+        policy_id,
+        PolicyCmd::RegisterObject(Object {
+            resource: "resource".into(),
+            id: object_id.to_string(),
+        }),
+    )
+    .unwrap();
+}
+
+fn grant_zk_ticket_auth_updater(
+    acp: &mut AcpModule,
+    owner: &Did,
+    policy_id: &str,
+    object_id: &str,
+    delegate: &Did,
+) {
+    acp.direct_policy_cmd(
+        owner,
+        policy_id,
+        PolicyCmd::SetRelationship(
+            crate::acp::relationship_values::actor_relationship(
+                "resource",
+                object_id,
+                "zk_ticket_auth_updater",
+                delegate,
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+}
 
 fn secret(n: u8) -> SigningKey {
     SigningKey::from_slice(&[n; 32]).unwrap()
@@ -70,11 +129,11 @@ fn delegated_token(operation: DelegatedOperation<'_>, entropy: u8, key: &Signing
     format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
 }
 
-fn seed_key_derivation(vera: &mut VeraModule, creator: &str) -> String {
+fn seed_key_derivation(vera: &mut VeraModule, creator: &str, policy_id: &str) -> String {
     let object = ThresholdObject::KeyDerivation(KeyDerivation {
         ring_id: "e".repeat(64),
         derivation: "m/0/1".into(),
-        policy_id: "f".repeat(64),
+        policy_id: policy_id.to_string(),
         resource: "resource".into(),
         permission: "derive".into(),
     });
@@ -156,7 +215,9 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let owner = secret(1);
     let other = secret(2);
     let owner_did = did_for(&owner);
-    let object_id = seed_key_derivation(&mut vera, owner_did.as_str());
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
 
     // Target doesn't exist.
     let missing_object_id = "f".repeat(64);
@@ -219,7 +280,9 @@ fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
     let owner = secret(1);
     let other = secret(2);
     let owner_did = did_for(&owner);
-    let object_id = seed_key_derivation(&mut vera, owner_did.as_str());
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
 
     let request = set_request(&object_id, 0, "aa");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
@@ -260,6 +323,102 @@ fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
     let token = delegated_token(op, 24, &owner);
     assert!(
         vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+}
+
+#[test]
+fn set_zk_ticket_auth_allows_policy_delegated_updater() {
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let delegate = secret(2);
+    let other = secret(3);
+    let owner_did = did_for(&owner);
+    let delegate_did = did_for(&delegate);
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
+
+    // Before any delegation is granted, the delegate-to-be is rejected
+    // just like any other non-owner.
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 30, &delegate);
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+
+    // Owner installs the record.
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 31, &owner);
+    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+
+    // Owner delegates update_zk_ticket_auth on the object to a different
+    // actor, purely through the policy's own relation graph -- no bespoke
+    // field on the record itself.
+    grant_zk_ticket_auth_updater(&mut acp, &owner_did, &policy_id, &object_id, &delegate_did);
+
+    // The delegate can now update it.
+    let request = set_request(&object_id, 1, "ee");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 32, &delegate);
+    let record = vera
+        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+    assert_eq!(record.revision, 2);
+    assert_eq!(record.payload.owner_secret_commitment, "ee");
+
+    // A third actor, with no relation on the object at all, is still
+    // rejected.
+    let request = set_request(&object_id, 2, "ff");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 33, &other);
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+            .is_err()
+    );
+
+    // The delegate can retire it too, without being the object's owner.
+    let request = retire_request(&object_id, 2);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 34, &delegate);
+    vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+    assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
+}
+
+#[test]
+fn set_zk_ticket_auth_undeclared_permission_has_no_delegation() {
+    // A policy that registers its objects in ACP (as require_acp's own
+    // secondary-identity check already demands) but never declares
+    // update_zk_ticket_auth on its resource type at all: the owner is
+    // still unaffected (no schema change needed for that baseline case),
+    // but a non-owner has no way to be authorized -- a clean rejection,
+    // not a leaked ACP "permission not found" error.
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let other = secret(2);
+    let owner_did = did_for(&owner);
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY_NO_PERMISSION);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
+
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 40, &owner);
+    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .unwrap();
+
+    let request = set_request(&object_id, 1, "bb");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 41, &other);
+    assert!(
+        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
             .is_err()
     );
 }
