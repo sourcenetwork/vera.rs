@@ -564,3 +564,25 @@ revision together, on fresh state.
   enrollment, staging and verification exist for ML-DSA-65 only.
 - A device's voter key counts from the epoch after its enrollment executes;
   before then it cannot hold a term.
+
+## Upgrading a persistent 0.2.x home
+
+Keep 0.2.x on Commonware 2026.10.0. The 0.3.0 rollout must qualify a storage
+migration separately from the change in finality signatures. Verifying a
+historical certificate does not establish that the new backend can open
+the journals or verify the old state proofs.
+
+On 14 December 2026 the [2026.11.0 compatibility probe](https://github.com/sourcenetwork/vera.rs/pull/446)
+used a 0.2.1 fixture with four partitions, 128 keys per partition and eleven
+revisions. The original backend verified the proofs. The candidate rejected
+the terminal sync proof (unknown variant 211) and the current-record proof.
+Opening a disposable copy failed while decoding journal metadata.
+
+Repeat the check with the final 0.3.0 dependencies. Use the
+[QMDB probe](../crates/vera-backend/examples/qmdb_wire_probe.rs) in both
+checkouts. Run `capture` and `verify` with the old build, then `verify` and
+`reopen` with the new build on separate copies of that fixture. Never run
+`reopen` against a live home. Before enabling upgrades, test a supported
+transfer into a fresh directory against a certified checkpoint, check the
+transferred records and historical proofs, and exercise restart and rollback
+with the original directory intact.
