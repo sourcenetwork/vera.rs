@@ -841,3 +841,25 @@ fn served_status(address: std::net::SocketAddr) -> String {
     stream.read_to_string(&mut response).unwrap();
     response
 }
+
+#[test]
+fn demand_driven_takeover_certifies_the_new_term_before_any_client_write() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let home = short_epochs::deployment(9_518, 92);
+    let [mut creator, mut follower] = pair([first.path(), second.path()], &home, WINDOW);
+    creator.active.demand_driven = true;
+    follower.backup.demand_driven = true;
+    let active = block_on(EmbeddedNode::start(creator.active)).unwrap();
+    let mut backup = block_on(EmbeddedNode::start(follower.backup)).unwrap();
+    stop_followed(active, &backup);
+    let change = takeover_change(&backup);
+    block_on(backup.take_over(certify(change))).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while height(&backup) == change.cut.height && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(height(&backup), change.cut.height + 1);
+    assert_eq!(block(&backup, change.cut.height + 1).term, change.term);
+    block_on(backup.stop()).unwrap();
+}

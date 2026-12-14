@@ -1667,7 +1667,13 @@ pub async fn run_node_with_options(
         .and_then(|height| height.checked_add(1));
     let transition = {
         let modules = modules.clone();
+        let term = term.clone();
         Arc::new(move |height: u64| {
+            // The cut is certified by the previous holder. Publish the first
+            // revision under the successor before waiting for user traffic.
+            if term.term() != 0 && height == term.cut() {
+                return true;
+            }
             let state = modules.read().expect("module state lock poisoned");
             state
                 .vera
