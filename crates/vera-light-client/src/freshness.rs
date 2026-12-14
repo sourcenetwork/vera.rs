@@ -24,6 +24,7 @@ pub(crate) struct ObservedState {
     pub revision: SyncState,
     observed_at: Duration,
     age_on_arrival: Duration,
+    valid_from: Duration,
 }
 
 impl ObservedState {
@@ -31,17 +32,41 @@ impl ObservedState {
         let age_on_arrival =
             unix_now(clock)?.saturating_sub(Duration::from_secs(revision.timestamp));
         Ok(Self {
+            valid_from: Duration::from_secs(revision.timestamp),
             revision,
             observed_at: clock.monotonic(),
             age_on_arrival,
         })
     }
 
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    pub(crate) fn witnessed(
+        revision: SyncState,
+        issued: (Duration, Duration),
+        policy: FreshnessPolicy,
+        clock: &dyn Clock,
+    ) -> eyre::Result<Self> {
+        let (observed_at, valid_from) = issued;
+        eyre::ensure!(
+            Duration::from_secs(revision.timestamp)
+                <= unix_now(clock)?.saturating_add(policy.max_future_skew),
+            "verified revision timestamp exceeds allowed clock skew"
+        );
+        let state = Self {
+            revision,
+            observed_at,
+            valid_from,
+            age_on_arrival: Duration::ZERO,
+        };
+        state.check(policy, clock)?;
+        Ok(state)
+    }
+
     pub(crate) fn check(&self, policy: FreshnessPolicy, clock: &dyn Clock) -> eyre::Result<()> {
         let elapsed = clock.monotonic().saturating_sub(self.observed_at);
         check_age(
             policy,
-            Duration::from_secs(self.revision.timestamp),
+            self.valid_from,
             unix_now(clock)?,
             self.age_on_arrival.saturating_add(elapsed),
         )

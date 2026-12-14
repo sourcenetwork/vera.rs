@@ -36,6 +36,10 @@ use crate::{
     types::{RpcLog, RpcTransactionReceipt},
 };
 
+/// Sign a challenge only for the local certified tip. The response is a
+/// committee index followed by a fixed-width ML-DSA signature.
+pub type HeadLookup = Arc<dyn Fn(u64, B256) -> Result<(u32, Bytes), RpcError> + Send + Sync>;
+
 /// Durable light-block lookup, executed outside the asynchronous RPC worker.
 /// `Ok(None)` means the revision has no finalization certificate yet.
 pub type LightBlockLookup = Arc<dyn Fn(u64) -> Result<Option<LightBlock>, RpcError> + Send + Sync>;
@@ -302,6 +306,10 @@ pub trait VeraApi {
         minimum_height: U64,
     ) -> RpcResult<PolicySnapshotResponse>;
 
+    /// Witness a fresh challenge at the validator's locally finalized head.
+    #[method(name = "witnessHead")]
+    async fn witness_head(&self, height: U64, nonce: B256) -> RpcResult<(u32, Bytes)>;
+
     /// Returns a light block at the given height.
     ///
     /// Verify it with `vera_domain::verify_light_block` and a consensus key from
@@ -330,6 +338,7 @@ pub struct VeraApiImpl {
     modules: Option<SharedModuleState>,
     native_modules: Option<vera_backend::native::NativeStateSet>,
     light_block_index: Option<Arc<LightBlockIndex>>,
+    head_lookup: Option<HeadLookup>,
     light_block_lookup: Option<LightBlockLookup>,
     mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
@@ -354,6 +363,11 @@ impl std::fmt::Debug for VeraApiImpl {
 }
 
 impl VeraApiImpl {
+    pub(crate) fn with_head_lookup(mut self, lookup: Option<HeadLookup>) -> Self {
+        self.head_lookup = lookup;
+        self
+    }
+
     /// Create a new vera API implementation.
     #[must_use]
     pub fn new(state: Arc<NodeState>, tx_submit: Option<TxSubmitCallback>) -> Self {
@@ -364,6 +378,7 @@ impl VeraApiImpl {
             modules: None,
             native_modules: None,
             light_block_index: None,
+            head_lookup: None,
             light_block_lookup: None,
             mldsa65_evidence_lookup: None,
             transport_evidence_lookup: None,
@@ -720,6 +735,22 @@ impl VeraApiServer for VeraApiImpl {
         let _request = self.state.permission_read_permit()?;
         self.current_policy_snapshot(&policy, minimum_height.to())
             .await
+    }
+
+    async fn witness_head(&self, height: U64, nonce: B256) -> RpcResult<(u32, Bytes)> {
+        let height = height.to();
+        let lookup = self
+            .head_lookup
+            .clone()
+            .ok_or(RpcError::FinalityPending(height))?;
+        let permit = self.state.light_lookup_permit()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            lookup(height, nonce)
+        })
+        .await
+        .map_err(|_| RpcError::Internal("head witness worker stopped".into()))?
+        .map_err(Into::into)
     }
 
     async fn get_light_block(&self, height: U64) -> RpcResult<LightBlock> {

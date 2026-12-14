@@ -193,18 +193,22 @@ impl InMemoryMempool {
         excluded: &std::collections::BTreeSet<TxId>,
         idle: std::time::Duration,
     ) -> bool {
-        let deadline = tokio::time::Instant::now() + idle;
+        tokio::time::timeout(idle, self.wait_for_work(excluded))
+            .await
+            .is_ok()
+    }
+
+    /// Wait without a heartbeat deadline. Register before inspecting the pool
+    /// so an insertion concurrent with the inspection cannot be lost.
+    pub async fn wait_for_work(&self, excluded: &std::collections::BTreeSet<TxId>) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             if !self.build_block(1, excluded).is_empty() {
-                return true;
+                return;
             }
-            tokio::select! {
-                _ = changed => {},
-                _ = tokio::time::sleep_until(deadline) => return false,
-            }
+            changed.await;
         }
     }
 

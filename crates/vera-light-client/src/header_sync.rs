@@ -79,6 +79,9 @@ pub enum HeaderStartError {
     MissingRuntime(#[from] tokio::runtime::TryCurrentError),
 }
 
+#[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+mod witness;
+
 impl HeaderChain {
     /// Connect to a Vera node's WebSocket endpoint and start syncing headers.
     pub async fn connect(ws_url: &str, proof_client: ProofClient) -> eyre::Result<Self> {
@@ -574,6 +577,26 @@ mod tests {
             module_state_root: B256::repeat_byte(1),
             block_hash: B256::repeat_byte(2),
         }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[tokio::test(start_paused = true)]
+    async fn witnessed_age_includes_transit_and_repeated_reads() {
+        use crate::freshness::ObservedState;
+        let chain = chain();
+        let clock = chain.clock.as_ref();
+        let issued = (clock.monotonic(), clock.unix_now().unwrap());
+        let mut head = revision(90, 0);
+        head.timestamp -= 600;
+        tokio::time::advance(Duration::from_secs(27)).await;
+        let observed =
+            ObservedState::witnessed(head.clone(), issued, chain.freshness, clock).unwrap();
+        chain.state.write().head = Some(observed);
+        assert_eq!(chain.accept_response(head.clone()).await.unwrap(), head);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(chain.fresh_state().is_err());
+        assert!(chain.accept_response(head.clone()).await.is_err());
+        assert!(ObservedState::witnessed(head, issued, chain.freshness, clock).is_err());
     }
 
     #[tokio::test]

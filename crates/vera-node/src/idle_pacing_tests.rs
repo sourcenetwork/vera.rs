@@ -191,3 +191,32 @@ fn no_idle_limit_hands_every_request_on() {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     });
 }
+
+#[test]
+fn demand_waits_even_on_restart_and_releases_for_protocol_work() {
+    tokio::Runner::default().start(|context| async move {
+        let Pacer {
+            app,
+            calls,
+            finalized,
+            mempool,
+        } = pacer(Duration::ZERO);
+        finalized.store(7, Ordering::SeqCst);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|height| height == 8));
+        {
+            let mut first = Box::pin(propose(&mut app, &context, vec![block(7, vec![])]));
+            assert!(::tokio::time::timeout(SHORT, &mut first).await.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert!(mempool.insert(request(3)));
+            ::tokio::time::timeout(Duration::from_secs(3), first)
+                .await
+                .unwrap();
+        }
+        finalized.store(8, Ordering::SeqCst);
+        mempool.prune(&[request(3).id()]);
+        ::tokio::time::timeout(SHORT, propose(&mut app, &context, vec![block(8, vec![])]))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}

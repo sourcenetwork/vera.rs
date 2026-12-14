@@ -30,6 +30,9 @@ EXCLUDED_TARGETS = {
 }
 
 IGNORED_CASES = {
+    'pq_dissemination_load::idle_quorum': (
+        'four validators and a full freshness interval; pq-measurements.yml runs it with --ignored'
+    ),
     'native_pressure::delayed_validator::pipelined_delayed_validator_crosses_epoch_and_preserves_work': (
         'needs explicitly enabled network fault injection; native-pressure.yml runs it with --include-ignored'
     ),

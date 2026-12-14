@@ -48,10 +48,15 @@ pub(crate) async fn run(
     has_durable_history: bool,
     needed_peers: u64,
     mode: crate::WatchdogMode,
+    idle: impl Fn() -> bool,
 ) {
     let mut progress = Progress::new(state.finalized_count(), has_durable_history, needed_peers);
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
+        if idle() {
+            progress.connected = false;
+            continue;
+        }
         let peers = state.status().peer_count;
         if progress.observe(
             state.finalized_count(),
@@ -197,7 +202,7 @@ mod tests {
 
         let stalled = NodeState::new(7, 0, 1);
         let started = tokio::time::Instant::now();
-        run(stalled, budget, true, 0, report).await;
+        run(stalled, budget, true, 0, report, || false).await;
         assert!(started.elapsed() >= budget);
         assert!(started.elapsed() < budget + Duration::from_secs(60));
 
@@ -209,16 +214,37 @@ mod tests {
                 heartbeat.inc_finalized();
             }
         });
-        let outcome = tokio::time::timeout(budget * 10, run(live, budget, true, 0, report)).await;
+        let outcome =
+            tokio::time::timeout(budget * 10, run(live, budget, true, 0, report, || false)).await;
         assert!(
             outcome.is_err(),
             "a finalizing node was reported as stalled"
         );
 
         let peerless = NodeState::new(7, 0, 4);
-        let outcome =
-            tokio::time::timeout(budget * 10, run(peerless, budget, true, 2, report)).await;
+        let outcome = tokio::time::timeout(
+            budget * 10,
+            run(peerless, budget, true, 2, report, || false),
+        )
+        .await;
         assert!(outcome.is_err(), "unknown connectivity armed the watchdog");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_time_does_not_count_against_pending_work() {
+        let start = tokio::time::Instant::now();
+        let idle = Duration::from_secs(600);
+        let budget = Duration::from_secs(90);
+        run(
+            NodeState::new(7, 0, 1),
+            budget,
+            true,
+            0,
+            crate::WatchdogMode::Report,
+            || start.elapsed() < idle,
+        )
+        .await;
+        assert_eq!(start.elapsed(), idle + budget);
     }
 
     #[test]
@@ -261,7 +287,10 @@ mod tests {
         let state = NodeState::new(7, 0, 4);
         state.set_peer_count(3);
         let started = tokio::time::Instant::now();
-        run(state, budget, true, 2, crate::WatchdogMode::Report).await;
+        run(state, budget, true, 2, crate::WatchdogMode::Report, || {
+            false
+        })
+        .await;
         assert!(started.elapsed() >= budget);
         assert!(started.elapsed() < budget + Duration::from_secs(90));
     }

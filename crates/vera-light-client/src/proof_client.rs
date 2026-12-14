@@ -199,12 +199,20 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
+        self.verify_state_signed(&light).await
+    }
+
+    pub(crate) async fn verify_state_signed(
+        &self,
+        light: &LightBlock,
+    ) -> eyre::Result<(SyncState, Option<HomeSigner>)> {
+        let height = light.height;
         #[cfg(feature = "post-quantum")]
         let (block, signer) = self
-            .following(&light, |finality| finality.finalized_block_signed(&light))
+            .following(light, |finality| finality.finalized_block_signed(light))
             .await??;
         #[cfg(not(feature = "post-quantum"))]
-        let (block, signer) = (self.verify_finalized_block(&light).await?, None);
+        let (block, signer) = (self.verify_finalized_block(light).await?, None);
         let state = SyncState {
             height,
             timestamp: block.timestamp,

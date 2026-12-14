@@ -586,3 +586,40 @@ checkouts. Run `capture` and `verify` with the old build, then `verify` and
 transfer into a fresh directory against a certified checkpoint, check the
 transferred records and historical proofs, and exercise restart and rollback
 with the original directory intact.
+
+## On-demand proposals
+
+Set `demand_driven = true` at the top level of each validator's config for
+an experimental deployment. Embedded hosts use the same field on their
+configuration. Leave it disabled for clients that expect periodic headers.
+The option takes effect after the first two ML-DSA heights. It does not
+change BLS deployments, voting thresholds, or the validity of blocks
+proposed by peers running different configurations.
+
+A proposer waits for a request outside the pending ancestry. A staged solo
+replacement or approved future voter or transport directory keeps proposals
+moving until the transition takes effect. The finality watchdog excludes
+time with no pending requests or scheduled transition. Simplex can still
+exchange timeout votes and write consensus journals during idle periods.
+Measure directory growth separately from the number of new blocks.
+
+A native client with a stale head calls `HeaderChain::refresh_head` with
+the finalized height, its independently trusted current epoch, the certified
+holder for a home, and validator transports. Use the validator endpoints,
+not repeated connections to one gateway. The client authenticates the block,
+then sends `vera_witnessHead` a height and a random 32-byte challenge.
+Each validator signs only its own certified tip. The signed digest binds the
+checkpoint commitment, block identifier and nonce. Three distinct valid
+signatures suffice in a four-voter committee. For a home only the certified
+holder counts. The freshness interval starts when the challenge is issued.
+Reading the same certificate again cannot extend it. Retry from a newer
+verified height if the deployment advanced while responses were in flight.
+
+Run the local four-validator regression with a matching daemon:
+
+```sh
+cargo build --locked -p verad
+VERAD_BINARY="$PWD/target/debug/verad" cargo test --locked -p vera-e2e \
+  --features post-quantum --test pq_dissemination_load idle_quorum \
+  -- --exact --ignored --nocapture
+```

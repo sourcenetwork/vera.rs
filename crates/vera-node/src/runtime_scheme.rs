@@ -150,6 +150,43 @@ impl RuntimeSchedule {
         (!self.removed.contains(&device)).then_some(device)
     }
 
+    pub(crate) fn witness(
+        &self,
+        epoch: Epoch,
+        challenge: vera_domain::head_witness::HeadChallenge,
+    ) -> Option<(u32, alloy_primitives::Bytes)> {
+        let (identity, directory) = self.voter.as_ref()?;
+        if self.removed.contains(identity)
+            || self
+                .holder
+                .read()
+                .as_ref()
+                .is_some_and(|held| &held.holder != identity)
+        {
+            return None;
+        }
+        let (commitment, index, key_id) = self
+            .schedule
+            .borrow()
+            .as_ref()?
+            .witness_key(epoch, identity)?;
+        let seed = crate::activation::read_voter_seed(
+            &directory.join(format!("{}.seed", hex::encode(key_id))),
+        )
+        .ok()?;
+        let key = vera_crypto::mldsa65::SigningKey::from_seed(&seed);
+        if crate::activation::voter_key_id(&key.public_key()) != key_id {
+            return None;
+        }
+        let signature = key
+            .sign(
+                challenge.digest(commitment).as_slice(),
+                &mut rand::rngs::SysRng,
+            )
+            .ok()?;
+        Some((index, alloy_primitives::Bytes::copy_from_slice(&signature)))
+    }
+
     pub(crate) fn is_post_quantum(&self, epoch: Epoch) -> bool {
         self.activation
             .is_some_and(|activation| epoch >= activation)

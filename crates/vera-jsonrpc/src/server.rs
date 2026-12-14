@@ -58,6 +58,7 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     vera_modules: Option<SharedModuleState>,
     vera_native_modules: Option<(vera_backend::native::NativeStateSet, SharedModuleState)>,
     vera_light_block_index: Option<Arc<LightBlockIndex>>,
+    head_lookup: Option<crate::vera_api::HeadLookup>,
     vera_light_block_lookup: Option<LightBlockLookup>,
     vera_mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     vera_transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
@@ -95,6 +96,7 @@ impl RpcServer<NoopStateProvider> {
             vera_modules: None,
             vera_native_modules: None,
             vera_light_block_index: None,
+            head_lookup: None,
             vera_light_block_lookup: None,
             vera_mldsa65_evidence_lookup: None,
             vera_transport_evidence_lookup: None,
@@ -123,6 +125,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             vera_modules: None,
             vera_native_modules: None,
             vera_light_block_index: None,
+            head_lookup: None,
             vera_light_block_lookup: None,
             vera_mldsa65_evidence_lookup: None,
             vera_transport_evidence_lookup: None,
@@ -204,6 +207,12 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
+    /// Serve bounded validator challenges for the local certified head.
+    pub fn with_head_lookup(mut self, lookup: crate::vera_api::HeadLookup) -> Self {
+        self.head_lookup = Some(lookup);
+        self
+    }
+
     /// Serve archived ML-DSA committee evidence; without it
     /// `vera_getMldsa65CommitteeEvidence` answers null.
     #[must_use]
@@ -281,6 +290,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         let vera_modules = self.vera_modules;
         let vera_native_modules = self.vera_native_modules;
         let vera_light_block_index = self.vera_light_block_index;
+        let head_lookup = self.head_lookup;
         let vera_light_block_lookup = self.vera_light_block_lookup;
         let vera_mldsa65_evidence_lookup = self.vera_mldsa65_evidence_lookup;
         let vera_transport_evidence_lookup = self.vera_transport_evidence_lookup;
@@ -304,6 +314,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             if let Some(lookup) = vera_receipt_proof_lookup {
                 api = api.with_receipt_proof_lookup(lookup);
             }
+            api = api.with_head_lookup(head_lookup);
             if let Some(lookup) = vera_light_block_lookup {
                 api = api.with_light_block_lookup(lookup);
             }

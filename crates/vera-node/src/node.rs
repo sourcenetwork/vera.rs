@@ -1653,6 +1653,31 @@ pub async fn run_node_with_options(
         },
     );
 
+    // Complete the activation boundary and publish the new committee's first
+    // finalized evidence before waiting for application traffic.
+    let demand_from = checkpoint_capture
+        .as_ref()
+        .filter(|_| config.demand_driven)
+        .and_then(|capture| {
+            capture
+                .activation_epoch()
+                .get()
+                .checked_mul(blocks_per_epoch.get())
+        })
+        .and_then(|height| height.checked_add(1));
+    let transition = {
+        let modules = modules.clone();
+        Arc::new(move |height: u64| {
+            let state = modules.read().expect("module state lock poisoned");
+            state
+                .vera
+                .transition_due(height / blocks_per_epoch)
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "cannot determine pending committee transition");
+                    true
+                })
+        })
+    };
     let (application, application_ready) = crate::ready_application::ReadyApplication::new(
         crate::idle_pacing::IdlePacing::new(
             crate::home_boundary::HomeBoundary::new(
@@ -1676,7 +1701,8 @@ pub async fn run_node_with_options(
                 let index = block_index.clone();
                 move || index.head_block_number()
             },
-        ),
+        )
+        .on_demand_from(demand_from, transition.clone()),
         hold.clone(),
         wake.clone(),
     );
@@ -1924,6 +1950,8 @@ pub async fn run_node_with_options(
         } else {
             crate::watchdog::peers_for_quorum(peers.participants.len())
         };
+        let pool = mempool.clone();
+        let index = block_index.clone();
         state_resolver_handles.push(context.child("watchdog").spawn(move |_| async move {
             crate::run_watchdog(
                 watchdog_state,
@@ -1931,6 +1959,11 @@ pub async fn run_node_with_options(
                 has_durable_history,
                 needed_peers,
                 watchdog,
+                move || {
+                    demand_from.is_some_and(|height| index.head_block_number() >= height)
+                        && vera_consensus::Mempool::is_empty(&pool)
+                        && !transition(index.head_block_number())
+                },
             )
             .await;
         }));
@@ -2160,7 +2193,7 @@ pub async fn run_node_with_options(
                 .flatten(),
             genesis_id: genesis_block.id().0,
             blocks_per_epoch,
-            hold,
+            hold: hold.clone(),
             index: block_index.clone(),
             finalized: {
                 let marshal = marshal.clone();
@@ -2262,6 +2295,39 @@ pub async fn run_node_with_options(
                 history
                     .ancestry_proof(ancestor, height)
                     .map_err(|error| crate::history::ancestry_rpc_error(&error))
+            })
+        })
+        .with_head_lookup({
+            let history = history.clone();
+            let epochs = light_block_index.clone();
+            let enabled = config.demand_driven && !is_backup;
+            let hold = hold.clone();
+            let wake = wake.clone();
+            Arc::new(move |height, nonce| {
+                let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
+                let ready = || {
+                    enabled && !hold.is_held() && wake.fresh() && history.head_height() == height
+                };
+                if !ready() {
+                    return Err(pending());
+                }
+                let light = history
+                    .certified_light_block(height, &epochs)
+                    .map_err(|error| {
+                        crate::history::rpc_error(&error, vera_jsonrpc::RpcError::Internal)
+                    })?
+                    .ok_or_else(pending)?;
+                let challenge = vera_domain::head_witness::HeadChallenge {
+                    block: vera_domain::BlockId(light.block_hash.parse().map_err(|_| pending())?),
+                    nonce,
+                };
+                let reply = runtime
+                    .witness(Epoch::new(light.epoch), challenge)
+                    .ok_or_else(pending)?;
+                if !ready() {
+                    return Err(pending());
+                }
+                Ok(reply)
             })
         })
         .with_vera_light_block_lookup({

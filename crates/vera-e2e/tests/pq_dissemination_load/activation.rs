@@ -25,7 +25,7 @@ use super::{administration, receipt};
 /// take the seeds below it, and a finality key must not be a command key.
 pub(super) const FINALITY_SEED: u8 = 201;
 
-fn finality_seed(index: usize) -> [u8; 32] {
+pub(super) const fn finality_seed(index: usize) -> [u8; 32] {
     [FINALITY_SEED + index as u8; 32]
 }
 
@@ -156,4 +156,96 @@ pub(super) async fn activate(
         "the block after the boundary carries no BLS certificate"
     );
     boundary
+}
+
+/// Replace all four voter keys without using client traffic to drive the boundary.
+pub(super) async fn rotate(
+    cluster: &TestCluster,
+    keys: &KeySet,
+    epoch: u64,
+    chain_id: u64,
+) -> vera_domain::Mldsa65EpochTrust {
+    let client = VeraClient::new(cluster.node(0).rpc_url());
+    let genesis = administration::genesis_id(&client).await;
+    let relayer = BlsSigner::new(20u64.into(), chain_id).unwrap();
+    let mut rng = StdRng::from_seed([12; 32]);
+    let mut sequence = cluster.node_count() as u64 + 1;
+    let mut checkpoint = PublishedCheckpoint {
+        genesis_id: genesis.0,
+        epoch,
+        scheme: vera_domain::CommitteeScheme::MlDsa65,
+        validators: vec![],
+    };
+    for (i, id) in keys.participants().iter().enumerate() {
+        let seed = finality_seed(cluster.node_count() + i);
+        let key = SigningKey::from_seed(&seed);
+        let identity: [u8; 32] = id.as_ref().try_into().unwrap();
+        let address = Address::from_slice(&keccak256(identity)[12..]);
+        let enrollment = ValidatorKeyEnrollment::sign(
+            &genesis.0,
+            sequence,
+            address.into(),
+            identity,
+            i as u64,
+            &key,
+            &mut rng,
+        )
+        .unwrap();
+        let signed = administration::approve(
+            &client,
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(enrollment.encode()),
+            sequence,
+        )
+        .await;
+        assert!(
+            client
+                .native_apply_administration(&relayer, &signed)
+                .await
+                .unwrap()
+                .success
+        );
+        let key_id = hex::encode(Sha256::hash(&[&key.public_key()]).0);
+        vera_cli::write_private(
+            cluster
+                .node(i)
+                .data_dir
+                .join("mldsa65-voters")
+                .join(format!("{key_id}.seed")),
+            &seed,
+        )
+        .unwrap();
+        checkpoint.validators.push(ValidatorKey {
+            identity,
+            public_key: key.public_key(),
+        });
+        sequence += 1;
+    }
+    let signed = administration::approve(
+        &client,
+        AdministrativeCommand::PublishMldsa65Successor {
+            epoch,
+            checkpoint_digest: checkpoint.publication_digest().unwrap(),
+        },
+        sequence,
+    )
+    .await;
+    assert!(
+        client
+            .native_apply_administration(&relayer, &signed)
+            .await
+            .unwrap()
+            .success
+    );
+    let next = Mldsa65Checkpoint {
+        genesis: BlockId(genesis),
+        epoch,
+        scheme: checkpoint.scheme,
+        validators: keys
+            .participants()
+            .iter()
+            .cloned()
+            .zip(checkpoint.validators.iter().map(|v| v.public_key))
+            .collect(),
+    };
+    vera_domain::Mldsa65EpochTrust::new(next.commitment(), next).unwrap()
 }

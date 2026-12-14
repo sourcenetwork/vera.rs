@@ -40,6 +40,16 @@ fn setting(name: &str, default: u64) -> u64 {
 #[tokio::test]
 #[ignore = "measurement: run alone, with a release verad"]
 async fn bls_and_mldsa65_finality_under_the_same_load() {
+    run_cluster(false).await;
+}
+
+#[tokio::test]
+#[ignore = "four local validators, including a full client freshness interval"]
+async fn idle_quorum() {
+    run_cluster(true).await;
+}
+
+async fn run_cluster(demand: bool) {
     let rate = u32::try_from(setting("PQ_LOAD_RATE", 40)).unwrap();
     let seconds = setting("PQ_LOAD_SECONDS", 15);
     let idle_seconds = setting("PQ_IDLE_SECONDS", 65);
@@ -85,6 +95,11 @@ async fn bls_and_mldsa65_finality_under_the_same_load() {
                 }),
         )
         .node_initializer(move |dir, _| {
+            if demand {
+                let config = dir.join("config.toml");
+                let old = fs::read_to_string(&config).unwrap();
+                fs::write(config, format!("demand_driven = true\n{old}")).unwrap();
+            }
             let path = dir.join("genesis.json");
             let mut genesis: vera_genesis::VeraGenesis =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -103,6 +118,139 @@ async fn bls_and_mldsa65_finality_under_the_same_load() {
         generation: 1,
     };
 
+    if demand {
+        use vera_domain::{
+            BlockId, CommitteeScheme, Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+        };
+        use vera_light_client::{AcpLightClient, FreshnessPolicy, HttpWsTransport};
+        cluster
+            .observe(Duration::from_millis(100))
+            .wait_for_height(EPOCH_LENGTH, deadline)
+            .await
+            .unwrap();
+        let boundary = activation::activate(
+            &mut cluster,
+            &keys,
+            DEPLOYMENT,
+            &trusted,
+            EPOCH_LENGTH,
+            deadline,
+        )
+        .await;
+        let height = boundary + 2;
+        let checkpoint = Mldsa65Checkpoint {
+            genesis: BlockId(genesis),
+            epoch: height / EPOCH_LENGTH,
+            scheme: CommitteeScheme::MlDsa65,
+            validators: keys
+                .participants()
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(i, id)| {
+                    (
+                        id,
+                        SigningKey::from_seed(&activation::finality_seed(i)).public_key(),
+                    )
+                })
+                .collect(),
+        };
+        let epoch = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+        let trust =
+            Mldsa65TransitionTrust::new(trusted, epoch.clone(), EPOCH_LENGTH.try_into().unwrap());
+        let acp = AcpLightClient::with_transition(
+            std::sync::Arc::new(
+                HttpWsTransport::new(&url, &url.replacen("http://", "ws://", 1)).unwrap(),
+            ),
+            trust,
+            1,
+            FreshnessPolicy::default(),
+        )
+        .unwrap();
+        eprintln!("idle at {height}");
+        tokio::time::sleep(Duration::from_secs(33)).await;
+        assert_eq!(client.block_number().await.unwrap(), height);
+        assert!(acp.header_chain().fresh_state().is_err());
+        let peers: Vec<std::sync::Arc<dyn vera_light_client::AcpTransport>> = (0..VALIDATORS)
+            .map(|i| {
+                std::sync::Arc::new(
+                    HttpWsTransport::calls_only(&cluster.node(i).rpc_url()).unwrap(),
+                ) as _
+            })
+            .collect();
+        assert!(
+            acp.header_chain()
+                .refresh_head(height, &epoch, None, &peers[..2])
+                .await
+                .is_err()
+        );
+        assert!(acp.header_chain().fresh_state().is_err());
+        acp.header_chain()
+            .refresh_head(height, &epoch, None, &peers)
+            .await
+            .unwrap();
+        assert!(
+            acp.read_policy("idle-missing")
+                .await
+                .unwrap()
+                .value
+                .is_none()
+        );
+        acp.read_current_record(
+            vera_domain::ModuleId::Vera,
+            vera_modules::vera::administration::STATE_KEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.block_number().await.unwrap(), height);
+        let request = load::sign(&mut hybrid[..1], 1, &context, "after-idle-")
+            .pop()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let hash = client.send_native_tx(&request).await.unwrap();
+        cluster
+            .observe(Duration::from_millis(50))
+            .wait_for_height(height + 1, Duration::from_secs(10))
+            .await
+            .unwrap();
+        for i in 0..VALIDATORS {
+            let peer = VeraClient::new(cluster.node(i).rpc_url());
+            assert!(
+                peer.get_transaction_receipt(hash)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success
+            );
+        }
+        eprintln!(
+            "all validators received first write in {:?}",
+            started.elapsed()
+        );
+        let successor = height / EPOCH_LENGTH + 1;
+        let next = activation::rotate(&cluster, &keys, successor, DEPLOYMENT).await;
+        let target = successor * EPOCH_LENGTH;
+        cluster
+            .observe(Duration::from_millis(100))
+            .wait_for_height(target, deadline * 2)
+            .await
+            .unwrap();
+        use vera_domain::FinalityTrust as _;
+        for i in 0..VALIDATORS {
+            let peer = VeraClient::new(cluster.node(i).rpc_url());
+            let light = vera_light_client::ProofClient::new(&cluster.node(i).rpc_url(), trusted)
+                .unwrap()
+                .get_light_block(target)
+                .await
+                .unwrap();
+            assert_eq!(peer.block_number().await.unwrap(), target);
+            next.finalized_block(&light).unwrap();
+            assert!(epoch.finalized_block(&light).is_err());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(client.block_number().await.unwrap(), target);
+        return;
+    }
     if let Some(path) = std::env::var_os("VERA_TRACE") {
         let mut trace = Vec::new();
         for finality in ["BLS threshold", "ML-DSA-65"] {

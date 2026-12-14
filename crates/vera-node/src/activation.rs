@@ -165,6 +165,26 @@ impl Activation {
         Ok(())
     }
 
+    pub(crate) fn witness_key(
+        &self,
+        epoch: Epoch,
+        identity: &PublicKey,
+    ) -> Option<(B256, u32, B256)> {
+        let committees = self.0.committees.read();
+        let committee = committees.get(&epoch)?;
+        let index = committee
+            .directory
+            .keys()
+            .iter()
+            .position(|v| v == identity)?;
+        let key = committee.directory.get_value(identity)?;
+        Some((
+            committee.commitment,
+            index.try_into().ok()?,
+            voter_key_id(key.as_ref()),
+        ))
+    }
+
     pub(crate) fn voter_key_id(&self, epoch: Epoch, identity: &PublicKey) -> Option<String> {
         let committees = self.0.committees.read();
         let key = committees.get(&epoch)?.directory.get_value(identity)?;

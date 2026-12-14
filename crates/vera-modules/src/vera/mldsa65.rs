@@ -641,6 +641,23 @@ impl VeraModule {
         Ok(())
     }
 
+    /// A staged replacement or an approved future directory needs the
+    /// intervening epoch boundaries even when there is no application traffic.
+    pub fn transition_due(&self, epoch: u64) -> Result<bool> {
+        if self.pending_solo_successor()?.is_some() {
+            return Ok(true);
+        }
+        for purpose in [KeyPurpose::Finality, KeyPurpose::Transport] {
+            if self
+                .checkpoint_head(purpose.directory())?
+                .is_some_and(|target| target > epoch)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn checkpoint_head(&self, directory: Directory) -> Result<Option<u64>> {
         self.store
             .get_ref(directory.head)

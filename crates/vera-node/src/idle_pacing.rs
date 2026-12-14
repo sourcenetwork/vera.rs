@@ -1,4 +1,4 @@
-//! A lone validator's wait for a first request before it proposes.
+//! Proposal pacing for embedded heartbeats and on-demand committees.
 
 use std::{
     collections::BTreeSet,
@@ -19,14 +19,14 @@ const MAX_PENDING_ANCESTORS: usize = 64;
 
 type FinalizedHeight = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Waits up to `idle` for a request before a proposal request reaches `inner`.
+/// Waits for a request or a required epoch transition before building.
 ///
 /// The stateful actor processes finalized blocks only between builds, so a
 /// wait inside the build would hold back the previous block's finality
 /// evidence until the wait ended. Waiting here leaves the actor free.
 ///
-/// The first proposal since the start does not wait: a client that verifies
-/// state against finalized headers needs a current one before it can read.
+/// Heartbeat mode skips the first wait to publish a recent header. In
+/// demand mode a restart can serve fresh challenges at its recovered tip.
 #[derive(Clone)]
 pub(crate) struct IdlePacing<A> {
     inner: A,
@@ -39,10 +39,22 @@ struct Pacing {
     idle: Duration,
     finalized: FinalizedHeight,
     first_parent: Arc<OnceLock<u64>>,
+    demand_from: Option<u64>,
+    transition: Arc<dyn Fn(u64) -> bool + Send + Sync>,
 }
 
 impl<A> IdlePacing<A> {
-    /// A zero `idle` hands every request on at once.
+    pub(crate) fn on_demand_from(
+        mut self,
+        height: Option<u64>,
+        transition: Arc<dyn Fn(u64) -> bool + Send + Sync>,
+    ) -> Self {
+        self.pacing.transition = transition;
+        self.pacing.demand_from = height;
+        self
+    }
+
+    /// A zero `idle` disables pacing outside demand mode.
     pub(crate) fn new(
         inner: A,
         mempool: InMemoryMempool,
@@ -56,6 +68,8 @@ impl<A> IdlePacing<A> {
                 idle,
                 finalized: Arc::new(finalized),
                 first_parent: Arc::default(),
+                demand_from: None,
+                transition: Arc::new(|_| false),
             },
         }
     }
@@ -63,14 +77,15 @@ impl<A> IdlePacing<A> {
 
 impl Pacing {
     async fn wait_for_request(&self, mut ancestors: impl Ancestry<Block>) {
-        if self.idle.is_zero() {
+        if self.idle.is_zero() && self.demand_from.is_none() {
             return;
         }
         let Some(parent) = ancestors.next().await else {
             return;
         };
         let height = parent.inner().height;
-        if height <= *self.first_parent.get_or_init(|| height) {
+        let demand = self.demand_from.is_some_and(|from| height >= from);
+        if !demand && (self.idle.is_zero() || height <= *self.first_parent.get_or_init(|| height)) {
             return;
         }
         // Requests in unfinalized ancestors stay in the pool until their
@@ -88,7 +103,24 @@ impl Pacing {
             }
             next = ancestors.next().await;
         }
-        self.mempool.await_request(&excluded, self.idle).await;
+        if demand {
+            // A proposal may have been staged before its parent executed.
+            // Recheck only until that parent is reflected in finalized state.
+            while (self.finalized)() < height {
+                if self
+                    .mempool
+                    .await_request(&excluded, Duration::from_millis(100))
+                    .await
+                {
+                    return;
+                }
+            }
+            if !(self.transition)(height) {
+                self.mempool.wait_for_work(&excluded).await;
+            }
+        } else {
+            self.mempool.await_request(&excluded, self.idle).await;
+        }
     }
 }
 

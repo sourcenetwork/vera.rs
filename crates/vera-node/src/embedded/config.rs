@@ -46,6 +46,8 @@ pub struct EmbeddedConfig {
     /// A validator counts a stall whenever it could finalize; a backup only
     /// while it is connected to the active device.
     pub watchdog_stall: Duration,
+    /// Enable on-demand proposals with clients that support head witnesses.
+    pub demand_driven: bool,
     /// Longest a backup started on an empty directory waits for the active
     /// device to answer, and then for its state to arrive, before the start fails.
     pub catch_up_timeout: Duration,
@@ -145,6 +147,7 @@ impl EmbeddedConfig {
             switching: None,
             transport: crate::HostTransport::default(),
             finality_pin: None,
+            demand_driven: false,
             watchdog_stall: Duration::from_secs(NodeConfig::default().watchdog_stall_seconds),
             catch_up_timeout: Duration::from_millis(
                 SnapshotConfig::default().initialization_timeout_ms,
@@ -264,6 +267,7 @@ impl EmbeddedConfig {
                 ..SnapshotConfig::default()
             }),
             watchdog_stall_seconds: self.watchdog_stall.as_secs(),
+            demand_driven: self.demand_driven,
             rpc: RpcConfig {
                 allowed_origins: self.rpc_allowed_origins.clone(),
                 ..RpcConfig::default()

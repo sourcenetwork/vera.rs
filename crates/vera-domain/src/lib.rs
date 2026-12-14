@@ -134,3 +134,6 @@ mod receipt_commitment;
 pub use receipt_commitment::receipt_commitment;
 mod receipt_response;
 pub use receipt_response::{RECEIPT_RESPONSE_BYTES, ReceiptResponse, ReceiptResponseError};
+
+#[cfg(feature = "post-quantum")]
+pub mod head_witness;

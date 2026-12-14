@@ -78,7 +78,7 @@ impl Tracked {
     }
 
     /// Whether `revision` may become the head under the certificate held.
-    fn admit(&self, revision: &SyncState) -> eyre::Result<()> {
+    pub(crate) fn admit(&self, revision: &SyncState) -> eyre::Result<()> {
         eyre::ensure!(
             revision.term <= self.certified_term(),
             "finalized revision's term has no verified certificate"
@@ -107,8 +107,16 @@ pub(crate) fn observe_revision(
     revision: SyncState,
 ) -> eyre::Result<SyncState> {
     let observed = ObservedState::new(revision, clock)?;
-    observed.check(freshness, clock)?;
     let mut tracked = state.write();
+    // A read of the witnessed head can carry its original, old timestamp.
+    // Only the cached observation sets its deadline.
+    if let Some(previous) = &tracked.head
+        && previous.revision == observed.revision
+    {
+        previous.check(freshness, clock)?;
+        return Ok(previous.revision.clone());
+    }
+    observed.check(freshness, clock)?;
     if let Some(previous) = tracked.head.as_ref() {
         if observed.revision.height <= previous.revision.height {
             if observed.revision.height == previous.revision.height {
