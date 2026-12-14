@@ -12,8 +12,10 @@ pub(super) struct Snapshot {
 }
 
 const MARK: &str = "node resource snapshot";
-const KEPT: [&str; 4] = [
+const KEPT: [&str; 6] = [
     "bandwidth",
+    "storage_write_bytes",
+    "nullifications_total",
     "outbound_messages",
     "messages_sent",
     "messages_received",

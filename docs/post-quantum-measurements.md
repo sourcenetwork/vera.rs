@@ -486,3 +486,33 @@ The burst offered 1,000 requests/s and all 1,024 finalized in each phase.
 One-minute host load during the burst was 3.56 for BLS and 5.28 for
 ML-DSA-65. These are development measurements on the pinned Git dependency.
 Repeat them with the release binary and the registry dependency graph.
+
+## Demand-driven finality after activation
+
+Four local validators ran the debug daemon from `f6b75a6d` with ML-DSA-65
+finality. Each run held height 193 for 185 seconds. A client whose freshness
+window had expired rejected two witnesses, refreshed with a quorum and read
+ACP at the same height. A write then reached all four validators and the
+scheduled key rotation completed. Neither run grew the history WAL.
+
+| Leader / notarization timeout | Nullifications/s | Runtime writes/s | Outbound/s | First write to all four |
+| --- | ---: | ---: | ---: | ---: |
+| 500 / 1,000 ms | 1.85 | 37,956 B | 74,180 B | 619 ms |
+| 3,500 / 4,000 ms | 0.28–0.29 | 5,734–5,871 B | 11,230–11,497 B | 321 ms |
+
+Rates are per validator over five or six 30-second intervals at the idle
+height. Runtime writes count bytes written, not retained disk space.
+Simplex still advances views when no proposal arrives. Longer timeouts
+reduced that traffic by about 85% here, but can delay recovery from a
+silent leader. The two single write observations cannot establish a
+latency improvement. Production timeouts are unchanged.
+
+Run each configuration separately with `VERAD_BINARY` set to the built daemon.
+
+```sh
+for timeout in 500 3500; do
+  PQ_QUIET_SECONDS=185 PQ_QUIET_LEADER_MS=$timeout \
+    cargo test --locked -p vera-e2e --features post-quantum \
+    --test pq_dissemination_load idle_quorum -- --ignored --exact --nocapture
+done
+```

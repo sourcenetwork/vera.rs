@@ -107,6 +107,16 @@ async fn run_cluster(demand: bool) {
             fs::write(path, serde_json::to_vec(&genesis).unwrap()).unwrap();
         })
         .rust_log("warn,vera_resource_diagnostics=debug");
+    let builder = if demand && std::env::var_os("PQ_QUIET_LEADER_MS").is_some() {
+        let leader_timeout = Duration::from_millis(setting("PQ_QUIET_LEADER_MS", 500));
+        builder.consensus_params(vera_e2e::cluster::ConsensusParams {
+            leader_timeout,
+            notarization_timeout: leader_timeout + Duration::from_millis(500),
+            nullify_retry: Duration::from_secs(2),
+        })
+    } else {
+        builder
+    };
     let mut cluster = builder.build().await.unwrap();
     let deadline = vera_e2e::readiness_deadline();
     cluster.wait_ready(deadline).await.unwrap();
@@ -184,10 +194,15 @@ async fn run_cluster(demand: bool) {
             let logs = &cluster.node(i).log_dir;
             for file in ["stdout.log", "stderr.log"] {
                 let samples = snapshots::read(&logs.join(file));
-                let mut idle = samples.iter().filter(|s| s.height == height);
-                if let (Some(first), Some(last)) = (idle.next(), idle.next_back()) {
+                let idle: Vec<_> = samples.iter().filter(|s| s.height == height).collect();
+                if let [first, .., last] = idle.as_slice()
+                    && first.process == last.process
+                {
+                    eprintln!("node={i} idle snapshot intervals={}", idle.len() - 1);
                     for (name, end) in &last.counters {
-                        if name.contains("bandwidth")
+                        if (name.contains("bandwidth")
+                            || name.contains("storage_write_bytes")
+                            || name.contains("nullifications_total"))
                             && let Some(start) = first.counters.get(name)
                         {
                             eprintln!("node={i} {name} delta={}", end - start);
