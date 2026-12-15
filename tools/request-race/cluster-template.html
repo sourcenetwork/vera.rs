@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Vera • Consensus lab</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 45% -50%, #263962, transparent 70%), #080e18;
+      color: #eff5ff;
+      font: 16px system-ui;
+    }
+    main {
+      max-width: 1150px;
+      margin: auto;
+      padding: 36px 4vw;
+    }
+    header,
+    nav,
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    a,
+    button,
+    select {
+      background: #152236;
+      color: #d9e6ff;
+      border: 1px solid #37465a;
+      border-radius: 9px;
+      text-decoration: none;
+      padding: 10px 15px;
+      cursor: pointer;
+      font: 14px system-ui;
+    }
+    button:hover,
+    a:hover {
+      background: #304766;
+    }
+    h1 {
+      font-size: clamp(34px, 5vw, 58px);
+      letter-spacing: -0.05em;
+      margin: 35px 0 4px;
+    }
+    p,
+    details {
+      color: #adbed6;
+      line-height: 1.5;
+    }
+    article {
+      background: #0f1929;
+      border-radius: 20px;
+      padding: 20px;
+      border: 1px solid #293854;
+      min-width: 0;
+    }
+    section {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin: 24px 0;
+    }
+    canvas {
+      width: 100%;
+      display: block;
+    }
+    h2 {
+      font-size: 21px;
+      color: var(--c);
+      margin: 0;
+    }
+    b,
+    small,
+    output {
+      font:
+        13px ui-monospace,
+        monospace;
+    }
+    small {
+      color: #9eafc5;
+    }
+    output {
+      color: var(--c);
+    }
+    .stat {
+      margin-top: 13px;
+      font-size: 14px;
+    }
+    .bar {
+      background: #24354b;
+      border-radius: 4px;
+      height: 6px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .bar div {
+      height: 100%;
+      background: var(--c);
+    }
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 13px;
+      border-radius: 14px;
+      background: #111d30;
+    }
+    input {
+      flex: 1;
+      min-width: 90px;
+      accent-color: #c9bbff;
+    }
+    summary {
+      cursor: pointer;
+    }
+    strong {
+      font-size: 22px;
+    }
+    @media (max-width: 770px) {
+      section {
+        grid-template-columns: 1fr;
+      }
+      nav {
+        gap: 6px;
+      }
+      button,
+      select {
+        padding: 7px;
+      }
+      main {
+        padding: 20px 3vw;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <strong>◈ vera</strong><a href="index.html">DefraDB worker race ↗</a>
+    </header>
+    <h1>Four nodes. One policy.</h1>
+    <p>
+      Follow a signed ACP policy creation until all four validators return the
+      same receipt block. Compare two phases of a single Vera 0.3.0 loopback
+      cluster across its key rotation.
+    </p>
+    <nav>
+      <button id="toggle">Pause</button><button id="replay">Replay</button
+      ><input
+        id="time"
+        type="range"
+        min="0"
+        max="1000"
+        value="0"
+        aria-label="Replay time"
+      /><b id="clock"></b
+      ><select id="pair" aria-label="Policy pair">
+        <option value="0">Policy 1</option>
+        <option value="1">Policy 2</option>
+        <option value="2">Policy 3</option>
+      </select>
+    </nav>
+    <section></section>
+    <details open>
+      <summary>Reading the traces</summary>
+      <p>
+        The four spokes show client receipt observations, sampled every 5 ms
+        plus RPC time. Dots count down to each reply. The cards below them show
+        the actual sampled heights, with intervening blocks omitted. Each filled
+        card represents four successful receipts with an identical height and
+        block hash. Select any policy to inspect its timing.
+      </p>
+      <p>
+        Both phases use the candidate daemon. The first uses BLS requests and
+        threshold finality. The second uses enrolled BLS + ML-DSA-65 requests
+        and ML-DSA-65 finality. Replay aligns the two submissions at zero. Each
+        size bar uses the larger of the two values in that row as its scale.
+        Read time covers two subsequent RPCs for the light block and current
+        administration record proof. The RPC sizes include JSON encoding.
+      </p>
+    </details>
+  </main>
+  <script>
+    const samples = CLUSTER_DATA;
+    const colors = ["#65dfc1", "#c3a0ff"];
+    const el = (id) => document.getElementById(id);
+    const ms = (t) => (t / 1000).toFixed(1) + " ms";
+    let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches,
+      fraction = playing ? 0 : 1,
+      last = 0,
+      limit,
+      lanes;
+    const maxReceipt = (r) => Math.max(...r.events.map((e) => e[1]));
+    const metrics = [
+      ["Request", (r) => r.request],
+      ["Light block payload", (r) => r.sizes.block_bytes],
+      ["Finality certificate", (r) => r.sizes.finalization_bytes],
+      ["Light block RPC", (r) => r.sizes.light_block_response_bytes],
+      ["Record proof RPC", (r) => r.sizes.record_proof_response_bytes],
+    ];
+    function setup() {
+      lanes = [0, 3].map((i) => samples[i + Number(el("pair").value)]);
+      limit = Math.max(...lanes.map((r) => maxReceipt(r) + r.read_us));
+      document.querySelector("section").innerHTML = lanes
+        .map(
+          (r, i) =>
+            `<article style="--c:${colors[i]}"><div class="row"><h2>${r.scheme}</h2><output></output></div><canvas width="900" height="590" aria-label="Validator observations"></canvas><div class="row"><small>Admission ${ms(r.admission)}</small><small>Proof reads ${ms(r.read_us)}</small></div>${metrics.map(([label, get]) => `<div class="stat row">${label}<b>${get(r).toLocaleString("en-US")} B</b></div><div class="bar"><div style="width:${(100 * get(r)) / Math.max(...lanes.map(get))}%"></div></div>`).join("")}</article>`,
+        )
+        .join("");
+      draw();
+    }
+    function draw() {
+      const now = fraction * limit;
+      el("time").value = fraction * 1000;
+      el("clock").textContent = ms(now);
+      el("toggle").textContent = playing ? "Pause" : "Play";
+      document.querySelectorAll("article").forEach((card, i) => {
+        const r = lanes[i],
+          ink = colors[i],
+          ctx = card.querySelector("canvas").getContext("2d");
+        ctx.setTransform(2, 0, 0, 2, 0, 0);
+        ctx.clearRect(0, 0, 450, 295);
+        function text(label, x, y, color, size = 13) {
+          ctx.font = size + "px monospace";
+          ctx.textAlign = "center";
+          ctx.fillStyle = color;
+          ctx.fillText(label, x, y);
+        }
+        function circle(x, y, radius, color) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const n = r.events.filter((e) => e[1] <= now).length;
+        card.querySelector("output").textContent =
+          n === 4 ? "✓ " + ms(maxReceipt(r)) : n + "/4 receipts";
+        r.events.forEach(([id, t]) => {
+          const x = id % 2 ? 357 : 93,
+            y = id < 2 ? 49 : 161;
+          const progress = Math.min(1, now / t);
+          ctx.strokeStyle = "#3b4a61";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(225, 105);
+          ctx.stroke();
+          circle(x + (225 - x) * progress, y + (105 - y) * progress, 5, ink);
+          circle(x, y, 23, progress === 1 ? ink : "#2a3951");
+          text("V" + id, x, y + 5, progress === 1 ? "#07111a" : "white", 16);
+          text(ms(t), x, y + 42, progress === 1 ? ink : "#93a7c2");
+        });
+        circle(225, 105, 46, "#1d3047");
+        text(
+          now < r.admission ? "Submit" : n === 4 ? "Agreed" : "Admitted",
+          225,
+          102,
+          ink,
+        );
+        text(n + "/4", 225, 122, "white");
+        text(r.events[0][3].slice(0, 16) + "…", 225, 184, "#92a8c5", 12);
+        for (let j = 0; j < 3; j++) {
+          const item = samples[3 * i + j],
+            active = item === r,
+            x = 22 + j * 145;
+          ctx.fillStyle = active && n === 4 ? ink : "#20314a";
+          ctx.beginPath();
+          ctx.roundRect(x, 226, 115, 48, 10);
+          ctx.fill();
+          if (active) {
+            ctx.strokeStyle = ink;
+            ctx.stroke();
+          }
+          text(
+            "#" + item.sizes.height,
+            x + 57,
+            246,
+            active && n === 4 ? "#101924" : "white",
+            15,
+          );
+          text(
+            ms(maxReceipt(item)),
+            x + 57,
+            264,
+            active && n === 4 ? "#101924" : "#9eafc5",
+            12,
+          );
+          if (j < 2) text("···", x + 130, 254, "#9eafc5");
+        }
+      });
+    }
+    function frame(t) {
+      if (playing && last) {
+        fraction = Math.min(1, fraction + (t - last) / 6500);
+        if (fraction === 1) playing = false;
+        draw();
+      }
+      last = t;
+      requestAnimationFrame(frame);
+    }
+    el("time").oninput = (e) => {
+      playing = false;
+      fraction = e.target.value / 1000;
+      draw();
+    };
+    el("toggle").onclick = () => {
+      if (fraction === 1) fraction = 0;
+      playing = !playing;
+      draw();
+    };
+    el("replay").onclick = () => {
+      fraction = 0;
+      playing = true;
+    };
+    el("pair").onchange = () => {
+      fraction = 0;
+      playing = true;
+      setup();
+    };
+    setup();
+    requestAnimationFrame(frame);
+  </script>
+</html>
