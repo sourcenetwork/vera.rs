@@ -94,6 +94,34 @@ cd ../vera-measurements
 The signed batch exists only in the benchmark. Nothing in this document
 changes the protocol.
 
+## Scale the committee and offered load
+
+Run the optimized harness from the current 0.3.0 branch. The earlier
+snapshot linked above predates the committee size option. Choose a fresh
+output directory on a host with sufficient memory for all validators.
+
+```sh
+python3 tools/performance/committee_load.py target/committee-load \
+  --nodes 4 7 10 16 --rate 100 --seconds 15 \
+  --burst-rate 2000 --burst-count 2048
+```
+
+The runner starts a fresh cluster per size, sequentially. It measures BLS
+and hybrid policy creations from 1, 8 and 32 signers under each finality
+scheme, followed by a 32-signer hybrid burst per scheme. The example
+targets 22,096 writes per cluster. For comparable DKG windows it uses
+64-block epochs and two-view terms at every size. It does not change
+the four-validator idle and replay fixtures.
+
+Compare the target against actual submission attempts per second. One
+client sends pre-signed commands sequentially, so slow RPC responses can
+limit the achieved rate. Committed throughput includes drain time. Timing
+ends when the submitting node first reports the receipt height finalized.
+These numbers exclude signing. The runner flags missing counters, refused
+or unfinished operations and fails on a reverted policy creation. Keep
+the Markdown, JSON, logs and provenance together. Results on one host
+include competition for CPU and disk between validators.
+
 ## Comparing the release with Vera 0.2.0
 
 The [preview measurement workflow](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/.github/workflows/pq-measurements.yml)'s manual dispatch also builds

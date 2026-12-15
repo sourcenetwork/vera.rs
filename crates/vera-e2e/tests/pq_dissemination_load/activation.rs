@@ -1,4 +1,4 @@
-//! Move a running four-validator deployment to ML-DSA-65 finality, as an
+//! Move a running deployment to ML-DSA-65 finality, as an
 //! operator would: enroll voter keys, publish the checkpoint of the newest
 //! frozen roster, pin it on every node and restart each one.
 

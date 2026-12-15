@@ -1,4 +1,4 @@
-//! Measurement, not a check: one local four-validator deployment runs the same
+//! Measurement, not a check: one local deployment runs the same
 //! classical and hybrid command load under BLS threshold finality, moves to
 //! ML-DSA-65 finality and runs it again. Ignored by default; run it alone with
 //! a release `verad`, see docs/post-quantum-measurements.md.
@@ -26,7 +26,7 @@ use vera_e2e::cluster::{GenesisBuilder, KeySet, TestCluster};
 use vera_genesis::HybridCommandKey;
 
 const DEPLOYMENT: u64 = 9131;
-const VALIDATORS: usize = 4;
+const DEFAULT_VALIDATORS: usize = 4;
 const SIGNERS: [usize; 3] = [1, 8, 32];
 /// Hybrid signers take the ML-DSA seeds 1 to this count.
 const HYBRID_SIGNERS: u8 = 32;
@@ -55,11 +55,26 @@ async fn idle_quorum_with_offline_validator() {
 }
 
 async fn run_cluster(demand: bool, outage: bool) {
+    let validators = usize::try_from(setting("PQ_LOAD_VALIDATORS", 4)).unwrap();
+    assert!(matches!(validators, 4 | 7 | 10 | 16));
+    if demand || std::env::var_os("VERA_TRACE").is_some() {
+        assert_eq!(
+            validators, DEFAULT_VALIDATORS,
+            "idle and replay fixtures use four validators"
+        );
+    }
     let rate = u32::try_from(setting("PQ_LOAD_RATE", 40)).unwrap();
+    let burst_rate = u32::try_from(setting("PQ_BURST_RATE", 1000)).unwrap();
+    let burst_count = usize::try_from(setting("PQ_BURST_COMMANDS", 1024)).unwrap();
     let seconds = setting("PQ_LOAD_SECONDS", 15);
+    assert!((1..=100_000).contains(&burst_count));
+    assert!((1..=100_000).contains(&burst_rate));
+    assert!((1..=100_000).contains(&rate));
+    let commands = u64::from(rate).checked_mul(seconds).unwrap();
+    assert!((1..=100_000).contains(&commands));
     let idle_seconds = setting("PQ_IDLE_SECONDS", 65);
     let keys = KeySet::builder()
-        .nodes(VALIDATORS)
+        .nodes(validators)
         .seed(DEPLOYMENT)
         .build()
         .unwrap();
@@ -101,7 +116,7 @@ async fn run_cluster(demand: bool, outage: bool) {
     };
     let storage = demand && std::env::var_os("PQ_QUIET_STORAGE").is_some();
     let builder = TestCluster::builder()
-        .nodes(VALIDATORS)
+        .nodes(validators)
         .chain_id(DEPLOYMENT)
         .seed(DEPLOYMENT)
         .genesis(
@@ -197,14 +212,14 @@ async fn run_cluster(demand: bool, outage: bool) {
             FreshnessPolicy::default(),
         )
         .unwrap();
-        let live = VALIDATORS - usize::from(outage);
+        let live = validators - usize::from(outage);
         if outage {
             cluster.kill_node(live);
         }
         eprintln!("idle at {height}");
         let seconds = setting("PQ_QUIET_SECONDS", 33).max(33);
         measure_idle(&cluster, height, seconds, storage).await;
-        for i in 0..VALIDATORS {
+        for i in 0..validators {
             let logs = &cluster.node(i).log_dir;
             for file in ["stdout.log", "stderr.log"] {
                 let samples = snapshots::read(&logs.join(file));
@@ -321,7 +336,7 @@ async fn run_cluster(demand: bool, outage: bool) {
             .await
             .unwrap();
         use vera_domain::FinalityTrust as _;
-        for i in 0..VALIDATORS {
+        for i in 0..validators {
             let peer = VeraClient::new(cluster.node(i).rpc_url());
             let light = vera_light_client::ProofClient::new(&cluster.node(i).rpc_url(), trusted)
                 .unwrap()
@@ -375,7 +390,7 @@ async fn run_cluster(demand: bool, outage: bool) {
                 let hash = client.send_native_tx(&request).await.unwrap();
                 let admitted = start.elapsed().as_micros();
                 let mut observers = tokio::task::JoinSet::new();
-                for id in 0..VALIDATORS {
+                for id in 0..validators {
                     let peer = VeraClient::new(cluster.node(id).rpc_url());
                     observers.spawn(async move {
                         loop {
@@ -409,7 +424,10 @@ async fn run_cluster(demand: bool, outage: bool) {
         }
         return;
     }
-    let mut report = Report::default();
+    let mut report = Report {
+        validators,
+        ..Report::default()
+    };
     for finality in ["BLS threshold", "ML-DSA-65"] {
         if finality == "ML-DSA-65" {
             let boundary = activation::activate(
@@ -442,8 +460,7 @@ async fn run_cluster(demand: bool, outage: bool) {
                     Envelope::Hybrid => &mut hybrid[..signers],
                 };
                 let label = format!("{finality}-{envelope:?}-{signers}-").replace(' ', "");
-                let requests =
-                    load::sign(accounts, rate as usize * seconds as usize, &context, &label);
+                let requests = load::sign(accounts, commands as usize, &context, &label);
                 let run =
                     measure(&url, finality, envelope, signers, rate, requests, deadline).await;
                 committed += run.commands - run.refused - run.unfinished;
@@ -451,13 +468,13 @@ async fn run_cluster(demand: bool, outage: bool) {
             }
         }
         let label = format!("{finality}-burst-").replace(' ', "");
-        let requests = load::sign(&mut hybrid, 1024, &context, &label);
+        let requests = load::sign(&mut hybrid, burst_count, &context, &label);
         let run = measure(
             &url,
             finality,
             Envelope::Hybrid,
             32,
-            1_000,
+            burst_rate,
             requests,
             deadline,
         )
@@ -471,7 +488,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         ));
     }
     let summary = report.markdown();
-    let raw = json!({ "runs": report.runs, "windows": report.windows, "client_reads": report.client_reads });
+    let raw = json!({ "validators": validators, "runs": report.runs, "windows": report.windows, "client_reads": report.client_reads });
     match std::env::var_os("PQ_LOAD_SUMMARY") {
         Some(path) => {
             fs::write(&path, &summary).unwrap();
@@ -502,6 +519,7 @@ async fn measure(
         envelope,
         signers,
         offered_per_second: rate,
+        submitted_per_second: offered.submitted_per_second,
         commands,
         refused,
         unfinished: unfinished - refused,
@@ -515,7 +533,7 @@ async fn measure(
     }
 }
 
-/// Counter growth per block summed over the four validators' last snapshots.
+/// Counter growth per block summed over the validators' last snapshots.
 fn window(
     cluster: &TestCluster,
     finality: &str,
@@ -600,6 +618,7 @@ fn load_average() -> Option<[f64; 3]> {
 
 #[derive(Default)]
 struct Report {
+    validators: usize,
     boundary: Option<u64>,
     runs: Vec<Run>,
     windows: Vec<Value>,
@@ -608,22 +627,23 @@ struct Report {
 
 impl Report {
     fn markdown(&self) -> String {
-        let mut out = String::new();
+        let mut out = format!("{} loopback validators.\n\n", self.validators);
         if let Some(boundary) = self.boundary {
             writeln!(out, "ML-DSA-65 finality from height {}.\n", boundary + 1).unwrap();
         }
         out.push_str(
-            "| Finality | Envelope | Signers | Offered/s | Commands | Refused | Unfinished | Request bytes | Committed/s | p50 ms | p95 ms | p99 ms | Blocks | Load average 1/5/15 |\n\
-             | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n",
+            "| Finality | Envelope | Signers | Target/s | Sent/s | Commands | Refused | Unfinished | Request bytes | Committed/s | p50 ms | p95 ms | p99 ms | Blocks | Load average 1/5/15 |\n\
+             | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n",
         );
         for run in &self.runs {
             writeln!(
                 out,
-                "| {} | {:?} | {} | {} | {} | {} | {} | {} | {:.1} | {:.0} | {:.0} | {:.0} | {} | {} |",
+                "| {} | {:?} | {} | {} | {:.1} | {} | {} | {} | {} | {:.1} | {:.0} | {:.0} | {:.0} | {} | {} |",
                 run.finality,
                 run.envelope,
                 run.signers,
                 run.offered_per_second,
+                run.submitted_per_second,
                 run.commands,
                 run.refused,
                 run.unfinished,
@@ -653,6 +673,18 @@ impl Report {
                     .filter_map(|(_, value)| value.as_f64())
                     .sum()
             };
+            if window["nodes_counted"] != self.validators {
+                writeln!(
+                    out,
+                    "| {} | {} | {} | {} | incomplete | incomplete | incomplete | — |",
+                    window["finality"].as_str().unwrap_or_default(),
+                    window["kind"].as_str().unwrap_or_default(),
+                    window["blocks_counted"],
+                    window["committed_commands"]
+                )
+                .unwrap();
+                continue;
+            }
             let outbound = sum(&|key| key.contains("outbound_bandwidth"));
             let votes = sum(&|key| key.contains("messages_sent") && key.contains("\"data_0\""));
             let certificates =
@@ -733,7 +765,7 @@ async fn sample_storage(
     phase: &'static str,
     elapsed_secs: u64,
 ) {
-    let roots: Vec<_> = (0..VALIDATORS)
+    let roots: Vec<_> = (0..cluster.node_count())
         .map(|i| cluster.node(i).data_dir.clone())
         .collect();
     tokio::task::spawn_blocking(move || {

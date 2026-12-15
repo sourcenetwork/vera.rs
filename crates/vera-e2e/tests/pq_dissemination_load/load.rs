@@ -36,6 +36,7 @@ pub(super) struct Run {
     pub(super) envelope: Envelope,
     pub(super) signers: usize,
     pub(super) offered_per_second: u32,
+    pub(super) submitted_per_second: f64,
     pub(super) commands: usize,
     pub(super) refused: usize,
     pub(super) unfinished: usize,
@@ -124,6 +125,7 @@ pub(super) async fn offer(
                 .map(|hash| (hash, submitted)),
         );
     }
+    let submission_span = started.elapsed();
     let refused = submissions.iter().filter(|entry| entry.is_none()).count();
     let mut heights = vec![None; submissions.len()];
     let wait_until = Instant::now() + deadline;
@@ -131,6 +133,7 @@ pub(super) async fn offer(
         let Some((hash, _)) = entry else { continue };
         while Instant::now() < wait_until {
             if let Ok(Some(receipt)) = client.get_transaction_receipt(*hash).await {
+                assert!(receipt.success, "policy creation reverted: {hash:?}");
                 *slot = Some(receipt.block_number);
                 break;
             }
@@ -159,6 +162,7 @@ pub(super) async fn offer(
         .collect();
     Offered {
         latencies,
+        submitted_per_second: submissions.len() as f64 / submission_span.as_secs_f64(),
         refused,
         blocks: end_height - start_height,
         span,
@@ -167,6 +171,7 @@ pub(super) async fn offer(
 
 /// What one offered run observed.
 pub(super) struct Offered {
+    pub(super) submitted_per_second: f64,
     pub(super) latencies: Vec<Option<Duration>>,
     pub(super) refused: usize,
     pub(super) blocks: u64,
