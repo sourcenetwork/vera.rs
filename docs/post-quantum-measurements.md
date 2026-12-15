@@ -182,6 +182,28 @@ the pauses. The 128-revision run included three complete BLS boundary
 intervals of 4.59–6.24 s and one ML-DSA-65 interval of 3.31 s. These
 samples are too few to choose a production epoch length.
 
+### Isolating the epoch pause
+
+Ten local validators on one macOS host finalized 200 revisions without
+client load in each of two fresh runs. The same instrumented release
+binary wrote DKG snapshots directly in the first run and through a
+buffer in the second. Both flushed the complete JSON before file sync,
+atomic replacement and directory sync. The client polled every 25 ms.
+
+| Measurement | Direct writes | Buffered writes |
+| --- | ---: | ---: |
+| Median JSON write time before sync | 845 ms (511 samples) | 8 ms (520 samples) |
+| Median file sync | 12 ms | 16 ms |
+| Height 63 to 64 | 3,472 ms | 1,333 ms |
+| Height 127 to 128 | 6,946 ms | 1,290 ms |
+| Height 191 to 192 | 5,391 ms | 1,351 ms |
+
+The serializer issued many small writes while the validators shared a
+disk. Buffering reduced time spent writing snapshots and left the
+durability sequence unchanged. Three transitions per run give a local
+diagnostic only. Use the ten-validator command above to measure the
+effect under load on the deployment hardware.
+
 ### Reading the results
 
 Compare the target against actual submission attempts per second. One
