@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn complete_snapshot_reaches_the_file_before_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("secrets.json");
+    let store = FileSecretStore::load(&path).unwrap();
+    let mut snapshot = SecretData::default();
+    for epoch in 0..256 {
+        snapshot.seeds.insert(epoch, hex::encode([1; 32]));
+    }
+    let expected = serde_json::to_vec_pretty(&snapshot).unwrap();
+    let mut checked = false;
+    store
+        .update_with_sync(
+            |data| *data = snapshot,
+            |file| {
+                if !checked {
+                    assert_eq!(file.metadata()?.len(), expected.len() as u64);
+                    checked = true;
+                }
+                file.sync_all()
+            },
+        )
+        .unwrap();
+    assert!(checked);
+    assert_eq!(fs::read(path).unwrap(), expected);
+}
+
+#[test]
 fn updates_replace_complete_files_and_publish_only_after_success() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("secrets.json");

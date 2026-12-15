@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read as _,
+    io::{BufWriter, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -151,7 +151,11 @@ impl FileSecretStore {
         fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         vera_cli::validate_private_acl(file.as_file())?;
-        serde_json::to_writer_pretty(file.as_file_mut(), &next)?;
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer_pretty(&mut writer, &next)?;
+            writer.flush()?;
+        }
         sync(file.as_file())?;
         file.persist(&self.path)?;
         sync(&fs::File::open(parent)?)?;
