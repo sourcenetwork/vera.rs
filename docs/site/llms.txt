@@ -1,0 +1,43 @@
+# Vera
+
+> Who can do what, and how can another device verify the answer?
+
+Vera is a Rust service for identity, access control and verifiable history. It can run inside an application or as a private network operated by several organizations. In Gents, Vera coordinates which device is active in a shared home. DefraDB stores application data and uses Vera to check permissions.
+
+These guides cover Vera 0.2.1 in reading order. The final section previews 0.3.0.
+
+## Start
+
+- [How Vera works](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/architecture.md): Follow a permission change from a signed request to a result another device can verify.
+- [Embed Vera](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/embedded-node.md): Run a node inside a Rust application and call it directly.
+- [Connect to a node](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/crates/vera-client/README.md): Install the Rust client, send requests and configure the keys you trust independently of the server.
+
+## Access control
+
+- [Policies and relationships](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/acp-v1.md): Define resources, the relationships people and agents have to them, and the permissions those relationships grant.
+- [Check access](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/access-decisions.md): Ask whether an agent can act on a resource and see what Vera records when access is granted.
+- [Verify a permission](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/permission-proofs.md): Check a decision against a certified revision and distinguish a historical answer from a current one.
+- [Change a policy](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/acp-policy-edits.md): Follow how edits affect an existing policy and its relationships.
+
+## Coordination
+
+- [Shared homes](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/active-term.md): See how Gents devices distinguish the current writer from a previous one after a handoff.
+- [Consensus and membership](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/consensus-membership.md): How an operator-managed group uses Commonware Simplex to agree on the order of changes and update membership.
+- [Finality](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/finality-proofs.md): Verify that the validator group certified a revision.
+- [Across organizations](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/anchoring.md): Verify a policy snapshot from another deployment and understand what it proves while the source is offline.
+- [Bulletin](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/bulletin-queries.md): Publish and retrieve shared records through Vera’s ordered history.
+- [Threshold services](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/threshold-rings.md): See how Vera records ring membership for separate Orbis signing and encryption services.
+
+## Operations
+
+- [Run Vera](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/operating.md): Configure and operate a standalone deployment.
+- [Storage](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/history-storage.md): How Commonware QMDB authenticates state and Regolith stores finalized history.
+- [Recovery](https://raw.githubusercontent.com/sourcenetwork/vera.rs/v0.2.1/docs/snapshot-recovery.md): Bring a node back into sync from a snapshot and verify its progress.
+
+## Vera 0.3.0 preview
+
+- [Post-quantum finality and transport](https://raw.githubusercontent.com/sourcenetwork/vera.rs/main/docs/post-quantum.md): Move new finality certificates to ML-DSA-65 at an agreed epoch, verify earlier BLS history and use X-Wing for hybrid key establishment.
+- [Signed requests](https://raw.githubusercontent.com/sourcenetwork/vera.rs/main/docs/hybrid-native-commands.md): Bind classical and post-quantum signatures to the same request and deployment.
+- [Encrypted messages](https://raw.githubusercontent.com/sourcenetwork/vera.rs/main/docs/sealed-bulletin.md): Encrypt a message with ChaCha20-Poly1305 before publication and wrap its key for each authorized device.
+- [Device handoff](https://raw.githubusercontent.com/sourcenetwork/vera.rs/main/docs/post-quantum-trust-boundaries.md): See which credentials a replacement device needs and how it can take over using its own private keys.
+- [Measurements](https://raw.githubusercontent.com/sourcenetwork/vera.rs/main/docs/post-quantum-measurements.md): Compare signature sizes, verification costs and performance under documented test conditions.
