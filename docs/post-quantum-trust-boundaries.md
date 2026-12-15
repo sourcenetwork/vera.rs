@@ -846,6 +846,13 @@ its boundary is.
   committee is also admitted from a listed key of a term whose holder the
   verifier does not know. A verifier therefore holds the home's creator and
   the certificates of the terms it crosses.
+- **Committee refresh during a handoff.** The in-memory and file-backed
+  clients verify and install a successor under one schedule lock. A handoff
+  that arrives during a fetch can still change the schedule before verification.
+  Learning a new cut, individually or in a set of verified terms, drops
+  committees certified above it. A boundary at the cut stays valid.
+  Replaying an already held term preserves committees verified since the
+  handoff. The regression is `a_new_home_term_rechecks_committees_after_its_cut`.
 - **Committee evidence between devices.** A backup verifies evidence only
   from the device it follows, one message per ask after a failure, and
   keeps no file a peer sent that its own finalized block contradicts.

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use parking_lot::RwLock;
+use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use vera_domain::{
     Block, BlockId, FinalityTrust, LightBlock, LightBlockError, Mldsa65TransitionTrust,
 };
@@ -150,13 +150,13 @@ impl FollowedSchedule {
         let response = response.ok_or(FollowError::MissingEpoch(epoch))?;
         let evidence = serde_json::to_vec(&response)
             .map_err(|source| FollowError::Malformed { epoch, source })?;
-        let committee = {
-            let schedule = self.schedule.read();
+        // A handoff can invalidate the certifying boundary. Keep its term
+        // stable from verification through insertion, without blocking readers.
+        let schedule = self.schedule.upgradable_read();
+        let committee =
             vera_permission::mldsa65::verify_mldsa65_successor(&evidence, &schedule, epoch)
-                .map_err(|source| FollowError::Unverified { epoch, source })?
-        };
-        self.schedule
-            .write()
+                .map_err(|source| FollowError::Unverified { epoch, source })?;
+        RwLockUpgradableReadGuard::upgrade(schedule)
             .insert_successor(committee)
             .map_err(|source| FollowError::Rejected { epoch, source })
     }

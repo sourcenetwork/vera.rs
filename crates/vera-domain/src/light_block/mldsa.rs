@@ -366,12 +366,18 @@ impl Mldsa65TransitionTrust {
     /// Without them a home's schedule extends only by an unchanged committee.
     #[must_use]
     pub fn with_home_terms(mut self, terms: super::HomeTerms) -> Self {
-        self.home = terms;
+        self.set_home_terms(terms);
         self
     }
 
     /// Replace the terms a home's successors are judged against.
+    /// Newly learned cuts invalidate the same successors as individual handoffs.
     pub fn set_home_terms(&mut self, terms: super::HomeTerms) {
+        if !self.successors.is_empty() && self.home != terms {
+            for change in terms.changes() {
+                self.hold_term(*change);
+            }
+        }
         self.home = terms;
     }
 

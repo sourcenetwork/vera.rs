@@ -469,8 +469,9 @@ impl Mldsa65LiveFinality {
     /// Hold `change`, the change of a term certificate the caller verified:
     /// a home's later committees are judged against it.
     pub fn hold_term(&self, change: vera_domain::TermChange) {
+        let mut schedule = self.policy.write();
         self.store.hold_term(change);
-        if let LiveSchedule::Certified(policy) = &mut *self.policy.write() {
+        if let LiveSchedule::Certified(policy) = &mut *schedule {
             policy.hold_term(change);
         }
     }
@@ -525,24 +526,20 @@ impl Mldsa65LiveFinality {
             };
             if let Some(anchor) = activation {
                 let committee = store.install_activation(&anchor, &proof, Some(next))?;
-                *policy.write() =
-                    LiveSchedule::Certified(Box::new(store.policy(&anchor, committee)));
+                let mut policy = policy.write();
+                *policy = LiveSchedule::Certified(Box::new(store.policy(&anchor, committee)));
             } else {
-                let terms = store.home_terms();
-                let committee = {
-                    let mut policy = policy.write();
-                    let LiveSchedule::Certified(schedule) = &mut *policy else {
-                        unreachable!("the refresh guard prevents an activation change");
-                    };
-                    if terms != HomeTerms::unknown() {
-                        schedule.set_home_terms(terms);
-                    }
-                    store.store_successor_under(schedule, next, &proof)?
-                };
+                // Read the terms under the policy lock. A handoff must not
+                // prune this boundary between verification and insertion.
                 let mut policy = policy.write();
                 let LiveSchedule::Certified(schedule) = &mut *policy else {
                     unreachable!("the refresh guard prevents an activation change");
                 };
+                let terms = store.home_terms();
+                if terms != HomeTerms::unknown() {
+                    schedule.set_home_terms(terms);
+                }
+                let committee = store.store_successor_under(schedule, next, &proof)?;
                 schedule.insert_successor(committee)?;
             }
             Ok(true)

@@ -176,6 +176,14 @@ fn a_new_home_term_rechecks_committees_after_its_cut() {
     };
 
     // Epoch 5 was certified by the cut itself; epoch 6 was certified above it.
+    let mut restored = trust.clone();
+    let terms = restored.home_terms().clone().holding(change);
+    restored.set_home_terms(terms.clone());
+    assert_eq!(restored.latest_epoch(), 5);
+    restored.insert_successor(successor(6)).unwrap();
+    restored.set_home_terms(terms);
+    assert_eq!(restored.latest_epoch(), 6);
+
     trust.hold_term(change);
     assert_eq!(trust.latest_epoch(), 5);
     assert!(trust.checkpoint_at(6).is_none());
