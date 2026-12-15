@@ -12,8 +12,9 @@ use super::{
     ThresholdObject, VeraError, VeraModule, ZkTicketAuthPayload, ZkTicketAuthRecord,
     zk_ticket_auth_key,
 };
+use crate::acp::error::AcpError;
 use crate::acp::types::{AccessRequest, Actor, Object, Operation, Subject};
-use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
+use crate::acp::{AcpModule, PermissionBudget, delegated_operation::DelegatedOperation};
 use crate::kv_store::ModuleKvStore;
 use crate::types::{BlockExecCtx, TxExecCtx};
 use vera_identity::Did;
@@ -24,6 +25,35 @@ fn invalid(error: impl std::fmt::Display) -> VeraError {
     VeraError::InvalidZkTicketAuth {
         reason: error.to_string(),
     }
+}
+
+/// Converts the `AcpError` a `with_delegation` closure's result was wrapped
+/// in (see `set_zk_ticket_auth`/`retire_zk_ticket_auth`'s inner `map_err`)
+/// back into the caller-facing error, preserving `Unauthorized` as its own
+/// distinct kind instead of collapsing every failure into
+/// `InvalidZkTicketAuth`. `Refuse for AcpError`/`Refuse for VeraError`
+/// (`dispatch/refusal.rs`) already map `Unauthorized` and
+/// `InvalidZkTicketAuth` to different `RefusalKind`s -- a denied actor and a
+/// worker presenting a malformed delegation or request are different
+/// failures, and a caller needs to tell them apart.
+fn outcome(error: AcpError) -> VeraError {
+    match error {
+        AcpError::Unauthorized { reason } => VeraError::Unauthorized { reason },
+        other => invalid(other),
+    }
+}
+
+/// Persists `object_id`'s last revision past a `retire_zk_ticket_auth`
+/// deletion of its main record, so a later `set_zk_ticket_auth`
+/// reinstalling the same `object_id` continues the revision counter
+/// instead of resetting to 1 -- a signed update or retirement prepared
+/// against the pre-retirement revision then still fails its
+/// compare-and-swap against the replacement record, rather than silently
+/// matching it. Never deleted; unlike `zk_ticket_auth_key`, not exposed
+/// for client reads -- it is an internal continuity marker, not part of
+/// the record's own content.
+fn zk_ticket_auth_tombstone_key(object_id: &str) -> Vec<u8> {
+    format!("orbis/zk_ticket_auth/v1/tombstone/{object_id}").into_bytes()
 }
 
 /// Pure request/record validation, kept beside the chain logic that calls
@@ -63,12 +93,20 @@ impl ZkTicketAuthPayload {
 /// found", or the policy not existing at all) is treated the same as an
 /// ordinary denial, not propagated raw -- only the final outcome is ever
 /// surfaced to the caller.
+///
+/// `budget` meters only the `update_zk_ticket_auth` permission fallback:
+/// `query_object_owner` is a direct, bounded-cost registration lookup, but
+/// the fallback is a real policy-graph traversal, so a non-owner actor
+/// could otherwise force arbitrarily expensive evaluation work for the
+/// flat dispatch cost of a write. The caller (`dispatch/vera.rs`) sizes
+/// `budget` from its own remaining gas and bills what it actually consumed.
 fn ensure_zk_ticket_auth_authorized(
     acp: &AcpModule,
     policy_id: &str,
     resource: &str,
     object_id: &str,
     actor: &Did,
+    budget: &PermissionBudget,
 ) -> Result<()> {
     let object = Object {
         resource: resource.to_string(),
@@ -95,7 +133,7 @@ fn ensure_zk_ticket_auth_authorized(
         }],
     };
     if acp
-        .query_verify_access_request(policy_id, &access)
+        .query_verify_access_request_with_budget(policy_id, &access, budget)
         .unwrap_or(false)
     {
         return Ok(());
@@ -119,6 +157,22 @@ impl VeraModule {
                 serde_json::from_slice(&bytes).map_err(invalid)
             })
             .transpose()
+    }
+
+    /// `object_id`'s revision for a `set_zk_ticket_auth` compare-and-swap:
+    /// the installed record's own revision if one exists, else the last
+    /// revision a prior installation reached before being retired (see
+    /// `zk_ticket_auth_tombstone_key`), else 0 for an `object_id` that has
+    /// never had a side-record at all.
+    fn last_known_revision(&self, object_id: &str) -> Result<u64> {
+        if let Some(record) = self.zk_ticket_auth(object_id)? {
+            return Ok(record.revision);
+        }
+        self.store
+            .get(&zk_ticket_auth_tombstone_key(object_id))
+            .map(|bytes| serde_json::from_slice::<u64>(&bytes).map_err(invalid))
+            .transpose()
+            .map(|revision| revision.unwrap_or(0))
     }
 
     /// The policy_id and resource of `object_id`, found among this
@@ -149,7 +203,9 @@ impl VeraModule {
     /// policy's own relation graph) managing their own configuration.
     /// `expected_revision` is a compare-and-swap precondition: 0 to
     /// install for the first time, or the revision the caller believes is
-    /// current to update it.
+    /// current to update it -- or, for an `object_id` that was previously
+    /// retired, the revision it was retired at (see `last_known_revision`),
+    /// never 0 again.
     pub fn set_zk_ticket_auth(
         &mut self,
         acp: &mut AcpModule,
@@ -157,6 +213,7 @@ impl VeraModule {
         submission: &TxExecCtx,
         token: &str,
         request: &SetZkTicketAuthRequest,
+        budget: &PermissionBudget,
     ) -> Result<ZkTicketAuthRecord> {
         request.payload.validate()?;
         let object_id = request.object_id.as_str();
@@ -170,11 +227,10 @@ impl VeraModule {
             (operation.scope(), operation.digest().map_err(invalid)?),
             |acp, vera, actor| {
                 let write = || -> Result<(Vec<u8>, Vec<u8>, ZkTicketAuthRecord)> {
-                    ensure_zk_ticket_auth_authorized(acp, &policy_id, &resource, object_id, actor)?;
-                    let current_revision = vera
-                        .zk_ticket_auth(object_id)?
-                        .map(|record| record.revision)
-                        .unwrap_or(0);
+                    ensure_zk_ticket_auth_authorized(
+                        acp, &policy_id, &resource, object_id, actor, budget,
+                    )?;
+                    let current_revision = vera.last_known_revision(object_id)?;
                     if request.expected_revision != current_revision {
                         return Err(invalid(
                             "expected_revision does not match the current revision",
@@ -191,18 +247,21 @@ impl VeraModule {
                     }
                     Ok((zk_ticket_auth_key(object_id), bytes, record))
                 };
-                let (key, bytes, result) =
-                    write().map_err(|e| crate::acp::error::AcpError::State(e.to_string()))?;
+                let (key, bytes, result) = write().map_err(|e| match e {
+                    VeraError::Unauthorized { reason } => AcpError::Unauthorized { reason },
+                    other => AcpError::State(other.to_string()),
+                })?;
                 vera.store.put(&key, bytes);
                 Ok(result)
             },
         )
-        .map_err(invalid)
+        .map_err(outcome)
     }
 
     /// Deletes the ZK ticket-authorization side-record for an existing key
     /// derivation or document, authorized the same way as
-    /// [`VeraModule::set_zk_ticket_auth`].
+    /// [`VeraModule::set_zk_ticket_auth`]. Preserves its last revision
+    /// past the deletion -- see `zk_ticket_auth_tombstone_key`.
     pub fn retire_zk_ticket_auth(
         &mut self,
         acp: &mut AcpModule,
@@ -210,6 +269,7 @@ impl VeraModule {
         submission: &TxExecCtx,
         token: &str,
         request: &RetireZkTicketAuthRequest,
+        budget: &PermissionBudget,
     ) -> Result<()> {
         let object_id = request.object_id.as_str();
         let (policy_id, resource) = self.zk_ticket_auth_target(object_id)?;
@@ -221,8 +281,10 @@ impl VeraModule {
             token,
             (operation.scope(), operation.digest().map_err(invalid)?),
             |acp, vera, actor| {
-                let check = || -> Result<Vec<u8>> {
-                    ensure_zk_ticket_auth_authorized(acp, &policy_id, &resource, object_id, actor)?;
+                let check = || -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+                    ensure_zk_ticket_auth_authorized(
+                        acp, &policy_id, &resource, object_id, actor, budget,
+                    )?;
                     let existing = vera
                         .zk_ticket_auth(object_id)?
                         .ok_or_else(|| invalid("zk ticket auth record not found"))?;
@@ -231,13 +293,22 @@ impl VeraModule {
                             "expected_revision does not match the current revision",
                         ));
                     }
-                    Ok(zk_ticket_auth_key(object_id))
+                    let tombstone = serde_json::to_vec(&existing.revision).map_err(invalid)?;
+                    Ok((
+                        zk_ticket_auth_key(object_id),
+                        zk_ticket_auth_tombstone_key(object_id),
+                        tombstone,
+                    ))
                 };
-                let key = check().map_err(|e| crate::acp::error::AcpError::State(e.to_string()))?;
+                let (key, tombstone_key, tombstone) = check().map_err(|e| match e {
+                    VeraError::Unauthorized { reason } => AcpError::Unauthorized { reason },
+                    other => AcpError::State(other.to_string()),
+                })?;
                 vera.store.delete(&key);
+                vera.store.put(&tombstone_key, tombstone);
                 Ok(())
             },
         )
-        .map_err(invalid)
+        .map_err(outcome)
     }
 }

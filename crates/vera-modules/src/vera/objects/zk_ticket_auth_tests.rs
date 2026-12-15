@@ -1,8 +1,9 @@
 use super::*;
 use crate::acp::types::{Object, PolicyCmd, PolicyMarshalingType};
-use crate::acp::{AcpModule, delegated_operation::DelegatedOperation};
+use crate::acp::{AcpModule, PermissionBudget, delegated_operation::DelegatedOperation};
 use crate::kv_store::ModuleKvStore;
 use crate::types::{BlockExecCtx, Timestamp, TxExecCtx};
+use crate::vera::error::VeraError;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use k256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use vera_crypto::jwt::JwtClaims;
@@ -225,8 +226,15 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 10, &owner);
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
 
     // Non-owner cannot install.
@@ -235,8 +243,15 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let token = delegated_token(op, 11, &other);
     let before = vera.store().serialize();
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
     assert_eq!(vera.store().serialize(), before);
 
@@ -245,7 +260,14 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 12, &owner);
     let record = vera
-        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX),
+        )
         .unwrap();
     assert_eq!(record.revision, 1);
     assert_eq!(record.payload.owner_secret_commitment, "aa");
@@ -257,8 +279,15 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let token = delegated_token(op, 13, &owner);
     let before = vera.store().serialize();
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
     assert_eq!(vera.store().serialize(), before);
 
@@ -267,7 +296,14 @@ fn set_zk_ticket_auth_installs_updates_and_rejects_non_owners_and_stale_revision
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 14, &owner);
     let record2 = vera
-        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX),
+        )
         .unwrap();
     assert_eq!(record2.revision, 2);
     assert_eq!(record2.payload.owner_secret_commitment, "dd");
@@ -287,16 +323,30 @@ fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
     let request = set_request(&object_id, 0, "aa");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 20, &owner);
-    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-        .unwrap();
+    vera.set_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
 
     // Retiring with the wrong owner is rejected.
     let request = retire_request(&object_id, 1);
     let op = DelegatedOperation::RetireZkTicketAuth(&request);
     let token = delegated_token(op, 21, &other);
     assert!(
-        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.retire_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
     assert!(vera.zk_ticket_auth(&object_id).unwrap().is_some());
 
@@ -305,16 +355,30 @@ fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
     let op = DelegatedOperation::RetireZkTicketAuth(&request);
     let token = delegated_token(op, 22, &owner);
     assert!(
-        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.retire_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
 
     // The owner retires it.
     let request = retire_request(&object_id, 1);
     let op = DelegatedOperation::RetireZkTicketAuth(&request);
     let token = delegated_token(op, 23, &owner);
-    vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-        .unwrap();
+    vera.retire_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
     assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
 
     // Retiring again (already gone) is an error.
@@ -322,8 +386,15 @@ fn retire_zk_ticket_auth_requires_ownership_and_matching_revision() {
     let op = DelegatedOperation::RetireZkTicketAuth(&request);
     let token = delegated_token(op, 24, &owner);
     assert!(
-        vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.retire_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
 }
 
@@ -346,16 +417,30 @@ fn set_zk_ticket_auth_allows_policy_delegated_updater() {
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 30, &delegate);
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
 
     // Owner installs the record.
     let request = set_request(&object_id, 0, "aa");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 31, &owner);
-    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-        .unwrap();
+    vera.set_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
 
     // Owner delegates update_zk_ticket_auth on the object to a different
     // actor, purely through the policy's own relation graph -- no bespoke
@@ -367,7 +452,14 @@ fn set_zk_ticket_auth_allows_policy_delegated_updater() {
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 32, &delegate);
     let record = vera
-        .set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
+        .set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX),
+        )
         .unwrap();
     assert_eq!(record.revision, 2);
     assert_eq!(record.payload.owner_secret_commitment, "ee");
@@ -378,16 +470,30 @@ fn set_zk_ticket_auth_allows_policy_delegated_updater() {
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 33, &other);
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
 
     // The delegate can retire it too, without being the object's owner.
     let request = retire_request(&object_id, 2);
     let op = DelegatedOperation::RetireZkTicketAuth(&request);
     let token = delegated_token(op, 34, &delegate);
-    vera.retire_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-        .unwrap();
+    vera.retire_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
     assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
 }
 
@@ -411,14 +517,214 @@ fn set_zk_ticket_auth_undeclared_permission_has_no_delegation() {
     let request = set_request(&object_id, 0, "aa");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 40, &owner);
-    vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-        .unwrap();
+    vera.set_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
 
     let request = set_request(&object_id, 1, "bb");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 41, &other);
     assert!(
-        vera.set_zk_ticket_auth(&mut acp, &context(), &submission(), &token, &request)
-            .is_err()
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
     );
+}
+
+#[test]
+fn set_zk_ticket_auth_after_retirement_continues_the_revision_counter() {
+    // Retiring a record used to delete its only trace of `revision`,
+    // resetting a reinstalled record back to revision 1 -- see
+    // `zk_ticket_auth_tombstone_key`'s doc comment. A stale pending
+    // install prepared against the pre-retirement state (expected_revision:
+    // 0, as a first-time install would use) must not silently apply to the
+    // replacement record; only the revision it was actually retired at
+    // should.
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let owner_did = did_for(&owner);
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
+
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 50, &owner);
+    vera.set_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
+
+    let request = retire_request(&object_id, 1);
+    let op = DelegatedOperation::RetireZkTicketAuth(&request);
+    let token = delegated_token(op, 51, &owner);
+    vera.retire_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
+    assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
+
+    let request = set_request(&object_id, 0, "11");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 52, &owner);
+    assert!(
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
+    );
+
+    let request = set_request(&object_id, 1, "22");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 53, &owner);
+    let record = vera
+        .set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX),
+        )
+        .unwrap();
+    assert_eq!(record.revision, 2);
+    assert_eq!(record.payload.owner_secret_commitment, "22");
+}
+
+#[test]
+fn set_zk_ticket_auth_denied_actor_keeps_its_own_error_variant() {
+    // A denied actor's refusal must stay distinguishable from a malformed-
+    // request refusal (`VeraError::InvalidZkTicketAuth`) -- see `outcome`'s
+    // doc comment and `Refuse for VeraError` in `dispatch/refusal.rs`,
+    // which map the two to different `RefusalKind`s.
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let other = secret(2);
+    let owner_did = did_for(&owner);
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
+
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 60, &other);
+    let error = vera
+        .set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, VeraError::Unauthorized { .. }),
+        "expected Unauthorized, got {error:?}"
+    );
+}
+
+#[test]
+fn set_zk_ticket_auth_delegate_fallback_check_consumes_and_respects_budget() {
+    // `ensure_zk_ticket_auth_authorized`'s policy-fallback check (taken
+    // only when the actor isn't the object's owner) runs a real
+    // policy-graph traversal and must be metered through the caller's own
+    // budget, not evaluated for free -- see that function's doc comment
+    // and `dispatch/vera.rs`'s `setZkTicketAuthCall`/`retireZkTicketAuthCall`
+    // handlers, which size `budget` from the caller's own remaining gas.
+    let mut vera = VeraModule::new();
+    let mut acp = AcpModule::new();
+    let owner = secret(1);
+    let delegate = secret(2);
+    let owner_did = did_for(&owner);
+    let delegate_did = did_for(&delegate);
+    let policy_id = create_test_policy(&mut acp, &owner_did, TEST_POLICY);
+    let object_id = seed_key_derivation(&mut vera, owner_did.as_str(), &policy_id);
+    register_zk_ticket_auth_target(&mut acp, &owner_did, &policy_id, &object_id);
+
+    let request = set_request(&object_id, 0, "aa");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 70, &owner);
+    vera.set_zk_ticket_auth(
+        &mut acp,
+        &context(),
+        &submission(),
+        &token,
+        &request,
+        &PermissionBudget::new(u64::MAX),
+    )
+    .unwrap();
+    grant_zk_ticket_auth_updater(&mut acp, &owner_did, &policy_id, &object_id, &delegate_did);
+
+    let request = set_request(&object_id, 1, "ee");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 71, &delegate);
+
+    // Measure what the delegate's own fallback check actually costs, from
+    // a cloned starting point so the real attempt below still sees fresh
+    // state.
+    let unlimited = PermissionBudget::new(u64::MAX);
+    let mut measured_vera = vera.clone();
+    let mut measured_acp = acp.clone();
+    measured_vera
+        .set_zk_ticket_auth(
+            &mut measured_acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &unlimited,
+        )
+        .unwrap();
+    let consumed = unlimited.consumed();
+    assert!(
+        consumed > 0,
+        "the policy-fallback traversal should cost something"
+    );
+
+    // The identical call, with just short of that much allowance, is
+    // refused rather than evaluated for free.
+    let tight = PermissionBudget::new(consumed - 1);
+    let before = vera.store().serialize();
+    assert!(
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &tight
+        )
+        .is_err()
+    );
+    assert_eq!(vera.store().serialize(), before);
 }

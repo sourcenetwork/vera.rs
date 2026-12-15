@@ -3,7 +3,7 @@
 use alloy_primitives::Bytes;
 use alloy_sol_types::SolCall;
 use vera_identity::Did;
-use vera_modules::acp::AcpModule;
+use vera_modules::acp::{AcpModule, PermissionBudget};
 use vera_modules::types::{BlockExecCtx, TxExecCtx};
 use vera_modules::vera::VeraModule;
 use vera_modules::vera::abi::IVera;
@@ -73,13 +73,38 @@ pub(super) fn dispatch(
             let request = serde_json::from_slice(&call.request).map_err(|error| {
                 crate::dispatch::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
             })?;
-            match module.set_zk_ticket_auth(acp, block_ctx, tx_ctx, &call.bearerToken, &request) {
+            // `update_zk_ticket_auth` permission-fallback checks run a real
+            // policy-graph traversal inside this call (see
+            // `ensure_zk_ticket_auth_authorized`'s doc comment), unlike the
+            // flat `WRITE_GAS` every other write charges -- meter and bill
+            // it the same way `dispatch/acp/permissions.rs` doses its own
+            // budgeted calls.
+            let budget = PermissionBudget::new(gas_limit - WRITE_GAS);
+            let result = module.set_zk_ticket_auth(
+                acp,
+                block_ctx,
+                tx_ctx,
+                &call.bearerToken,
+                &request,
+                &budget,
+            );
+            if budget.is_exhausted() {
+                return Ok(oog_dispatch());
+            }
+            let Some(gas) = WRITE_GAS.checked_add(budget.consumed()) else {
+                return Ok(oog_dispatch());
+            };
+            match result {
                 Ok(record) => Ok(ok_dispatch(
-                    WRITE_GAS,
+                    gas,
                     IVera::setZkTicketAuthCall::abi_encode_returns(&json_bytes(&record)),
                     vec![],
                 )),
-                Err(error) => Ok(err_dispatch(error)),
+                Err(error) => {
+                    let mut result = err_dispatch(error);
+                    result.output.gas_used = gas;
+                    Ok(result)
+                }
             }
         }
         IVera::retireZkTicketAuthCall::SELECTOR => {
@@ -96,10 +121,29 @@ pub(super) fn dispatch(
             let request = serde_json::from_slice(&call.request).map_err(|error| {
                 crate::dispatch::refusal::refused(vera_domain::RefusalKind::UndecodableInput, error)
             })?;
-            match module.retire_zk_ticket_auth(acp, block_ctx, tx_ctx, &call.bearerToken, &request)
-            {
-                Ok(()) => Ok(ok_dispatch(WRITE_GAS, Vec::new(), vec![])),
-                Err(error) => Ok(err_dispatch(error)),
+            // See the identical comment on `setZkTicketAuthCall` above.
+            let budget = PermissionBudget::new(gas_limit - WRITE_GAS);
+            let result = module.retire_zk_ticket_auth(
+                acp,
+                block_ctx,
+                tx_ctx,
+                &call.bearerToken,
+                &request,
+                &budget,
+            );
+            if budget.is_exhausted() {
+                return Ok(oog_dispatch());
+            }
+            let Some(gas) = WRITE_GAS.checked_add(budget.consumed()) else {
+                return Ok(oog_dispatch());
+            };
+            match result {
+                Ok(()) => Ok(ok_dispatch(gas, Vec::new(), vec![])),
+                Err(error) => {
+                    let mut result = err_dispatch(error);
+                    result.output.gas_used = gas;
+                    Ok(result)
+                }
             }
         }
         IVera::applyRingCommandCall::SELECTOR => {
