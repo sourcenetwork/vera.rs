@@ -491,12 +491,19 @@ cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
-The December 15 integration uses [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
+The first December 15 integration used [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
 across Vera, DefraDB and Gents. Its package version alone cannot identify the
 required code. The fork retains the DKG used by this build and the epoch and
 certificate handling needed for synchronization. Compare the patch set with
 upstream at each refresh and test a candidate separately before updating
 all consumers. See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
+
+The next Vera candidate adds [Commonware #5963](https://github.com/commonwarexyz/monorepo/pull/5963)
+at [`d7c10151`](https://github.com/iverc/commonware-upstream/commit/d7c10151c65983d46c7fb1214f21819fcdf20b30).
+Dropping an unapplied ancestor while computing a descendant could change
+the computed root. The MMR and MMB regression tests reproduced this on
+`f8bbe919` and passed with the upstream patch. Verify the same revision
+in every consumer before treating the deployment as qualified.
 
 Upstream [removed the DKG integration](https://github.com/commonwarexyz/monorepo/pull/6221)
 that Vera uses for bootstrap, epoch changes and recovery. A direct switch

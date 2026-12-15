@@ -549,7 +549,7 @@ and [the regression commands](https://github.com/sourcenetwork/vera.rs/blob/ce4e
 **Supply chain.**
 
 - On the December 15 integration branch all Commonware packages resolve to
-  `iverc/commonware-upstream` at `f8bbe9195547799ce3435f707c90150271ff3f88`.
+  `iverc/commonware-upstream` at `d7c10151c65983d46c7fb1214f21819fcdf20b30`.
   Check each consumer lockfile using the [release procedure](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#final-integration-run).
 - `deny.toml` permits the Commonware fork and `sourcenetwork/regolith`.
   The node uses Regolith tag `v0.2.6`.

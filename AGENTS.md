@@ -989,9 +989,10 @@ namespace, admission and key digest, refused as `InvalidProof` otherwise
 (docs/sealed-bulletin.md).
 
 The 0.3 candidate pins `iverc/commonware-upstream` at revision
-`f8bbe919`. It retains the epoch-specific Glue and certificate handling
+`d7c10151`. It retains the epoch-specific Glue and certificate handling
 and includes runtime shutdown, SIMD CRC and test registration fixes
-through upstream #6223. Upstream #6221 removed the DKG module Vera uses.
+through upstream #6223 plus the Merkle ancestor fix from #5963.
+Upstream #6221 removed the DKG module Vera uses.
 Regolith uses the v0.2.6 tag. These are the two allowed Git sources.
 Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
