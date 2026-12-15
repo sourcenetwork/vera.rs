@@ -46,6 +46,7 @@ pub(super) struct Run {
     pub(super) p95_ms: f64,
     pub(super) p99_ms: f64,
     pub(super) blocks: u64,
+    pub(super) progress: Vec<FinalizedHeight>,
     pub(super) load_average: Option<[f64; 3]>,
 }
 
@@ -92,6 +93,37 @@ pub(super) fn sign(
         .collect()
 }
 
+/// Heights observed together by the polling client share a timestamp.
+#[derive(Debug, Serialize)]
+pub(super) struct FinalizedHeight {
+    height: u64,
+    elapsed_ms: u128,
+    receipts: usize,
+}
+
+fn progress(
+    seen: &BTreeMap<u64, Instant>,
+    started: Instant,
+    start_height: u64,
+    receipts: &[Option<u64>],
+) -> Vec<FinalizedHeight> {
+    let mut counts = BTreeMap::new();
+    for height in receipts.iter().flatten() {
+        *counts.entry(*height).or_insert(0) += 1;
+    }
+    let Some(&last) = counts.keys().next_back() else {
+        return Vec::new();
+    };
+    seen.range(..=last)
+        .filter(|(height, _)| **height > start_height)
+        .map(|(&height, &observed)| FinalizedHeight {
+            height,
+            elapsed_ms: observed.saturating_duration_since(started).as_millis(),
+            receipts: counts.get(&height).copied().unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// Submit `requests` evenly over time and wait for every accepted one to finalize.
 pub(super) async fn offer(
     url: &str,
@@ -99,18 +131,19 @@ pub(super) async fn offer(
     per_second: u32,
     deadline: Duration,
 ) -> Offered {
-    let first_seen = Arc::new(Mutex::new(BTreeMap::<u64, Instant>::new()));
     let client = VeraClient::new(url.to_owned());
-    let watcher = tokio::spawn(watch_finality(
-        VeraClient::new(url.to_owned()),
-        first_seen.clone(),
-    ));
     let start_height = client
         .node_status()
         .await
         .unwrap()
         .finalized_height
         .unwrap();
+    // Anchor the first poll so a height jump at startup is accounted for.
+    let first_seen = Arc::new(Mutex::new(BTreeMap::from([(start_height, Instant::now())])));
+    let watcher = tokio::spawn(watch_finality(
+        VeraClient::new(url.to_owned()),
+        first_seen.clone(),
+    ));
     let interval = Duration::from_secs(1) / per_second;
     let started = Instant::now();
     let mut submissions = Vec::with_capacity(requests.len());
@@ -149,6 +182,7 @@ pub(super) async fn offer(
     tokio::time::sleep(Duration::from_millis(100)).await;
     watcher.abort();
     let seen = first_seen.lock().unwrap();
+    let progress = progress(&seen, started, start_height, &heights);
     let mut span = Duration::ZERO;
     let latencies = submissions
         .iter()
@@ -165,6 +199,7 @@ pub(super) async fn offer(
         submitted_per_second: submissions.len() as f64 / submission_span.as_secs_f64(),
         refused,
         blocks: end_height - start_height,
+        progress,
         span,
     }
 }
@@ -175,6 +210,7 @@ pub(super) struct Offered {
     pub(super) latencies: Vec<Option<Duration>>,
     pub(super) refused: usize,
     pub(super) blocks: u64,
+    pub(super) progress: Vec<FinalizedHeight>,
     /// From the first submission to the last observed finalization.
     pub(super) span: Duration,
 }
@@ -213,4 +249,19 @@ pub(super) fn summarize(latencies: &[Option<Duration>], span: Duration) -> (usiz
     };
     let rate = finished.len() as f64 / span.as_secs_f64();
     (unfinished, rate, [quantile(50), quantile(95), quantile(99)])
+}
+
+#[test]
+fn progress_tracks_empty_heights_and_stops_at_the_last_receipt() {
+    let start = Instant::now();
+    let first = start + Duration::from_millis(10);
+    let next = first + Duration::from_millis(510);
+    let seen = BTreeMap::from([(62, start), (63, first), (64, next), (65, next), (66, next)]);
+    let samples = progress(&seen, start, 62, &[Some(65), None, Some(65), Some(63)]);
+    let rows: Vec<_> = samples
+        .iter()
+        .map(|s| (s.height, s.elapsed_ms, s.receipts))
+        .collect();
+    assert_eq!(rows, [(63, 10, 1), (64, 520, 0), (65, 520, 2)]);
+    assert!(progress(&seen, start, 62, &[None]).is_empty());
 }

@@ -1,6 +1,8 @@
 """Compare validator counts on fresh, sequential loopback deployments."""
 import argparse
+import csv
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -11,7 +13,29 @@ TEST = "bls_and_mldsa65_finality_under_the_same_load"
 SIZES = (4, 7, 10, 16)
 
 
-def validate(result, nodes, rate, seconds, burst_rate, burst_count):
+def write_intervals(result, path):
+    """Group heights seen in one poll. The first observation has no preceding interval."""
+    epoch = result["epoch_length"]
+    with path.open("w", newline="") as stream:
+        rows = csv.writer(stream)
+        rows.writerow(["finality", "envelope", "signers", "offered_per_second",
+                       "first_height", "last_height", "crosses_epoch", "gap_ms", "receipts"])
+        for run in result["runs"]:
+            previous = None
+            for elapsed, items in groupby(run["progress"], key=lambda item: item["elapsed_ms"]):
+                group = list(items)
+                first, last = group[0]["height"], group[-1]["height"]
+                gap = "" if previous is None else elapsed - previous
+                rows.writerow([run["finality"], run["envelope"], run["signers"],
+                               run["offered_per_second"], first, last,
+                               (first - 1) // epoch != last // epoch, gap,
+                               sum(item["receipts"] for item in group)])
+                previous = elapsed
+
+
+def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length=64):
+    if result["epoch_length"] != epoch_length:
+        raise ValueError("unexpected epoch length")
     if result["validators"] != nodes:
         raise ValueError("unexpected committee size")
     expected = [
@@ -25,6 +49,9 @@ def validate(result, nodes, rate, seconds, burst_rate, burst_count):
                 for r in runs] != expected:
             raise ValueError(f"{phase}: missing or unexpected measurements")
         for run in runs:
+            observed = sum(item["receipts"] for item in run["progress"])
+            if observed + run["refused"] + run["unfinished"] != run["commands"]:
+                failed.append(f"{phase}: incomplete finality observations")
             if run["refused"] or run["unfinished"]:
                 failed.append(f"{phase} {run['envelope']} {run['signers']} signers: "
                               f"{run['refused']} refused, {run['unfinished']} unfinished")
@@ -41,6 +68,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--nodes", type=int, choices=SIZES, nargs="+", default=SIZES)
+    parser.add_argument("--epoch-length", type=int, choices=(64, 128), default=64)
     parser.add_argument("--rate", type=int, default=100)
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--burst-rate", type=int, default=2000)
@@ -58,6 +86,7 @@ def main():
     target = Path(env.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     binary = target / "release/verad"
     env.update(CARGO_TARGET_DIR=str(target), VERAD_BINARY=str(binary),
+               PQ_LOAD_EPOCH_LENGTH=str(args.epoch_length),
                PQ_LOAD_RATE=str(args.rate), PQ_LOAD_SECONDS=str(args.seconds),
                PQ_BURST_RATE=str(args.burst_rate), PQ_BURST_COMMANDS=str(args.burst_count))
     env.setdefault("VERA_E2E_DEADLINE_SCALE", "4")
@@ -80,7 +109,9 @@ def main():
                             TEST, "--", "--ignored", "--exact", "--nocapture"],
                            cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
         result = json.loads(report.with_suffix(".md.json").read_text())
-        issues = validate(result, nodes, args.rate, args.seconds, args.burst_rate, args.burst_count)
+        issues = validate(result, nodes, args.rate, args.seconds, args.burst_rate,
+                          args.burst_count, args.epoch_length)
+        write_intervals(result, output / f"{nodes}-intervals.csv")
         failures.extend(f"{nodes} validators: {issue}" for issue in issues)
     if failures:
         raise SystemExit("\n".join(failures))

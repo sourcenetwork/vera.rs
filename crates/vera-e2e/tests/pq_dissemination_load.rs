@@ -117,9 +117,16 @@ async fn run_cluster(demand: bool, outage: bool) {
                 optimistic_views: 1,
                 ..Default::default()
             },
-            64,
+            if demand {
+                64
+            } else {
+                setting("PQ_LOAD_EPOCH_LENGTH", 64)
+            },
         )
     };
+    if !demand {
+        assert!(matches!(epoch_length, 64 | 128));
+    }
     let storage = demand && std::env::var_os("PQ_QUIET_STORAGE").is_some();
     let builder = TestCluster::builder()
         .nodes(validators)
@@ -451,6 +458,7 @@ async fn run_cluster(demand: bool, outage: bool) {
     }
     let mut report = Report {
         validators,
+        epoch_length,
         ..Report::default()
     };
     for finality in ["BLS threshold", "ML-DSA-65"] {
@@ -513,7 +521,7 @@ async fn run_cluster(demand: bool, outage: bool) {
         ));
     }
     let summary = report.markdown();
-    let raw = json!({ "validators": validators, "runs": report.runs, "windows": report.windows, "client_reads": report.client_reads });
+    let raw = json!({ "validators": validators, "epoch_length": epoch_length, "runs": report.runs, "windows": report.windows, "client_reads": report.client_reads });
     match std::env::var_os("PQ_LOAD_SUMMARY") {
         Some(path) => {
             fs::write(&path, &summary).unwrap();
@@ -554,6 +562,7 @@ async fn measure(
         p95_ms: p95,
         p99_ms: p99,
         blocks,
+        progress: offered.progress,
         load_average: load,
     }
 }
@@ -644,6 +653,7 @@ fn load_average() -> Option<[f64; 3]> {
 #[derive(Default)]
 struct Report {
     validators: usize,
+    epoch_length: u64,
     boundary: Option<u64>,
     runs: Vec<Run>,
     windows: Vec<Value>,
@@ -652,7 +662,10 @@ struct Report {
 
 impl Report {
     fn markdown(&self) -> String {
-        let mut out = format!("{} loopback validators.\n\n", self.validators);
+        let mut out = format!(
+            "{} loopback validators, {} revisions per epoch.\n\n",
+            self.validators, self.epoch_length
+        );
         if let Some(boundary) = self.boundary {
             writeln!(out, "ML-DSA-65 finality from height {}.\n", boundary + 1).unwrap();
         }

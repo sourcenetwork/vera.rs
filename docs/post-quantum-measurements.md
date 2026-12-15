@@ -117,6 +117,73 @@ activation while some nodes have yet to enable checkpoint capture.
 Restart time is outside the measured windows. The benchmark does not
 qualify a rolling upgrade.
 
+To measure delays at epoch boundaries, run the same workload twice
+on one host, keeping the validator count, daemon, timeouts and signer
+counts fixed. Use a fresh cluster for each run.
+
+```sh
+python3 tools/performance/committee_load.py target/ten-64 --nodes 10 --epoch-length 64
+python3 tools/performance/committee_load.py target/ten-128 --nodes 10 --epoch-length 128
+```
+
+Each directory includes `10-intervals.csv`. For each workload, this records
+the time between changes to the finalized height observed by the submitting
+client. The first observation has no preceding interval. Multiple heights
+seen in the same millisecond share one row. The receipt count covers the
+measured requests only. The JSON report retains individual heights.
+
+Compare intervals that include the first revision of an epoch
+(`crosses_epoch=True`) with intervals inside the same epoch. An interval
+includes client polling and scheduling delays. It cannot identify time
+spent on individual consensus or storage operations. A burst may finish
+entirely within one epoch, so check its actual heights before comparing
+throughput between runs. Epoch length also changes the number of revisions
+until a scheduled membership change takes effect.
+
+### Interpreting a ten-validator burst
+
+Two local runs of the same optimized macOS arm64 daemon on December 15
+used 64-revision epochs and 32 hybrid signers. Both finalized all 2,048
+policy creations in nine revisions under ML-DSA-65 finality. The first
+run committed 121.4 commands/s (p95 14.73 s), the second 475.5 commands/s
+(p95 1.76 s). The saved histories place the commands at heights 978–986
+and 1197–1205 respectively. Neither range crosses an epoch boundary.
+The client saw 24 revisions advance during the first run and 10 during
+the second, including revisions without those commands. The first run
+had no per-height timing, so the history alone cannot attribute the delay.
+
+The repeat added client-side height observations. For ten complete
+intervals spanning epoch boundaries under load, the median wait was
+5.17 s under BLS and 4.88 s under ML-DSA-65 (five observations each).
+These are shared-host measurements with all ten validators writing to
+the same disk. The epoch effect warrants separate measurement from
+signature costs. A single burst is not a sustainable capacity estimate.
+
+The paired runs used the same release daemon (Vera `d655e1b1e1`,
+SHA-256 `3010a3ae8bc0be9a7e56825f8256b6586292c25cc5ae0dd0a01d050789a55175`)
+with coordinated restart and per-height diagnostics in the test harness.
+Both runs committed all 22,096 commands each. The regular rate below
+divides 9,000 commands by the sum of the six measured submission-to-finality
+windows at 100 commands/s per finality scheme. Burst rates cover a separate
+2,048 commands offered at 2,000/s. The submitting client reached 754/s
+in the 64-revision ML-DSA-65 burst. One validator was sampled for three
+seconds at the 383–384 transition in the 64-revision run. Other local
+workloads were running during both tests.
+
+| Revisions per epoch | Finality | Regular commands/s | Burst commands/s | Burst p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 64 | BLS | 71.6 | 549.6 | 1.41 s |
+| 64 | ML-DSA-65 | 72.4 | 475.5 | 1.76 s |
+| 128 | BLS | 77.0 | 509.6 | 1.50 s |
+| 128 | ML-DSA-65 | 76.4 | 409.6 | 2.38 s |
+
+Longer epochs reduced the frequency of boundary events but did not remove
+the pauses. The 128-revision run included three complete BLS boundary
+intervals of 4.59–6.24 s and one ML-DSA-65 interval of 3.31 s. These
+samples are too few to choose a production epoch length.
+
+### Reading the results
+
 Compare the target against actual submission attempts per second. One
 client sends pre-signed commands sequentially, so slow RPC responses can
 limit the achieved rate. Committed throughput includes drain time. Timing
