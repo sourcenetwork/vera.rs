@@ -394,6 +394,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check release packaging and dependency notices
+        run: python3 -B -m unittest discover -s .github/scripts -p test_package_linux_release.py
+
       - name: Clear stale checkout credentials
         run: git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
@@ -493,7 +496,6 @@ jobs:
 
       - name: Package the exercised Linux release daemon
         run: |
-          python3 -m unittest discover -s .github/scripts -p test_package_linux_release.py
           python3 .github/scripts/package-linux-release.py --output "$RUNNER_TEMP/verad-linux-release"
 
       - name: Upload Linux release bundle
