@@ -204,6 +204,23 @@ durability sequence unchanged. Three transitions per run give a local
 diagnostic only. Use the ten-validator command above to measure the
 effect under load on the deployment hardware.
 
+The uninstrumented release build at `63a12f8d7a` (daemon SHA-256
+`92000391bd81ca6cf3d93c453108cf25b5aa1d8504607e179440fb61cbb5f1d5`)
+committed all 22,096 commands in the same ten-validator, 64-revision
+workload. The intervals below cover consecutive heights at epoch changes
+observed during the measured windows.
+
+| Finality | Median boundary interval | Regular commands/s | Burst commands/s | Burst p95 |
+| --- | ---: | ---: | ---: | ---: |
+| BLS | 1.38 s (5 samples) | 94.7 | 418.3 | 2.85 s |
+| ML-DSA-65 | 1.22 s (4 samples) | 94.7 | 388.3 | 2.94 s |
+
+Regular throughput rose in both cases relative to the earlier 64-revision
+run. Both bursts were slower. The BLS burst crossed height 512, while
+the ML-DSA-65 burst stayed within one epoch. The client submitted 884
+and 830 commands/s respectively, below the 2,000/s target. These runs
+do not establish a change in peak capacity.
+
 ### Reading the results
 
 Compare the target against actual submission attempts per second. One
