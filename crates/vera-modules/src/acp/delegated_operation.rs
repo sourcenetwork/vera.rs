@@ -28,6 +28,10 @@ pub enum DelegatedOperation<'a> {
     CheckAccess(&'a str, &'a AccessRequest),
     /// Hash of the token its issuer invalidates, as the record key spells it.
     RevokeToken(&'a str),
+    /// Complete install-or-update request for a `zk_ticket_auth` side-record.
+    SetZkTicketAuth(&'a crate::vera::objects::SetZkTicketAuthRequest),
+    /// Complete delete request for a `zk_ticket_auth` side-record.
+    RetireZkTicketAuth(&'a crate::vera::objects::RetireZkTicketAuthRequest),
 }
 
 impl DelegatedOperation<'_> {
@@ -43,6 +47,8 @@ impl DelegatedOperation<'_> {
             Self::RingCommand(..) => DelegationScope::ManageRings,
             Self::StoreThresholdObject(..) => DelegationScope::StoreThresholdObject,
             Self::RevokeToken(..) => DelegationScope::RevokeToken,
+            Self::SetZkTicketAuth(..) => DelegationScope::SetZkTicketAuth,
+            Self::RetireZkTicketAuth(..) => DelegationScope::RetireZkTicketAuth,
         }
     }
 

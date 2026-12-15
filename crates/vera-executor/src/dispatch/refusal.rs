@@ -100,7 +100,8 @@ impl Refuse for VeraError {
             Self::InvalidThresholdObject { .. }
             | Self::InvalidRingRequest { .. }
             | Self::InvalidNodeRequest { .. }
-            | Self::InvalidAdministrativeRequest { .. } => RefusalKind::InvalidArgument,
+            | Self::InvalidAdministrativeRequest { .. }
+            | Self::InvalidZkTicketAuth { .. } => RefusalKind::InvalidArgument,
             Self::TokenNotFound { .. } => RefusalKind::NotFound,
             Self::TokenAlreadyInvalidated { .. } | Self::InvalidJws { .. } => {
                 RefusalKind::InvalidToken
