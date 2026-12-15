@@ -221,6 +221,35 @@ the ML-DSA-65 burst stayed within one epoch. The client submitted 884
 and 830 commands/s respectively, below the 2,000/s target. These runs
 do not establish a change in peak capacity.
 
+### Repeated bursts
+
+Run multiple bursts before and after activation in one deployment.
+The default is one burst per scheme. Each repeat uses fresh policy names
+and continues the same 32 signers’ sequences. The CSV `run` column is
+the one-based position in the JSON `runs` array.
+
+```sh
+python3 tools/performance/committee_load.py target/ten-repeat --nodes 10 --seconds 2 --burst-repeats 5
+```
+
+With the same buffered daemon, all 22,880 commands finalized, including
+ten bursts of 2,048 hybrid requests. Each regular window lasted two
+seconds instead of fifteen, so the dataset at the first burst was smaller.
+The table summarizes five observations per scheme on one host.
+
+| Finality | Median committed/s | Range committed/s | Range of burst p95 |
+| --- | ---: | ---: | ---: |
+| BLS | 485.3 | 392.5–532.6 | 1.48–3.09 s |
+| ML-DSA-65 | 500.0 | 474.5–522.5 | 1.47–1.88 s |
+
+The slowest BLS burst first observed height 320, an epoch boundary.
+There was no preceding poll interval in that window. All five ML-DSA-65
+bursts stayed within epochs. Their submission windows lasted 2.56–2.69 s,
+with another 1.29–1.76 s until the last observed finalization. The
+earlier 388.3/s burst took 2.47 s to submit and another 2.81 s to finish.
+The extra time came after submission. These observations do not isolate
+which validator operation caused the delay.
+
 ### Reading the results
 
 Compare the target against actual submission attempts per second. One

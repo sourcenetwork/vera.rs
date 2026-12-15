@@ -19,8 +19,8 @@ def write_intervals(result, path):
     with path.open("w", newline="") as stream:
         rows = csv.writer(stream)
         rows.writerow(["finality", "envelope", "signers", "offered_per_second",
-                       "first_height", "last_height", "crosses_epoch", "gap_ms", "receipts"])
-        for run in result["runs"]:
+                       "first_height", "last_height", "crosses_epoch", "gap_ms", "receipts", "run"])
+        for index, run in enumerate(result["runs"], 1):
             previous = None
             for elapsed, items in groupby(run["progress"], key=lambda item: item["elapsed_ms"]):
                 group = list(items)
@@ -29,11 +29,11 @@ def write_intervals(result, path):
                 rows.writerow([run["finality"], run["envelope"], run["signers"],
                                run["offered_per_second"], first, last,
                                (first - 1) // epoch != last // epoch, gap,
-                               sum(item["receipts"] for item in group)])
+                               sum(item["receipts"] for item in group), index])
                 previous = elapsed
 
 
-def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length=64):
+def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length=64, burst_repeats=1):
     if result["epoch_length"] != epoch_length:
         raise ValueError("unexpected epoch length")
     if result["validators"] != nodes:
@@ -41,7 +41,7 @@ def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length
     expected = [
         (envelope, signers, rate, rate * seconds)
         for envelope in ("Bls", "Hybrid") for signers in (1, 8, 32)
-    ] + [("Hybrid", 32, burst_rate, burst_count)]
+    ] + [("Hybrid", 32, burst_rate, burst_count)] * burst_repeats
     failed = []
     for phase in ("BLS threshold", "ML-DSA-65"):
         runs = [run for run in result["runs"] if run["finality"] == phase]
@@ -73,6 +73,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--burst-rate", type=int, default=2000)
     parser.add_argument("--burst-count", type=int, default=2048)
+    parser.add_argument("--burst-repeats", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()
     if len(set(args.nodes)) != len(args.nodes):
         parser.error("choose each validator count once")
@@ -88,6 +89,7 @@ def main():
     env.update(CARGO_TARGET_DIR=str(target), VERAD_BINARY=str(binary),
                PQ_LOAD_EPOCH_LENGTH=str(args.epoch_length),
                PQ_LOAD_RATE=str(args.rate), PQ_LOAD_SECONDS=str(args.seconds),
+               PQ_BURST_REPEATS=str(args.burst_repeats),
                PQ_BURST_RATE=str(args.burst_rate), PQ_BURST_COMMANDS=str(args.burst_count))
     env.setdefault("VERA_E2E_DEADLINE_SCALE", "4")
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "verad"],
@@ -110,7 +112,7 @@ def main():
                            cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
         result = json.loads(report.with_suffix(".md.json").read_text())
         issues = validate(result, nodes, args.rate, args.seconds, args.burst_rate,
-                          args.burst_count, args.epoch_length)
+                          args.burst_count, args.epoch_length, args.burst_repeats)
         write_intervals(result, output / f"{nodes}-intervals.csv")
         failures.extend(f"{nodes} validators: {issue}" for issue in issues)
     if failures:

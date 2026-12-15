@@ -27,6 +27,17 @@ class CommitteeLoadTests(unittest.TestCase):
     def test_matched_runs(self):
         self.assertEqual(self.check(), [])
 
+    def test_repeated_bursts_required_in_both_phases(self):
+        runs = self.result["runs"]
+        runs.insert(7, runs[6].copy())
+        with self.assertRaisesRegex(ValueError, "ML-DSA-65"):
+            validate(self.result, 7, 100, 15, 2000, 2048, burst_repeats=2)
+        runs.append(runs[-1].copy())
+        self.assertEqual(validate(self.result, 7, 100, 15, 2000, 2048, burst_repeats=2), [])
+        runs[-1]["progress"] = []
+        self.assertEqual(validate(self.result, 7, 100, 15, 2000, 2048, burst_repeats=2),
+                         ["ML-DSA-65: incomplete finality observations"])
+
     def test_missing_burst(self):
         self.result["runs"].pop()
         with self.assertRaises(ValueError):
@@ -58,6 +69,7 @@ class CommitteeLoadTests(unittest.TestCase):
             write_intervals({"epoch_length": 64, "runs": [run, run]}, path)
             with path.open() as stream:
                 rows = list(csv.DictReader(stream))
+        self.assertEqual([row["run"] for row in rows], ["1"] * 3 + ["2"] * 3)
         self.assertEqual([row["gap_ms"] for row in rows], ["", "49", "30"] * 2)
         self.assertEqual(rows[1]["crosses_epoch"], "True")
         self.assertEqual(rows[1]["receipts"], "5")

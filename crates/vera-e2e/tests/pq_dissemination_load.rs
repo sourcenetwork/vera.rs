@@ -67,6 +67,8 @@ async fn run_cluster(demand: bool, outage: bool) {
     let burst_rate = u32::try_from(setting("PQ_BURST_RATE", 1000)).unwrap();
     let burst_count = usize::try_from(setting("PQ_BURST_COMMANDS", 1024)).unwrap();
     let seconds = setting("PQ_LOAD_SECONDS", 15);
+    let burst_repeats = setting("PQ_BURST_REPEATS", 1);
+    assert!((1..=20).contains(&burst_repeats));
     assert!((1..=100_000).contains(&burst_count));
     assert!((1..=100_000).contains(&burst_rate));
     assert!((1..=100_000).contains(&rate));
@@ -500,20 +502,27 @@ async fn run_cluster(demand: bool, outage: bool) {
                 report.runs.push(run);
             }
         }
-        let label = format!("{finality}-burst-").replace(' ', "");
-        let requests = load::sign(&mut hybrid, burst_count, &context, &label);
-        let run = measure(
-            &url,
-            finality,
-            Envelope::Hybrid,
-            32,
-            burst_rate,
-            requests,
-            deadline,
-        )
-        .await;
-        committed += run.commands - run.refused - run.unfinished;
-        report.runs.push(run);
+        for repeat in 0..burst_repeats {
+            let label = if repeat == 0 {
+                format!("{finality}-burst-")
+            } else {
+                format!("{finality}-burst-{repeat}-")
+            }
+            .replace(' ', "");
+            let requests = load::sign(&mut hybrid, burst_count, &context, &label);
+            let run = measure(
+                &url,
+                finality,
+                Envelope::Hybrid,
+                32,
+                burst_rate,
+                requests,
+                deadline,
+            )
+            .await;
+            committed += run.commands - run.refused - run.unfinished;
+            report.runs.push(run);
+        }
         tokio::time::sleep(Duration::from_secs(31)).await;
         let load_to = client.block_number().await.unwrap();
         report.windows.push(window(
