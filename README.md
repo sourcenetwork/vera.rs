@@ -5,7 +5,7 @@ history. An operator-managed group uses Commonware Simplex to agree on ordered
 revisions. Clients verify certified results against independently provisioned
 trust.
 
-[Documentation](docs/README.md) · [Architecture](docs/architecture.md) · [Benchmark report](docs/post-quantum-measurements.md) · [Interactive demos](tools/request-race/README.md)
+[Documentation](docs/README.md) · [llms.txt](https://sourcenetwork.github.io/vera.rs/llms.txt) · [Architecture](docs/architecture.md) · [Benchmark report](docs/post-quantum-measurements.md) · [Interactive demos](tools/request-race/README.md)
 
 Follow a [signed request through a DefraDB restart](docs/post-quantum-measurements.md#defradb-worker-restart)
 or watch [four validators agree on a policy](docs/post-quantum-measurements.md#four-validators-and-one-policy).
