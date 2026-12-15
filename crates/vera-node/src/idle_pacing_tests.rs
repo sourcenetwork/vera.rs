@@ -220,3 +220,42 @@ fn demand_waits_even_on_restart_and_releases_for_protocol_work() {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     });
 }
+
+#[test]
+fn maintenance_waits_for_the_view_gap_and_resets_after_a_new_parent() {
+    use commonware_consensus::types::{Epoch, Round, View};
+
+    tokio::Runner::default().start(|context| async move {
+        let Pacer {
+            app,
+            calls,
+            finalized,
+            ..
+        } = pacer(Duration::ZERO);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|_| false));
+        let parent = 41;
+        let due = parent + MAINTENANCE_VIEW_GAP;
+        for (height, prior, view, ready) in [
+            (7, parent, due - 1, false),
+            (7, parent, due, true),
+            (7, parent, due + 16, true),
+            (8, due, due + 1, false),
+        ] {
+            finalized.store(height, Ordering::SeqCst);
+            let mut proposal = Block::genesis_context();
+            proposal.round = Round::new(Epoch::zero(), View::new(view));
+            proposal.parent.0 = View::new(prior);
+            let result = ::tokio::time::timeout(
+                SHORT,
+                app.propose(
+                    (context.child("maintenance"), proposal),
+                    ancestry::from_iter(vec![block(height, vec![])]),
+                    (),
+                ),
+            )
+            .await;
+            assert_eq!(result.is_ok(), ready, "view {view}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}

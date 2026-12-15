@@ -138,10 +138,16 @@ pub(super) async fn activate(
         vera_cli::write_private(voters.join(format!("{key_id}.seed")), &finality_seed(index))
             .unwrap();
     }
+    // Start every voter with its pin before the boundary. Waiting for each
+    // restart in turn lets the old quorum advance past activation while
+    // the last nodes still have no checkpoint capture configured.
+    for index in 0..validators {
+        cluster.kill_node(index);
+    }
     for index in 0..validators {
         cluster.restart_node(index).unwrap();
-        cluster.wait_ready(deadline).await.unwrap();
     }
+    cluster.wait_ready(deadline).await.unwrap();
     let boundary = published.epoch * epoch_length - 1;
     cluster
         .observe(Duration::from_millis(100))

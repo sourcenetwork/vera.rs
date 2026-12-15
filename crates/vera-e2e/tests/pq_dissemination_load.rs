@@ -100,10 +100,16 @@ async fn run_cluster(demand: bool, outage: bool) {
             mldsa65_public_key: hex::encode(account.mldsa.as_ref().unwrap().public_key()),
         })
         .collect();
+    let soak = Duration::from_secs(setting("PQ_MAINTENANCE_SECONDS", 0));
+    if !soak.is_zero() {
+        assert!(demand && !outage && std::env::var_os("PQ_QUIET_DEFAULT_TERMS").is_some());
+    }
     let (simplex, epoch_length) = if demand && std::env::var_os("PQ_QUIET_DEFAULT_TERMS").is_some()
     {
         // Four participants need at least four leader slots in the DKG window.
-        (vera_domain::SimplexParameters::default(), 128_u64)
+        // Leave room for a day of maintenance under one certified committee.
+        let length = if soak.is_zero() { 128_u64 } else { 512 };
+        (vera_domain::SimplexParameters::default(), length)
     } else {
         (
             vera_domain::SimplexParameters {
@@ -203,6 +209,25 @@ async fn run_cluster(demand: bool, outage: bool) {
         let epoch = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
         let trust =
             Mldsa65TransitionTrust::new(trusted, epoch.clone(), epoch_length.try_into().unwrap());
+        let cycles = setting("PQ_MAINTENANCE_CYCLES", 0);
+        let start = tokio::time::Instant::now();
+        let mut completed = 0;
+        while completed < cycles || start.elapsed() < soak {
+            let prior = height + completed;
+            assert!(storage && !outage);
+            assert!(
+                prior % epoch_length + 3 < epoch_length,
+                "reserve room for the wake-up write"
+            );
+            check_maintenance(&cluster, prior, &epoch, trusted).await;
+            completed += 1;
+            eprintln!(
+                "maintenance height={} total_seconds={}",
+                height + completed,
+                start.elapsed().as_secs()
+            );
+        }
+        let height = height + completed;
         let acp = AcpLightClient::with_transition(
             std::sync::Arc::new(
                 HttpWsTransport::new(&url, &url.replacen("http://", "ws://", 1)).unwrap(),
@@ -764,14 +789,18 @@ async fn sample_storage(
     height: u64,
     phase: &'static str,
     elapsed_secs: u64,
-) {
+) -> Vec<Option<u64>> {
     let roots: Vec<_> = (0..cluster.node_count())
         .map(|i| cluster.node(i).data_dir.clone())
         .collect();
     tokio::task::spawn_blocking(move || {
+        let mut allocated = Vec::with_capacity(roots.len());
         for (node, root) in roots.iter().enumerate() {
             for component in ["commonware", "history", "logs"] {
                 let usage = vera_e2e::storage::storage_usage(&root.join(component));
+                if component == "commonware" {
+                    allocated.push(usage.as_ref().ok().map(|u| u.allocated_file_bytes));
+                }
                 let (usage, error) = match usage {
                     Ok(value) => (
                         Some(json!({
@@ -793,7 +822,83 @@ async fn sample_storage(
                 );
             }
         }
+        allocated
     })
     .await
-    .expect("idle storage sampler");
+    .expect("idle storage sampler")
+}
+
+#[cfg(not(unix))]
+async fn check_maintenance(
+    _: &TestCluster,
+    _: u64,
+    _: &vera_domain::Mldsa65EpochTrust,
+    _: vera_domain::ConsensusPublicKey,
+) {
+    panic!("maintenance measurements require Unix file allocation metrics");
+}
+
+#[cfg(unix)]
+async fn check_maintenance(
+    cluster: &TestCluster,
+    height: u64,
+    epoch: &vera_domain::Mldsa65EpochTrust,
+    trusted: vera_domain::ConsensusPublicKey,
+) {
+    use tokio::time::{Instant, sleep, timeout};
+    use vera_domain::FinalityTrust as _;
+
+    let start = Instant::now();
+    let next = height + 1;
+    sample_storage(cluster, height, "initial", 0).await;
+    sleep(Duration::from_secs(180)).await;
+    let peers: Vec<_> = (0..cluster.node_count())
+        .map(|i| VeraClient::new(cluster.node(i).rpc_url()))
+        .collect();
+    for peer in &peers {
+        assert_eq!(peer.block_number().await.unwrap(), height);
+    }
+    let before = sample_storage(cluster, height, "idle", start.elapsed().as_secs()).await;
+    assert!(before.iter().all(Option::is_some));
+    timeout(Duration::from_secs(420), async {
+        for peer in &peers {
+            while peer.block_number().await.unwrap() == height {
+                sleep(Duration::from_millis(250)).await;
+            }
+        }
+    })
+    .await
+    .expect("all validators must finalize maintenance");
+
+    let mut agreed = None;
+    for (i, peer) in peers.iter().enumerate() {
+        assert_eq!(peer.block_number().await.unwrap(), next);
+        let light = vera_light_client::ProofClient::new(&cluster.node(i).rpc_url(), trusted)
+            .unwrap()
+            .get_light_block(next)
+            .await
+            .unwrap();
+        let block = epoch.finalized_block(&light).unwrap();
+        assert_eq!(block.height, next);
+        assert!(block.txs.is_empty());
+        assert_eq!(*agreed.get_or_insert(block.id()), block.id());
+    }
+
+    // Journal pruning runs asynchronously after finalization.
+    timeout(Duration::from_secs(30), async {
+        loop {
+            sleep(Duration::from_secs(1)).await;
+            let after =
+                sample_storage(cluster, next, "maintenance", start.elapsed().as_secs()).await;
+            if after
+                .iter()
+                .zip(&before)
+                .all(|(new, old)| matches!((new, old), (Some(a), Some(b)) if a < b))
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("each validator must reclaim Commonware storage");
 }

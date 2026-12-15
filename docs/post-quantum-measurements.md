@@ -110,8 +110,12 @@ The runner starts a fresh cluster per size, sequentially. It measures BLS
 and hybrid policy creations from 1, 8 and 32 signers under each finality
 scheme, followed by a 32-signer hybrid burst per scheme. The example
 targets 22,096 writes per cluster. For comparable DKG windows it uses
-64-block epochs and two-view terms at every size. It does not change
-the four-validator idle and replay fixtures.
+64-block epochs and two-view terms at every size. Between workloads the
+runner stages each voter's pin and key, stops the committee and restarts
+all nodes together. This keeps the old quorum from advancing through
+activation while some nodes have yet to enable checkpoint capture.
+Restart time is outside the measured windows. The benchmark does not
+qualify a rolling upgrade.
 
 Compare the target against actual submission attempts per second. One
 client sends pre-signed commands sequentially, so slow RPC responses can
@@ -626,7 +630,7 @@ without starting validators with
 `python3 tools/performance/idle_wakes.py --summarize-only target/idle-wakes`.
 The recorded debug runs above are a reference for the procedure. Keep
 optimized results separate. See [storage measurements](#repeated-wake-ups-and-disk-usage)
-for the independent 24-hour run.
+for the separate journal pruning test.
 
 ## Demand-driven finality after activation
 
@@ -732,24 +736,34 @@ the validators to warning-level logging and disables debug resource snapshots.
 In the 500 ms offline-validator run, these opt-in snapshots accounted for
 over 99.9% of stdout on each live validator. The storage run therefore
 measures file sizes without collecting the runtime counters used above.
-To observe one uninterrupted day at the same height, run the following
-from the repository root with Cargo's default target directory. Keep
-the host awake and run this separately from latency measurements.
+Run two maintenance cycles on four local validators with default terms.
+Keep the host awake and run this separately from latency measurements.
 
 ```sh
 cargo build --locked --release -p verad
 VERAD_BINARY="$PWD/target/release/verad" PQ_QUIET_DEFAULT_TERMS=1 \
-  PQ_QUIET_SECONDS=86400 PQ_QUIET_WRITES=1 PQ_QUIET_STORAGE=1 PQ_QUIET_LEADER_MS=500 \
+  PQ_MAINTENANCE_CYCLES=2 PQ_QUIET_WRITES=1 PQ_QUIET_STORAGE=1 PQ_QUIET_LEADER_MS=500 \
   cargo test --release --locked -p vera-e2e --features post-quantum \
     --test pq_dissemination_load idle_quorum -- --ignored --exact --nocapture \
     >target/idle-storage.log 2>&1
 ```
 
-Each `idle_storage` JSON line identifies a node, height,
-component, phase and elapsed seconds. For runs longer than an hour,
-intermediate samples are taken hourly to show when growth levels off.
-Compare the before and after samples at the same
-height for each live node. Report Commonware and history separately.
+For the 24-hour run replace `PQ_MAINTENANCE_CYCLES=2` with
+`PQ_MAINTENANCE_SECONDS=86400 VERA_E2E_DEADLINE_SCALE=16`. This uses a
+512-revision epoch so the same certified committee covers the observation.
+The clock starts after activation. The test completes the cycle in progress
+at the deadline and prints cumulative elapsed seconds after each cycle.
+
+Each cycle samples the data directories at the start and after 180 seconds
+at the same height. The test checks that all four nodes agree on one
+certified revision with no user transactions, then requires each node's
+Commonware allocation to fall below its idle sample within 30 seconds.
+The client then exercises quorum refresh, a write and voter rotation.
+Keep `PQ_QUIET_SECONDS` shorter than a maintenance cycle for those checks.
+
+Each `idle_storage` JSON line identifies a node, height, component, phase
+and elapsed seconds. Compare the `idle` and `maintenance` samples for each
+node separately. Report Commonware and finalized history separately.
 Logs are diagnostic output. Older whole-directory samples included logs
 and should not be used to estimate retained consensus storage.
 

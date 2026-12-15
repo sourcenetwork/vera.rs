@@ -11,11 +11,15 @@ use commonware_cryptography::Digested;
 use commonware_runtime::tokio::Context;
 use futures::StreamExt as _;
 use vera_consensus::{TxId, components::InMemoryMempool};
-use vera_domain::Block;
+use vera_domain::{Block, ConsensusContext};
 
 /// Unfinalized ancestors whose requests a new block must not repeat, as the
 /// application bounds them.
 const MAX_PENDING_ANCESTORS: usize = 64;
+
+// Simplex retains the voting journal relative to the last finalized view.
+// After 512 default-length terms, let a regular proposal advance that floor.
+const MAINTENANCE_VIEW_GAP: u64 = 8192;
 
 type FinalizedHeight = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -76,7 +80,11 @@ impl<A> IdlePacing<A> {
 }
 
 impl Pacing {
-    async fn wait_for_request(&self, mut ancestors: impl Ancestry<Block>) {
+    async fn wait_for_request(
+        &self,
+        proposal: &ConsensusContext,
+        mut ancestors: impl Ancestry<Block>,
+    ) {
         if self.idle.is_zero() && self.demand_from.is_none() {
             return;
         }
@@ -115,7 +123,12 @@ impl Pacing {
                     return;
                 }
             }
-            if !(self.transition)(height) {
+            let gap = proposal
+                .round
+                .view()
+                .get()
+                .saturating_sub(proposal.parent.0.get());
+            if gap < MAINTENANCE_VIEW_GAP && !(self.transition)(height) {
                 self.mempool.wait_for_work(&excluded).await;
             }
         } else {
@@ -126,8 +139,7 @@ impl Pacing {
 
 impl<A> Application<Context> for IdlePacing<A>
 where
-    A: Application<Context, Block = Block>,
-    A::Context: Send,
+    A: Application<Context, Block = Block, Context = ConsensusContext>,
 {
     type SigningScheme = A::SigningScheme;
     type Context = A::Context;
@@ -140,7 +152,9 @@ where
         ancestry: impl Ancestry<Self::Block>,
         input: Self::Input,
     ) -> Handoff<Digested<Self::Block>> {
-        self.pacing.wait_for_request(ancestry.clone()).await;
+        self.pacing
+            .wait_for_request(&context.1, ancestry.clone())
+            .await;
         self.inner.prepare(context, ancestry, input).await
     }
 
@@ -150,7 +164,9 @@ where
         ancestry: impl Ancestry<Self::Block>,
         input: Self::Input,
     ) -> Option<Digested<Self::Block>> {
-        self.pacing.wait_for_request(ancestry.clone()).await;
+        self.pacing
+            .wait_for_request(&context.1, ancestry.clone())
+            .await;
         self.inner.propose(context, ancestry, input).await
     }
 
