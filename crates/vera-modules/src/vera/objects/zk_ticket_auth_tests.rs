@@ -549,9 +549,10 @@ fn set_zk_ticket_auth_after_retirement_continues_the_revision_counter() {
     // resetting a reinstalled record back to revision 1 -- see
     // `zk_ticket_auth_tombstone_key`'s doc comment. A stale pending
     // install prepared against the pre-retirement state (expected_revision:
-    // 0, as a first-time install would use) must not silently apply to the
-    // replacement record; only the revision it was actually retired at
-    // should.
+    // 0, as a first-time install would use, or 1, the revision retirement
+    // itself read) must not silently apply to the replacement record; only
+    // the value `last_known_revision` reads after retirement (one past the
+    // revision it was retired at) should.
     let mut vera = VeraModule::new();
     let mut acp = AcpModule::new();
     let owner = secret(1);
@@ -602,9 +603,33 @@ fn set_zk_ticket_auth_after_retirement_continues_the_revision_counter() {
         .is_err()
     );
 
-    let request = set_request(&object_id, 1, "22");
+    // A set signed against exactly the revision retirement itself read (1)
+    // -- as a request prepared and held back right before retirement would
+    // be -- must also be rejected: that exact revision is the one
+    // retirement's tombstone deliberately burns, precisely so a delayed
+    // request like this one can never reinstall the retired authorization.
+    let request = set_request(&object_id, 1, "ff");
     let op = DelegatedOperation::SetZkTicketAuth(&request);
     let token = delegated_token(op, 53, &owner);
+    assert!(
+        vera.set_zk_ticket_auth(
+            &mut acp,
+            &context(),
+            &submission(),
+            &token,
+            &request,
+            &PermissionBudget::new(u64::MAX)
+        )
+        .is_err()
+    );
+    assert!(vera.zk_ticket_auth(&object_id).unwrap().is_none());
+
+    // Only the value `last_known_revision` now actually reads (one past
+    // the retired revision) reinstalls it, continuing the counter past
+    // both the pre-retirement revision and retirement's own burned slot.
+    let request = set_request(&object_id, 2, "22");
+    let op = DelegatedOperation::SetZkTicketAuth(&request);
+    let token = delegated_token(op, 54, &owner);
     let record = vera
         .set_zk_ticket_auth(
             &mut acp,
@@ -615,7 +640,7 @@ fn set_zk_ticket_auth_after_retirement_continues_the_revision_counter() {
             &PermissionBudget::new(u64::MAX),
         )
         .unwrap();
-    assert_eq!(record.revision, 2);
+    assert_eq!(record.revision, 3);
     assert_eq!(record.payload.owner_secret_commitment, "22");
 }
 

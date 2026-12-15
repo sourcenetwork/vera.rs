@@ -43,15 +43,22 @@ fn outcome(error: AcpError) -> VeraError {
     }
 }
 
-/// Persists `object_id`'s last revision past a `retire_zk_ticket_auth`
-/// deletion of its main record, so a later `set_zk_ticket_auth`
-/// reinstalling the same `object_id` continues the revision counter
-/// instead of resetting to 1 -- a signed update or retirement prepared
-/// against the pre-retirement revision then still fails its
-/// compare-and-swap against the replacement record, rather than silently
-/// matching it. Never deleted; unlike `zk_ticket_auth_key`, not exposed
-/// for client reads -- it is an internal continuity marker, not part of
-/// the record's own content.
+/// Persists the revision past a `retire_zk_ticket_auth` deletion of
+/// `object_id`'s main record, one past the revision retirement actually
+/// read (see that function: it stores `existing.revision + 1`, not
+/// `existing.revision` itself) -- so the exact revision a signed request
+/// could have been prepared against right before retirement can never
+/// again satisfy any later request's compare-and-swap, including
+/// retirement's own. Without that +1, a `set_zk_ticket_auth` signed and
+/// held back (a still-valid delegation, an unused operation identity)
+/// before retirement, expecting the very revision retirement reads, would
+/// still match this tombstone afterward and silently reinstall the
+/// retired authorization. A later `set_zk_ticket_auth` reinstalling the
+/// same `object_id` for real reads this value as the revision to present,
+/// continuing the counter past it rather than resetting to 1. Never
+/// deleted; unlike `zk_ticket_auth_key`, not exposed for client reads --
+/// it is an internal continuity marker, not part of the record's own
+/// content.
 fn zk_ticket_auth_tombstone_key(object_id: &str) -> Vec<u8> {
     format!("orbis/zk_ticket_auth/v1/tombstone/{object_id}").into_bytes()
 }
@@ -160,10 +167,11 @@ impl VeraModule {
     }
 
     /// `object_id`'s revision for a `set_zk_ticket_auth` compare-and-swap:
-    /// the installed record's own revision if one exists, else the last
-    /// revision a prior installation reached before being retired (see
-    /// `zk_ticket_auth_tombstone_key`), else 0 for an `object_id` that has
-    /// never had a side-record at all.
+    /// the installed record's own revision if one exists, else one past
+    /// the last revision a prior installation reached before being
+    /// retired (see `zk_ticket_auth_tombstone_key` on why one past it, not
+    /// that revision itself), else 0 for an `object_id` that has never had
+    /// a side-record at all.
     fn last_known_revision(&self, object_id: &str) -> Result<u64> {
         if let Some(record) = self.zk_ticket_auth(object_id)? {
             return Ok(record.revision);
@@ -204,8 +212,8 @@ impl VeraModule {
     /// `expected_revision` is a compare-and-swap precondition: 0 to
     /// install for the first time, or the revision the caller believes is
     /// current to update it -- or, for an `object_id` that was previously
-    /// retired, the revision it was retired at (see `last_known_revision`),
-    /// never 0 again.
+    /// retired, the value `last_known_revision` now reads for it (one past
+    /// the revision it was retired at), never 0 again.
     pub fn set_zk_ticket_auth(
         &mut self,
         acp: &mut AcpModule,
@@ -293,7 +301,13 @@ impl VeraModule {
                             "expected_revision does not match the current revision",
                         ));
                     }
-                    let tombstone = serde_json::to_vec(&existing.revision).map_err(invalid)?;
+                    // +1, not `existing.revision` itself: see
+                    // `zk_ticket_auth_tombstone_key`'s doc comment for why a
+                    // bare copy of the revision retirement just read would
+                    // let a signed, held-back request from right before
+                    // retirement reinstall the retired authorization.
+                    let tombstone =
+                        serde_json::to_vec(&(existing.revision + 1)).map_err(invalid)?;
                     Ok((
                         zk_ticket_auth_key(object_id),
                         zk_ticket_auth_tombstone_key(object_id),
