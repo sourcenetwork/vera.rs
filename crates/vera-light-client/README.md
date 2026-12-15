@@ -138,6 +138,14 @@ in memory. Pass it to `AcpLightClient::with_followed_schedule`. A client built
 again starts from the schedule it is given. It is the way to follow rotations
 in WebAssembly, where `Mldsa65LiveFinality` does not build.
 
+When a home changes holders, a successor may be signed in a term the
+client missed. For the immediately following term, the schedule requests
+`vera_getHybridTermCertificate`. It checks the prior holder's signature at
+the cut, the device list and approvals there, and the new holder's signature
+on the committee boundary. It installs the handoff and committee together.
+A missing certificate, a gap of several terms, or a classical handoff still
+requires independently verified term history.
+
 ## In a browser
 
 The crate builds for `wasm32-unknown-unknown`, with and without

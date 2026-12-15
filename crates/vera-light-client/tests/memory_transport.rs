@@ -337,6 +337,8 @@ async fn a_supplied_clock_decides_freshness() {
 
 #[cfg(feature = "post-quantum")]
 mod post_quantum {
+    #[cfg(not(target_arch = "wasm32"))]
+    mod handoff;
     use commonware_consensus::{
         simplex::{scheme::Namespace, types::Proposal},
         types::{Epoch, Round, View},

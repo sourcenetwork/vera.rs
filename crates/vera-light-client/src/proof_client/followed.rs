@@ -7,7 +7,11 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use vera_domain::{
     Block, BlockId, FinalityTrust, LightBlock, LightBlockError, Mldsa65TransitionTrust,
 };
-use vera_permission::{RECORD_RESPONSE_BYTES, RecordResponse};
+use vera_permission::{
+    CertifiedHybridTerm, HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES, RECORD_RESPONSE_BYTES,
+    RecordResponse,
+    mldsa65::{EvidenceError, verify_mldsa65_successor},
+};
 
 use crate::transport::{AcpTransport, TransportError};
 
@@ -39,6 +43,9 @@ pub enum FollowError {
         /// The verification failure.
         source: vera_permission::mldsa65::EvidenceError,
     },
+    /// The device approvals or their proofs at the handoff cut failed verification.
+    #[error("hybrid handoff does not verify: {0}")]
+    Handoff(#[from] vera_permission::HybridTermProofError),
     /// The verified committee does not extend the schedule.
     #[error("committee for epoch {epoch} does not extend the schedule: {source}")]
     Rejected {
@@ -150,15 +157,92 @@ impl FollowedSchedule {
         let response = response.ok_or(FollowError::MissingEpoch(epoch))?;
         let evidence = serde_json::to_vec(&response)
             .map_err(|source| FollowError::Malformed { epoch, source })?;
-        // A handoff can invalidate the certifying boundary. Keep its term
-        // stable from verification through insertion, without blocking readers.
+        let Err(error) = self.install_verified(epoch, &evidence) else {
+            return Ok(());
+        };
+        let FollowError::Unverified {
+            source:
+                EvidenceError::Finalization(LightBlockError::TermNotCertified { term, certified }),
+            ..
+        } = &error
+        else {
+            return Err(error);
+        };
+        if certified.checked_add(1) != Some(*term) {
+            return Err(error);
+        }
+        // Only the latest certificate is served. Never infer an intermediate
+        // holder from an endpoint, or use the new committee to verify its own cut.
+        let response = match self
+            .transport
+            .call(
+                "vera_getHybridTermCertificate",
+                serde_json::json!([]),
+                HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES,
+            )
+            .await
+        {
+            Err(TransportError::Rpc { code: -32601, .. }) => return Err(error),
+            response => response?,
+        };
+        let Some(proof): Option<CertifiedHybridTerm> = serde_json::from_value(response)
+            .map_err(|source| FollowError::Malformed { epoch, source })?
+        else {
+            return Err(error);
+        };
+        if proof.certificate.change.term != *term {
+            return Err(error);
+        }
+        self.install_after_handoff(epoch, &evidence, &proof, error)
+    }
+
+    fn install_verified(&self, epoch: u64, evidence: &[u8]) -> Result<(), FollowError> {
         let schedule = self.schedule.upgradable_read();
-        let committee =
-            vera_permission::mldsa65::verify_mldsa65_successor(&evidence, &schedule, epoch)
-                .map_err(|source| FollowError::Unverified { epoch, source })?;
+        let committee = verify_mldsa65_successor(evidence, &schedule, epoch)
+            .map_err(|source| FollowError::Unverified { epoch, source })?;
         RwLockUpgradableReadGuard::upgrade(schedule)
             .insert_successor(committee)
             .map_err(|source| FollowError::Rejected { epoch, source })
+    }
+
+    fn install_after_handoff(
+        &self,
+        epoch: u64,
+        evidence: &[u8],
+        proof: &CertifiedHybridTerm,
+        error: FollowError,
+    ) -> Result<(), FollowError> {
+        let change = proof.certificate.change;
+        let schedule = self.schedule.upgradable_read();
+        let previous = schedule.home_terms().newest().map_or(0, |held| held.term);
+        if previous.checked_add(1) != Some(change.term) {
+            return Err(error);
+        }
+        let Ok((block, Some(signer))) = schedule.finalized_block_signed(&proof.evidence.revision)
+        else {
+            return Err(error);
+        };
+        if block.term != previous
+            || signer.term != previous
+            || schedule.home_terms().judge(&signer) != Ok(vera_domain::HomeStanding::Holder)
+        {
+            return Err(error);
+        }
+        proof
+            .evidence
+            .verify(&proof.certificate, &schedule.genesis().0, &*schedule)?;
+
+        // The new cut may prune the predecessor. Publish neither change
+        // until the original boundary verifies under the resulting schedule.
+        let mut candidate = schedule.clone();
+        candidate.hold_term(change);
+        let committee = verify_mldsa65_successor(evidence, &candidate, epoch)
+            .map_err(|source| FollowError::Unverified { epoch, source })?;
+        candidate
+            .insert_successor(committee)
+            .map_err(|source| FollowError::Rejected { epoch, source })?;
+        *RwLockUpgradableReadGuard::upgrade(schedule) = candidate;
+        Ok(())
     }
 }
 
