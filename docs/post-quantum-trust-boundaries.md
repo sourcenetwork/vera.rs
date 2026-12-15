@@ -776,6 +776,17 @@ files.
 The rules below settle the findings of this review; each is described where
 its boundary is.
 
+- **Reconnecting after a home changes holders.** An embedded client starts
+  with the genesis trust root and the terms its local node has already
+  verified (`EmbeddedNode::accepted_home_terms`, `with_home_terms`).
+  A committee signed by a later holder requires evidence that the signer
+  held that term. An RPC endpoint's claim about the current holder cannot
+  substitute for that evidence. A remote client with only genesis trust
+  can therefore fail to reconnect after missing a takeover and a committee
+  change. Keep verification enabled and report the missing authority.
+  The [DefraDB regression](https://github.com/sourcenetwork/defradb.rs/commit/de4e99d4dfff9a33d52620f051b6c425ed6251ae)
+  waits for the first new epoch after takeover before opening the local RPC
+  client. It checks the pending registration is applied exactly once.
 - **The account key after a hybrid term.** An operator-approved
   `TermCertificate` follows a hybrid term, on the node and in the light
   client; a device-approved classical one is refused with

@@ -949,14 +949,43 @@ a write and verified the scheduled rotation. The run used sequential
 startup before activation. Other workloads shared the host. These two
 cycles demonstrate reclamation, but do not establish a long-term bound.
 
-A longer four-validator run at `903ef6428c` completed 92 cycles in
-26,187 seconds (heights 1537–1629). All four validators reclaimed space
-at each cycle. At height 1629 the next cycle's initial samples measured
-7.65–7.80 MiB of Commonware files and 3.04 MiB of finalized history per
-validator. The largest valid Commonware sample was 11.43 MiB. Seven
-scans returned file-not-found errors (six maintenance, one initial)
-and were excluded. Maintenance checks required a subsequent successful
-sample. These interim figures cover about 7.3 hours of a planned day.
+#### Twelve-hour idle storage checkpoint, 15 December 2026
+
+Four local validators running [`903ef6428c`](https://github.com/sourcenetwork/vera.rs/commit/903ef6428cb5a7fcd32df3630b92fa7d316472dd)
+completed 153 maintenance cycles with ML-DSA-65 finality. The first cycle
+ending after 12 hours finished at 43,466 seconds (12 h 04 min 26 s).
+The previous cycle ended at 43,184 seconds. This is an interim result of
+the 24-hour run on that revision.
+
+Starting at height 1537, every validator stayed at the same height for
+the 180-second idle check in each cycle. All four then verified the same
+next revision with no user commands. Commonware allocation fell within
+the 30-second pruning window in **612 of 612** validator comparisons.
+The median time from cycle start to the successful sample was 281 seconds.
+
+| Validator | Commonware after first cycle | Median reclaimed per cycle | Commonware after cycle 153 | Finalized history, first → last |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 7.28 MiB | 2.07 MiB | 9.08 MiB | 2.04 → 4.04 MiB |
+| 1 | 7.35 MiB | 2.11 MiB | 9.08 MiB | 2.04 → 4.04 MiB |
+| 2 | 7.23 MiB | 2.16 MiB | 8.96 MiB | 2.04 → 4.04 MiB |
+| 3 | 7.18 MiB | 2.19 MiB | 9.02 MiB | 2.04 → 4.04 MiB |
+
+Retained allocation rose between heights 1538 and 1690 even though each
+cycle reclaimed space. These observations do not establish a storage ceiling.
+The largest valid Commonware sample across all phases was 12.37 MiB.
+Eleven Commonware scans encountered files that disappeared during enumeration.
+One initial scan was excluded. The ten affected maintenance scans were
+retried before their cycles could pass.
+
+The [per-validator samples](idle-storage-20261215-12h.csv) pair each idle
+measurement at height `h - 1` with the first successful four-node pruning
+check at height `h`. Subtract `maintenance_commonware_bytes` from
+`idle_commonware_bytes` within each row to reproduce the reclaimed amounts.
+All byte columns measure allocated space. Phase times are relative to cycle
+start and `total_seconds` is cumulative since the observation began.
+Initial scans and intermediate retries are outside this paired dataset.
+
+#### Reproduce the storage run
 
 Run two maintenance cycles on four local validators with default terms.
 Keep the host awake and run this separately from latency measurements.
