@@ -45,7 +45,8 @@ pub(super) struct Run {
     pub(super) p50_ms: f64,
     pub(super) p95_ms: f64,
     pub(super) p99_ms: f64,
-    pub(super) blocks: u64,
+    #[serde(flatten)]
+    pub(super) timing: Timing,
     pub(super) progress: Vec<FinalizedHeight>,
     pub(super) load_average: Option<[f64; 3]>,
 }
@@ -97,8 +98,16 @@ pub(super) fn sign(
 #[derive(Debug, Serialize)]
 pub(super) struct FinalizedHeight {
     height: u64,
-    elapsed_ms: u128,
+    #[serde(rename = "elapsed_ms", serialize_with = "milliseconds")]
+    elapsed: Duration,
     receipts: usize,
+}
+
+fn milliseconds<S: serde::Serializer>(
+    elapsed: &Duration,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u128(elapsed.as_millis())
 }
 
 fn progress(
@@ -118,10 +127,31 @@ fn progress(
         .filter(|(height, _)| **height > start_height)
         .map(|(&height, &observed)| FinalizedHeight {
             height,
-            elapsed_ms: observed.saturating_duration_since(started).as_millis(),
+            elapsed: observed.saturating_duration_since(started),
             receipts: counts.get(&height).copied().unwrap_or_default(),
         })
         .collect()
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Timing {
+    pub(super) blocks: usize,
+    pub(super) submission_ms: f64,
+    pub(super) drain_ms: f64,
+    pub(super) receipts_after_submission: usize,
+}
+
+fn timing(progress: &[FinalizedHeight], submission: Duration, span: Duration) -> Timing {
+    Timing {
+        blocks: progress.len(),
+        submission_ms: submission.as_secs_f64() * 1000.0,
+        drain_ms: span.saturating_sub(submission).as_secs_f64() * 1000.0,
+        receipts_after_submission: progress
+            .iter()
+            .filter(|sample| sample.elapsed > submission)
+            .map(|sample| sample.receipts)
+            .sum(),
+    }
 }
 
 /// Submit `requests` evenly over time and wait for every accepted one to finalize.
@@ -173,12 +203,6 @@ pub(super) async fn offer(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    let end_height = client
-        .node_status()
-        .await
-        .unwrap()
-        .finalized_height
-        .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     watcher.abort();
     let seen = first_seen.lock().unwrap();
@@ -198,7 +222,7 @@ pub(super) async fn offer(
         latencies,
         submitted_per_second: submissions.len() as f64 / submission_span.as_secs_f64(),
         refused,
-        blocks: end_height - start_height,
+        timing: timing(&progress, submission_span, span),
         progress,
         span,
     }
@@ -209,7 +233,7 @@ pub(super) struct Offered {
     pub(super) submitted_per_second: f64,
     pub(super) latencies: Vec<Option<Duration>>,
     pub(super) refused: usize,
-    pub(super) blocks: u64,
+    pub(super) timing: Timing,
     pub(super) progress: Vec<FinalizedHeight>,
     /// From the first submission to the last observed finalization.
     pub(super) span: Duration,
@@ -260,8 +284,19 @@ fn progress_tracks_empty_heights_and_stops_at_the_last_receipt() {
     let samples = progress(&seen, start, 62, &[Some(65), None, Some(65), Some(63)]);
     let rows: Vec<_> = samples
         .iter()
-        .map(|s| (s.height, s.elapsed_ms, s.receipts))
+        .map(|s| (s.height, s.elapsed.as_millis(), s.receipts))
         .collect();
     assert_eq!(rows, [(63, 10, 1), (64, 520, 0), (65, 520, 2)]);
+    assert_eq!(
+        serde_json::to_value(&samples).unwrap()[1]["elapsed_ms"],
+        520
+    );
+    let measured = timing(&samples, Duration::from_millis(10), next - start);
+    assert_eq!(measured.blocks, 3);
+    assert_eq!(measured.receipts_after_submission, 2);
+    assert_eq!(measured.drain_ms, 510.0);
+    let early = timing(&samples, Duration::from_secs(1), next - start);
+    assert_eq!(early.drain_ms, 0.0);
+    assert_eq!(early.receipts_after_submission, 0);
     assert!(progress(&seen, start, 62, &[None]).is_empty());
 }

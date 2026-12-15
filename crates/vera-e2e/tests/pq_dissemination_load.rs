@@ -553,7 +553,7 @@ async fn measure(
     let request_bytes = requests.iter().map(Vec::len).sum::<usize>() / commands;
     let load = load_average();
     let offered = load::offer(url, requests, rate, deadline * 2).await;
-    let (refused, blocks) = (offered.refused, offered.blocks);
+    let refused = offered.refused;
     let (unfinished, committed, [p50, p95, p99]) =
         load::summarize(&offered.latencies, offered.span);
     Run {
@@ -570,7 +570,7 @@ async fn measure(
         p50_ms: p50,
         p95_ms: p95,
         p99_ms: p99,
-        blocks,
+        timing: offered.timing,
         progress: offered.progress,
         load_average: load,
     }
@@ -699,8 +699,24 @@ impl Report {
                 run.p50_ms,
                 run.p95_ms,
                 run.p99_ms,
-                run.blocks,
+                run.timing.blocks,
                 load_text(run.load_average),
+            )
+            .unwrap();
+        }
+        out.push_str(
+            "\n| Run | Finality | Submission ms | Receipts first observed after submission | Drain ms |\n\
+             | ---: | --- | ---: | ---: | ---: |\n",
+        );
+        for (index, run) in self.runs.iter().enumerate() {
+            writeln!(
+                out,
+                "| {} | {} | {:.1} | {} | {:.1} |",
+                index + 1,
+                run.finality,
+                run.timing.submission_ms,
+                run.timing.receipts_after_submission,
+                run.timing.drain_ms,
             )
             .unwrap();
         }

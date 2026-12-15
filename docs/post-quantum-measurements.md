@@ -132,6 +132,14 @@ client. The first observation has no preceding interval. Multiple heights
 seen in the same millisecond share one row. The receipt count covers the
 measured requests only. The JSON report retains individual heights.
 
+The timing table separates the time to submit all requests from the
+remaining wait for the last observed finalization (drain). It counts
+requests whose receipt heights the watcher first saw after submission
+ended, even though receipt lookups run later. A poll can lag actual
+finality. These counts include polling delay and cannot measure queue
+depth inside a validator. The workload block count ends at the last
+receipt height and excludes subsequent blocks during receipt lookup.
+
 Compare intervals that include the first revision of an epoch
 (`crosses_epoch=True`) with intervals inside the same epoch. An interval
 includes client polling and scheduling delays. It cannot identify time
@@ -249,6 +257,15 @@ with another 1.29–1.76 s until the last observed finalization. The
 earlier 388.3/s burst took 2.47 s to submit and another 2.81 s to finish.
 The extra time came after submission. These observations do not isolate
 which validator operation caused the delay.
+
+A separate four-validator run with `--nodes 4 --seconds 2 --burst-repeats 3`
+finalized all 14,688 commands. The three ML-DSA-65 bursts took 1.80–1.85 s
+to submit and another 3.28–3.85 s to finish. At the end of submission,
+1,178–1,296 of 2,048 requests had yet to be observed as finalized.
+In the last burst, heights 1358–1361 contained no measured receipts,
+then heights 1364 and 1365 each contained 256. The interval was inside
+one epoch. The observer cannot tell which requests were available or
+eligible at each proposer.
 
 ### Reading the results
 
@@ -887,6 +904,15 @@ The client then refreshed its expired head, checked access, submitted
 a write and verified the scheduled rotation. The run used sequential
 startup before activation. Other workloads shared the host. These two
 cycles demonstrate reclamation, but do not establish a long-term bound.
+
+A longer four-validator run at `903ef6428c` completed 92 cycles in
+26,187 seconds (heights 1537–1629). All four validators reclaimed space
+at each cycle. At height 1629 the next cycle's initial samples measured
+7.65–7.80 MiB of Commonware files and 3.04 MiB of finalized history per
+validator. The largest valid Commonware sample was 11.43 MiB. Seven
+scans returned file-not-found errors (six maintenance, one initial)
+and were excluded. Maintenance checks required a subsequent successful
+sample. These interim figures cover about 7.3 hours of a planned day.
 
 Run two maintenance cycles on four local validators with default terms.
 Keep the host awake and run this separately from latency measurements.
