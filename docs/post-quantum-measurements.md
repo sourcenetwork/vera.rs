@@ -267,9 +267,53 @@ then heights 1364 and 1365 each contained 256. The interval was inside
 one epoch. The observer cannot tell which requests were available or
 eligible at each proposer.
 
+### Peer forwarding under concurrent load
+
+```sh
+python3 tools/performance/committee_load.py target/four-clients --nodes 4 --clients 4 --seconds 2 --burst-repeats 5
+```
+
+Each signer uses one client throughout a window. Clients submit concurrently
+to node zero at a shared target rate. The sender now waits for the next
+quota slot if Commonware has limited **all** recipients. It waits at most
+one replenishment interval (1 ms at 1,000 messages/s) per attempt, rechecks
+whether the request is still pending and retries once. Concurrent callers
+can also wait in the sender queue. Partial delivery and longer outages
+still rely on periodic reannouncement.
+
+Two fresh four-validator clusters on macOS used the same 64-revision epochs,
+32 hybrid signers and five bursts of 2,048 requests per scheme at a target
+of 2,000/s. Both finalized all 22,880 requests including regular windows.
+Throughput and p95 columns are medians of the five bursts. The final column
+counts heights without measured receipts **between** the first and last
+receipt heights, summed across bursts.
+
+| Forwarding | Finality | Submitted/s | Committed/s | Burst p95 | Interior heights without receipts |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Immediate | BLS | 1,997 | 283 | 6.12 s | 67 |
+| Bounded wait | BLS | 956 | 541 | 1.44 s | 3 |
+| Immediate | ML-DSA-65 | 1,996 | 304 | 5.29 s | 69 |
+| Bounded wait | ML-DSA-65 | 992 | 584 | 1.52 s | 3 |
+
+At every such height the recorded proposals selected zero candidates.
+No selected candidate was dropped during execution. This matches gaps
+in peer delivery under quota pressure. The submitting node can retain
+requests that other proposers have yet to admit. Slower submission reduced
+the wait after submission and improved completed throughput.
+
+The paired diagnostic used Commonware `f8bbe919` with `PQ_PROPOSAL_TRACE=1`
+and a three-second idle window in the Rust harness. The command above uses
+the standard 65-second idle window and omits diagnostic logging. The
+release daemon SHA-256 values were
+`d3e50cce02474e9128f9abf712119e846e99f973cae0b7435911b17422e4499f`
+(immediate) and
+`0231f19ffe0766b3b01385546c32e97990be43c52fb46f9712a35a9522702bbb`
+(bounded wait). Other builds shared the host. Recheck on deployment
+hardware before setting capacity limits.
+
 ### Reading the results
 
-Compare the target against actual submission attempts per second. One
+Compare the target against actual submission attempts per second. By default one
 client sends pre-signed commands sequentially, so slow RPC responses can
 limit the achieved rate. Committed throughput includes drain time. Timing
 ends when the submitting node first reports the receipt height finalized.

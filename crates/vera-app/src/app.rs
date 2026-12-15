@@ -282,6 +282,7 @@ where
             .build_block_wait(self.max_txs, &excluded, batch_wait)
             .await;
 
+        let candidates = txs.len();
         let height = parent.height + 1;
         let term = self.term.term();
         if term < parent.term {
@@ -348,6 +349,8 @@ where
         info!(
             block_digest = ?block.digest(),
             height,
+            candidates,
+            rejected = rejected.len(),
             txs = block.txs.len(),
             exec_ms,
             total_ms = start.elapsed().as_millis(),

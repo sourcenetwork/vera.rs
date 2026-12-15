@@ -154,6 +154,8 @@ async fn run_cluster(demand: bool, outage: bool) {
         })
         .rust_log(if storage {
             "warn"
+        } else if std::env::var_os("PQ_PROPOSAL_TRACE").is_some() {
+            "warn,vera_resource_diagnostics=debug,vera_app::app=info"
         } else {
             "warn,vera_resource_diagnostics=debug"
         });
@@ -552,7 +554,11 @@ async fn measure(
     let commands = requests.len();
     let request_bytes = requests.iter().map(Vec::len).sum::<usize>() / commands;
     let load = load_average();
-    let offered = load::offer(url, requests, rate, deadline * 2).await;
+    let clients = usize::try_from(setting("PQ_LOAD_CLIENTS", 1)).unwrap();
+    assert!(matches!(clients, 1 | 2 | 4 | 8 | 16 | 32));
+    let clients = clients.min(signers);
+    assert!(signers.is_multiple_of(clients));
+    let offered = load::offer(url, requests, rate, clients, deadline * 2).await;
     let refused = offered.refused;
     let (unfinished, committed, [p50, p95, p99]) =
         load::summarize(&offered.latencies, offered.span);
@@ -560,6 +566,7 @@ async fn measure(
         finality,
         envelope,
         signers,
+        clients,
         offered_per_second: rate,
         submitted_per_second: offered.submitted_per_second,
         commands,
@@ -705,15 +712,16 @@ impl Report {
             .unwrap();
         }
         out.push_str(
-            "\n| Run | Finality | Submission ms | Receipts first observed after submission | Drain ms |\n\
-             | ---: | --- | ---: | ---: | ---: |\n",
+            "\n| Run | Finality | Clients | Submission ms | Receipts first observed after submission | Drain ms |\n\
+             | ---: | --- | ---: | ---: | ---: | ---: |\n",
         );
         for (index, run) in self.runs.iter().enumerate() {
             writeln!(
                 out,
-                "| {} | {} | {:.1} | {} | {:.1} |",
+                "| {} | {} | {} | {:.1} | {} | {:.1} |",
                 index + 1,
                 run.finality,
+                run.clients,
                 run.timing.submission_ms,
                 run.timing.receipts_after_submission,
                 run.timing.drain_ms,

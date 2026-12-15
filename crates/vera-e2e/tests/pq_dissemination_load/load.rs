@@ -35,6 +35,7 @@ pub(super) struct Run {
     pub(super) finality: &'static str,
     pub(super) envelope: Envelope,
     pub(super) signers: usize,
+    pub(super) clients: usize,
     pub(super) offered_per_second: u32,
     pub(super) submitted_per_second: f64,
     pub(super) commands: usize,
@@ -159,6 +160,7 @@ pub(super) async fn offer(
     url: &str,
     requests: Vec<Vec<u8>>,
     per_second: u32,
+    clients: usize,
     deadline: Duration,
 ) -> Offered {
     let client = VeraClient::new(url.to_owned());
@@ -175,27 +177,38 @@ pub(super) async fn offer(
         first_seen.clone(),
     ));
     let interval = Duration::from_secs(1) / per_second;
+    let senders: Vec<_> = std::iter::once(client)
+        .chain((1..clients).map(|_| VeraClient::new(url.to_owned())))
+        .collect();
+    let mut submissions = vec![None; requests.len()];
     let started = Instant::now();
-    let mut submissions = Vec::with_capacity(requests.len());
-    for (index, request) in requests.iter().enumerate() {
-        tokio::time::sleep_until(started + interval * index as u32).await;
-        let submitted = Instant::now();
-        submissions.push(
-            client
-                .send_native_tx(request)
-                .await
-                .ok()
-                .map(|hash| (hash, submitted)),
-        );
-    }
+    // Signing is round-robin. Each sender owns complete signer sequences.
+    let batches = futures::future::join_all(senders.iter().enumerate().map(|(lane, sender)| {
+        let requests = &requests;
+        async move {
+            let mut batch = Vec::with_capacity(requests.len().div_ceil(clients));
+            for index in (lane..requests.len()).step_by(clients) {
+                tokio::time::sleep_until(started + interval * index as u32).await;
+                let submitted = Instant::now();
+                if let Ok(hash) = sender.send_native_tx(&requests[index]).await {
+                    batch.push((index, hash, submitted));
+                }
+            }
+            batch
+        }
+    }))
+    .await;
     let submission_span = started.elapsed();
+    for (index, hash, submitted) in batches.into_iter().flatten() {
+        submissions[index] = Some((hash, submitted));
+    }
     let refused = submissions.iter().filter(|entry| entry.is_none()).count();
     let mut heights = vec![None; submissions.len()];
     let wait_until = Instant::now() + deadline;
     for (slot, entry) in heights.iter_mut().zip(&submissions) {
         let Some((hash, _)) = entry else { continue };
         while Instant::now() < wait_until {
-            if let Ok(Some(receipt)) = client.get_transaction_receipt(*hash).await {
+            if let Ok(Some(receipt)) = senders[0].get_transaction_receipt(*hash).await {
                 assert!(receipt.success, "policy creation reverted: {hash:?}");
                 *slot = Some(receipt.block_number);
                 break;

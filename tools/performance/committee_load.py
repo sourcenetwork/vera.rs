@@ -33,7 +33,8 @@ def write_intervals(result, path):
                 previous = elapsed
 
 
-def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length=64, burst_repeats=1):
+def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length=64, burst_repeats=1,
+             clients=1):
     if result["epoch_length"] != epoch_length:
         raise ValueError("unexpected epoch length")
     if result["validators"] != nodes:
@@ -49,6 +50,8 @@ def validate(result, nodes, rate, seconds, burst_rate, burst_count, epoch_length
                 for r in runs] != expected:
             raise ValueError(f"{phase}: missing or unexpected measurements")
         for run in runs:
+            if run["clients"] != min(clients, run["signers"]):
+                raise ValueError(f"{phase}: unexpected client count")
             observed = sum(item["receipts"] for item in run["progress"])
             if observed + run["refused"] + run["unfinished"] != run["commands"]:
                 failed.append(f"{phase}: incomplete finality observations")
@@ -70,6 +73,8 @@ def main():
     parser.add_argument("--nodes", type=int, choices=SIZES, nargs="+", default=SIZES)
     parser.add_argument("--epoch-length", type=int, choices=(64, 128), default=64)
     parser.add_argument("--rate", type=int, default=100)
+    parser.add_argument("--clients", type=int, choices=(1, 2, 4, 8, 16, 32), default=1,
+                        help="maximum concurrent submitters, capped at the signer count")
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--burst-rate", type=int, default=2000)
     parser.add_argument("--burst-count", type=int, default=2048)
@@ -87,6 +92,7 @@ def main():
     target = Path(env.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     binary = target / "release/verad"
     env.update(CARGO_TARGET_DIR=str(target), VERAD_BINARY=str(binary),
+               PQ_LOAD_CLIENTS=str(args.clients),
                PQ_LOAD_EPOCH_LENGTH=str(args.epoch_length),
                PQ_LOAD_RATE=str(args.rate), PQ_LOAD_SECONDS=str(args.seconds),
                PQ_BURST_REPEATS=str(args.burst_repeats),
@@ -112,7 +118,7 @@ def main():
                            cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
         result = json.loads(report.with_suffix(".md.json").read_text())
         issues = validate(result, nodes, args.rate, args.seconds, args.burst_rate,
-                          args.burst_count, args.epoch_length, args.burst_repeats)
+                          args.burst_count, args.epoch_length, args.burst_repeats, args.clients)
         write_intervals(result, output / f"{nodes}-intervals.csv")
         failures.extend(f"{nodes} validators: {issue}" for issue in issues)
     if failures:

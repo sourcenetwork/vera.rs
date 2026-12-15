@@ -6,7 +6,7 @@
 use std::sync::{Arc, OnceLock};
 
 use alloy_primitives::Bytes;
-use commonware_p2p::{Receiver, Recipients, Sender};
+use commonware_p2p::{CheckedSender as _, Receiver, Recipients, Sender};
 use commonware_runtime::{Clock, Spawner};
 use tokio::sync::Mutex;
 use tracing::{debug, trace, warn};
@@ -149,8 +149,24 @@ impl<S: Sender, E: Clock> TxGossip<S, E> {
         if !self.mempool.contains(&id) {
             return;
         }
-        let feedback = sender.send(Recipients::All, tx.bytes.0, false);
-        trace!(tx_id = ?id, ?feedback, "forwarded transaction");
+        // A gap can make peers reject every later request from this signer.
+        // Preserve send order for one quota interval, then rely on reannouncement.
+        let retry_at = match sender.check(Recipients::All) {
+            Ok(checked) => {
+                let feedback = checked.send(tx.bytes.0, false);
+                trace!(tx_id = ?id, ?feedback, "forwarded transaction");
+                return;
+            }
+            Err(retry_at) => retry_at,
+        };
+        if retry_at > self.clock.current() + crate::consts::MESSAGE_RATE.replenish_interval() {
+            return;
+        }
+        self.clock.sleep_until(retry_at).await;
+        if self.mempool.contains(&id) {
+            let feedback = sender.send(Recipients::All, tx.bytes.0, false);
+            trace!(tx_id = ?id, ?feedback, "forwarded transaction after quota wait");
+        }
     }
 
     pub(crate) async fn reannounce(&self) {

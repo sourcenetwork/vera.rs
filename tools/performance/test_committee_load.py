@@ -14,7 +14,7 @@ class CommitteeLoadTests(unittest.TestCase):
             for envelope in ("Bls", "Hybrid"):
                 for signers in (1, 8, 32):
                     self.result["runs"].append(dict(
-                        finality=phase, envelope=envelope, signers=signers,
+                        finality=phase, envelope=envelope, signers=signers, clients=1,
                         offered_per_second=100, commands=1500, progress=[{"receipts": 1500}], refused=0, unfinished=0))
             self.result["runs"].append(dict(self.result["runs"][-1],
                                             offered_per_second=2000, commands=2048, progress=[{"receipts": 2048}]))
@@ -37,6 +37,14 @@ class CommitteeLoadTests(unittest.TestCase):
         runs[-1]["progress"] = []
         self.assertEqual(validate(self.result, 7, 100, 15, 2000, 2048, burst_repeats=2),
                          ["ML-DSA-65: incomplete finality observations"])
+
+    def test_concurrency_is_limited_by_signer_count(self):
+        for run in self.result["runs"]:
+            run["clients"] = min(16, run["signers"])
+        self.assertEqual(validate(self.result, 7, 100, 15, 2000, 2048, clients=16), [])
+        self.result["runs"][-1]["clients"] = 1
+        with self.assertRaisesRegex(ValueError, "unexpected client count"):
+            validate(self.result, 7, 100, 15, 2000, 2048, clients=16)
 
     def test_missing_burst(self):
         self.result["runs"].pop()
