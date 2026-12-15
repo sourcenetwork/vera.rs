@@ -14,17 +14,17 @@ use vera_permission::{ModuleId, RECORD_PROOF_BYTES, RecordProof};
 
 const KEY: &[u8] = b"key/0016";
 
-fn main() {
+fn main() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().unwrap();
     let directory = PathBuf::from(args.next().unwrap());
     if mode == "capture" {
         capture(directory);
-        return;
+        return Ok(());
     }
     if mode == "reopen" {
         reopen(directory);
-        return;
+        return Ok(());
     }
     assert_eq!(mode, "verify");
     let root = B256::from_slice(&fs::read(directory.join("root.bin")).unwrap());
@@ -35,6 +35,7 @@ fn main() {
     let point: RecordProof =
         serde_json::from_slice(&fs::read(directory.join("point.json")).unwrap()).unwrap();
     let point_status = point.verify(root, ModuleId::Acp, KEY, RECORD_PROOF_BYTES);
+    let compatible = sync_status.is_ok() && point_status.is_ok();
     println!(
         "sync: {}",
         sync_status
@@ -47,6 +48,11 @@ fn main() {
             .map(|_| "PASS".to_owned())
             .unwrap_or_else(|error| error.to_string())
     );
+    if compatible {
+        Ok(())
+    } else {
+        Err("incompatible QMDB proofs")
+    }
 }
 
 fn capture(directory: PathBuf) {

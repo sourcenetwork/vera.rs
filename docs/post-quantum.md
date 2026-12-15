@@ -596,6 +596,13 @@ revisions. The original backend verified the proofs. The candidate rejected
 the terminal sync proof (unknown variant 211) and the current-record proof.
 Opening a disposable copy failed while decoding journal metadata.
 
+On 15 December the same fixture passed both checks with the 0.2.1
+backend and failed both checks and the disposable reopen with the
+`f8bbe919` fork. A fresh fixture on the fork verified both proofs and
+reopened with its original root. The two backends produced different
+roots for the same logical writes. An upgrade must authenticate the
+mapping from the old commitment to the new one.
+
 Repeat the check with the final 0.3.0 dependencies. Use the
 [QMDB probe](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/crates/vera-backend/examples/qmdb_wire_probe.rs) in both
 checkouts. Run `capture` and `verify` with the old build, then `verify` and

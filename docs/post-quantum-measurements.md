@@ -736,6 +736,23 @@ the validators to warning-level logging and disables debug resource snapshots.
 In the 500 ms offline-validator run, these opt-in snapshots accounted for
 over 99.9% of stdout on each live validator. The storage run therefore
 measures file sizes without collecting the runtime counters used above.
+On 15 December, four local debug validators running the pacing change
+in `87affe0c15` reached two maintenance revisions with 16-view terms and
+500/1,000 ms timeouts. The test verified the same empty revision from
+every validator at each height. The table reports the range of Commonware allocations
+across validators at 180 seconds and at the first complete sample where
+all four had reclaimed space.
+
+| Revision | At 180 s | After pruning | Elapsed to sample |
+| --- | ---: | ---: | ---: |
+| 386 | 7.48–7.55 MiB | 5.52–5.85 MiB | 304 s |
+| 387 | 7.04–7.10 MiB | 6.08–6.61 MiB | 337 s |
+
+The client then refreshed its expired head, checked access, submitted
+a write and verified the scheduled rotation. The run used sequential
+startup before activation. Other workloads shared the host. These two
+cycles demonstrate reclamation, but do not establish a long-term bound.
+
 Run two maintenance cycles on four local validators with default terms.
 Keep the host awake and run this separately from latency measurements.
 
