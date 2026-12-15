@@ -16,7 +16,9 @@ MAX_RESULTS = 32
 MAX_CASES = 128
 MAX_ADMISSION_SAMPLES = 16
 MAX_NETEM_SAMPLES = 16
-MAX_HEIGHT_TIMEOUTS = 8
+MAX_TIMEOUT_SAMPLES = 8
+SNAPSHOT_TIMEOUT = re.compile(
+    r'snapshot readiness timeout member=([0-9]{1,3}) running=(true|false) joining_evidence=(true|false)')
 HEIGHT_TIMEOUT = re.compile(r'timeout waiting for height (\d{1,20}) \(node states: \[(.*)\]\)$')
 HEIGHT_NODE = re.compile(r'\((\d{1,3}), (\d{1,20}), (None|Some\(\d{1,20}\)), '
                          r'(\d{1,20}), (\d{1,20}), (true|false)\)')
@@ -94,6 +96,7 @@ def summarize(root, inventory, function_names=frozenset()):
                 'admission_state': [], 'admission_state_limit_reached': False,
                 'netem_coverage': [], 'netem_coverage_limit_reached': False,
                 'height_timeouts': [], 'height_timeout_limit_reached': False,
+                'snapshot_timeouts': [], 'snapshot_timeout_limit_reached': False,
                 'disk_full_exit': None}
     exit_path = root / 'test-exit-code'
     if exit_path.exists() or exit_path.is_symlink():
@@ -123,6 +126,14 @@ def summarize(root, inventory, function_names=frozenset()):
             if len(raw) > 16384:
                 continue
             line = ANSI.sub('', raw)
+            snapshot = SNAPSHOT_TIMEOUT.fullmatch(line) if path == root / 'test-output.log' else None
+            if snapshot is not None:
+                member, running, present = snapshot.groups()
+                if len(evidence['snapshot_timeouts']) == MAX_TIMEOUT_SAMPLES:
+                    evidence['snapshot_timeout_limit_reached'] = True
+                else:
+                    evidence['snapshot_timeouts'].append({
+                        'member': int(member), 'running': running == 'true', 'joining_evidence': present == 'true'})
             timeout = HEIGHT_TIMEOUT.search(line) if path == root / 'test-output.log' else None
             if timeout is not None:
                 target, raw_nodes = timeout.groups()
@@ -143,7 +154,7 @@ def summarize(root, inventory, function_names=frozenset()):
                                         'latest_block_height': numbers[2], 'healthy': healthy == 'true'})
                     if len(entries) == len(nodes):
                         sample = {'target': int(target), 'nodes': entries}
-                        if len(evidence['height_timeouts']) == MAX_HEIGHT_TIMEOUTS:
+                        if len(evidence['height_timeouts']) == MAX_TIMEOUT_SAMPLES:
                             evidence['height_timeout_limit_reached'] = True
                         else:
                             evidence['height_timeouts'].append(sample)

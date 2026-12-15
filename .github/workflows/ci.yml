@@ -35,9 +35,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+        run: bash .github/scripts/install-ubuntu-build-deps.sh
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -140,9 +138,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+        run: bash .github/scripts/install-ubuntu-build-deps.sh
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -211,9 +207,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+        run: bash .github/scripts/install-ubuntu-build-deps.sh
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -274,9 +268,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+        run: bash .github/scripts/install-ubuntu-build-deps.sh
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -404,9 +396,7 @@ jobs:
         run: git clean -fdx -e /target
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y binutils clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler
+        run: bash .github/scripts/install-ubuntu-build-deps.sh binutils
 
       - name: Install pinned toolchain
         run: |
@@ -615,9 +605,7 @@ jobs:
         run: git clean -fdx -e /target
 
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev protobuf-compiler strace
+        run: bash .github/scripts/install-ubuntu-build-deps.sh strace
 
       - name: Install pinned toolchain
         run: |

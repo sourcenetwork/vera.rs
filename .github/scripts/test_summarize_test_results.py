@@ -23,6 +23,15 @@ class SafeTestEvidence(unittest.TestCase):
             (root / 'test-output.log').write_text(content)
             return summary.summarize(root, {'crates/vera-e2e/tests/case.rs': 100}, function_names)
 
+    def test_snapshot_timeout_exports_only_member_and_flags(self):
+        message = 'snapshot readiness timeout member=2 running=false joining_evidence=true'
+        evidence = self.collect('\n'.join([message, message + ' private', message.replace('2', '1234')]))
+        self.assertEqual(evidence['snapshot_timeouts'], [
+            {'member': 2, 'running': False, 'joining_evidence': True}])
+        self.assertNotIn('private', json.dumps(evidence))
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
+            self.assertTrue(self.collect(message + '\n' + message)['snapshot_timeout_limit_reached'])
+
     def test_height_timeout_exports_only_bounded_numeric_state(self):
         message = ('timeout waiting for height 3 (node states: '
                    '[(0, 1, Some(1), 2, 1, true), (1, 0, None, 0, 0, false)])')
@@ -35,7 +44,7 @@ class SafeTestEvidence(unittest.TestCase):
                  'finalized_count': 0, 'latest_block_height': 0, 'healthy': False},
             ]}])
         self.assertNotIn('private-secret', json.dumps(evidence))
-        with patch.object(summary, 'MAX_HEIGHT_TIMEOUTS', 1):
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
             self.assertTrue(self.collect(message + '\n' + message + '\n')['height_timeout_limit_reached'])
         self.assertEqual(self.collect('timeout waiting for height 18446744073709551616 '
                                       '(node states: [(0, 1, None, 0, 1, true)])\n')['height_timeouts'], [])

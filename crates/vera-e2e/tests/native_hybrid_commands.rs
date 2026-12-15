@@ -1761,7 +1761,21 @@ resources:
     assert!(!joining.join("committee-evidence").exists());
 
     cluster.restart_node(0).unwrap();
-    cluster.wait_ready(deadline).await.unwrap();
+    if let Err(error) = cluster.wait_ready(deadline).await {
+        if let Some(unavailable) = error.unavailable_nodes() {
+            let evidence = joining
+                .join("committee-evidence")
+                .join(format!("epoch-{continued_epoch:020}.json"));
+            for &index in unavailable {
+                eprintln!(
+                    "snapshot readiness timeout member={index} running={} joining_evidence={}",
+                    cluster.node_mut(index).process.is_running(),
+                    evidence.is_file()
+                );
+            }
+        }
+        panic!("snapshot restart failed: {error}");
+    }
     let joined = VeraClient::new(cluster.node(0).rpc_url());
     let imported = joined
         .node_status()
