@@ -271,6 +271,40 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let mut substituted = genuine.clone();
             substituted.finalization = foreign.finalization.clone();
             assert!(restored.finalized_block(&substituted).is_err());
+            {
+                use vera_client::service_finality::ServiceFinality;
+                let service = tempfile::tempdir().unwrap();
+                let dir = service.path();
+                let evidence = Mldsa65EvidenceStore::new(dir.join("evidence"));
+                let config = serde_json::json!({
+                    "genesis": genesis.0,
+                    "epoch_length": anchor.epoch_length,
+                    "historical_key": vera_domain::encode_consensus_key(&anchor.historical_key),
+                    "required_through": 2
+                });
+                let pin = serde_json::json!({
+                    "epoch": 1,
+                    "scheme": "ml-dsa-65",
+                    "commitment": anchor.activation_commitment
+                });
+                std::fs::write(dir.join("anchor.json"), config.to_string()).unwrap();
+                std::fs::write(dir.join("mldsa65-activation.json"), pin.to_string()).unwrap();
+                evidence.store_activation(&anchor, &first_evidence).unwrap();
+                assert!(ServiceFinality::load(dir).is_err());
+                std::fs::write(dir.join("evidence/epoch-00000000000000000002.json"), &bytes)
+                    .unwrap();
+                let service_trust = ServiceFinality::load(dir).unwrap();
+                service_trust
+                    .check(&anchor.historical_key, Some(genesis))
+                    .unwrap();
+                assert!(
+                    service_trust
+                        .check(&anchor.historical_key, Some(BlockId(B256::ZERO)))
+                        .is_err()
+                );
+                assert!(service_trust.finalized_block(&genuine).is_ok());
+                assert!(service_trust.finalized_block(&substituted).is_err());
+            }
             let live_home = tempfile::tempdir().unwrap();
             let live_store = Mldsa65EvidenceStore::new(live_home.path().join("finality-evidence"));
             live_store

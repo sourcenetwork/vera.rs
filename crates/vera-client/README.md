@@ -61,3 +61,21 @@ This crate depends on [`orbis-reporting`](https://crates.io/crates/orbis-reporti
 which is licensed under the Business Source License 1.1. Its terms restrict
 managed-service use and change to Apache 2.0 on March 13, 2030; review them
 before use.
+
+### Managed service finality
+
+With the `post-quantum` feature, `ServiceFinality::load` reads an absolute,
+operator-controlled directory containing these files.
+
+- `anchor.json` holds `genesis` (hex genesis block ID), `historical_key`
+  (hex BLS group key), `epoch_length` and `required_through` (minimum epoch
+  whose committee must be available).
+- `mldsa65-activation.json` is the independently provisioned activation pin.
+- `evidence/` is the Vera client's committee evidence store.
+
+Call `check` with the configured group key and genesis ID before serving
+requests. Each successor must be certified by its predecessor. The loaded
+schedule is immutable. Stage new evidence and reload before the next epoch.
+An unknown committee fails verification. Never retry a failed verification
+with the historical key alone. Use the finality-aware ring, node, threshold
+object and ticket reads with the same policy as receipt verification.

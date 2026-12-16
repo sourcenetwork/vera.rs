@@ -26,6 +26,8 @@ pub mod assignments;
 mod bearer;
 mod bls_signer;
 mod certified_receipt;
+#[cfg(feature = "post-quantum")]
+pub mod service_finality;
 pub use certified_receipt::CertifiedReceipt;
 /// Certified bulletin records and bounded listings.
 pub mod bulletin;
