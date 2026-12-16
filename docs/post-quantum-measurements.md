@@ -949,41 +949,45 @@ a write and verified the scheduled rotation. The run used sequential
 startup before activation. Other workloads shared the host. These two
 cycles demonstrate reclamation, but do not establish a long-term bound.
 
-#### Twelve-hour idle storage checkpoint, 15 December 2026
+#### 24-hour idle storage qualification, 15–16 December 2026
 
 Four local validators running [`903ef6428c`](https://github.com/sourcenetwork/vera.rs/commit/903ef6428cb5a7fcd32df3630b92fa7d316472dd)
-completed 153 maintenance cycles with ML-DSA-65 finality. The first cycle
-ending after 12 hours finished at 43,466 seconds (12 h 04 min 26 s).
-The previous cycle ended at 43,184 seconds. This is an interim result of
-the 24-hour run on that revision.
+completed **306 maintenance cycles** with ML-DSA-65 finality. The observation
+lasted 86,542 seconds (24 h 02 min 22 s). The previous cycle ended at
+86,261 seconds. All four validators stayed at the same height during each
+180-second idle check, then verified the same maintenance revision with
+no user commands. The median cycle took 281 seconds.
 
-Starting at height 1537, every validator stayed at the same height for
-the 180-second idle check in each cycle. All four then verified the same
-next revision with no user commands. Commonware allocation fell within
-the 30-second pruning window in **612 of 612** validator comparisons.
-The median time from cycle start to the successful sample was 281 seconds.
+Commonware allocation fell within the 30-second pruning window in
+**1,224 of 1,224** validator comparisons. These figures measure allocated
+disk space immediately after each successful pruning check.
 
-| Validator | Commonware after first cycle | Median reclaimed per cycle | Commonware after cycle 153 | Finalized history, first → last |
-| --- | ---: | ---: | ---: | ---: |
-| 0 | 7.28 MiB | 2.07 MiB | 9.08 MiB | 2.04 → 4.04 MiB |
-| 1 | 7.35 MiB | 2.11 MiB | 9.08 MiB | 2.04 → 4.04 MiB |
-| 2 | 7.23 MiB | 2.16 MiB | 8.96 MiB | 2.04 → 4.04 MiB |
-| 3 | 7.18 MiB | 2.19 MiB | 9.02 MiB | 2.04 → 4.04 MiB |
+| Validator | Commonware after first cycle | Median reclaimed per cycle | Commonware after cycle 306 | Finalized history, first → last |
+| --- | --- | --- | --- | --- |
+| 0 | 7.28 MiB | 2.08 MiB | 10.72 MiB | 2.04 → 5.04 MiB |
+| 1 | 7.35 MiB | 2.13 MiB | 10.68 MiB | 2.04 → 5.04 MiB |
+| 2 | 7.23 MiB | 2.17 MiB | 10.59 MiB | 2.04 → 5.04 MiB |
+| 3 | 7.18 MiB | 2.22 MiB | 10.58 MiB | 2.04 → 5.04 MiB |
 
-Retained allocation rose between heights 1538 and 1690 even though each
-cycle reclaimed space. These observations do not establish a storage ceiling.
-The largest valid Commonware sample across all phases was 12.37 MiB.
-Eleven Commonware scans encountered files that disappeared during enumeration.
-One initial scan was excluded. The ten affected maintenance scans were
-retried before their cycles could pass.
+Retained allocation rose between heights 1538 and 1843. This run establishes
+that maintenance repeatedly reclaimed space, leaving the long-term storage
+ceiling open. The largest valid Commonware sample across all phases was
+13.89 MiB. Files disappeared during 26 Commonware scans. One initial scan
+was excluded and 25 maintenance scans were retried before the cycles passed.
 
-The [per-validator samples](idle-storage-20261215-12h.csv) pair each idle
-measurement at height `h - 1` with the first successful four-node pruning
-check at height `h`. Subtract `maintenance_commonware_bytes` from
-`idle_commonware_bytes` within each row to reproduce the reclaimed amounts.
-All byte columns measure allocated space. Phase times are relative to cycle
-start and `total_seconds` is cumulative since the observation began.
-Initial scans and intermediate retries are outside this paired dataset.
+After another 33 seconds idle, two peers alone could not refresh an expired
+client view. A quorum refreshed it and the client verified an absent ACP policy
+and read the administration record without advancing height. All four validators
+returned a successful receipt for the first hybrid write in **539 ms**.
+This is a single observation with all validators online.
+
+The [24-hour samples](idle-storage-20261215-24h.csv) include the
+[12-hour checkpoint](idle-storage-20261215-12h.csv) as their first 612 rows.
+Each row pairs the idle measurement at height `h - 1` with the first successful
+four-node pruning check at height `h`. Subtract `maintenance_commonware_bytes`
+from `idle_commonware_bytes` to reproduce the reclaimed amounts. Phase times
+are relative to cycle start and `total_seconds` is cumulative. Initial scans
+and intermediate retries are outside this paired dataset.
 
 #### Reproduce the storage run
 
