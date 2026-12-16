@@ -81,6 +81,8 @@ pub mod tokens;
 /// Authenticated validator transport directories.
 #[cfg(feature = "post-quantum")]
 pub mod validator_transport;
+/// Owner-authorized ZK ticket commands and certified reads.
+pub mod zk_ticket_auth;
 pub use vera_domain::{
     ConsensusPublicKey, FinalityTrust, GenesisTrust, GenesisTrustError, decode_consensus_key,
     encode_consensus_key,
