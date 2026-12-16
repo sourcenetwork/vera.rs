@@ -57,6 +57,7 @@ cargo test --locked -p vera-node --features post-quantum --test embedded_term de
 # DefraDB
 cargo test --locked -p vera-embedded --features node --test hosted_node -- backup idle_local
 # Gents
+export RUST_MIN_STACK=16777216
 cargo test --locked -p gents-store --features vera --lib embedded_vera::tests::switching
 ```
 
@@ -116,6 +117,35 @@ seconds and the four-validator harness took 85.82 seconds, including its
 17.14-second external Gents subprocess. The two cases ran concurrently on
 one host.
 
+### Combined development check, 16 December 2026
+
+Four shared-home tests passed in 205.80 seconds on one machine with two
+test threads. The time covers the test suite, excluding compilation.
+
+| Source | Revision used for the check |
+| --- | --- |
+| Vera | `30702cbfe855849db93c261185bbba6914e507fa` |
+| DefraDB | `33330f5b330dbfed5c1efe084351af3ad5c08f79` with Vera set to the revision above |
+| Gents | `6c36f8bde33b3b48141338f6b55b7fec37b40654` with Vera and the local DefraDB checkout aligned |
+| Commonware | `d7c10151c65983d46c7fb1214f21819fcdf20b30` |
+
+The locked Gents build used the `fast-dev` profile and a local Git source
+for DefraDB. The graph check below found the same 24 Commonware packages
+in all three workspaces. The Gents lockfile SHA-256 was
+`f630eeab76c0f6f766db72f31b75d5203276b1dc41df30a8809b00f7ad914286`.
+Repeat the run with the final checked-in pins before release.
+
+The tests covered pairing, a change of address across restarts, account
+approval of a takeover and recovery with both devices stopped. The replacement
+used its own keys. Both devices agreed on the certified history, the pending
+policy creation consumed one sequence, and the former holder verified the
+grant and revocation. The encrypted bulletin check passed after recovery.
+
+The [bounded models](../proofs/README.md) produced all 13 expected results.
+The handoff, epoch transition and cut confirmation models explored 114, 57
+and 18 distinct states respectively with their guards enabled. The other
+configurations produced the expected counterexamples and reachability traces.
+
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
@@ -173,7 +203,7 @@ sealed envelope to the submitting node and a replica.
 
 To include the external Gents consumer in the four-validator run, build its
 Vera-enabled unit-test binary with `cargo test --frozen -p gents-store
---features vera --lib --no-run` at the selected Gents revision. Set
+--features vera --lib --no-run` at the selected Gents revision. Export `RUST_MIN_STACK=16777216` and set
 `GENTS_VERA_ROTATION_TEST_BINARY` to the absolute path Cargo prints before
 running the four-validator case above. The Vera harness creates the rotation
 fixture and runs the Gents test through activation, committee rotation and
@@ -192,12 +222,21 @@ first device change. The second test deliberately runs across 65 short epochs.
 
 **Gents**
 
+Use the same test stack size as the Gents Makefile. The shared-home tests
+run in `gents-shared-home`. The external rotation probe above still runs
+in `gents-store`.
+
 ```sh
-cargo test --frozen -p gents-store --features vera --lib \
-  local::document_acp::offline_recovery::tests::a_stale_stopped_backup_recovers_after_an_uncertified_attempt -- --exact
-cargo test --frozen -p gents-store --features vera --lib \
-  local::document_acp::device_desk::account_recovery::tests::a_backup_accepts_only_the_accounts_approval_of_its_current_recovery_proposal -- --exact
+export RUST_MIN_STACK=16777216
+cargo test --frozen -p gents-shared-home --features vera --lib -- --exact --test-threads=2 \
+  pairing::tests::a_paired_device_follows_the_active_device_and_verifies_its_writes \
+  reach::tests::moved::a_backup_follows_its_active_device_to_a_new_address_across_restarts \
+  offline_recovery::tests::a_stale_stopped_backup_recovers_after_an_uncertified_attempt \
+  device_desk::account_recovery::tests::a_backup_accepts_only_the_accounts_approval_of_its_current_recovery_proposal
 ```
+
+Require four passing tests. A renamed test can silently drop out of an
+exact-name filter even when Cargo exits successfully.
 
 The account recovery case rejects stale and forged approvals and checks that
 the former holder resumes as a backup after learning of the successor. It
