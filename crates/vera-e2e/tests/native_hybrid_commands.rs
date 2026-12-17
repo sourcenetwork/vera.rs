@@ -1,5 +1,7 @@
 //! Post-quantum key enrollment and checkpoint publication through finalization and restart.
 
+#[path = "support/active_ring.rs"]
+mod active_ring;
 #[path = "support/administration.rs"]
 mod administration;
 #[path = "support/epoch_share.rs"]
@@ -653,6 +655,12 @@ async fn recover_mldsa65_snapshot(
             .is_none()
     );
 
+    let ring = if !pruning && !hybrid_transport {
+        Some(active_ring::create(&client, DEPLOYMENT, genesis, &trusted).await)
+    } else {
+        None
+    };
+
     let mut validators = Vec::new();
     let relayer = BlsSigner::new(19u64.into(), DEPLOYMENT).unwrap();
     let mut rng = StdRng::from_seed([4; 32]);
@@ -1045,6 +1053,9 @@ async fn recover_mldsa65_snapshot(
         .await
         .expect("verify an actual ML-DSA certificate against the authenticated directory");
     assert_eq!(first_mldsa.epoch, published.epoch);
+    if let Some(expected) = &ring {
+        active_ring::check(&validator, expected, boundary + 1, &schedule).await;
+    }
     assert!(
         validator
             .read_finalized_revision(boundary + 1, &trusted)
@@ -1530,6 +1541,9 @@ async fn recover_mldsa65_snapshot(
         .await
         .expect("verify finality certified by the rotated committee");
     assert_eq!(rotated.epoch, successor_epoch);
+    if let Some(expected) = &ring {
+        active_ring::check(&validator, expected, minimum_recovered_height, &restored).await;
+    }
     let previous_keys = Mldsa65Checkpoint {
         epoch: successor_epoch,
         scheme: vera_domain::CommitteeScheme::MlDsa65,
@@ -1794,6 +1808,9 @@ resources:
         .await
         .expect("verify the imported snapshot revision under ML-DSA");
     assert_eq!(applied.epoch, continued_epoch);
+    if let Some(expected) = &ring {
+        active_ring::check(&joined, expected, imported, &extended).await;
+    }
     assert!(!joined.get_policy_ids().await.unwrap().is_empty());
 
     // With another validator offline, the imported node is now needed for quorum.

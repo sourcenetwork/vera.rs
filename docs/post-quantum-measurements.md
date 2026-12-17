@@ -1027,3 +1027,40 @@ for file lengths. Neither counter measures total bytes written. A scan
 with an error has no usable value. Repeat it before drawing conclusions.
 Leave sampling disabled for latency runs because directory scans can
 affect cache state and wake timing.
+
+## Active ring across validator key rotation
+
+On 17 December 2026, four local Vera validators ran revision
+`376d17d86ac2700b90b0c69cf7f993c56123f897`. Three registered participants
+confirmed the main and PET public keys of a two-of-three ring under BLS
+finality. The validators switched to ML-DSA-65, rotated all four voting
+keys and recovered a validator from a snapshot. The validator identities
+and ring membership stayed fixed.
+
+The Rust regression compares the entire certified ring record against
+its original active state at activation, after voter key rotation and on
+the validator that imported the snapshot. Run it with the matching daemon.
+
+```sh
+cargo build --locked -p verad
+cargo test --locked -p vera-e2e --features sealed-bulletin,post-quantum \
+  --test native_hybrid_commands \
+  finalized_validator_boundary_rotates_and_recovers_mldsa65_snapshot -- --exact
+```
+
+A separate local check ran the native Go client from
+[Trust API 73a1f2f](https://github.com/sourcenetwork/trust-api/commit/73a1f2febd9b29adafade41375dfe452e5092865)
+against a running validator's live RPC endpoint. Each read started
+a new process with the historical public key, deployment anchor, activation
+pin and committee evidence through the indicated epoch.
+
+| Verified by Trust | Epoch | Certified height | Result |
+| --- | ---: | ---: | --- |
+| First ML-DSA-65 committee | 3 | 100 | Original active record |
+| Successor committee | 4 | 130 | Same record and both public keys |
+
+The test participants signed confirmations for fixture keys. The separate
+[managed ring run](https://github.com/sourcenetwork/trust-api/actions/runs/49972908843)
+exercised Orbis key generation and gateway restart with a fixed validator
+committee. Running those services through a live voter rotation remains
+a separate qualification step.
