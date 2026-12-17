@@ -3,6 +3,7 @@
 use std::{num::NonZeroU64, path::Path, sync::Arc};
 
 use alloy_primitives::B256;
+use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use vera_domain::{
     Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError,
@@ -40,12 +41,38 @@ pub enum ServiceTrustError {
     Evidence(#[from] Mldsa65EvidenceError),
 }
 
-/// A service's configured verification policy. Clones share an immutable schedule.
-/// Reload after staging successor evidence. Unknown epochs fail verification.
+#[derive(Debug)]
+struct CertifiedSchedule {
+    policy: RwLock<Mldsa65TransitionTrust>,
+    evidence: Mldsa65EvidenceStore,
+    refresh: Mutex<()>,
+}
+
+impl CertifiedSchedule {
+    // Serialize proof installation without blocking reads of known committees on disk I/O.
+    fn extend_to(&self, target: u64) -> Result<(), Mldsa65EvidenceError> {
+        let _guard = self.refresh.lock();
+        for _ in 0..crate::administration_evidence::MAX_LIVE_ARCHIVE_STEPS {
+            let current = self.policy.read().latest_epoch();
+            if current >= target {
+                break;
+            }
+            let next = current + 1;
+            let bytes = self.evidence.read_successor(next)?;
+            let successor =
+                crate::administration::verify_mldsa65_successor(&bytes, &self.policy.read(), next)?;
+            self.policy.write().insert_successor(successor)?;
+        }
+        Ok(())
+    }
+}
+
+/// Clones share a pinned deployment and its verified committee history.
+/// Unknown epochs trigger a bounded check for staged, contiguous successor proofs.
 #[derive(Clone, Debug)]
 pub struct ServiceFinality {
     historical: ConsensusPublicKey,
-    certified: Option<(BlockId, Arc<Mldsa65TransitionTrust>)>,
+    certified: Option<(BlockId, Arc<CertifiedSchedule>)>,
 }
 
 impl ServiceFinality {
@@ -79,7 +106,8 @@ impl ServiceFinality {
             historical_key: historical,
             activation_commitment: pin.commitment,
         };
-        let schedule = Mldsa65EvidenceStore::new(directory.join("evidence"))
+        let evidence = Mldsa65EvidenceStore::new(directory.join("evidence"));
+        let schedule = evidence
             .restore_for_startup(&anchor, pin.epoch, config.required_through)?
             .ok_or(Invalid("missing activation evidence"))?;
         if schedule.checkpoint_at(pin.epoch).map(|c| c.scheme) != Some(pin.scheme) {
@@ -87,7 +115,14 @@ impl ServiceFinality {
         }
         Ok(Self {
             historical,
-            certified: Some((anchor.genesis, Arc::new(schedule))),
+            certified: Some((
+                anchor.genesis,
+                Arc::new(CertifiedSchedule {
+                    policy: RwLock::new(schedule),
+                    evidence,
+                    refresh: Mutex::new(()),
+                }),
+            )),
         })
     }
 
@@ -111,19 +146,23 @@ impl ServiceFinality {
 
 impl FinalityTrust for ServiceFinality {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
-        match &self.certified {
-            Some((_, schedule)) => schedule.finalized_block(light),
-            None => self.historical.finalized_block(light),
-        }
+        self.finalized_block_signed(light).map(|(block, _)| block)
     }
 
     fn finalized_block_signed(
         &self,
         light: &LightBlock,
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
-        match &self.certified {
-            Some((_, schedule)) => schedule.finalized_block_signed(light),
-            None => self.historical.finalized_block_signed(light),
+        let Some((_, schedule)) = &self.certified else {
+            return self.historical.finalized_block_signed(light);
+        };
+        let result = schedule.policy.read().finalized_block_signed(light);
+        let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) = result else {
+            return result;
+        };
+        if schedule.extend_to(epoch).is_err() {
+            return result;
         }
+        schedule.policy.read().finalized_block_signed(light)
     }
 }

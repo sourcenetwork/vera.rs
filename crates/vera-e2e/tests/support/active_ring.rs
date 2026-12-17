@@ -176,3 +176,49 @@ pub(super) async fn check(
     assert!(read.revision >= minimum);
     assert_eq!(read.record.as_ref(), Some(expected));
 }
+
+/// A separate service receives public proofs while its verifier stays open.
+pub(super) struct RingReader {
+    directory: tempfile::TempDir,
+    pub(super) trust: vera_client::service_finality::ServiceFinality,
+}
+
+impl RingReader {
+    pub(super) fn open(
+        anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+        pin: &[u8],
+        activation: u64,
+        archive: &std::path::Path,
+    ) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let config = serde_json::json!({
+            "genesis": anchor.genesis.0,
+            "epoch_length": anchor.epoch_length,
+            "historical_key": vera_domain::encode_consensus_key(&anchor.historical_key),
+            "required_through": activation,
+        });
+        std::fs::write(root.join("anchor.json"), config.to_string()).unwrap();
+        std::fs::write(root.join("mldsa65-activation.json"), pin).unwrap();
+        std::fs::create_dir(root.join("evidence")).unwrap();
+        std::fs::copy(
+            archive.join("activation.json"),
+            root.join("evidence/activation.json"),
+        )
+        .unwrap();
+        let trust = vera_client::service_finality::ServiceFinality::load(root).unwrap();
+        trust
+            .check(&anchor.historical_key, Some(anchor.genesis))
+            .unwrap();
+        Self { directory, trust }
+    }
+
+    pub(super) fn stage(&self, archive: &std::path::Path, epoch: u64) {
+        let file = format!("epoch-{epoch:020}.json");
+        std::fs::copy(
+            archive.join(&file),
+            self.directory.path().join("evidence").join(file),
+        )
+        .unwrap();
+    }
+}

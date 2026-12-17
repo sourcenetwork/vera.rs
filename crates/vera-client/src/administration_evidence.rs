@@ -222,7 +222,7 @@ impl Mldsa65EvidenceStore {
         let starting_epoch = activation.checkpoint().epoch;
         let mut policy = self.policy(anchor, activation);
         for epoch in (starting_epoch..required_through).map(|previous| previous + 1) {
-            let evidence = read_evidence(&self.successor_path(epoch))?;
+            let evidence = self.read_successor(epoch)?;
             let successor = verify_mldsa65_successor(&evidence, &policy, epoch)?;
             policy = policy.with_successor(successor)?;
         }
@@ -258,7 +258,7 @@ impl Mldsa65EvidenceStore {
         let mut policy = self.policy(anchor, activation);
         let mut next = activation_epoch.checked_add(1);
         while let Some(epoch) = next {
-            let bytes = match read_evidence(&self.successor_path(epoch)) {
+            let bytes = match self.read_successor(epoch) {
                 Ok(bytes) => bytes,
                 Err(error) if epoch > required_through && error.is_missing() => break,
                 Err(error) => return Err(error),
@@ -326,6 +326,10 @@ impl Mldsa65EvidenceStore {
         self.directory.join("activation.json")
     }
 
+    pub(crate) fn read_successor(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {
+        read_evidence(&self.successor_path(epoch))
+    }
+
     fn successor_path(&self, epoch: u64) -> PathBuf {
         self.directory.join(format!("epoch-{epoch:020}.json"))
     }
@@ -366,7 +370,7 @@ impl Mldsa65EvidenceStore {
     }
 }
 
-const MAX_LIVE_ARCHIVE_STEPS: usize = 64;
+pub(crate) const MAX_LIVE_ARCHIVE_STEPS: usize = 64;
 
 /// A verification policy that can install archived successor committees online.
 ///

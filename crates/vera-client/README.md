@@ -74,8 +74,18 @@ operator-controlled directory containing these files.
 - `evidence/` is the Vera client's committee evidence store.
 
 Call `check` with the configured group key and genesis ID before serving
-requests. Each successor must be certified by its predecessor. The loaded
-schedule is immutable. Stage new evidence and reload before the next epoch.
-An unknown committee fails verification. Never retry a failed verification
+requests. The deployment and activation pin stay fixed for the lifetime
+of the verifier. To change either, restart with a new trusted configuration.
+
+Keep the evidence directory current. For a colocated service, mount the
+validator's `committee-evidence` directory read-only at `evidence/`. For a
+remote service, arrange for an operator process to stage complete successor
+files atomically. The verifier performs no network requests.
+
+When a proof names an unknown epoch, the verifier reads up to 64 successive
+committees from disk, verifying each against its predecessor. Clones share
+verified committees. A gap or invalid proof leaves the last verified prefix
+intact and rejects the uncovered epoch. Once evidence arrives the next read
+can continue from that prefix. Never retry a failed verification
 with the historical key alone. Use the finality-aware ring, node, threshold
 object and ticket reads with the same policy as receipt verification.

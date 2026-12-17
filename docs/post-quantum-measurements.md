@@ -1105,3 +1105,34 @@ For continuous operation, test authenticated evidence refresh while
 services are running and when startup spans multiple epochs. Require
 fresh protocol-state reads, successful resharing and clean shutdown.
 Keep rejecting reads beyond the last verified committee.
+
+### Refreshing a running verifier (December 18)
+
+A follow-up local run used the same validator and service revisions with
+the updated Vera client linked into the Trust verifier and the restarted
+Orbis nodes. The service trust directory pointed at a surviving validator's
+continuously updated committee evidence. The operator supplied the genesis,
+historical key and activation pin separately.
+
+The gateway completed both ring creations and its restart checks. Orbis
+stopped before activation. The first Trust read verified the retained
+record at height 225 (epoch 7). After the voter rotation and removal of
+one validator from the test network, the three Orbis processes reopened
+their existing stores using a surviving endpoint. All three reached
+readiness and exited cleanly. A single Go client verified the same ring
+at heights 258 and 345 (epochs 8 and 10) without reloading its configuration.
+
+This run covers a planned restart and subsequent committee refresh. It
+does not establish that a new resharing ceremony completed or that a
+gateway stayed online across initial activation. A service with only a
+historical key still needs a provisioned transition configuration. Remote
+deployments must arrange delivery of successor proofs.
+
+The repository's four-validator regression above now keeps a service
+verifier open across the voter rotation. It stages the successor proof
+separately from activation. The client regression also tests a missing
+proof, a proof for the wrong epoch and concurrent reads across two epochs.
+
+```sh
+cargo test --locked -p vera-client --features post-quantum --test mldsa65_successor
+```

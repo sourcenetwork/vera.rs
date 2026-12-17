@@ -276,7 +276,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 let service = tempfile::tempdir().unwrap();
                 let dir = service.path();
                 let evidence = Mldsa65EvidenceStore::new(dir.join("evidence"));
-                let config = serde_json::json!({
+                let mut config = serde_json::json!({
                     "genesis": genesis.0,
                     "epoch_length": anchor.epoch_length,
                     "historical_key": vera_domain::encode_consensus_key(&anchor.historical_key),
@@ -291,8 +291,36 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 std::fs::write(dir.join("mldsa65-activation.json"), pin.to_string()).unwrap();
                 evidence.store_activation(&anchor, &first_evidence).unwrap();
                 assert!(ServiceFinality::load(dir).is_err());
-                std::fs::write(dir.join("evidence/epoch-00000000000000000002.json"), &bytes)
-                    .unwrap();
+                config["required_through"] = json!(1);
+                std::fs::write(dir.join("anchor.json"), config.to_string()).unwrap();
+                let running = ServiceFinality::load(dir).unwrap();
+                let reader = running.clone();
+                let successor = dir.join("evidence/epoch-00000000000000000002.json");
+                assert!(running.finalized_block(&genuine).is_err());
+                std::fs::write(&successor, &third_evidence).unwrap();
+                assert!(running.finalized_block_signed(&genuine).is_err());
+                let mut third = deployment.block(6, genesis.0, 0, root);
+                third.context.round = Round::new(Epoch::new(3), View::new(6));
+                third.context.leader = identity.clone();
+                let later = certify(&third, &namespace, &rotated);
+                std::fs::write(
+                    dir.join("evidence/epoch-00000000000000000003.json"),
+                    &third_evidence,
+                )
+                .unwrap();
+                assert!(reader.finalized_block(&later).is_err());
+                std::fs::write(&successor, &bytes).unwrap();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| assert_eq!(reader.finalized_block(&later).unwrap(), third));
+                    assert_eq!(running.finalized_block_signed(&later).unwrap().0, third);
+                });
+                assert_eq!(running.finalized_block_signed(&genuine).unwrap().0, second);
+                std::fs::remove_file(&successor).unwrap();
+                assert_eq!(reader.finalized_block(&genuine).unwrap(), second);
+                assert!(reader.finalized_block(&substituted).is_err());
+                std::fs::write(&successor, &bytes).unwrap();
+                config["required_through"] = json!(2);
+                std::fs::write(dir.join("anchor.json"), config.to_string()).unwrap();
                 let service_trust = ServiceFinality::load(dir).unwrap();
                 service_trust
                     .check(&anchor.historical_key, Some(genesis))

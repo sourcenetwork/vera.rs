@@ -1053,9 +1053,13 @@ async fn recover_mldsa65_snapshot(
         .await
         .expect("verify an actual ML-DSA certificate against the authenticated directory");
     assert_eq!(first_mldsa.epoch, published.epoch);
-    if let Some(expected) = &ring {
-        active_ring::check(&validator, expected, boundary + 1, &schedule).await;
-    }
+    let ring_reader = if let Some(expected) = &ring {
+        let reader = active_ring::RingReader::open(&anchor, &pin, published.epoch, &evidence_dir);
+        active_ring::check(&validator, expected, boundary + 1, &reader.trust).await;
+        Some(reader)
+    } else {
+        None
+    };
     assert!(
         validator
             .read_finalized_revision(boundary + 1, &trusted)
@@ -1542,7 +1546,15 @@ async fn recover_mldsa65_snapshot(
         .expect("verify finality certified by the rotated committee");
     assert_eq!(rotated.epoch, successor_epoch);
     if let Some(expected) = &ring {
-        active_ring::check(&validator, expected, minimum_recovered_height, &restored).await;
+        let reader = ring_reader.as_ref().unwrap();
+        reader.stage(&evidence_dir, successor_epoch);
+        active_ring::check(
+            &validator,
+            expected,
+            minimum_recovered_height,
+            &reader.trust,
+        )
+        .await;
     }
     let previous_keys = Mldsa65Checkpoint {
         epoch: successor_epoch,
