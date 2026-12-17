@@ -1062,5 +1062,46 @@ pin and committee evidence through the indicated epoch.
 The test participants signed confirmations for fixture keys. The separate
 [managed ring run](https://github.com/sourcenetwork/trust-api/actions/runs/49972908843)
 exercised Orbis key generation and gateway restart with a fixed validator
-committee. Running those services through a live voter rotation remains
-a separate qualification step.
+committee.
+
+### Managed ring across two ML-DSA committees
+
+A local integration run on December 17 joined the two fixtures above.
+Four Vera validators ran revision `376d17d`, three native Orbis nodes ran
+[4b9dc16](https://github.com/sourcenetwork/orbis-rs/commit/4b9dc166464f674171f804529c9fb928597c7eea)
+with BLS12-381, and Trust API ran `73a1f2f` with Go 1.27.5. DefraDB
+`2e6f673` ran in Docker. The local test harness connected the services
+to the same deployment and waited for both rings to become active before
+enrolling the validator keys.
+
+The gateway exercised direct and relayed creation, denied a different
+actor and recovered the original outcomes after restart. The fixture
+checked both generated rings on all four validators. It then retained
+one complete record for comparison against fresh certified reads.
+
+| Trust client read | Epoch | Height | Result |
+| --- | ---: | ---: | --- |
+| ML-DSA-65 activation | 5 | 161 | Same active ring and both public keys |
+| All four voter keys rotated | 6 | 193 | Identical record after recovery |
+
+The gateway process exited before activation. The reads used new Trust
+client processes with the deployment anchor and epoch evidence. This
+checks continuity of the existing ring. Creating a new ring after rotation
+and keeping a gateway connected throughout the transition remain untested.
+
+Two follow-up checks identified operational limits.
+
+* A second ring matched at heights 162 and 193. Orbis nodes started
+  with only the historical key could no longer decode protocol-state
+  proofs during resharing. One node exceeded the ten-second shutdown
+  deadline. A successful Trust read alone does not qualify resharing.
+* Stopping Orbis before activation passed the three store checks with
+  production key derivation. The Trust client verified height 643 in
+  epoch 20. While the nodes restarted, the committee evidence staged
+  through epoch 21 fell behind. The next Trust read refused epoch 24.
+  The restart check ended during initialization, before readiness.
+
+For continuous operation, test authenticated evidence refresh while
+services are running and when startup spans multiple epochs. Require
+fresh protocol-state reads, successful resharing and clean shutdown.
+Keep rejecting reads beyond the last verified committee.
