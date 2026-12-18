@@ -17,6 +17,16 @@ MAX_CASES = 128
 MAX_ADMISSION_SAMPLES = 16
 MAX_NETEM_SAMPLES = 16
 MAX_TIMEOUT_SAMPLES = 8
+# Only fixed counters leave the runner. A timeout can span multiple rounds
+# of floor repair before the history import even starts.
+SNAPSHOT_MARKERS = {
+    'observations': 'snapshot floor refresh observation',
+    'refreshes': 'snapshot initialization stalled; re-flooring marshal',
+    'selection_errors': 'history selection failed',
+    'transfer_errors': 'history transfer failed',
+    'staged': 'staged snapshot history',
+    'recovered': 'snapshot history recovered',
+}
 SNAPSHOT_TIMEOUT = re.compile(
     r'snapshot readiness timeout member=([0-9]{1,3}) running=(true|false) joining_evidence=(true|false)')
 HEIGHT_TIMEOUT = re.compile(r'timeout waiting for height (\d{1,20}) \(node states: \[(.*)\]\)$')
@@ -123,6 +133,12 @@ def summarize(root, inventory, function_names=frozenset()):
             continue
         evidence['files_read'] += 1
         evidence['tails_truncated'] += int(truncated)
+        if (path.name == 'stdout.log' and path.parent.parent.name == 'node0'
+                and any(item['member'] == 0 for item in evidence['snapshot_timeouts'])
+                and (path.parent / 'snapshot-timeout').is_file()):
+            counts = evidence.setdefault('joining_log_tail', dict.fromkeys(SNAPSHOT_MARKERS, 0))
+            for key, marker in SNAPSHOT_MARKERS.items():
+                counts[key] += content.count(marker)
         for raw in content.splitlines():
             if len(raw) > 16384:
                 continue

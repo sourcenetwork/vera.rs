@@ -633,7 +633,7 @@ async fn recover_mldsa65_snapshot(
             }
         });
     let builder = if pruning || missed_transport_boundaries > 0 {
-        builder.rust_log("warn,vera_node::validator_transport=info,vera_storage=info")
+        builder.rust_log("warn,vera_node::validator_transport=info,vera_storage=info,vera_node::snapshot_refresh=debug,vera_node::history::startup=debug")
     } else {
         builder
     };
@@ -1802,6 +1802,10 @@ resources:
             let evidence = joining
                 .join("committee-evidence")
                 .join(format!("epoch-{continued_epoch:020}.json"));
+            if unavailable.contains(&0) {
+                // Several clusters share the CI log root. Only mark this failed join.
+                let _ = fs::write(cluster.node(0).log_dir.join("snapshot-timeout"), []);
+            }
             for &index in unavailable {
                 eprintln!(
                     "snapshot readiness timeout member={index} running={} joining_evidence={}",

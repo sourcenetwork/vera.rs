@@ -32,6 +32,27 @@ class SafeTestEvidence(unittest.TestCase):
         with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
             self.assertTrue(self.collect(message + '\n' + message)['snapshot_timeout_limit_reached'])
 
+    def test_snapshot_progress_counts_only_joining_node_markers_on_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for case, member in [('failed', 0), ('failed', 1), ('passed', 0)]:
+                logs = root / case / f'node{member}' / 'logs'
+                logs.mkdir(parents=True)
+                if case == 'failed':
+                    (logs / 'snapshot-timeout').touch()
+                (logs / 'stdout.log').write_text(
+                    'snapshot floor refresh observation private\n'
+                    'history transfer failed private\nstaged snapshot history\n')
+            output = root / 'test-output.log'
+            output.write_text('no timeout')
+            self.assertNotIn('joining_log_tail', summary.summarize(root, {}, frozenset()))
+            output.write_text('snapshot readiness timeout member=0 running=true joining_evidence=true')
+            evidence = summary.summarize(root, {}, frozenset())
+            self.assertEqual(evidence['joining_log_tail'], {
+                'observations': 1, 'refreshes': 0, 'selection_errors': 0,
+                'transfer_errors': 1, 'staged': 1, 'recovered': 0})
+            self.assertNotIn('private', json.dumps(evidence))
+
     def test_height_timeout_exports_only_bounded_numeric_state(self):
         message = ('timeout waiting for height 3 (node states: '
                    '[(0, 1, Some(1), 2, 1, true), (1, 0, None, 0, 0, false)])')
