@@ -1830,13 +1830,17 @@ resources:
         .await
         .expect("verify the imported snapshot revision under ML-DSA");
     assert_eq!(applied.epoch, continued_epoch);
-    if let Some(expected) = &ring {
-        active_ring::check(&joined, expected, imported, &extended, "ring-snapshot", 0).await;
-    }
     assert!(!joined.get_policy_ids().await.unwrap().is_empty());
 
     // With another validator offline, the imported node is now needed for quorum.
     let next = joined.block_number().await.unwrap() + 2;
+    // A current ring proof can cross the snapshot epoch while the node starts.
+    // Force that crossing even when local recovery finishes quickly.
+    let next = if ring.is_some() {
+        next.max((continued_epoch + 1) * epoch_length + 1)
+    } else {
+        next
+    };
     cluster.kill_node(1);
     tokio::time::timeout(deadline, async {
         while joined.block_number().await.unwrap() < next {
@@ -1846,12 +1850,14 @@ resources:
     .await
     .expect("the cold validator must vote after importing the snapshot");
     let required_epoch = next / epoch_length;
-    let recovered = Mldsa65EvidenceStore::new(joining.join("committee-evidence"))
-        .restore(&anchor, required_epoch)
-        .unwrap();
+    let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+    let recovered = store.restore(&anchor, required_epoch).unwrap();
     finalized_with_trust(&joined, next, &recovered)
         .await
         .expect("verify the quorum reached with the cold validator");
+    if let Some(expected) = &ring {
+        active_ring::check_snapshot(&joined, expected, next, &extended, &store, &anchor).await;
+    }
     #[cfg(feature = "sealed-bulletin")]
     {
         use vera_client::{
@@ -1870,7 +1876,6 @@ resources:
         let device_key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
         let device = device_key.verifying_key().to_bytes();
         let key = DeviceEncryptionKey::from_seed(&[9; 32]);
-        let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
         let (_, administration) = at_head(&joined, &store, &anchor, async |current, trust| {
             joined.read_administration_with_trust(current, trust).await
         })

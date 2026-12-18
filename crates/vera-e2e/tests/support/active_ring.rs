@@ -181,6 +181,56 @@ async fn read_certified<T>(
     read().await
 }
 
+/// Require the snapshot schedule to reject a newer ring proof. The head can
+/// advance again during the read, so authenticate each missing committee
+/// from the joining validator's archive before asking again.
+pub(super) async fn check_snapshot(
+    client: &VeraClient,
+    expected: &RingRecord,
+    minimum: u64,
+    snapshot: &vera_domain::Mldsa65TransitionTrust,
+    store: &vera_client::administration::Mldsa65EvidenceStore,
+    anchor: &vera_client::administration::Mldsa65ScheduleAnchor,
+) {
+    use vera_domain::LightBlockError::UntrustedFinalityEpoch;
+    use vera_permission::PermissionError::Finalization;
+
+    assert!(minimum / anchor.epoch_length > snapshot.latest_epoch());
+    let mut trust = snapshot.clone();
+    let deadline = tokio::time::Instant::now() + vera_e2e::readiness_deadline();
+    loop {
+        let result = read_certified(async || {
+            client
+                .read_threshold_ring_with_trust(&expected.id, minimum, &trust)
+                .await
+        })
+        .await;
+        match result {
+            Ok(read) => {
+                assert!(
+                    trust.latest_epoch() > snapshot.latest_epoch(),
+                    "the snapshot committee accepted a successor proof"
+                );
+                assert!(read.revision >= minimum);
+                assert_eq!(read.record.as_ref(), Some(expected));
+                return;
+            }
+            Err(ClientError::Permission(Finalization(UntrustedFinalityEpoch(epoch))))
+                if epoch > trust.latest_epoch() && tokio::time::Instant::now() < deadline =>
+            {
+                trust = store
+                    .restore_for_startup(anchor, snapshot.activation_epoch(), epoch)
+                    .expect("authenticate the joining validator's successor committees")
+                    .expect("the activation proof must be present after import");
+            }
+            Err(error) => panic!(
+                "recovery_rpc_failure phase=ring-snapshot kind={} replica=0",
+                rpc_failure::rpc_failure_kind(&error)
+            ),
+        }
+    }
+}
+
 pub(super) async fn check(
     client: &VeraClient,
     expected: &RingRecord,
