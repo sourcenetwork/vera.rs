@@ -1,3 +1,6 @@
+mod rpc_failure;
+
+use rpc_failure::rpc_failure_kind;
 use std::{collections::BTreeSet, time::Duration};
 
 use alloy_sol_types::SolCall as _;
@@ -104,22 +107,6 @@ pub(super) async fn assert_replicas(
     })
     .await
     .expect("replica convergence deadline");
-}
-
-fn rpc_failure_kind(error: &ClientError) -> &'static str {
-    match error {
-        ClientError::ClientCapacityExhausted => "client-capacity",
-        ClientError::ResourceBusy(_) => "server-capacity",
-        ClientError::FinalityPending(_) => "finality-unavailable",
-        ClientError::Rpc { code: -32603, .. } => "rpc-internal",
-        ClientError::Rpc { .. } => "rpc-rejected",
-        ClientError::Transport(error) if error.is_timeout() => "transport-timeout",
-        ClientError::Transport(_) => "transport",
-        ClientError::Json(_) => "json",
-        ClientError::MissingResult | ClientError::InvalidResponse(_) => "response",
-        ClientError::ResponseTooLarge(_) => "response-limit",
-        _ => "other",
-    }
 }
 
 #[test]

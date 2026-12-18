@@ -329,6 +329,14 @@ class SafeTestEvidence(unittest.TestCase):
             self.assertEqual(len(evidence['recovery_rpc_failures']), 1)
             self.assertTrue(evidence['recovery_rpc_failure_limit_reached'])
 
+    def test_ring_read_phases_exclude_untrusted_messages(self):
+        for phase in ('ring-activation', 'ring-rotation', 'ring-snapshot'):
+            evidence = self.collect(
+                f'recovery_rpc_failure phase={phase} kind=untrusted-epoch replica=0\n'
+                f'recovery_rpc_failure phase={phase} kind=private replica=0\n')
+            self.assertEqual(evidence['recovery_rpc_failures'], [
+                {'phase': phase, 'kind': 'untrusted-epoch', 'replica': 0}])
+
     def test_admission_page_failures_keep_only_static_classes(self):
         evidence = self.collect(
             'recovery_rpc_failure phase=admission-pages kind=server-capacity replica=0\n'

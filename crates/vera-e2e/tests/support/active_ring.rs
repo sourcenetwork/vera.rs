@@ -1,12 +1,14 @@
 //! Create a certified ring before the validator keys change. Participants
 //! attest fixture keys here. The Orbis integration suite runs the DKG.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+mod rpc_failure;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloy_primitives::{B256, Bytes};
 use vera_client::{
-    BlsSigner, DelegationScope, PolicyMarshalingType, Secp256k1SigningKey, VERA_ADDRESS,
-    VeraClient, create_scoped_bearer_token,
+    BlsSigner, ClientError, DelegationScope, PolicyMarshalingType, Secp256k1SigningKey,
+    VERA_ADDRESS, VeraClient, create_scoped_bearer_token,
     nodes::{NodeCommand, NodeInfo, NodeRequest, encode_node_request, sign_node_request},
     rings::{
         RingCommand, RingConfig, RingParticipantCommand, RingParticipantRequest, RingPublicKeys,
@@ -163,16 +165,42 @@ pub(super) async fn create(
     record
 }
 
+// The server may still be publishing the proof for the newly installed revision.
+// Only retry explicit capacity or finality signals, never a failed proof.
+async fn read_certified<T>(
+    mut read: impl AsyncFnMut() -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    for _ in 0..2 {
+        match read().await {
+            Err(ClientError::ResourceBusy(_) | ClientError::FinalityPending(_)) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+    read().await
+}
+
 pub(super) async fn check(
     client: &VeraClient,
     expected: &RingRecord,
     minimum: u64,
     trust: &(impl vera_domain::FinalityTrust + Sync),
+    phase: &'static str,
+    replica: usize,
 ) {
-    let read = client
-        .read_threshold_ring_with_trust(&expected.id, minimum, trust)
-        .await
-        .unwrap();
+    let read = read_certified(async || {
+        client
+            .read_threshold_ring_with_trust(&expected.id, minimum, trust)
+            .await
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "recovery_rpc_failure phase={phase} kind={} replica={replica}",
+            rpc_failure::rpc_failure_kind(&error)
+        );
+    });
     assert!(read.revision >= minimum);
     assert_eq!(read.record.as_ref(), Some(expected));
 }
@@ -221,4 +249,45 @@ impl RingReader {
         )
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn only_retry_temporary_proof_unavailability() {
+    let mut replies = [
+        Err(ClientError::ResourceBusy("publishing".into())),
+        Err(ClientError::FinalityPending("pending".into())),
+        Ok(42),
+    ]
+    .into_iter();
+    assert_eq!(
+        read_certified(async || replies.next().unwrap())
+            .await
+            .unwrap(),
+        42
+    );
+
+    let mut attempts = 0;
+    let result = read_certified(async || {
+        attempts += 1;
+        Err::<(), _>(ClientError::ResourceBusy("busy".into()))
+    })
+    .await;
+    assert!(matches!(result, Err(ClientError::ResourceBusy(_))));
+    assert_eq!(attempts, 3);
+
+    let mut attempts = 0;
+    let result = read_certified(async || {
+        attempts += 1;
+        Err::<(), _>(ClientError::Permission(
+            vera_permission::PermissionError::Finalization(
+                vera_domain::LightBlockError::UntrustedFinalityEpoch(7),
+            ),
+        ))
+    })
+    .await;
+    assert_eq!(
+        rpc_failure::rpc_failure_kind(&result.unwrap_err()),
+        "untrusted-epoch"
+    );
+    assert_eq!(attempts, 1);
 }

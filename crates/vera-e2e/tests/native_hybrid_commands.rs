@@ -1055,7 +1055,15 @@ async fn recover_mldsa65_snapshot(
     assert_eq!(first_mldsa.epoch, published.epoch);
     let ring_reader = if let Some(expected) = &ring {
         let reader = active_ring::RingReader::open(&anchor, &pin, published.epoch, &evidence_dir);
-        active_ring::check(&validator, expected, boundary + 1, &reader.trust).await;
+        active_ring::check(
+            &validator,
+            expected,
+            boundary + 1,
+            &reader.trust,
+            "ring-activation",
+            node_index,
+        )
+        .await;
         Some(reader)
     } else {
         None
@@ -1553,6 +1561,8 @@ async fn recover_mldsa65_snapshot(
             expected,
             minimum_recovered_height,
             &reader.trust,
+            "ring-rotation",
+            node_index,
         )
         .await;
     }
@@ -1821,7 +1831,7 @@ resources:
         .expect("verify the imported snapshot revision under ML-DSA");
     assert_eq!(applied.epoch, continued_epoch);
     if let Some(expected) = &ring {
-        active_ring::check(&joined, expected, imported, &extended).await;
+        active_ring::check(&joined, expected, imported, &extended, "ring-snapshot", 0).await;
     }
     assert!(!joined.get_policy_ids().await.unwrap().is_empty());
 
