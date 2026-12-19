@@ -19,8 +19,24 @@ peer_timeout_ms = 10000
 An empty `[snapshot]` section selects these defaults. Without the section, a
 node replays retained history. Interrupted snapshot synchronization always
 resumes from durable metadata, even if the section is removed. Once snapshot
-synchronization completes, subsequent starts recover from its persisted floor
-and later consensus progress; they do not request another snapshot.
+synchronization completes, subsequent starts normally recover from the recorded
+floor and later consensus progress. A validator outside a shared home starts a
+new sync if authenticated committee evidence shows it is too far behind to
+resume from local history.
+
+## When to take another validator offline
+
+Keep the existing quorum online through recovery. An available RPC endpoint
+and a verified snapshot establish that the node can serve state. They do not
+establish that it can participate in the next committee change.
+
+When the imported revision falls strictly after the epoch midpoint, the
+snapshot can omit earlier dealer records. Commonware follows the existing
+quorum through that boundary. Wait for the recovering node to finalize into
+the next epoch and verify its signature in a fresh certificate before relying
+on it for quorum. For example, with 48 revisions per epoch, a snapshot at 275
+is past the midpoint at 264. Keep the other voters online through 287 and
+check progress in the epoch starting at 288.
 
 ## Startup sequence
 

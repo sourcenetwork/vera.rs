@@ -1437,7 +1437,6 @@ async fn recover_mldsa65_snapshot(
             cluster.restart_node(node_index).unwrap();
             cluster.wait_ready(deadline).await.unwrap();
             assert_ne!(cluster.node(node_index).process.id(), Some(pid));
-            use commonware_consensus::types::{EpochPhase, Epocher as _, FixedEpocher, Height};
 
             let snapshot = validator
                 .node_status()
@@ -1456,22 +1455,18 @@ async fn recover_mldsa65_snapshot(
                 "imported snapshot at {snapshot}; expected epoch {expected_epoch} or later \
                  (height {first_expected_height})"
             );
-            let epocher = FixedEpocher::new(anchor.epoch_length);
-            let bounds = epocher.containing(Height::new(snapshot)).unwrap();
+            let resume_at = full_voter_height(snapshot, anchor.epoch_length);
             if force_late_snapshot {
-                assert_eq!(bounds.phase(), EpochPhase::Late);
+                assert!(
+                    resume_at.is_some(),
+                    "expected a late snapshot at {snapshot}"
+                );
             }
-            // Until the following epoch, a late join missed part of the dealer
-            // log prefix and cannot certify this epoch's boundary.
-            if bounds.phase() == EpochPhase::Late {
-                let next_boundary = (bounds.epoch().get() + 1) * epoch_length;
-                tokio::time::timeout(deadline, async {
-                    while validator.block_number().await.unwrap() < next_boundary + 1 {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                })
-                .await
-                .expect("the rejoining validator must enter its first full epoch");
+            if let Some(height) = resume_at {
+                validator
+                    .wait_for_finalized_height(height, deadline)
+                    .await
+                    .expect("the rejoining validator must enter its first full epoch");
             }
         } else {
             signal_validator(pid, "-CONT");
@@ -1889,10 +1884,10 @@ resources:
 
     let mut next = imported;
     let progress = tokio::time::timeout(deadline, async {
-        // Separate catch-up after a missed rotation from voting with a
-        // reduced quorum. Steady runs still lose a voter immediately on import.
-        if !matches!(recovery, TransportRecovery::Steady) {
-            next = validator.block_number().await.unwrap().max(imported) + 1;
+        let resume_at = full_voter_height(imported, anchor.epoch_length);
+        if resume_at.is_some() || !matches!(recovery, TransportRecovery::Steady) {
+            let live = validator.block_number().await.unwrap().max(imported) + 1;
+            next = live.max(resume_at.unwrap_or_default());
             joined
                 .wait_for_finalized_height(next, deadline)
                 .await
@@ -2556,7 +2551,26 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
     assert_eq!(restored, Some(replacement.key));
 }
 
-/// Read a finalized revision, waiting while its certificate is only pending.
+// Commonware follows the existing quorum when a snapshot skips part of
+// the dealer log. Keep that quorum until the joiner has crossed the boundary.
+fn full_voter_height(floor: u64, length: std::num::NonZeroU64) -> Option<u64> {
+    use commonware_consensus::types::{EpochPhase, Epocher as _, FixedEpocher, Height};
+
+    let bounds = FixedEpocher::new(length)
+        .containing(Height::new(floor))
+        .unwrap();
+    (bounds.phase() == EpochPhase::Late).then(|| bounds.last().get() + 2)
+}
+
+#[test]
+fn voter_availability_depends_on_the_imported_floor() {
+    let length = std::num::NonZeroU64::new(48).unwrap();
+    assert_eq!(full_voter_height(264, length), None);
+    assert_eq!(full_voter_height(265, length), Some(289));
+    assert_eq!(full_voter_height(286, length), Some(289));
+    assert_eq!(full_voter_height(288, length), None);
+}
+
 fn verified_voters(
     revision: &vera_domain::LightBlock,
     schedule: &vera_domain::Mldsa65TransitionTrust,
@@ -2577,6 +2591,7 @@ fn verified_voters(
         .collect()
 }
 
+/// Read a finalized revision, waiting while its certificate is only pending.
 async fn finalized_with_trust(
     client: &VeraClient,
     height: u64,
