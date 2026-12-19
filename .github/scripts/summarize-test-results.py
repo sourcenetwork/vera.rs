@@ -29,6 +29,9 @@ SNAPSHOT_MARKERS = {
 }
 SNAPSHOT_TIMEOUT = re.compile(
     r'snapshot readiness timeout member=([0-9]{1,3}) running=(true|false) joining_evidence=(true|false)')
+SNAPSHOT_REJOIN = re.compile(
+    r'(?:test [a-zA-Z0-9_:]+ \.\.\. )?snapshot_rejoin_floor paused_height=(\d{1,20}) observed_height=(\d{1,20}) '
+    r'target_height=(\d{1,20}) snapshot_height=(\d{1,20})')
 HEIGHT_TIMEOUT = re.compile(r'timeout waiting for height (\d{1,20}) \(node states: \[(.*)\]\)$')
 HEIGHT_NODE = re.compile(r'\((\d{1,3}), (\d{1,20}), (None|Some\(\d{1,20}\)), '
                          r'(\d{1,20}), (\d{1,20}), (true|false)\)')
@@ -108,6 +111,7 @@ def summarize(root, inventory, function_names=frozenset()):
                 'netem_coverage': [], 'netem_coverage_limit_reached': False,
                 'height_timeouts': [], 'height_timeout_limit_reached': False,
                 'snapshot_timeouts': [], 'snapshot_timeout_limit_reached': False,
+                'snapshot_rejoins': [], 'snapshot_rejoin_limit_reached': False,
                 'disk_full_exit': None}
     exit_path = root / 'test-exit-code'
     if exit_path.exists() or exit_path.is_symlink():
@@ -151,6 +155,15 @@ def summarize(root, inventory, function_names=frozenset()):
                 else:
                     evidence['snapshot_timeouts'].append({
                         'member': int(member), 'running': running == 'true', 'joining_evidence': present == 'true'})
+            rejoin = SNAPSHOT_REJOIN.fullmatch(line) if path == root / 'test-output.log' else None
+            if rejoin is not None:
+                heights = tuple(map(int, rejoin.groups()))
+                if all(height <= (1 << 64) - 1 for height in heights):
+                    if len(evidence['snapshot_rejoins']) == MAX_TIMEOUT_SAMPLES:
+                        evidence['snapshot_rejoin_limit_reached'] = True
+                    else:
+                        evidence['snapshot_rejoins'].append(dict(zip(
+                            ('paused_height', 'observed_height', 'target_height', 'snapshot_height'), heights)))
             timeout = HEIGHT_TIMEOUT.search(line) if path == root / 'test-output.log' else None
             if timeout is not None:
                 target, raw_nodes = timeout.groups()

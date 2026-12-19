@@ -1293,7 +1293,28 @@ async fn recover_mldsa65_snapshot(
             "pause before the rotation boundary"
         );
         let pid = cluster.node(node_index).process.id().unwrap();
-        let catch_up_epoch = published.epoch + missed_transport_boundaries;
+        let restarting = matches!(recovery, TransportRecovery::Restart { .. });
+        let paused_at = validator.block_number().await.unwrap();
+        signal_validator(pid, "-STOP");
+        let survivors: Vec<_> = (0..VALIDATORS)
+            .filter(|index| *index != node_index)
+            .map(|index| VeraClient::new(cluster.node(index).rpc_url()))
+            .collect();
+        let mut latest_at_pause = paused_at;
+        if restarting {
+            for survivor in &survivors {
+                latest_at_pause = latest_at_pause.max(survivor.block_number().await.unwrap());
+            }
+        }
+        let catch_up_epoch = if restarting {
+            // A previous restart may finalize more blocks while its proofs are
+            // being read. Measure the surviving network after the pause so the
+            // next restart is three full epochs behind its recovery floor.
+            (published.epoch + missed_transport_boundaries)
+                .max(latest_at_pause / epoch_length + missed_transport_boundaries)
+        } else {
+            published.epoch + missed_transport_boundaries
+        };
         let force_late_snapshot = matches!(
             recovery,
             TransportRecovery::Restart {
@@ -1312,7 +1333,6 @@ async fn recover_mldsa65_snapshot(
             .join("transport-evidence")
             .join(format!("epoch-{catch_up_epoch:020}.json"));
         let peer = VeraClient::new(cluster.node(1).rpc_url());
-        signal_validator(pid, "-STOP");
         let archive_deadline = if past_execution_history {
             Duration::from_secs(1200)
         } else {
@@ -1334,7 +1354,18 @@ async fn recover_mldsa65_snapshot(
                             .history_floor
                             .is_some_and(|floor| floor > next + 1))
                 {
-                    break;
+                    // The epoch probe samples any two surviving validators, not
+                    // just the archival RPC peer. Every survivor must have
+                    // reached the chosen recovery floor before restarting.
+                    let mut reached = true;
+                    if restarting {
+                        for survivor in &survivors {
+                            reached &= survivor.block_number().await.unwrap() >= target_height;
+                        }
+                    }
+                    if reached {
+                        break;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -1385,6 +1416,10 @@ async fn recover_mldsa65_snapshot(
                 .snapshot_revision
                 .expect("recovery must import an authenticated snapshot");
             let first_expected_height = catch_up_epoch * epoch_length;
+            eprintln!(
+                "snapshot_rejoin_floor paused_height={paused_at} observed_height={latest_at_pause} \
+                 target_height={target_height} snapshot_height={snapshot}"
+            );
             assert!(
                 snapshot >= first_expected_height,
                 "imported snapshot at {snapshot}; expected epoch {catch_up_epoch} or later \

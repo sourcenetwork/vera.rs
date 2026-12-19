@@ -32,6 +32,18 @@ class SafeTestEvidence(unittest.TestCase):
         with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
             self.assertTrue(self.collect(message + '\n' + message)['snapshot_timeout_limit_reached'])
 
+    def test_snapshot_rejoin_exports_only_bounded_numeric_heights(self):
+        message = ('snapshot_rejoin_floor paused_height=12 observed_height=13 '
+                   'target_height=192 snapshot_height=47')
+        evidence = self.collect('\n'.join(['test stale_validator ... ' + message, message + ' private',
+                                         message.replace('=47', '=18446744073709551616')]))
+        self.assertEqual(evidence['snapshot_rejoins'], [{
+            'paused_height': 12, 'observed_height': 13,
+            'target_height': 192, 'snapshot_height': 47}])
+        self.assertNotIn('private', json.dumps(evidence))
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
+            self.assertTrue(self.collect(message + '\n' + message)['snapshot_rejoin_limit_reached'])
+
     def test_snapshot_progress_counts_only_joining_node_markers_on_timeout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
