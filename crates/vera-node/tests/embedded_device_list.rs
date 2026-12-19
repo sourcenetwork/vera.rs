@@ -195,6 +195,7 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(laptop.device_voter(&listed_key(&phone_key)).unwrap(), None);
     let enrollment = block_on(phone.voter_enrollment(1)).unwrap();
     let enrolled = administer(
         &laptop,
@@ -203,6 +204,10 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode()),
     );
     let enrolled_in = finalized_at(&laptop, enrolled) / short_epochs::BLOCKS_PER_EPOCH;
+    assert_eq!(
+        laptop.device_voter(&listed_key(&phone_key)).unwrap(),
+        Some(enrollment.key)
+    );
     // The key counts from the next epoch: a handover within this one is refused.
     if (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH == enrolled_in {
         assert!(matches!(

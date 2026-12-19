@@ -164,7 +164,7 @@ agree on versions for every Commonware crate they share.
 
 ```sh
 jq -es --arg rev "$COMMONWARE_REV" '
-  def expected: "git+https://github.com/iverc/commonware-upstream?rev=" + $rev + "#" + $rev;
+  def expected: "git+https://github.com/sourcenetwork/commonware?rev=" + $rev + "#" + $rev;
   map([.packages[] | select(.name | startswith("commonware-"))]) as $graphs
   | ($rev | test("^[0-9a-f]{40}$"))
     and ($graphs | length == 3)

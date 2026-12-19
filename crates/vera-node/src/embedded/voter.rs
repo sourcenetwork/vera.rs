@@ -6,7 +6,7 @@
 //! for approval.
 
 use vera_domain::PublicKey;
-use vera_modules::vera::devices::DeviceVoterEnrollment;
+use vera_modules::vera::devices::{DeviceVoterEnrollment, DeviceVoterKey};
 
 use super::{EmbedError, EmbeddedNode};
 use crate::{Mldsa65ActivationPin, SoloError, TermRefusal, home_genesis::HomeGenesis};
@@ -41,6 +41,16 @@ impl EmbeddedNode {
         )
         .map_err(|error| EmbedError::Stopped(format!("{error:#}")))?;
         Ok(holders.terms().clone())
+    }
+
+    /// The finalized voter key for the current admission, including a key
+    /// awaiting activation. Use `successor_voter` to decide eligibility at a cut.
+    pub fn device_voter(&self, device: &[u8; 32]) -> Result<Option<DeviceVoterKey>, EmbedError> {
+        self.running()?;
+        self.node
+            .roster
+            .voter(device)
+            .ok_or(EmbedError::DeviceListUnread)
     }
 
     /// This device's voter key enrollment, for the account key to approve

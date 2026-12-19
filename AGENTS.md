@@ -988,7 +988,7 @@ the device's Ed25519 `ReaderPossessionScope` signature over genesis,
 namespace, admission and key digest, refused as `InvalidProof` otherwise
 (docs/sealed-bulletin.md).
 
-The 0.3 candidate pins `iverc/commonware-upstream` at revision
+The 0.3 candidate pins `sourcenetwork/commonware` at revision
 `d7c10151`. It retains the epoch-specific Glue and certificate handling
 and includes runtime shutdown, SIMD CRC and test registration fixes
 through upstream #6223 plus the Merkle ancestor fix from #5963.
