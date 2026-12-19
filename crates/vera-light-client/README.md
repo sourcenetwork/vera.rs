@@ -85,6 +85,12 @@ The default freshness policy permits revisions less than 30 seconds old and at m
 may configure stricter age and clock-skew bounds. Arbitrary historical native record
 reads are not provided.
 
+Use `wss://` for remote header subscriptions. Native `HttpWsTransport` validates
+the server certificate with the platform verifier and prefers X25519MLKEM768
+when the server supports it. This allows classical TLS peers too. For a private
+CA, `with_header_roots` replaces the trust roots for header subscriptions only.
+Browser clients use the browser's TLS implementation.
+
 Header synchronization uses `vera_subscribeHeaders` and accepts `vera_header`
 notifications only for the acknowledged subscription ID. The acknowledgement
 must arrive within ten seconds. Notifications still require independent finality

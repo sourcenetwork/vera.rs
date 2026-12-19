@@ -366,17 +366,42 @@ pub(crate) fn subscribe_request() -> serde_json::Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn websocket_headers(
     ws_url: &str,
+    roots: Option<std::sync::Arc<rustls::RootCertStore>>,
 ) -> Result<crate::transport::HeaderStream, TransportError> {
     use futures::SinkExt as _;
     use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+    let request = ws_url
+        .into_client_request()
+        .map_err(|error| TransportError::context("connecting to Vera WebSocket", error))?;
+    let connector = if request.uri().scheme_str() == Some("wss") {
+        // Feature unification can enable multiple providers in embedding applications.
+        let builder = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(TransportError::other)?;
+        let tls = match roots {
+            Some(roots) => builder.with_root_certificates(roots),
+            None => builder
+                .with_platform_verifier()
+                .map_err(TransportError::other)?,
+        }
+        .with_no_client_auth();
+        Some(tokio_tungstenite::Connector::Rustls(tls.into()))
+    } else {
+        None
+    };
     let config = WebSocketConfig::default()
         .max_message_size(Some(HEADER_MESSAGE_BYTES))
         .max_frame_size(Some(HEADER_MESSAGE_BYTES))
         .max_write_buffer_size(256 << 10);
     let (mut ws, _) = tokio::time::timeout(
         crate::transport::TRANSPORT_DEADLINE,
-        tokio_tungstenite::connect_async_with_config(ws_url, Some(config), false),
+        tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, connector),
     )
     .await
     .map_err(|elapsed| TransportError::context("header WebSocket connection timeout", elapsed))?

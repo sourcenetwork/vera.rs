@@ -137,6 +137,7 @@ pub struct HttpWsTransport {
     client: reqwest::Client,
     rpc_url: String,
     ws_url: Option<String>,
+    header_roots: Option<std::sync::Arc<rustls::RootCertStore>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -147,6 +148,13 @@ impl HttpWsTransport {
             ws_url: Some(ws_url.to_string()),
             ..Self::calls_only(rpc_url)?
         })
+    }
+
+    /// Replace platform trust roots for secure header subscriptions only.
+    /// HTTPS calls continue to use the platform verifier.
+    pub fn with_header_roots(mut self, roots: rustls::RootCertStore) -> Self {
+        self.header_roots = Some(std::sync::Arc::new(roots));
+        self
     }
 
     /// A transport for calls alone; subscribing to headers fails.
@@ -162,6 +170,7 @@ impl HttpWsTransport {
             client,
             rpc_url: rpc_url.to_string(),
             ws_url: None,
+            header_roots: None,
         }
     }
 
@@ -169,6 +178,7 @@ impl HttpWsTransport {
         Self {
             client: reqwest::Client::new(),
             rpc_url: String::new(),
+            header_roots: None,
             ws_url: Some(ws_url.to_string()),
         }
     }
@@ -191,7 +201,7 @@ impl AcpTransport for HttpWsTransport {
                 .ws_url
                 .as_deref()
                 .ok_or_else(|| TransportError::other("transport has no header endpoint"))?;
-            crate::header_sync::websocket_headers(ws_url).await
+            crate::header_sync::websocket_headers(ws_url, self.header_roots.clone()).await
         }
         .boxed()
     }
