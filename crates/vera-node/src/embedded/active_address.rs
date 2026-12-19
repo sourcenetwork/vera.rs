@@ -25,6 +25,13 @@ impl EmbeddedNode {
         self.node.term.active_address()
     }
 
+    /// Wait for a verified announcement, including one already received.
+    /// A backup may receive the configured address without a change of address.
+    /// Like [`Self::active_moved`], this stays pending on an active device.
+    pub async fn wait_for_active_address(&self) -> SocketAddr {
+        self.node.term.active_moved(None).await
+    }
+
     /// Resolves once the active device has announced an address other than
     /// `known`, with that address. The host passes the address it holds for
     /// the active device and stores the one it gets.
