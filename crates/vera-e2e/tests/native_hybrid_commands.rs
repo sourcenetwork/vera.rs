@@ -1326,7 +1326,7 @@ async fn recover_mldsa65_snapshot(
         } else {
             2
         };
-        let target_height = catch_up_epoch * epoch_length + target_offset;
+        let mut target_height = catch_up_epoch * epoch_length + target_offset;
         let boundary_proof = cluster
             .node(node_index)
             .data_dir
@@ -1404,6 +1404,36 @@ async fn recover_mldsa65_snapshot(
                 .await
                 .unwrap();
             assert_eq!(transport.epoch(), catch_up_epoch);
+            if force_late_snapshot {
+                // Advance to the next ceremony after staging evidence for the
+                // selected recovery epoch. The restarted process must follow
+                // the newer authenticated committee while discovering its
+                // snapshot floor; opening its old completed-sync marker would
+                // strand it without a fresh snapshot.
+                let newer_epoch = catch_up_epoch + 1;
+                target_height = newer_epoch * epoch_length + target_offset;
+                tokio::time::timeout(deadline, async {
+                    loop {
+                        let mut reached = true;
+                        for survivor in &survivors {
+                            reached &= survivor.block_number().await.unwrap() >= target_height;
+                        }
+                        if reached {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect(
+                    "all survivors must finalize in a committee the backup has not verified yet",
+                );
+                assert!(
+                    !evidence_dir
+                        .join(format!("epoch-{newer_epoch:020}.json"))
+                        .exists()
+                );
+            }
             cluster.restart_node(node_index).unwrap();
             cluster.wait_ready(deadline).await.unwrap();
             assert_ne!(cluster.node(node_index).process.id(), Some(pid));
@@ -1415,14 +1445,15 @@ async fn recover_mldsa65_snapshot(
                 .unwrap()
                 .snapshot_revision
                 .expect("recovery must import an authenticated snapshot");
-            let first_expected_height = catch_up_epoch * epoch_length;
+            let expected_epoch = target_height / epoch_length;
+            let first_expected_height = expected_epoch * epoch_length;
             eprintln!(
                 "snapshot_rejoin_floor paused_height={paused_at} observed_height={latest_at_pause} \
                  target_height={target_height} snapshot_height={snapshot}"
             );
             assert!(
                 snapshot >= first_expected_height,
-                "imported snapshot at {snapshot}; expected epoch {catch_up_epoch} or later \
+                "imported snapshot at {snapshot}; expected epoch {expected_epoch} or later \
                  (height {first_expected_height})"
             );
             let epocher = FixedEpocher::new(anchor.epoch_length);

@@ -971,6 +971,26 @@ pub async fn run_node_with_options(
     let mut probe_artifact = None;
     let our_epoch = history.head_height() / blocks_per_epoch;
     let certified_rejoin = verified_epoch.is_some_and(|epoch| rejoin::stranded(our_epoch, epoch));
+    let must_rejoin = certified_rejoin && !genesis.is_home();
+    if must_rejoin && !snapshot_sync {
+        // An authenticated committee already proves this validator is stranded.
+        // Peer discovery can lag behind a new committee; start the snapshot
+        // path now so its live archive verification runs during the probe.
+        tracing::warn!(
+            our_epoch,
+            ?verified_epoch,
+            "durable state predates the certified committee; re-arming state sync"
+        );
+        drop(plan);
+        rejoin::reset_sync_bookkeeping(&config.data_dir)?;
+        plan = SyncPlan::init(
+            stateful_startup.child("plan"),
+            PARTITION_PREFIX,
+            certificate_codec.clone(),
+        )
+        .await;
+        snapshot_sync = true;
+    }
     // A home's backup certifies the later committees from the evidence the
     // device it follows sends first, and takes only a floor that evidence
     // covers and that device signed as the holder of the newest term it knows.
@@ -1107,6 +1127,11 @@ pub async fn run_node_with_options(
         None => None,
     };
     if let Some(artifact) = &probe_artifact {
+        let floor_epoch = artifact.floor.proposal.round.epoch().get();
+        anyhow::ensure!(
+            !must_rejoin || rejoin::stranded(our_epoch, floor_epoch),
+            "certified committee requires rejoin, but the selected snapshot floor is too old; restart to discover a current floor"
+        );
         #[cfg(feature = "fault-injection")]
         {
             let pause = config.data_dir.join("snapshot-probe-pause");
@@ -1352,7 +1377,7 @@ pub async fn run_node_with_options(
                 .spawn(move |_| crate::transport_cutoff::run(read, report)),
         );
     }
-    if let Some(height) = completed_sync_height {
+    if !snapshot_sync && let Some(height) = completed_sync_height {
         node_state.set_snapshot_revision(height.get());
     }
     let (headers_tx, _) = ::tokio::sync::broadcast::channel(64);
