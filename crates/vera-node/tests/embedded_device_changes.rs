@@ -2,10 +2,10 @@
 
 #[path = "support/device_terms.rs"]
 mod device_terms;
-#[expect(dead_code, reason = "these tests take over without a handover")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -30,7 +30,7 @@ const AWAKE: Duration = Duration::from_secs(2);
 
 fn three(
     directories: &[tempfile::TempDir; 3],
-    dealt: &vera_node::SoloDeployment,
+    dealt: &short_epochs::Home,
     freshness: Duration,
 ) -> [devices::Paired; 3] {
     devices::devices(
@@ -120,7 +120,7 @@ fn a_device_key_approves_no_administrative_request() {
 fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_712;
-    let dealt = short_epochs::deployment(chain_id, 312);
+    let dealt = short_epochs::deployment_listing(chain_id, 312, 3);
     let [first, second, third] = three(&directories, &dealt, WINDOW);
     let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
     let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
@@ -162,7 +162,7 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
         ],
     );
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), certificate)),
+        block_on(phone.take_over(certificate)),
         Err(EmbedError::Term(TermRefusal::Certificate(TermError::Device(device))))
             if device.0 == listed_key(&third.key.public_key())
     ));
@@ -174,7 +174,7 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
         Err(EmbedError::Term(TermRefusal::NotAtCut { .. }))
     ));
     assert_eq!(phone.term(), 0);
-    block_on(phone.take_over(dealt.keys().clone(), certify(change))).unwrap();
+    block_on(phone.take_over(certify(change))).unwrap();
     assert_eq!(phone.term(), 1);
     block_on(tablet.stop()).unwrap();
     block_on(phone.stop()).unwrap();
@@ -184,7 +184,7 @@ fn a_device_removed_at_or_below_the_cut_approves_no_term_change() {
 fn a_removal_above_the_cut_contests_the_takeover_until_the_account_key_settles_it() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let chain_id = 9_713;
-    let dealt = short_epochs::deployment(chain_id, 313);
+    let dealt = short_epochs::deployment_listing(chain_id, 313, 3);
     let [first, second, third] = three(&directories, &dealt, AWAKE);
     let keys = [&second, &third].map(|device| device.key.public_key());
     let settings = [second.backup, third.backup];
@@ -226,7 +226,7 @@ fn a_removal_above_the_cut_contests_the_takeover_until_the_account_key_settles_i
 
     // The taker never saw the removal: at the cut both approvers are listed.
     let mut phone = block_on(EmbeddedNode::start(settings[taker].clone())).unwrap();
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     let after = finalize_a_write(&phone, &signer);
 
     // The device that finalized the removal does not accept the approval of

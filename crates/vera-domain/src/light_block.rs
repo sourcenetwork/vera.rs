@@ -1,4 +1,4 @@
-//! Self-contained BLS light blocks and standalone finality verification.
+//! Canonical light-block artifacts and standalone finality verification.
 
 use alloy_primitives::{B256, keccak256};
 use bytes::BufMut;
@@ -28,6 +28,22 @@ pub use artifacts::FinalizedArtifacts;
 
 mod trust;
 pub use trust::FinalityTrust;
+
+#[cfg(feature = "post-quantum")]
+mod home;
+#[cfg(feature = "post-quantum")]
+pub use home::{HOME_SIGNATURE_BYTES, MAX_HOME_VOTERS};
+#[cfg(feature = "post-quantum")]
+mod home_terms;
+#[cfg(feature = "post-quantum")]
+pub use home_terms::{HomeStanding, HomeTerms};
+#[cfg(feature = "post-quantum")]
+mod mldsa;
+#[cfg(feature = "post-quantum")]
+pub use mldsa::{
+    HomeSigner, Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust,
+    Mldsa65TransitionTrust, verify_before_mldsa65_activation,
+};
 
 /// Simplex namespace shared with validator nodes.
 pub const LIGHT_BLOCK_NAMESPACE: &[u8] = b"_COMMONWARE_VERA_SIMPLEX";
@@ -137,9 +153,9 @@ pub struct LightBlock {
         deserialize_with = "read_descendants"
     )]
     pub descendants: Vec<String>,
-    /// Canonical encoded `Finalization<LightConsensusScheme, ConsensusDigest>`.
+    /// Canonical Simplex finalization for the certified epoch.
     pub finalization: String,
-    /// Canonical encoded [`EpochMaterial`].
+    /// Canonical encoded [`EpochMaterial`] for BLS finality, empty for a pinned ML-DSA epoch.
     pub epoch_material: String,
 }
 
@@ -290,9 +306,67 @@ pub enum LightBlockError {
     /// The response names a different consensus identity from the trusted deployment.
     #[error("light block consensus key does not match the trusted key")]
     UntrustedConsensusKey,
-    /// The aggregate threshold finalization certificate is invalid.
-    #[error("BLS threshold finalization certificate verification failed")]
+    /// The finalization certificate is invalid.
+    #[error("finalization certificate verification failed")]
     InvalidCertificate,
+    /// A home's block was finalized by a device other than its term's holder.
+    #[error("block of term {term} was finalized by a device that does not hold the term")]
+    NotTermHolder {
+        /// Term of the certified block.
+        term: u64,
+    },
+    /// A home's block is in a term above the newest whose certificate the verifier holds.
+    #[error("block of term {term} has no verified certificate; term {certified} is certified")]
+    TermNotCertified {
+        /// Term of the certified block.
+        term: u64,
+        /// The newest term the verifier holds.
+        certified: u64,
+    },
+    /// A home's block carries a term at or below the cut that term starts above.
+    #[error("block {height} of term {term} is not above the term's cut at {cut}")]
+    TermBelowCut {
+        /// Term of the certified block.
+        term: u64,
+        /// Height of the certified block.
+        height: u64,
+        /// Height of the term's cut.
+        cut: u64,
+    },
+    /// A home's block lies above the cut of a later term, which voids it.
+    #[error("block {height} of term {term} is above the cut at {cut} of term {voided_by}")]
+    VoidedTerm {
+        /// Term of the certified block.
+        term: u64,
+        /// Height of the certified block.
+        height: u64,
+        /// The later term whose cut the block lies above.
+        voided_by: u64,
+        /// Height of that term's cut.
+        cut: u64,
+    },
+    /// A home's changed committee is certified in a term whose holder the verifier does not know.
+    #[error("the holder of term {term}, which certifies a changed committee, is not known")]
+    TermHolderUnknown {
+        /// Term of the certifying block.
+        term: u64,
+    },
+    /// A successor committee names another signature scheme than its predecessor.
+    #[error("a successor committee does not change the signature scheme")]
+    SchemeChange,
+    /// There is no trusted committee for the epoch of the certified block.
+    #[error("no trusted finality committee for epoch {0}")]
+    UntrustedFinalityEpoch(u64),
+    /// The block claims an epoch that disagrees with the trusted genesis schedule.
+    #[error("block {height} is in epoch {expected}, but claims epoch {actual}")]
+    EpochAtHeight {
+        /// Height of the inconsistent block.
+        height: u64,
+        /// Epoch selected by the deployment's fixed schedule.
+        expected: u64,
+        /// Epoch encoded by the block.
+        actual: u64,
+    },
 }
 
 impl From<CodecError> for LightBlockError {
@@ -360,6 +434,14 @@ pub fn verify_finalized_block(
     verify_finalized_block_unless(light, trusted_key, |_, _, _| false).map(|(block, _)| block)
 }
 
+/// Decode a light block's canonical block and check its hash and displayed
+/// fields, without verifying its certificate: for a caller that
+/// authenticates the block by its identifier through other evidence, such
+/// as an anchor that names it.
+pub fn decode_light_block_unverified(light: &LightBlock) -> Result<Block, LightBlockError> {
+    decode_light_block(light).map(|(block, _, _)| block)
+}
+
 /// Validate a light block like [`verify_finalized_block`], skipping the
 /// certificate check when `established` says the block with this hash, and
 /// the artifacts it is served with, are ones whose finality the caller has
@@ -376,6 +458,16 @@ pub fn verify_finalized_block_unless(
     trusted_key: &ConsensusPublicKey,
     established: impl FnOnce(&Block, B256, &FinalizedArtifacts) -> bool,
 ) -> Result<(Block, B256), LightBlockError> {
+    let (block, block_hash, artifacts) = decode_light_block(light)?;
+    if !established(&block, block_hash, &artifacts) {
+        verify_certified(&block, block_hash, &artifacts, trusted_key)?;
+    }
+    Ok((block, block_hash))
+}
+
+fn decode_light_block(
+    light: &LightBlock,
+) -> Result<(Block, B256, FinalizedArtifacts), LightBlockError> {
     let artifacts = light.artifacts()?;
     let block_hash = decode_b256("block_hash", &light.block_hash)?;
     if keccak256(&artifacts.block) != block_hash {
@@ -404,10 +496,7 @@ pub fn verify_finalized_block_unless(
     if let Some((_, field)) = checks.into_iter().find(|(matches, _)| !matches) {
         return Err(LightBlockError::BlockFieldMismatch(field));
     }
-    if !established(&block, block_hash, &artifacts) {
-        verify_certified(&block, block_hash, &artifacts, trusted_key)?;
-    }
-    Ok((block, block_hash))
+    Ok((block, block_hash, artifacts))
 }
 
 /// Verify canonical finality artifacts and return the requested block with its identifier.
@@ -431,6 +520,15 @@ fn verify_certified(
     artifacts: &FinalizedArtifacts,
     trusted_key: &ConsensusPublicKey,
 ) -> Result<(), LightBlockError> {
+    let target = CertificationTarget::from_ancestry(block, block_hash, &artifacts.descendants)?;
+    verify_bls_certificate(&target, artifacts, trusted_key)
+}
+
+fn verify_bls_certificate(
+    target: &CertificationTarget,
+    artifacts: &FinalizedArtifacts,
+    trusted_key: &ConsensusPublicKey,
+) -> Result<(), LightBlockError> {
     let material = EpochMaterial::decode_bounded(&artifacts.epoch_material)?;
     if material.participants.is_empty()
         || material.sharing.total().get() as usize != material.participants.len()
@@ -444,41 +542,9 @@ fn verify_certified(
         return Err(LightBlockError::UntrustedConsensusKey);
     }
 
-    let mut certified_epoch_end = is_epoch_end(block);
-    let mut certified_context = block.context.clone();
-    let mut certified_height = block.height;
-    let mut certified_hash = block_hash;
-    for bytes in &artifacts.descendants {
-        let descendant = decode_block(bytes)?;
-        if descendant.parent.0 != certified_hash
-            || certified_height.checked_add(1) != Some(descendant.height)
-        {
-            return Err(LightBlockError::AncestryMismatch);
-        }
-        certified_hash = keccak256(bytes);
-        certified_height = descendant.height;
-        certified_epoch_end = is_epoch_end(&descendant);
-        certified_context = descendant.context;
-    }
-    let expected = Proposal::new(
-        certified_context.round,
-        certified_context.parent.0,
-        Sha256::hash(&[certified_hash.as_slice()]),
-    );
     let finalization: Finalization<LightConsensusScheme, ConsensusDigest> =
         Finalization::decode(commonware_codec::Copying(artifacts.finalization.as_slice()))?;
-    // Commonware may re-propose the same epoch-ending block in a later view.
-    // Its signed payload remains the digest of the original canonical block.
-    let proposal = &finalization.proposal;
-    let reproposal = certified_epoch_end
-        && proposal.payload == expected.payload
-        && proposal.round.epoch() == expected.round.epoch()
-        && proposal.round.view() > expected.round.view()
-        && proposal.parent >= expected.round.view()
-        && proposal.parent < proposal.round.view();
-    if *proposal != expected && !reproposal {
-        return Err(LightBlockError::ProposalMismatch);
-    }
+    target.bind_proposal(&finalization.proposal)?;
 
     let verifier = LightConsensusScheme::certificate_verifier(LIGHT_BLOCK_NAMESPACE, *trusted_key);
     // The vote and seed signatures are checked as one random combination, which
@@ -488,6 +554,83 @@ fn verify_certified(
         return Err(LightBlockError::InvalidCertificate);
     }
     Ok(())
+}
+
+// The certified block can be a descendant of the requested revision.
+// The descendant's block context determines which epoch's trust can verify
+// the proof. The certificate itself cannot choose that epoch.
+struct CertificationTarget {
+    proposal: Proposal<ConsensusDigest>,
+    epoch_end: bool,
+    #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
+    term: u64,
+    #[cfg_attr(not(feature = "post-quantum"), allow(dead_code))]
+    height: u64,
+}
+
+impl CertificationTarget {
+    fn from_ancestry(
+        block: &Block,
+        block_hash: B256,
+        descendants: &[Vec<u8>],
+    ) -> Result<Self, LightBlockError> {
+        Self::from_checked_ancestry(block, block_hash, descendants, |_| Ok(()))
+    }
+
+    fn from_checked_ancestry(
+        block: &Block,
+        block_hash: B256,
+        descendants: &[Vec<u8>],
+        mut validate: impl FnMut(&Block) -> Result<(), LightBlockError>,
+    ) -> Result<Self, LightBlockError> {
+        validate(block)?;
+        let mut certified_epoch_end = is_epoch_end(block);
+        let mut certified_context = block.context.clone();
+        let mut certified_height = block.height;
+        let mut certified_hash = block_hash;
+        let mut certified_term = block.term;
+        for bytes in descendants {
+            let descendant = decode_block(bytes)?;
+            if descendant.parent.0 != certified_hash
+                || certified_height.checked_add(1) != Some(descendant.height)
+            {
+                return Err(LightBlockError::AncestryMismatch);
+            }
+            validate(&descendant)?;
+            certified_hash = keccak256(bytes);
+            certified_height = descendant.height;
+            certified_epoch_end = is_epoch_end(&descendant);
+            certified_term = descendant.term;
+            certified_context = descendant.context;
+        }
+        let proposal = Proposal::new(
+            certified_context.round,
+            certified_context.parent.0,
+            Sha256::hash(&[certified_hash.as_slice()]),
+        );
+        Ok(Self {
+            proposal,
+            epoch_end: certified_epoch_end,
+            term: certified_term,
+            height: certified_height,
+        })
+    }
+
+    fn bind_proposal(&self, proposal: &Proposal<ConsensusDigest>) -> Result<(), LightBlockError> {
+        let expected = &self.proposal;
+        // An epoch-ending block may be re-proposed in a later view while
+        // the payload remains the digest of the original canonical block.
+        let reproposal = self.epoch_end
+            && proposal.payload == expected.payload
+            && proposal.round.epoch() == expected.round.epoch()
+            && proposal.round.view() > expected.round.view()
+            && proposal.parent >= expected.round.view()
+            && proposal.parent < proposal.round.view();
+        if proposal != expected && !reproposal {
+            return Err(LightBlockError::ProposalMismatch);
+        }
+        Ok(())
+    }
 }
 
 fn is_epoch_end(block: &Block) -> bool {

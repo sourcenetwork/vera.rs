@@ -64,11 +64,10 @@ impl Source for MeasuredSource {
     }
 }
 
-fn destination(context: &tokio::Context) -> VariableConfig<index::KeyPrefix, LogCodec, Sequential> {
+fn destination(context: &tokio::Context) -> Config<index::KeyPrefix, LogCodec, Sequential> {
     let mut cfg = config(context);
-    cfg.merkle_config.journal_partition = "replica-mmr".into();
-    cfg.merkle_config.metadata_partition = "replica-mmr-meta".into();
-    cfg.journal_config.partition = "replica-log".into();
+    cfg.merkle.partition = "replica-mmr-meta".into();
+    cfg.log.partition = "replica-log".into();
     cfg.grafted_metadata_partition = "replica-graft".into();
     cfg
 }

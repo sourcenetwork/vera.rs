@@ -6,9 +6,12 @@ blocks; it does not run a Vera node.
 
 ## Installation
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
-vera-modules = "0.2.1"
+vera-modules = "0.3.0"
 ```
 
 See the [API documentation](https://docs.rs/vera-modules) and

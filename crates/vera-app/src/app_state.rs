@@ -1,7 +1,8 @@
 use commonware_glue::stateful::db::DatabaseSet;
 use vera_backend::Ctx;
-use vera_domain::{Block, DbTarget, Tx};
+use vera_domain::{Block, DbTarget, ModuleId, Tx};
 use vera_executor::{BlockContext, ExecutionOutcome, ExecutionReceipt, VeraExecutor};
+use vera_permission::RecordProof;
 
 use crate::{AppError, ordered_state::OrderedState};
 
@@ -34,6 +35,17 @@ pub trait ApplicationState: DatabaseSet<Ctx> + Clone + Send + Sync + 'static {
     ) -> Self::Merkleized;
     /// Receipts produced by this proposal's execution or verified replay.
     fn receipts(batches: &Self::Merkleized) -> &[ExecutionReceipt];
+    /// Prove records against the freshly applied module root.
+    fn finalized_records(
+        _readers: Self::Readers,
+        _block: &Block,
+        _requests: Vec<(ModuleId, Vec<u8>)>,
+    ) -> impl Future<Output = Result<Vec<RecordProof>, AppError>> + Send {
+        std::future::ready(Err(AppError::State(
+            vera_backend::BackendError::NotInitialized,
+        )))
+    }
+
     /// Execute and seal one proposal against its parent's isolated batches.
     fn execute(
         executor: &VeraExecutor,
@@ -57,6 +69,32 @@ impl ApplicationState for OrderedState {
             .receipts
             .as_deref()
             .expect("sealed application execution must carry its receipts")
+    }
+
+    async fn finalized_records(
+        readers: Self::Readers,
+        block: &Block,
+        requests: Vec<(ModuleId, Vec<u8>)>,
+    ) -> Result<Vec<RecordProof>, AppError> {
+        let (acp, bulletin, vera, identities) = futures::join!(
+            readers.0.read(),
+            readers.1.read(),
+            readers.2.read(),
+            readers.3.read(),
+        );
+        let mut records = Vec::with_capacity(requests.len());
+        for (module, key) in requests {
+            records.push(
+                vera_backend::native::record_proof_at(
+                    [&acp, &bulletin, &vera, &identities],
+                    block.module_state_root,
+                    module,
+                    &key,
+                )
+                .await?,
+            );
+        }
+        Ok(records)
     }
 
     fn accepts(block: &Block) -> bool {

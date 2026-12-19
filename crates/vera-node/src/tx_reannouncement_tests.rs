@@ -18,6 +18,7 @@ enum Delivery {
 
 #[derive(Default)]
 struct Observations {
+    limited_until: VecDeque<SystemTime>,
     outcomes: VecDeque<Delivery>,
     attempts: Vec<Vec<u8>>,
     delivered: Vec<Vec<u8>>,
@@ -27,19 +28,22 @@ struct Observations {
 struct MockSender(Arc<parking_lot::Mutex<Observations>>);
 
 impl LimitedSender for MockSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
     type Checked<'a> = Self;
 
-    fn check(&mut self, recipients: Recipients<Self::PublicKey>) -> Result<Self, SystemTime> {
+    fn check(&mut self, recipients: Recipients<Self::Name>) -> Result<Self, SystemTime> {
         assert!(matches!(recipients, Recipients::All));
+        if let Some(deadline) = self.0.lock().limited_until.pop_front() {
+            return Err(deadline);
+        }
         Ok(self.clone())
     }
 }
 
 impl CheckedSender for MockSender {
-    type PublicKey = ed25519::PublicKey;
+    type Name = ed25519::PublicKey;
 
-    fn recipients(&self) -> Vec<Self::PublicKey> {
+    fn recipients(&self) -> Vec<Self::Name> {
         vec![ed25519::PrivateKey::from_seed(1).public_key()]
     }
 
@@ -75,7 +79,8 @@ fn dropped_and_peer_rejected_initial_delivery_remains_retryable() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(tx.id(), tx.clone()).await;
@@ -112,7 +117,8 @@ fn peer_transactions_and_pruned_local_entries_are_not_reannounced() {
             context.child("tx_clock"),
             pool.clone(),
             Arc::new(OnceLock::new()),
-            1,
+            vera_executor::ExecutionConfig::new(1),
+            None,
             sender.clone(),
         );
         gossip.forward(local.id(), local.clone()).await;
@@ -133,5 +139,65 @@ fn peer_transactions_and_pruned_local_entries_are_not_reannounced() {
         gossip.reannounce().await;
         assert_eq!(sender.0.lock().attempts, vec![vec![4], vec![6]]);
         pool.prune(&[cancelled.id()]);
+    });
+}
+
+#[test]
+fn a_short_quota_wait_preserves_the_first_delivery() {
+    Runner::default().start(|context| async move {
+        let pool = InMemoryMempool::new();
+        let tx = Tx::new(vec![7].into());
+        assert!(pool.insert(tx.clone()));
+        let sender = MockSender::default();
+        let gossip = TxGossip::new(
+            context.child("tx_clock"),
+            pool.clone(),
+            Arc::new(OnceLock::new()),
+            vera_executor::ExecutionConfig::new(1),
+            None,
+            sender.clone(),
+        );
+        let ready = context.current() + Duration::from_millis(1);
+        sender.0.lock().limited_until.push_back(ready);
+        gossip.forward(tx.id(), tx.clone()).await;
+        assert!(context.current() >= ready);
+        assert_eq!(sender.0.lock().delivered, [vec![7]]);
+
+        let finalized = Tx::new(vec![8].into());
+        assert!(pool.insert(finalized.clone()));
+        let ready = context.current() + Duration::from_millis(1);
+        sender.0.lock().limited_until.push_back(ready);
+        let mut forwarding = Box::pin(gossip.forward(finalized.id(), finalized.clone()));
+        assert!(forwarding.as_mut().now_or_never().is_none());
+        pool.prune(&[finalized.id()]);
+        forwarding.await;
+        assert_eq!(sender.0.lock().attempts, [vec![7]]);
+    });
+}
+
+#[test]
+fn persistent_quota_pressure_falls_back_to_reannouncement() {
+    Runner::default().start(|context| async move {
+        let pool = InMemoryMempool::new();
+        let tx = Tx::new(vec![9].into());
+        assert!(pool.insert(tx.clone()));
+        let sender = MockSender::default();
+        let gossip = TxGossip::new(
+            context.child("tx_clock"),
+            pool.clone(),
+            Arc::new(OnceLock::new()),
+            vera_executor::ExecutionConfig::new(1),
+            None,
+            sender.clone(),
+        );
+        let first = context.current() + Duration::from_millis(1);
+        let second = first + Duration::from_millis(1);
+        sender.0.lock().limited_until.extend([first, second]);
+        gossip.forward(tx.id(), tx.clone()).await;
+        assert!(sender.0.lock().attempts.is_empty());
+        assert!(sender.0.lock().limited_until.is_empty());
+        context.sleep(Duration::from_secs(2)).await;
+        gossip.reannounce().await;
+        assert_eq!(sender.0.lock().delivered, [vec![9]]);
     });
 }

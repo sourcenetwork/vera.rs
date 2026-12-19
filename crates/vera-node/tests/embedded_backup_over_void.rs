@@ -1,9 +1,10 @@
 //! Starting a replaced device directly as a backup over blocks a later term voided.
 
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
-#[expect(dead_code, reason = "these tests keep keys in memory")]
 mod short_epochs;
 mod support;
 
@@ -110,7 +111,7 @@ fn a_replaced_device_started_as_a_backup_rewinds_above_the_cut_and_follows() {
     let certificate = certify(takeover_change(&phone));
     let cut = certificate.change.cut.height;
     assert!(cut < laptop_head);
-    block_on(phone.take_over(dealt.keys().clone(), certificate.clone())).unwrap();
+    block_on(phone.take_over(certificate.clone())).unwrap();
     let other = BlsSigner::new(82u64.into(), chain_id).unwrap();
     let after = finalize_a_write(&phone, &other);
     // The holder's blocks reach past every block the replaced device kept.

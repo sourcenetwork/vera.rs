@@ -106,6 +106,10 @@ class LinuxReleaseBundle(unittest.TestCase):
                     release.validate_notices_lockfile('b' * 64)
                 release.validate_notices_lockfile('a' * 64)
 
+    def test_repository_notices_match_cargo_lock(self):
+        lock = (release.ROOT / 'Cargo.lock').read_bytes()
+        release.validate_notices_lockfile(hashlib.sha256(lock).hexdigest())
+
     def test_notice_inventory_preserves_referenced_texts(self):
         notices = release.THIRD_PARTY_NOTICES.read_bytes()
         index, texts = notices.split(b'LICENSE AND NOTICE TEXTS\n========================\n\n', 1)

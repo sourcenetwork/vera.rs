@@ -13,10 +13,13 @@ mod error;
 mod launch;
 mod p2p_socket;
 mod role;
+mod route;
 mod rpc_socket;
 mod thread;
 mod thread_budget;
 mod thread_setup;
+mod transport_cut_offs;
+mod voter;
 
 use std::net::SocketAddr;
 
@@ -29,13 +32,14 @@ use vera_jsonrpc::LocalRpc;
 pub use config::EmbeddedConfig;
 pub use error::EmbedError;
 pub use role::{Backup, DeviceRole};
+use route::Route;
 use rpc_socket::RpcSocket;
 pub use thread_budget::ThreadBudget;
 pub use thread_setup::ThreadSetup;
 
 use crate::{
-    DiscardedSubmission, SoloDeployment, SoloError, SoloKeys, TermRefusal,
-    term::{Accept, TermRecord, device_id},
+    DiscardedSubmission, SoloError, TermRefusal,
+    term::{Accept, Authorization, TermRecord, device_id},
 };
 
 /// A running embedded node.
@@ -46,6 +50,18 @@ pub struct EmbeddedNode {
     genesis_id: B256,
     /// Set while a switch runs, and left set by one that failed or was dropped.
     interrupted: bool,
+}
+
+/// Query the followed device over the authenticated term channel.
+#[derive(Clone, Debug)]
+pub struct HolderHeadQuery(crate::term::TermControl);
+
+impl HolderHeadQuery {
+    /// Get the holder's finalized block identifier. The caller must separately
+    /// verify the finality proof and bound the wait for an answer.
+    pub async fn query(&self) -> Result<vera_domain::TermCut, TermRefusal> {
+        self.0.holder_head().await
+    }
 }
 
 impl EmbeddedNode {
@@ -85,6 +101,12 @@ impl EmbeddedNode {
             genesis_id,
             interrupted: false,
         })
+    }
+
+    /// Obtain a query handle that does not keep the node running.
+    #[must_use]
+    pub fn holder_head_query(&self) -> HolderHeadQuery {
+        HolderHeadQuery(self.node.term.clone())
     }
 
     /// The node's methods, callable without a socket.
@@ -143,22 +165,10 @@ impl EmbeddedNode {
         &self.node.identity
     }
 
-    /// The deployment's genesis record and current key material, as
-    /// [`EmbeddedConfig::adopt`] accepts them on another device.
-    ///
-    /// The result lets its holder finalize blocks for the deployment. It
-    /// carries no state, and nothing prevents two devices from running it at
-    /// once, which forks the deployment. See `docs/embedded-node.md`.
-    ///
-    /// A backup holds no key material and fails with [`SoloError::Incomplete`].
-    pub fn export(&self) -> Result<SoloDeployment, SoloError> {
-        if self.node.backup {
-            return Err(SoloError::Incomplete("a backup holds no key material"));
-        }
-        self.node.deployment.as_ref().map_or_else(
-            || crate::solo::export_solo(&self.node.data_dir),
-            |deployment| Ok(deployment.clone()),
-        )
+    /// Whether this node was launched in the backup role.
+    #[must_use]
+    pub const fn is_backup(&self) -> bool {
+        self.node.backup
     }
 
     /// Undo a handover that a node announced in `config`'s directory before
@@ -182,9 +192,9 @@ impl EmbeddedNode {
             .ok_or(TermRefusal::NotConfigured)?;
         let mut record = TermRecord::load(&config.data_dir)?;
         if let Some(certificate) = record.deciding()
-            && certificate.change.holder != this
+            && certificate.change().holder != this
         {
-            return Err(TermRefusal::Superseded(Box::new(certificate.clone())).into());
+            return Err(certificate.superseded().into());
         }
         // The device is still the holder of its term, also if it started to
         // follow the successor meanwhile. If the successor did take over, the
@@ -217,10 +227,17 @@ impl EmbeddedNode {
     /// The node holds back new proposals, waits for the blocks it proposed
     /// to finalize, and asks the successor to confirm it holds the last of
     /// them. That block is the change's cut, so the switch loses nothing. The
-    /// host has the operator policy approve the change, or this device and
-    /// another listed one ([`Self::approve_term`]), and gives the
+    /// host has the operator policy approve the change, or a majority of the
+    /// listed devices, [`Self::term_approvals_required`] of them
+    /// ([`Self::approve_term`]): with more than three devices listed, this
+    /// device and the successor are not enough. It gives the
     /// certificate to the successor, which calls [`Self::take_over`], and to
     /// this node, which follows with [`Self::follow`].
+    ///
+    /// The successor votes under its own voter key, so the committee of the
+    /// epoch after the cut must list it: a device enrolled during an epoch
+    /// is refused with [`TermRefusal::NotListed`], naming the epoch, and this
+    /// device proposes again.
     ///
     /// From here on this device proposes nothing, also after a restart,
     /// until it follows or [`Self::resume`] undoes the announcement. A
@@ -229,7 +246,12 @@ impl EmbeddedNode {
     /// [`TermRefusal::SuccessorNotCurrent`] and the device stays active.
     pub async fn hand_over(&self, successor: &PublicKey) -> Result<TermChange, EmbedError> {
         self.running()?;
-        Ok(self.node.term.hand_over(successor.clone()).await?)
+        let change = self.node.term.hand_over(successor.clone()).await?;
+        if let Err(refusal) = self.check_listed(successor, change.cut.height) {
+            self.node.term.resume().await?;
+            return Err(refusal.into());
+        }
+        Ok(change)
     }
 
     /// Undo [`Self::hand_over`] and propose again, for a handover whose
@@ -249,24 +271,36 @@ impl EmbeddedNode {
     ///
     /// Blocks the active device finalized and this device never received are
     /// above that cut and are lost to the switch. The host asks the user to
-    /// confirm before it has the change approved.
+    /// confirm before it has the change approved: by the operator policy, or
+    /// by a majority of the listed devices, [`Self::term_approvals_required`]
+    /// of them, the active device counted though it cannot answer. A minority
+    /// of the devices cut off from the others cannot take the deployment
+    /// over; the account key can.
     pub async fn takeover_change(&self) -> Result<TermChange, EmbedError> {
         self.running()?;
         Ok(self.node.term.offer().await?)
     }
 
-    /// Become the active device in the term `certificate` starts.
+    /// Become the active device in the term `authorization` starts.
     ///
-    /// The backup checks the certificate against the operator policy and the
-    /// device list in its own state, that it names this device, that its term is above every
-    /// term the device has seen, and that the device's newest block is the
-    /// cut. It then stops and starts again in place as the deployment's
-    /// validator with `keys`. A refusal leaves the backup running. Clones of
-    /// [`Self::rpc`] taken before the call end with it.
+    /// The authorization is a [`TermCertificate`] the operator policy approved
+    /// or, with the `post-quantum` feature, a
+    /// [`crate::HybridTermAuthorization`] a majority of the listed devices
+    /// approved. The backup checks it against the operator policy and the
+    /// device list in its own state, that it names this device, that its term
+    /// is above every term the device has seen, and that the device's newest
+    /// block is the cut. It also checks that the committee of the epoch after
+    /// the cut lists this device's own voter key: a key enrolled during an
+    /// epoch counts from the next one, and the call is refused with
+    /// [`TermRefusal::NotListed`], naming that epoch, before then. It then
+    /// stops and starts again in place as the deployment's validator, voting
+    /// under its own voter key from its first block. No key material moves:
+    /// the device holds no other device's key. A refusal leaves the backup
+    /// running. Clones of [`Self::rpc`] taken before the call end with it.
     ///
     /// An error after the certificate was accepted leaves the node stopped;
     /// the certificate is stored, and a start with
-    /// [`EmbeddedConfig::activated`] completes the switch.
+    /// [`EmbeddedConfig::validating`] completes the switch.
     ///
     /// The call may be dropped. Dropped before the certificate was accepted,
     /// the backup keeps running and the call is repeated. Dropped after, the
@@ -274,18 +308,35 @@ impl EmbeddedNode {
     /// fail with [`EmbedError::Interrupted`], and [`Self::stop`] joins it.
     pub async fn take_over(
         &mut self,
-        keys: SoloKeys,
-        certificate: TermCertificate,
+        authorization: impl Into<Authorization>,
     ) -> Result<(), EmbedError> {
-        self.running()?;
-        let config = self.node.config.activated(keys)?;
-        self.node.term.accept(certificate, Accept::TakeOver).await?;
-        self.restart(config).await
+        self.take_over_to(authorization.into(), None).await
     }
 
-    /// Follow the device that holds the term `certificate` starts.
+    async fn take_over_to(
+        &mut self,
+        authorization: Authorization,
+        route: Option<Route>,
+    ) -> Result<(), EmbedError> {
+        self.running()?;
+        self.check_listed(self.identity(), authorization.change().cut.height)?;
+        let config = self.node.config.validating();
+        self.node
+            .term
+            .accept(authorization, Accept::TakeOver)
+            .await?;
+        self.restart(config, route).await
+    }
+
+    /// The newest accepted term change, irrespective of its signature suite.
+    #[must_use]
+    pub fn accepted_term_change(&self) -> Option<TermChange> {
+        self.node.term.accepted_change()
+    }
+
+    /// Follow the device that holds the term `authorization` starts.
     ///
-    /// The node checks the certificate against the operator policy and the
+    /// The node checks the authorization, as [`Self::take_over`] does, against the operator policy and the
     /// device list in its own state, and that it names another of the
     /// account's devices that its state does not hold as removed at or below
     /// the certificate's cut; a holder the host gave no address for, or one
@@ -303,16 +354,24 @@ impl EmbeddedNode {
     /// Dropping the call does what dropping [`Self::take_over`] does.
     pub async fn follow(
         &mut self,
-        certificate: TermCertificate,
+        authorization: impl Into<Authorization>,
+    ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
+        self.follow_to(authorization.into(), None).await
+    }
+
+    async fn follow_to(
+        &mut self,
+        authorization: Authorization,
+        route: Option<Route>,
     ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
         self.running()?;
         if self.node.config.switching.is_none() {
             return Err(TermRefusal::NotConfigured.into());
         }
-        let holder = self.followed(&certificate)?;
+        let holder = self.followed(authorization.change())?;
         let config = self.node.config.following(&holder.key)?;
-        self.node.term.accept(certificate, Accept::Follow).await?;
-        self.restart(config).await?;
+        self.node.term.accept(authorization, Accept::Follow).await?;
+        self.restart(config, route).await?;
         self.discarded()
     }
 
@@ -320,8 +379,7 @@ impl EmbeddedNode {
     /// gave an address for it and state does not hold it as removed at or
     /// below the cut. A holder this device cannot switch with is refused as
     /// [`Self::hand_over`] refuses such a successor.
-    fn followed(&self, certificate: &TermCertificate) -> Result<crate::Device, TermRefusal> {
-        let change = &certificate.change;
+    fn followed(&self, change: &TermChange) -> Result<crate::Device, TermRefusal> {
         if let Some(holder) = self.node.roster.holder(change) {
             return Ok(holder);
         }
@@ -354,6 +412,45 @@ impl EmbeddedNode {
         Ok(crate::term::acknowledge(&self.node.data_dir)?)
     }
 
+    /// Cache this device's public transport proof at the certified cut before
+    /// reopening as a backup. The backup authenticates the proof on startup.
+    #[cfg(feature = "post-quantum")]
+    pub async fn cache_follow_transport(&self, change: &TermChange) -> Result<(), EmbedError> {
+        if self.node.config.transport.device.is_none() {
+            return Ok(());
+        }
+        let switching = self
+            .node
+            .config
+            .switching
+            .as_ref()
+            .ok_or(TermRefusal::NotConfigured)?;
+        let device = device_id(&switching.device_key.public_key());
+        let cache = async {
+            let mut evidence: vera_permission::HybridTermEvidence = self
+                .rpc
+                .request(
+                    "vera_getHybridTermEvidence",
+                    vec![serde_json::json!(change.cut), serde_json::json!([device])],
+                )
+                .await?;
+            let record = evidence.credentials.pop().ok_or_else(|| {
+                anyhow::anyhow!("certified cut returned no local device transport proof")
+            })?;
+            let response = vera_permission::RecordResponse {
+                revision: evidence.revision,
+                record,
+            };
+            let path = self.node.data_dir.join("device-transport-proof.json");
+            let bytes = serde_json::to_vec(&response)?;
+            vera_cli::write_durable(&path, &bytes)?;
+            Ok::<_, anyhow::Error>(())
+        };
+        cache.await.map_err(|error| {
+            EmbedError::Stopped(format!("caching transport at the certified cut: {error:#}"))
+        })
+    }
+
     /// Resolves when this active device learns that another device holds a
     /// later term, with that term's certificate.
     ///
@@ -382,7 +479,11 @@ impl EmbeddedNode {
     /// The node owns the thread it stops and the thread it starts before it
     /// waits for either, so a caller dropped during a wait leaves both to
     /// [`Self::stop`].
-    async fn restart(&mut self, config: EmbeddedConfig) -> Result<(), EmbedError> {
+    async fn restart(
+        &mut self,
+        config: EmbeddedConfig,
+        route: Option<Route>,
+    ) -> Result<(), EmbedError> {
         self.interrupted = true;
         let switch = Switch(self);
         switch.0.node.thread.halt().await?;
@@ -390,6 +491,18 @@ impl EmbeddedNode {
         let (node, mut ready) = launch::launch(config, rpc_socket)?;
         switch.0.node = node;
         switch.0.rpc = switch.0.node.thread.started(&mut ready).await?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(endpoint) = route {
+            let address = switch.0.rpc_addr();
+            switch
+                .0
+                .node
+                .term
+                .restore_rpc_route(endpoint, address)
+                .await?;
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = route;
         switch.0.interrupted = false;
         Ok(())
     }
@@ -449,9 +562,6 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
     if matches!(config.role, DeviceRole::Backup(_)) {
         return Ok(());
     }
-    if config.switching.is_some() && config.deployment.is_none() {
-        return Err(TermRefusal::KeysInFiles.into());
-    }
     if let Some(switching) = &config.switching
         && config.leader_timeout <= switching.answer_timeout
     {
@@ -464,7 +574,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         .switching
         .as_ref()
         .map(|switching| device_id(&switching.device_key.public_key()));
-    let named = |certificate: &TermCertificate| this == Some(certificate.change.holder);
+    let named = |certificate: &Authorization| this == Some(certificate.change().holder);
     // A takeover this device accepted is later than a handover it announced.
     if record.taking_over.as_ref().is_some_and(named) {
         return Ok(());
@@ -473,9 +583,7 @@ fn refuse_role(config: &EmbeddedConfig) -> Result<(), EmbedError> {
         return Err(TermRefusal::HandedOver(Box::new(change)).into());
     }
     match record.deciding() {
-        Some(certificate) if !named(certificate) => {
-            Err(TermRefusal::Superseded(Box::new(certificate.clone())).into())
-        }
+        Some(certificate) if !named(certificate) => Err(certificate.superseded().into()),
         _ if record.followed => Err(TermRefusal::NotCertified.into()),
         _ => Ok(()),
     }
@@ -495,6 +603,7 @@ mod tests {
 
     fn switching(directory: &std::path::Path) -> (EmbeddedConfig, B256) {
         let genesis = SoloGenesis {
+            sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {
                 threshold: 1,
@@ -507,8 +616,7 @@ mod tests {
             devices: Vec::new(),
         };
         let listen = "127.0.0.1:0".parse().unwrap();
-        let deployment = SoloDeployment::create(&genesis, listen).unwrap();
-        let mut config = EmbeddedConfig::adopt(directory, deployment, listen).unwrap();
+        let mut config = EmbeddedConfig::new(directory, genesis, listen);
         let key = DeviceKey::generate().unwrap();
         let this = device_id(&key.public_key());
         config.switching = Some(Switching::new(key, Vec::new()));
@@ -545,10 +653,13 @@ mod tests {
             refuse_role(&config),
             Err(EmbedError::Term(TermRefusal::HandedOver(_)))
         ));
-        record.taking_over = Some(certificate(2, this));
+        record.taking_over = Some(Authorization::Classical(certificate(2, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
-        record.taking_over = Some(certificate(2, B256::repeat_byte(8)));
+        record.taking_over = Some(Authorization::Classical(certificate(
+            2,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             refuse_role(&config),
@@ -575,13 +686,16 @@ mod tests {
         refuse_role(&config).unwrap();
         record.followed = false;
 
-        record.certificate = Some(certificate(1, B256::repeat_byte(8)));
+        record.certificate = Some(Authorization::Classical(certificate(
+            1,
+            B256::repeat_byte(8),
+        )));
         record.store(directory.path()).unwrap();
         assert!(matches!(
             EmbeddedNode::resume_stopped(&config),
             Err(EmbedError::Term(TermRefusal::Superseded(_)))
         ));
-        record.certificate = Some(certificate(1, this));
+        record.certificate = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         EmbeddedNode::resume_stopped(&config).unwrap();
         refuse_role(&config).unwrap();
@@ -606,7 +720,7 @@ mod tests {
             Err(EmbedError::Term(TermRefusal::NotCertified))
         ));
         let mut record = TermRecord::load(directory.path()).unwrap();
-        record.taking_over = Some(certificate(1, this));
+        record.taking_over = Some(Authorization::Classical(certificate(1, this)));
         record.store(directory.path()).unwrap();
         refuse_role(&config).unwrap();
     }
@@ -616,7 +730,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (config, this) = switching(directory.path());
         TermRecord {
-            certificate: Some(certificate(1, this)),
+            certificate: Some(Authorization::Classical(certificate(1, this))),
             ..TermRecord::default()
         }
         .store(directory.path())

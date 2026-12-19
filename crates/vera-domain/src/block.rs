@@ -7,6 +7,7 @@ use commonware_consensus::types::{Epoch, Round, View};
 use commonware_cryptography::{
     Committable, Digestible, Hasher as _, Sha256, bls12381::primitives::variant::MinSig, ed25519,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use commonware_glue::dkg::types::Payload;
 use commonware_utils::{NZU32, sequence::Unit};
 use std::fmt;
@@ -31,7 +32,11 @@ pub type DkgSigner = ed25519::PrivateKey;
 pub type DkgDirectory = Unit;
 
 /// Reshare payload a block may carry for the DKG epoch transition.
+#[cfg(not(target_arch = "wasm32"))]
 pub type DkgPayload = Payload<DkgVariant, ed25519::PublicKey, DkgDirectory>;
+
+#[cfg(target_arch = "wasm32")]
+pub use crate::portable_dkg::Payload as DkgPayload;
 
 /// Maximum entries accepted in each DKG participant set.
 pub const MAX_DKG_PARTICIPANTS: NonZeroU32 = NZU32!(64);
@@ -262,6 +267,7 @@ impl Read for Block {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl commonware_glue::dkg::ReshareBlock for Block {
     type Variant = DkgVariant;
     type PublicKey = ed25519::PublicKey;
@@ -290,11 +296,11 @@ impl fmt::Debug for Block {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use alloy_primitives::Bytes;
     use commonware_codec::Decode;
-    use commonware_cryptography::bls12381::dkg::feldman_desmedt::deal;
+    use commonware_cryptography::bls12381::dkg::feldman_desmedt::{Dealer, Info, Reveal, deal};
     use commonware_cryptography::bls12381::primitives::sharing::Mode;
     use commonware_cryptography::{Signer as _, ed25519};
     use commonware_glue::dkg::types::{EpochInfo, EpochOutcome};
@@ -335,7 +341,7 @@ mod tests {
         assert!(Block::decode_cfg(block.encode(), &cfg).is_err());
     }
 
-    fn default_block_cfg() -> BlockCfg {
+    const fn default_block_cfg() -> BlockCfg {
         BlockCfg {
             max_txs: 100,
             tx: TxCfg {
@@ -599,6 +605,52 @@ mod tests {
             with_payload.payload.as_ref().unwrap().encode()
         );
     }
+    #[test]
+    fn portable_dealer_payload_matches_the_native_codec() {
+        let signer = ed25519::PrivateKey::from_seed(0);
+        let info = Info::<DkgVariant, _>::new::<N3f1>(
+            b"vera codec fixture",
+            0,
+            None,
+            Mode::NonZeroCounter,
+            Reveal::V1,
+            vec![signer.public_key()].try_into().unwrap(),
+            vec![signer.public_key()].try_into().unwrap(),
+        )
+        .unwrap();
+        let (dealer, _, _) =
+            Dealer::start::<N3f1>(&mut TestRng::new(0), info, signer, None).unwrap();
+        let log = dealer.finalize::<N3f1>();
+        let encoded = DkgPayload::DealerLog(log.clone()).encode();
+        let decoded =
+            crate::portable_dkg::Payload::decode_cfg(encoded.clone(), &DKG_PAYLOAD_CFG).unwrap();
+        assert_eq!(decoded, crate::portable_dkg::Payload::DealerLog(log));
+        assert_eq!(decoded.encode(), encoded);
+    }
+
+    #[test]
+    fn portable_epoch_payload_matches_the_native_codec() {
+        let mut info = sample_epoch_info();
+        for outcome in [EpochOutcome::Success, EpochOutcome::Failure] {
+            info.outcome = outcome;
+            let encoded = DkgPayload::EpochInfo(info.clone()).encode();
+            let decoded =
+                crate::portable_dkg::Payload::decode_cfg(encoded.clone(), &DKG_PAYLOAD_CFG)
+                    .unwrap();
+            assert_eq!(decoded.encode(), encoded);
+            let crate::portable_dkg::Payload::EpochInfo(portable) = decoded else {
+                panic!("expected epoch info");
+            };
+            assert_eq!(portable.epoch, info.epoch);
+            assert_eq!(portable.failed, outcome == EpochOutcome::Failure);
+        }
+
+        let bounded = (NZU32!(1), DKG_PAYLOAD_CFG.1);
+        let encoded = DkgPayload::EpochInfo(info).encode();
+        assert!(DkgPayload::decode_cfg(encoded.clone(), &bounded).is_err());
+        assert!(crate::portable_dkg::Payload::decode_cfg(encoded, &bounded).is_err());
+    }
+
     #[test]
     fn payload_encoding_is_canonical() {
         let block = sample_block_with_payload();

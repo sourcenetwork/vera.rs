@@ -121,14 +121,17 @@ pub async fn wait_all_healthy(
         if unavailable_nodes.is_empty() {
             return Ok(());
         }
+        // A poll started at the deadline would report every member as unavailable.
+        let now = tokio::time::Instant::now();
+        if now < deadline {
+            tokio::time::sleep_until(deadline.min(now + config.poll_interval)).await;
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(HealthCheckError::Timeout {
                 timeout: config.timeout,
                 unavailable_nodes,
             });
         }
-        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + config.poll_interval))
-            .await;
     }
 }
 

@@ -1,7 +1,7 @@
 //! What the consensus archive holds above a block a term may build on.
 
 use commonware_consensus::{
-    marshal::{
+    simplex::marshal::{
         Identifier,
         core::{Mailbox, Variant},
     },

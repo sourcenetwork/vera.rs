@@ -18,7 +18,9 @@ pub(crate) fn term_elector(parameters: SimplexParameters) -> RoundRobin<Sha256> 
             NonZeroU32::new(u32::try_from(parameters.term_length).expect("bounded term length"))
                 .unwrap(),
         ),
-        Duration::from_millis(parameters.stall_timeout_ms),
+        commonware_utils::NonZeroDuration::new_panic(Duration::from_millis(
+            parameters.stall_timeout_ms,
+        )),
         ViewDelta::new(parameters.optimistic_views),
     )
 }

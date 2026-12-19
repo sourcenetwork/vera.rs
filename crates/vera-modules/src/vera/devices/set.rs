@@ -97,6 +97,16 @@ impl DeviceSet {
                     .is_none_or(|removed| removed > cut_height && read_term >= certificate_term)
         })
     }
+
+    /// How many devices count for a term certificate, by [`Self::counts`]:
+    /// a device certificate needs a majority of them.
+    #[must_use]
+    pub fn counting(&self, cut_height: u64, certificate_term: u64, read_term: u64) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| self.counts(&entry.device.0, cut_height, certificate_term, read_term))
+            .count()
+    }
 }
 
 impl TryFrom<Vec<DeviceEntry>> for DeviceSet {

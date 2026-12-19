@@ -1,5 +1,7 @@
 //! The header subscription's failures, with the text the header task logs.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::time::Duration;
 
 use futures::{FutureExt as _, SinkExt as _, StreamExt as _, future::BoxFuture};
@@ -270,4 +272,58 @@ async fn a_subscribed_stream_reports_a_lost_connection_and_ends_on_a_clean_close
     .await;
     let mut headers = transport(&url).subscribe_headers().await.unwrap();
     assert!(headers.next().await.is_none());
+}
+
+#[tokio::test]
+async fn secure_headers_require_trust_and_negotiate_hybrid_key_exchange() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("wss://{}", listener.local_addr().unwrap());
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let cert = identity.cert.der().clone();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.clone()).unwrap();
+    let server = rustls::ServerConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server));
+    let task = tokio::spawn(async move {
+        let (first, _) = listener.accept().await.unwrap();
+        assert!(acceptor.accept(first).await.is_err());
+        let (second, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(second).await.unwrap();
+        let group = tls
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name();
+        assert_eq!(group, rustls::NamedGroup::X25519MLKEM768);
+        let mut ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+        let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(request["method"], "vera_subscribeHeaders");
+        ws.send(Message::Text(
+            json!({"jsonrpc":"2.0","id":1,"result":"headers"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    });
+    let client = transport(&url);
+    assert!(client.subscribe_headers().await.is_err());
+    let _stream = client
+        .with_header_roots(roots)
+        .subscribe_headers()
+        .await
+        .unwrap();
+    task.await.unwrap();
 }

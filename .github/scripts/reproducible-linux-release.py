@@ -71,6 +71,7 @@ def build(root, destination, source, member):
     environment = {
         'build_image': image,
         'apt_snapshot': os.environ.get('APT_SNAPSHOT'),
+        'apt_package_bundle_sha256': os.environ.get('RELEASE_BUILD_DEPS_SHA256'),
         'os_release': Path('/etc/os-release').read_text(),
         'packages': output(['dpkg-query', '-W', '-f=${binary:Package}\t${Version}\n'], root),
         'gcc': output(['gcc', '--version'], root),

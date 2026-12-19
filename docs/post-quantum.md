@@ -44,6 +44,12 @@ Activation is operator-approved and authenticated end to end:
    `mldsa65-activation.json` in the data directory or
    `EmbeddedConfig::finality_pin`. A pin that differs from the one on disk
    stops startup; evidence on disk without a pin stops it too.
+   Stage the pin and voting key before activation. A running node needs
+   to load its pin in time to capture the boundary. For a rolling change,
+   provision an archive source for nodes that can miss the boundary.
+   A pin alone cannot reconstruct missing activation evidence. Do not
+   start the next restart until the previous node is serving verified
+   history and the remaining quorum can still make progress.
 4. Each later committee is published with `PublishMldsa65Successor` and
    verified under the committee before it, so a verifier extends trust one
    epoch at a time (`Mldsa65TransitionTrust`).
@@ -60,6 +66,15 @@ archived the epoch yet, and stops only when the committee cannot be obtained
 or does not verify, with an error naming the epoch. History recovery binds
 its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
 so it stays valid as later committees are added.
+
+Starting with the epoch probe, a validator with a verified committee and
+a configured archive requests the next committee every two seconds during
+snapshot initialization.
+This lets it authenticate a newer snapshot when peers have pruned the last
+one it could verify. It checks each successor against its predecessor
+before installing it. Polling ends when the databases open or startup
+ends, under the existing snapshot deadline. Shared homes continue to use
+their paired devices for committee discovery.
 
 Every checkpoint names the signature scheme of its committee
 (`CommitteeScheme`, one byte in the checkpoint and successor records and in
@@ -485,12 +500,27 @@ cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
-The December 15 integration uses [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
+The first December 15 integration used [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
 across Vera, DefraDB and Gents. Its package version alone cannot identify the
 required code. The fork retains the DKG used by this build and the epoch and
 certificate handling needed for synchronization. Compare the patch set with
 upstream at each refresh and test a candidate separately before updating
 all consumers. See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
+
+The next Vera candidate adds [Commonware #5963](https://github.com/commonwarexyz/monorepo/pull/5963)
+at [`d7c10151`](https://github.com/sourcenetwork/commonware/commit/d7c10151c65983d46c7fb1214f21819fcdf20b30).
+Dropping an unapplied ancestor while computing a descendant could change
+the computed root. The MMR and MMB regression tests reproduced this on
+`f8bbe919` and passed with the upstream patch. Verify the same revision
+in every consumer before treating the deployment as qualified.
+
+Upstream [removed the DKG integration](https://github.com/commonwarexyz/monorepo/pull/6221)
+that Vera uses for bootstrap, epoch changes and recovery. A direct switch
+to upstream main requires a replacement for those interfaces. When testing
+a refresh, also repeat the idle journal check and the first write after
+idle. Upstream changed both
+[archive pruning](https://github.com/commonwarexyz/monorepo/commit/2e8d90c011fc734e462b22e78218eb6801d21e24)
+and [proposal preparation](https://github.com/commonwarexyz/monorepo/pull/5727).
 
 ### Earlier development pins
 
@@ -582,6 +612,13 @@ revisions. The original backend verified the proofs. The candidate rejected
 the terminal sync proof (unknown variant 211) and the current-record proof.
 Opening a disposable copy failed while decoding journal metadata.
 
+On 15 December the same fixture passed both checks with the 0.2.1
+backend and failed both checks and the disposable reopen with the
+`f8bbe919` fork. A fresh fixture on the fork verified both proofs and
+reopened with its original root. The two backends produced different
+roots for the same logical writes. An upgrade must authenticate the
+mapping from the old commitment to the new one.
+
 Repeat the check with the final 0.3.0 dependencies. Use the
 [QMDB probe](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/crates/vera-backend/examples/qmdb_wire_probe.rs) in both
 checkouts. Run `capture` and `verify` with the old build, then `verify` and
@@ -609,7 +646,15 @@ The previous holder signed the cut, so its receipt alone cannot demonstrate
 that the new term is serving requests. The finality watchdog excludes
 time with no pending requests or scheduled transition. Simplex can still
 exchange timeout votes and write consensus journals during idle periods.
-Measure directory growth separately from the number of new blocks.
+
+After 8,192 views without a new parent, the proposer can finalize a
+maintenance revision even when no requests are pending. Simplex uses the
+finalized view to prune its voting journal. A new parent resets the gap.
+This is a local proposal rule. The same quorum must certify the revision,
+and clients can verify it like any other revision. Elapsed time depends on
+the consensus timeouts and leader schedule. Without a quorum, finality and
+the pruning floor can both stall. See the
+[storage test](post-quantum-measurements.md#repeated-wake-ups-and-disk-usage).
 
 A native client with a stale head calls `HeaderChain::refresh_head` with
 the finalized height, its independently trusted current epoch, the certified

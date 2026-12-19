@@ -19,6 +19,7 @@ sol! {
         function revokeDelegation(string token) external;
 
         function applyAdministration(bytes request) external;
+        function rotateHybridCommandKey(bytes request) external;
 
         function applyNodeRequest(bytes request) external returns (bytes);
 

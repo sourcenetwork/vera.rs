@@ -7,6 +7,10 @@ mod collections;
 pub mod error;
 /// Key prefixes and builders for Bulletin KV storage.
 pub mod keys;
+pub mod reader_possession;
+pub mod sealed;
+mod sealed_commands;
+pub(crate) use sealed_commands::is_sealed_reader_policy;
 mod storage;
 /// Bulletin domain types.
 pub mod types;
@@ -168,6 +172,25 @@ impl BulletinModule {
         artifact: &str,
     ) -> Result<String> {
         validate_namespace(namespace)?;
+        if sealed::has_format_prefix(payload)
+            && self
+                .sealed_policy(&keys::namespace_id(namespace))?
+                .is_some()
+        {
+            return Err(BulletinError::SealedPayloadRequiresSealedPublish);
+        }
+        self.store_authorized_post(acp, creator, namespace, payload, proof, artifact)
+    }
+
+    fn store_authorized_post(
+        &mut self,
+        acp: &super::acp::AcpModule,
+        creator: &Did,
+        namespace: &str,
+        payload: &[u8],
+        proof: &[u8],
+        artifact: &str,
+    ) -> Result<String> {
         if payload.len() > MAX_POST_PAYLOAD_BYTES {
             return Err(BulletinError::PostPayloadTooLarge(MAX_POST_PAYLOAD_BYTES));
         }

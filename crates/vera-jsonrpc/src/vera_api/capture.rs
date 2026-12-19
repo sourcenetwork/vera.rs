@@ -5,7 +5,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 use alloy_primitives::B256;
 use jsonrpsee::core::RpcResult;
 use vera_backend::{BackendError, native::NativeDb};
-use vera_domain::LightBlock;
+use vera_domain::{LightBlock, TermCut};
 use vera_indexer::BlockIndex;
 use vera_permission::PermissionError;
 
@@ -57,6 +57,21 @@ impl VeraApiImpl {
         T: Send,
         F: for<'a> Fn([&'a NativeDb; 4], B256) -> ProofFuture<'a, T> + Send + Sync,
     {
+        self.capture_revision(minimum_height, None, deadline, generate)
+            .await
+    }
+
+    pub(super) async fn capture_revision<T, F>(
+        &self,
+        minimum_height: u64,
+        cut: Option<TermCut>,
+        deadline: &'static str,
+        generate: F,
+    ) -> RpcResult<(LightBlock, T, tokio::sync::OwnedSemaphorePermit)>
+    where
+        T: Send,
+        F: for<'a> Fn([&'a NativeDb; 4], B256) -> ProofFuture<'a, T> + Send + Sync,
+    {
         let databases = self
             .native_modules
             .as_ref()
@@ -86,6 +101,16 @@ impl VeraApiImpl {
                     let Some(selected) = index.latest_block() else {
                         continue;
                     };
+                    if let Some(cut) = cut {
+                        if selected.number < cut.height {
+                            continue;
+                        }
+                        if selected.number != cut.height || selected.hash != cut.block {
+                            return Err(request_error(PermissionError::Invalid(
+                                "term cut is not the current finalized revision",
+                            )));
+                        }
+                    }
                     // Storage and publication waits must not reserve evidence capacity.
                     let permit = self.state.proof_permit()?;
                     match generate([&a, &b, &h, &n], selected.module_state_root).await {

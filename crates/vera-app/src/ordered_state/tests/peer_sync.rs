@@ -57,7 +57,9 @@ fn all_partitions_sync_over_authenticated_peers_and_reopen() {
                     let mut cfg = lookup::Config::local(
                         Cups::<_, ChaCha20Poly1305>::new(
                             Sake {
+                                name: key.public_key(),
                                 signer: key,
+                                kem: sake::X25519,
                                 synchrony_bound: std::time::Duration::from_secs(5),
                                 max_handshake_age: std::time::Duration::from_secs(10),
                                 version: sake::Version::V1,
@@ -70,7 +72,7 @@ fn all_partitions_sync_over_authenticated_peers_and_reopen() {
                         MAX_MESSAGE_BYTES,
                         commonware_utils::NZUsize!(1000),
                     );
-                    cfg.dial_frequency = Duration::from_millis(10);
+                    cfg.dial_frequency = commonware_utils::NZDuration!(Duration::from_millis(10));
                     cfg.peer_connection_cooldown = Duration::from_millis(10);
                     let (mut network, mut oracle) = lookup::Network::new(
                         context
@@ -88,6 +90,7 @@ fn all_partitions_sync_over_authenticated_peers_and_reopen() {
                                 p2p::Config {
                                     peer_provider: oracle.clone(),
                                     blocker: oracle.clone(),
+                                    operation_codec_config: (),
                                     database: None::<Shared<WireDatabase<$db>>>,
                                     mailbox_size: NZUsize!(4),
                                     me: Some(identities[i].clone()),

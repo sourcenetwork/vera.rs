@@ -16,7 +16,22 @@ MAX_RESULTS = 32
 MAX_CASES = 128
 MAX_ADMISSION_SAMPLES = 16
 MAX_NETEM_SAMPLES = 16
-MAX_HEIGHT_TIMEOUTS = 8
+MAX_TIMEOUT_SAMPLES = 8
+# Only fixed counters leave the runner. A timeout can span multiple rounds
+# of floor repair before the history import even starts.
+SNAPSHOT_MARKERS = {
+    'observations': 'snapshot floor refresh observation',
+    'refreshes': 'snapshot initialization stalled; re-flooring marshal',
+    'selection_errors': 'history selection failed',
+    'transfer_errors': 'history transfer failed',
+    'staged': 'staged snapshot history',
+    'recovered': 'snapshot history recovered',
+}
+SNAPSHOT_TIMEOUT = re.compile(
+    r'snapshot readiness timeout member=([0-9]{1,3}) running=(true|false) joining_evidence=(true|false)')
+SNAPSHOT_REJOIN = re.compile(
+    r'(?:test [a-zA-Z0-9_:]+ \.\.\. )?snapshot_rejoin_floor paused_height=(\d{1,20}) observed_height=(\d{1,20}) '
+    r'target_height=(\d{1,20}) snapshot_height=(\d{1,20})')
 HEIGHT_TIMEOUT = re.compile(r'timeout waiting for height (\d{1,20}) \(node states: \[(.*)\]\)$')
 HEIGHT_NODE = re.compile(r'\((\d{1,3}), (\d{1,20}), (None|Some\(\d{1,20}\)), '
                          r'(\d{1,20}), (\d{1,20}), (true|false)\)')
@@ -34,11 +49,12 @@ ADMISSION_STATE = re.compile(
     r'backfilling=(true|false|unavailable) elapsed_ms=(\d{1,7})')
 MAX_RPC_FAILURES = 16
 RPC_PHASES = {"initial", "survivors", "restored", "renewed-quorum",
+              "ring-activation", "ring-rotation", "ring-snapshot",
               "admission-pages", "admission-receipts", "admission-backlog"}
 RPC_KINDS = {"client-capacity", "server-capacity", "finality-unavailable",
              "rpc-internal", "rpc-rejected", "transport-timeout", "transport",
              "json", "response", "response-limit", "proof-limit", "proof-invalid",
-             "finality-invalid", "client-deadline", "receipt-deadline", "other"}
+             "finality-invalid", "untrusted-epoch", "client-deadline", "receipt-deadline", "other"}
 RPC_FAILURE = re.compile(r"recovery_rpc_failure phase=([a-z-]{1,32}) "
                          r"kind=([a-z-]{1,32}) replica=([0-3])(?=\s|$)")
 LOCATION = re.compile(r'((?:crates|bin)/[A-Za-z0-9_./-]+\.rs):(\d{1,7}):(\d{1,4})')
@@ -94,6 +110,8 @@ def summarize(root, inventory, function_names=frozenset()):
                 'admission_state': [], 'admission_state_limit_reached': False,
                 'netem_coverage': [], 'netem_coverage_limit_reached': False,
                 'height_timeouts': [], 'height_timeout_limit_reached': False,
+                'snapshot_timeouts': [], 'snapshot_timeout_limit_reached': False,
+                'snapshot_rejoins': [], 'snapshot_rejoin_limit_reached': False,
                 'disk_full_exit': None}
     exit_path = root / 'test-exit-code'
     if exit_path.exists() or exit_path.is_symlink():
@@ -119,10 +137,33 @@ def summarize(root, inventory, function_names=frozenset()):
             continue
         evidence['files_read'] += 1
         evidence['tails_truncated'] += int(truncated)
+        if (path.name == 'stdout.log' and path.parent.parent.name == 'node0'
+                and any(item['member'] == 0 for item in evidence['snapshot_timeouts'])
+                and (path.parent / 'snapshot-timeout').is_file()):
+            counts = evidence.setdefault('joining_log_tail', dict.fromkeys(SNAPSHOT_MARKERS, 0))
+            for key, marker in SNAPSHOT_MARKERS.items():
+                counts[key] += content.count(marker)
         for raw in content.splitlines():
             if len(raw) > 16384:
                 continue
             line = ANSI.sub('', raw)
+            snapshot = SNAPSHOT_TIMEOUT.fullmatch(line) if path == root / 'test-output.log' else None
+            if snapshot is not None:
+                member, running, present = snapshot.groups()
+                if len(evidence['snapshot_timeouts']) == MAX_TIMEOUT_SAMPLES:
+                    evidence['snapshot_timeout_limit_reached'] = True
+                else:
+                    evidence['snapshot_timeouts'].append({
+                        'member': int(member), 'running': running == 'true', 'joining_evidence': present == 'true'})
+            rejoin = SNAPSHOT_REJOIN.fullmatch(line) if path == root / 'test-output.log' else None
+            if rejoin is not None:
+                heights = tuple(map(int, rejoin.groups()))
+                if all(height <= (1 << 64) - 1 for height in heights):
+                    if len(evidence['snapshot_rejoins']) == MAX_TIMEOUT_SAMPLES:
+                        evidence['snapshot_rejoin_limit_reached'] = True
+                    else:
+                        evidence['snapshot_rejoins'].append(dict(zip(
+                            ('paused_height', 'observed_height', 'target_height', 'snapshot_height'), heights)))
             timeout = HEIGHT_TIMEOUT.search(line) if path == root / 'test-output.log' else None
             if timeout is not None:
                 target, raw_nodes = timeout.groups()
@@ -143,7 +184,7 @@ def summarize(root, inventory, function_names=frozenset()):
                                         'latest_block_height': numbers[2], 'healthy': healthy == 'true'})
                     if len(entries) == len(nodes):
                         sample = {'target': int(target), 'nodes': entries}
-                        if len(evidence['height_timeouts']) == MAX_HEIGHT_TIMEOUTS:
+                        if len(evidence['height_timeouts']) == MAX_TIMEOUT_SAMPLES:
                             evidence['height_timeout_limit_reached'] = True
                         else:
                             evidence['height_timeouts'].append(sample)

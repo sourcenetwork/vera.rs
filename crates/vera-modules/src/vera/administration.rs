@@ -6,6 +6,10 @@ use sha2::{Digest as _, Sha256};
 
 use super::devices::DeviceError;
 pub use super::passkey_approval::PasskeyAssertion;
+use super::solo_successor::{
+    SOLO_SUCCESSOR_LEAD, STAGED_PREFIX, SoloSuccessor, SoloSuccessorContext, SoloSuccessorScope,
+    staged_solo_successor_key,
+};
 use super::{Result, VeraError, VeraModule, operator_key};
 use crate::acp::{AcpModule, types::AcpParams};
 use crate::kv_store::ModuleKvStore;
@@ -155,6 +159,46 @@ pub enum AdministrativeCommand {
     AddDevice([u8; 32]),
     /// Remove the listed device with this transport key.
     RemoveDevice([u8; 32]),
+    /// Enroll an unregistered native signer using a Borsh command-key possession proof.
+    EnrollHybridCommandKey(Vec<u8>),
+    /// Stage a validator's ML-DSA-65 key using a hex-encoded possession proof.
+    EnrollMldsa65ValidatorKey(String),
+    /// Publish the initial ML-DSA-65 key directory for the newest frozen roster.
+    PublishMldsa65Checkpoint {
+        /// Epoch of the newest finalized roster.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Publish the frozen ML-DSA-65 committee for the next epoch after the last checkpoint.
+    PublishMldsa65Successor {
+        /// Epoch authorized by the successor directory.
+        epoch: u64,
+        /// Digest of the exact key directory the operators intend to publish.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Stage a validator's dedicated ML-DSA-65 transport key with a possession proof.
+    EnrollMldsa65TransportKey(String),
+    /// Authorize the first hybrid handshake directory for a frozen roster.
+    PublishMldsa65TransportCheckpoint {
+        /// Frozen epoch in which this directory can be used.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Authorize a replacement transport directory for the next epoch.
+    PublishMldsa65TransportSuccessor {
+        /// Epoch of the replacement directory.
+        epoch: u64,
+        /// Transport-domain commitment to the exact directory.
+        checkpoint_digest: [u8; 32],
+    },
+    /// Enroll or rotate a listed device's hybrid transport key using a possession proof.
+    EnrollDeviceTransportKey(Vec<u8>),
+    /// Enroll a listed device's own ML-DSA-65 voter key with its possession proof.
+    EnrollDeviceVoterKey(Vec<u8>),
+    /// Stage the exact device-bound nomination for a future solo ML-DSA epoch.
+    StageSoloSuccessor(#[serde(with = "super::solo_successor::encoded")] Vec<u8>),
 }
 
 /// The exact administrative request covered by each operator signature.
@@ -174,6 +218,11 @@ pub struct AdministrativeRequest {
 impl AdministrativeRequest {
     /// SHA-256 of the signing namespace followed by the Borsh-encoded request.
     pub fn signing_digest(&self) -> Result<[u8; 32]> {
+        if let AdministrativeCommand::StageSoloSuccessor(bytes) = &self.command
+            && bytes.len() != SoloSuccessor::ENCODED_BYTES
+        {
+            return Err(invalid("invalid solo successor length"));
+        }
         let mut hash = Sha256::new();
         hash.update(SIGNING_NAMESPACE);
         hash.update(borsh::to_vec(self).map_err(invalid)?);
@@ -250,6 +299,20 @@ impl VeraModule {
         genesis_id: [u8; 32],
         block: &Timestamp,
         signed: &SignedAdministrativeRequest,
+    ) -> Result<()> {
+        self.apply_administrative_request_with_solo_context(acp, genesis_id, block, signed, None)
+    }
+
+    /// Apply a signed administrative change with the authenticated solo context
+    /// of this block, if any. Derive the context from consensus and deployment
+    /// configuration before dispatching the request.
+    pub fn apply_administrative_request_with_solo_context(
+        &mut self,
+        acp: &mut AcpModule,
+        genesis_id: [u8; 32],
+        block: &Timestamp,
+        signed: &SignedAdministrativeRequest,
+        solo: Option<&SoloSuccessorContext>,
     ) -> Result<()> {
         let now = block.seconds;
         let mut state = self
@@ -332,9 +395,173 @@ impl VeraModule {
                 self.remove_device(device, block.block_height)
                     .map_err(device_refusal)?;
             }
+            AdministrativeCommand::EnrollHybridCommandKey(bytes) => {
+                let change = borsh::from_slice(bytes).map_err(invalid)?;
+                self.enroll_command_key(&change, &genesis_id, block.block_height)?;
+            }
+            AdministrativeCommand::EnrollMldsa65ValidatorKey(encoded)
+            | AdministrativeCommand::EnrollMldsa65TransportKey(encoded) => {
+                use super::mldsa65::{KeyPurpose, ValidatorKeyEnrollment};
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::EnrollMldsa65TransportKey(_)
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                let enrollment = ValidatorKeyEnrollment::decode(encoded)?;
+                self.enroll_mldsa65_validator_key(
+                    &enrollment,
+                    &genesis_id,
+                    request.sequence,
+                    purpose,
+                )?;
+            }
+            AdministrativeCommand::PublishMldsa65Checkpoint {
+                epoch,
+                checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportCheckpoint {
+                epoch,
+                checkpoint_digest,
+            } => {
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportCheckpoint { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_checkpoint(genesis_id, *epoch, *checkpoint_digest, purpose)?;
+            }
+            AdministrativeCommand::PublishMldsa65Successor {
+                epoch,
+                checkpoint_digest,
+            }
+            | AdministrativeCommand::PublishMldsa65TransportSuccessor {
+                epoch,
+                checkpoint_digest,
+            } => {
+                use super::mldsa65::KeyPurpose;
+                let purpose = if matches!(
+                    request.command,
+                    AdministrativeCommand::PublishMldsa65TransportSuccessor { .. }
+                ) {
+                    KeyPurpose::Transport
+                } else {
+                    KeyPurpose::Finality
+                };
+                self.publish_mldsa65_successor(genesis_id, *epoch, *checkpoint_digest, purpose)?;
+            }
+            AdministrativeCommand::EnrollDeviceTransportKey(bytes) => {
+                self.enroll_device_transport(bytes, &genesis_id, request.sequence)?;
+            }
+            AdministrativeCommand::EnrollDeviceVoterKey(bytes) => {
+                self.enroll_device_voter(bytes, &genesis_id, request.sequence)?;
+            }
+            AdministrativeCommand::StageSoloSuccessor(bytes) => {
+                let solo =
+                    solo.ok_or_else(|| invalid("solo successor staging has no consensus context"))?;
+                self.stage_solo_successor(bytes, genesis_id, request.sequence, block, solo)?;
+            }
             _ => {}
         }
         self.store.put(STATE_KEY, encoded_state);
+        Ok(())
+    }
+
+    /// Read the exact nomination previously staged for an epoch.
+    pub fn staged_solo_successor(&self, epoch: u64) -> Result<Option<SoloSuccessor>> {
+        let Some(bytes) = self.store.get_ref(&staged_solo_successor_key(epoch)) else {
+            return Ok(None);
+        };
+        let nomination =
+            SoloSuccessor::decode(bytes).map_err(|error| VeraError::Corrupt(error.to_string()))?;
+        if nomination.binding.scope.successor_epoch != epoch {
+            return Err(VeraError::Corrupt(
+                "staged solo successor epoch differs from its record".into(),
+            ));
+        }
+        Ok(Some(nomination))
+    }
+
+    /// The staged nomination the deployment has yet to publish, if any.
+    ///
+    /// At most one is pending: staging refuses another until the deployment
+    /// has published the first at its boundary.
+    pub fn pending_solo_successor(&self) -> Result<Option<SoloSuccessor>> {
+        let mut staged = self.store.prefix_iter(STAGED_PREFIX);
+        let Some((key, _)) = staged.next() else {
+            return Ok(None);
+        };
+        if staged.next().is_some() {
+            return Err(VeraError::Corrupt(
+                "more than one solo successor is pending".into(),
+            ));
+        }
+        let epoch = key
+            .strip_prefix(STAGED_PREFIX)
+            .and_then(|epoch| epoch.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or_else(|| VeraError::Corrupt("invalid staged solo successor key".into()))?;
+        self.staged_solo_successor(epoch)
+    }
+
+    pub(in crate::vera) fn stage_solo_successor(
+        &mut self,
+        bytes: &[u8],
+        genesis_id: [u8; 32],
+        sequence: u64,
+        block: &Timestamp,
+        context: &SoloSuccessorContext,
+    ) -> Result<()> {
+        let nomination = SoloSuccessor::decode(bytes).map_err(invalid)?;
+        let scope = &nomination.binding.scope;
+        let epoch_length = context.blocks_per_epoch.get();
+        let epoch = scope.successor_epoch;
+        let current = block.block_height / epoch_length;
+        if current
+            .checked_add(SOLO_SUCCESSOR_LEAD)
+            .is_none_or(|earliest| epoch < earliest)
+            || epoch
+                .checked_add(1)
+                .and_then(|after| after.checked_mul(epoch_length))
+                .is_none()
+        {
+            return Err(invalid(
+                "a solo successor names an epoch at least three after the current one",
+            ));
+        }
+        if self.pending_solo_successor()?.is_some() {
+            return Err(invalid("a solo successor is already pending"));
+        }
+        let key = staged_solo_successor_key(epoch);
+        let device = self
+            .device_transport(&scope.nominated_device)
+            .map_err(device_refusal)?
+            .ok_or_else(|| {
+                invalid("the nominated device has no current certified transport credential")
+            })?;
+        nomination
+            .verify(
+                &SoloSuccessorScope {
+                    genesis_id,
+                    operator_sequence: sequence,
+                    nominated_device: scope.nominated_device,
+                    admission: device.admission,
+                    holder_term: context.holder_term,
+                    successor_epoch: epoch,
+                    outgoing_identity: context.outgoing_identity,
+                },
+                &device,
+            )
+            .map_err(invalid)?;
+        self.check_sole_validator(&scope.outgoing_identity, &scope.nominated_device)?;
+        self.claim_solo_successor_keys(&nomination.binding)?;
+        self.store.put(&key, bytes.to_vec());
         Ok(())
     }
 }

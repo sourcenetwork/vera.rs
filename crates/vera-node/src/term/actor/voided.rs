@@ -7,8 +7,8 @@ use super::{Actor, Status, TermRefusal};
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Stop a backup whose blocks the term of `status`'s certificate voids.
     ///
@@ -19,7 +19,10 @@ where
     /// node ends with [`TermRefusal::LaterTerm`]: its next start rewinds the
     /// directory to the cut.
     pub(super) fn notice(&mut self, status: &Status) {
-        let (true, Some(certificate)) = (self.backup, &status.certificate) else {
+        let (true, Some(authorization)) = (self.backup, status.authorization()) else {
+            return;
+        };
+        let Some(certificate) = authorization.classical().cloned() else {
             return;
         };
         let Ok(this) = self.this_device() else {
@@ -31,11 +34,11 @@ where
         if change.term <= held.max(stored)
             || change.holder == this
             || !self.voided(&change)
-            || self.verify(certificate).is_err()
+            || self.verify_authorization(&authorization).is_err()
         {
             return;
         }
-        if let Err(error) = self.store(certificate.clone()) {
+        if let Err(error) = self.store(authorization) {
             tracing::error!(%error, "term certificate could not be stored");
             return;
         }
@@ -48,7 +51,7 @@ where
             height: change.cut.height + 1,
             term: change.term,
             held,
-            certificate: Some(Box::new(certificate.clone())),
+            certificate: Some(Box::new(certificate)),
         });
     }
 

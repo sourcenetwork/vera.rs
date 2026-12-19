@@ -93,11 +93,11 @@ async fn each_module_names_its_refusal_through_the_receipt_proof() {
     let accepted = client
         .native_create_policy(
             &signer,
-            br#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#,
-            2, Default::default(),
+            r#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#,
+            vera_client::PolicyMarshalingType::ShortJson, Default::default(),
         )
         .await
-        .unwrap();
+        .unwrap().receipt;
     assert!(accepted.success);
     assert_eq!(accepted.refusal, None);
     check(
@@ -106,10 +106,10 @@ async fn each_module_names_its_refusal_through_the_receipt_proof() {
         client
             .native_create_policy(
                 &signer,
-                br#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read","expr":"reader"}]}]}"#,
-                2, Default::default(),
+                r#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read","expr":"reader"}]}]}"#,
+                vera_client::PolicyMarshalingType::ShortJson, Default::default(),
             )
-            .await,
+            .await.map(|created| created.receipt),
         RefusingModule::Acp,
         RefusalKind::InvalidPolicy,
         "invalid policy",

@@ -117,6 +117,7 @@ pub fn simulate_native_call(
             target: request.target,
             calldata: &request.calldata,
             limits: context.limits,
+            solo: None,
             gas_limit: NATIVE_TX_GAS_LIMIT,
         },
         &context.block(),

@@ -6,14 +6,15 @@
 use std::collections::HashMap;
 
 use alloy_primitives::B256;
-use vera_crypto::bls;
-use vera_domain::NativeTx;
+use vera_domain::{NativeRequest, NativeTx};
 use vera_modules::module_state::SharedModuleState;
 use vera_modules::native_account::NativeNonceStore;
 use vera_modules::vera::anchors::AnchorError;
 
 use crate::dispatch::{ANCHOR_ADDRESS, anchor::named_deployment};
-use crate::executor::native_authentication::{authenticate_native_tx, decode_native_tx};
+use crate::executor::native_authentication::{
+    authenticate_native_tx, check_command_binding, command_key,
+};
 use crate::{ExecutionConfig, ExecutionError};
 
 /// Result of validating a request for mempool admission.
@@ -25,11 +26,10 @@ pub struct TxValidationResult {
     pub nonce: u64,
 }
 
-/// Pre-validated native BLS transaction.
+/// A native request authenticated against a snapshot of its key binding.
 ///
-/// Contains the results of expensive stateless validation (BLS signature
-/// verification and DID derivation) so that the stateful nonce check can
-/// run separately inside the mutex without repeating the crypto work.
+/// Admission checks the binding again before reserving a nonce without
+/// repeating signature verification.
 #[derive(Clone, Debug)]
 pub struct PreValidatedNativeTx {
     /// `did:key:` identifier derived from the BLS public key.
@@ -38,6 +38,8 @@ pub struct PreValidatedNativeTx {
     pub nonce: u64,
     /// The deployment an anchor request names; `None` for any other request.
     pub anchored: Option<AnchorTarget>,
+    command_signer: [u8; 48],
+    command_key: Option<(u64, B256)>,
 }
 
 /// What a request to the anchor module is submitted for.
@@ -82,9 +84,7 @@ impl MempoolValidator {
         }
     }
 
-    /// Admit anchor requests against the submitter grants in `modules`, the
-    /// committed module state. Without it, anchor requests are admitted and
-    /// left to execution.
+    /// Use committed module state for hybrid command keys and anchor grants.
     #[must_use]
     pub fn with_committed_modules(mut self, modules: SharedModuleState) -> Self {
         self.committed = Some(modules);
@@ -141,58 +141,58 @@ impl MempoolValidator {
         self.pending_anchors.clear();
     }
 
-    /// Recheck an immutable request already authenticated at admission.
-    ///
-    /// Call once per retained request, in admission order, after [`Self::reset`],
-    /// so a retained request keeps its place behind the signer's earlier ones.
-    /// Signature verification is skipped; a caller that kept the
-    /// [`PreValidatedNativeTx`] from admission can call [`Self::admit_native`]
-    /// instead and skip decoding too.
+    /// Revalidate a pending request when its original authentication result is unavailable.
     pub fn recheck_pending_tx(&mut self, tx_bytes: &[u8]) -> Result<(), ExecutionError> {
-        native_request(tx_bytes)?;
-        let native_tx = decode_native_tx(self.config.chain_id, tx_bytes)?;
-        let signer_did = bls::did_from_compressed_pubkey(native_tx.bls_pubkey.as_slice())
-            .map_err(|e| ExecutionError::BlsVerification(format!("pubkey: {e}")))?;
-        self.admit_native(&PreValidatedNativeTx {
-            signer_did,
-            nonce: native_tx.nonce,
-            anchored: anchor_target(&native_tx),
-        })?;
-        Ok(())
+        self.validate_tx(tx_bytes).map(drop)
     }
 
-    /// Stateless pre-validation for native BLS transactions.
+    /// Native request authentication against the immutable deployment configuration.
     ///
-    /// Performs decode, chain ID check, target check, BLS signature
+    /// Performs decode, chain ID check, target check, signature
     /// verification, and DID derivation — all without needing mutable
     /// state. Call this **outside** the ledger mutex, then pass the
     /// result to [`admit_native`] inside the mutex for the nonce check.
     ///
     /// [`admit_native`]: Self::admit_native
     pub fn pre_validate_native(
-        chain_id: u64,
+        config: &ExecutionConfig,
         tx_bytes: &[u8],
+        modules: Option<&SharedModuleState>,
     ) -> Result<PreValidatedNativeTx, ExecutionError> {
         native_request(tx_bytes)?;
-        let authenticated = authenticate_native_tx(chain_id, tx_bytes)?;
+        let authenticated = authenticate_native_tx(config, tx_bytes, |signer| {
+            modules.map_or(Ok(None), |modules| {
+                command_key(
+                    &modules.read().expect("module state lock poisoned").vera,
+                    signer,
+                )
+            })
+        })?;
         Ok(PreValidatedNativeTx {
             anchored: anchor_target(&authenticated.native_tx),
             signer_did: authenticated.signer_did,
             nonce: authenticated.native_tx.nonce,
+            command_signer: authenticated.native_tx.bls_pubkey.0,
+            command_key: authenticated.command_key,
         })
     }
 
-    /// Admit a pre-validated native BLS transaction into branched state.
+    /// Admit a pre-validated native request into branched state.
     ///
-    /// Performs the nonce check and, for an anchor request, the grant check:
-    /// all expensive crypto was already done by [`pre_validate_native`]. Call
-    /// this inside the mutex.
+    /// Check the current key binding, nonce, and any anchor grant. Call this
+    /// inside the admission mutex.
     ///
-    /// [`pre_validate_native`]: Self::pre_validate_native
     pub fn admit_native(
         &mut self,
         pre: &PreValidatedNativeTx,
     ) -> Result<TxValidationResult, ExecutionError> {
+        if let Some(committed) = &self.committed {
+            check_command_binding(
+                &committed.read().expect("module state lock poisoned").vera,
+                &pre.command_signer,
+                pre.command_key,
+            )?;
+        }
         let anchor = self.admit_anchor(pre)?;
         self.native_nonces
             .check_and_increment(&pre.signer_did, pre.nonce)?;
@@ -215,7 +215,7 @@ impl MempoolValidator {
     /// [`pre_validate_native`]: Self::pre_validate_native
     /// [`admit_native`]: Self::admit_native
     pub fn validate_tx(&mut self, tx_bytes: &[u8]) -> Result<TxValidationResult, ExecutionError> {
-        let pre = Self::pre_validate_native(self.config.chain_id, tx_bytes)?;
+        let pre = Self::pre_validate_native(&self.config, tx_bytes, self.committed.as_ref())?;
         self.admit_native(&pre)
     }
 }
@@ -224,7 +224,7 @@ impl MempoolValidator {
 fn native_request(tx_bytes: &[u8]) -> Result<(), ExecutionError> {
     match tx_bytes.first() {
         None => Err(ExecutionError::TxDecode("empty transaction".to_string())),
-        Some(byte) if NativeTx::is_native_tx(*byte) => Ok(()),
+        Some(byte) if NativeRequest::is_request_type(*byte) => Ok(()),
         Some(_) => Err(ExecutionError::TxDecode("not a native request".to_string())),
     }
 }

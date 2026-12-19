@@ -138,6 +138,8 @@ mod tests {
 
     fn status(waiting: bool, height: u64, certificate: Option<(u64, B256)>) -> Status {
         Status {
+            #[cfg(feature = "post-quantum")]
+            account_transport: None,
             height,
             block: B256::repeat_byte(9),
             certificate: certificate.map(|(term, holder)| TermCertificate {

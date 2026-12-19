@@ -3,12 +3,12 @@
 use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
 
-use super::{AnchorError, AnchorRecord, anchor_key};
+use super::{AnchorError, AnchorRecord, CertifiedBy, anchor_key};
 use crate::kv_store::ModuleKvStore as _;
 use crate::vera::VeraModule;
 
 /// Longest stored history entry, in bytes.
-pub const MAX_ANCHOR_ENTRY_BYTES: usize = 640;
+pub const MAX_ANCHOR_ENTRY_BYTES: usize = 1024;
 
 /// Prefix of every history entry of `deployment` in the identity partition.
 /// Entries follow it in sequence order.
@@ -51,6 +51,8 @@ pub struct AnchorEntry {
     pub module_state_root: B256,
     /// Height of the revision of this deployment that recorded the anchor.
     pub anchored_at: u64,
+    /// What finalized the anchored block.
+    pub certified_by: CertifiedBy,
 }
 
 impl From<&AnchorRecord> for AnchorEntry {
@@ -65,6 +67,7 @@ impl From<&AnchorRecord> for AnchorEntry {
             timestamp: record.timestamp,
             module_state_root: record.module_state_root,
             anchored_at: record.anchored_at,
+            certified_by: record.certified_by,
         }
     }
 }

@@ -217,7 +217,7 @@ fn authorization_survives_forks_restart_and_rewind() {
             let db = set.0.read().await;
             let key = keys::policy_key(&policy);
             let value = db.get(&key).await.unwrap().unwrap();
-            let proof = db.key_value_proof(key.clone()).await.unwrap();
+            let (proof, _) = db.key_value_proof(&key).await.unwrap();
             assert!(proof.verify::<Sha256, _>(key.clone(), value.clone(), &db.root()));
             assert!(!proof.verify::<Sha256, _>(key, value, &target.0.root));
             (

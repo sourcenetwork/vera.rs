@@ -8,10 +8,22 @@ use crate::term_certificate::{TermCertificate, TermChange, TermError};
 
 const DEVICE_NAMESPACE: &[u8] = b"vera/term/device/v1\0";
 
-/// Device approvals a device-approved term certificate requires.
-pub const TERM_DEVICE_APPROVALS: usize = 2;
 /// Most device approvals a term certificate carries.
 pub const MAX_TERM_DEVICE_APPROVALS: usize = 16;
+
+/// Device approvals a device-approved term certificate requires when
+/// `counting` devices count at its cut: a majority, `counting / 2 + 1`, and
+/// never fewer than two.
+///
+/// Two disjoint groups of devices cannot both hold a majority, and a device
+/// approves one change per term, so devices certify at most one change of a
+/// term. With one device counting no device certificate can be formed: the
+/// operator policy certifies. With two, both approve.
+#[must_use]
+pub const fn term_device_quorum(counting: usize) -> usize {
+    let majority = counting / 2 + 1;
+    if majority < 2 { 2 } else { majority }
+}
 
 impl TermChange {
     /// The digest a device signs to approve the change: SHA-256 of the
@@ -62,22 +74,23 @@ impl DeviceApproval {
 }
 
 impl TermCertificate {
-    /// Verify the device approvals: `counts` says whether a device counts
-    /// for this certificate, as an approver or as the holder.
+    /// Verify the device approvals: `counting` devices count for this
+    /// certificate, and `counts` says whether a device is one of them, as an
+    /// approver or as the holder.
     pub(crate) fn verify_devices(
         &self,
+        counting: usize,
         mut counts: impl FnMut(&B256) -> bool,
     ) -> Result<(), TermError> {
-        if self.devices.len() < TERM_DEVICE_APPROVALS
+        let required = term_device_quorum(counting);
+        if self.devices.len() < required
             || self.devices.len() > MAX_TERM_DEVICE_APPROVALS
             || self
                 .devices
                 .windows(2)
                 .any(|pair| pair[0].device >= pair[1].device)
         {
-            return Err(TermError::Devices {
-                required: TERM_DEVICE_APPROVALS,
-            });
+            return Err(TermError::Devices { required });
         }
         if !counts(&self.change.holder) {
             return Err(TermError::Holder(self.change.holder));

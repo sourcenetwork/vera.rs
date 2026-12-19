@@ -11,6 +11,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 fn solo(directory: &Path) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: 9_273,
         operators: OperatorPolicy {
             threshold: 1,
@@ -52,10 +53,12 @@ async fn stop_after_a_dropped_restart(polls: usize) {
     let mut node = start(config.clone()).await;
     let old = node.node.thread.id();
 
-    let dropped =
-        tokio::time::timeout(DEADLINE, dropped_after(node.restart(config.clone()), polls))
-            .await
-            .expect("restart deadline");
+    let dropped = tokio::time::timeout(
+        DEADLINE,
+        dropped_after(node.restart(config.clone(), None), polls),
+    )
+    .await
+    .expect("restart deadline");
     assert!(
         dropped.is_none(),
         "the restart completed before it was dropped"

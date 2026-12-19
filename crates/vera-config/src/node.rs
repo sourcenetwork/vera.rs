@@ -115,6 +115,9 @@ pub struct NodeConfig {
     /// disables it.
     #[serde(default = "default_watchdog_stall_seconds")]
     pub watchdog_stall_seconds: u64,
+    /// Experimental: wait for work after ML-DSA activation and serve head challenges.
+    #[serde(default)]
+    pub demand_driven: bool,
 }
 
 const DEFAULT_WATCHDOG_STALL_SECONDS: u64 = 600;
@@ -135,6 +138,7 @@ impl Default for NodeConfig {
             pruning: None,
             history_retention: None,
             watchdog_stall_seconds: DEFAULT_WATCHDOG_STALL_SECONDS,
+            demand_driven: false,
         }
     }
 }

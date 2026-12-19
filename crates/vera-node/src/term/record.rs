@@ -6,10 +6,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use vera_domain::{TermCertificate, TermChange, TermCut};
+use vera_domain::{TermChange, TermCut};
 
 use super::{
-    TermRefusal,
+    Authorization, TermRefusal,
     seating::{Role, Seating},
 };
 
@@ -21,14 +21,14 @@ const PENDING: &str = "term.pending";
 #[serde(deny_unknown_fields)]
 pub(crate) struct TermRecord {
     /// The newest certificate this device verified against its own state.
-    pub certificate: Option<TermCertificate>,
+    pub certificate: Option<Authorization>,
     /// A handover this device announced. It proposes nothing until the
     /// handover is certified or the host resumes.
     pub handed_over: Option<TermChange>,
     /// A certificate this device accepted as holder and has not started
     /// under. It becomes `certificate` once the device has started as the
     /// validator with no block above the cut.
-    pub taking_over: Option<TermCertificate>,
+    pub taking_over: Option<Authorization>,
     /// The role consensus last opened its storage in. A start as a backup
     /// after one as the validator removes the backup's journals.
     pub ran: Option<Role>,
@@ -97,23 +97,21 @@ impl TermRecord {
 
     /// The change of the newest certified term.
     pub(crate) fn change(&self) -> Option<&TermChange> {
-        self.certificate
-            .as_ref()
-            .map(|certificate| &certificate.change)
+        self.certificate.as_ref().map(Authorization::change)
     }
 
     /// The certificate that decides whether this device may validate: the
     /// one it is taking over under, or else the newest it holds.
-    pub(crate) fn deciding(&self) -> Option<&TermCertificate> {
+    pub(crate) fn deciding(&self) -> Option<&Authorization> {
         self.taking_over.as_ref().or(self.certificate.as_ref())
     }
 
     /// This record holding `certificate` of another device's term: a
     /// handover, a takeover and the shared block of an earlier term are
     /// dropped, and so is an approval below the term.
-    pub(crate) fn under(&self, certificate: TermCertificate) -> Self {
+    pub(crate) fn under(&self, certificate: Authorization) -> Self {
         Self {
-            approved: self.approved_above(certificate.change.term),
+            approved: self.approved_above(certificate.change().term),
             certificate: Some(certificate),
             handed_over: None,
             taking_over: None,
@@ -169,10 +167,10 @@ impl TermRecord {
         seen: u64,
         holder: alloy_primitives::B256,
         cut: TermCut,
-    ) -> TermChange {
+    ) -> Result<TermChange, TermRefusal> {
         let mut change = TermChange {
             genesis_id,
-            term: seen + 1,
+            term: seen.checked_add(1).ok_or(TermRefusal::TermExhausted)?,
             holder,
             cut,
         };
@@ -181,10 +179,13 @@ impl TermRecord {
         {
             change.term = approved.term;
             if approved != change {
-                change.term += 1;
+                change.term = change
+                    .term
+                    .checked_add(1)
+                    .ok_or(TermRefusal::TermExhausted)?;
             }
         }
-        change
+        Ok(change)
     }
 
     /// Why this device does not stand behind `change`, if it approved
@@ -208,7 +209,7 @@ fn write(pending: &PathBuf, path: &Path, directory: &Path, bytes: &[u8]) -> std:
 #[cfg(test)]
 mod tests {
     use alloy_primitives::B256;
-    use vera_domain::TermCut;
+    use vera_domain::{TermCertificate, TermCut};
 
     use super::*;
 
@@ -232,7 +233,10 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
-            certificate: Some(TermCertificate::by_operators(change(2), Vec::new())),
+            certificate: Some(Authorization::Classical(TermCertificate::by_operators(
+                change(2),
+                Vec::new(),
+            ))),
             handed_over: Some(change(3)),
             taking_over: None,
             ran: Some(Role::Validator),
@@ -271,19 +275,27 @@ mod tests {
             block: B256::repeat_byte(3),
         };
         let mut record = TermRecord::default();
-        let first = record.next_change(genesis, 0, B256::repeat_byte(2), cut(10));
+        let first = record
+            .next_change(genesis, 0, B256::repeat_byte(2), cut(10))
+            .unwrap();
         assert_eq!(first.term, 1);
         assert!(record.contradicts(&first).is_none());
         record.approved = Some(first);
         // The approved change is named again; any other takes the next term.
         assert_eq!(
-            record.next_change(genesis, 0, B256::repeat_byte(2), cut(10)),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(2), cut(10))
+                .unwrap(),
             first
         );
         assert!(record.contradicts(&first).is_none());
         for other in [
-            record.next_change(genesis, 0, B256::repeat_byte(4), cut(10)),
-            record.next_change(genesis, 0, B256::repeat_byte(2), cut(11)),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(4), cut(10))
+                .unwrap(),
+            record
+                .next_change(genesis, 0, B256::repeat_byte(2), cut(11))
+                .unwrap(),
         ] {
             assert_eq!(other.term, 2);
             assert!(record.contradicts(&other).is_none());
@@ -300,11 +312,43 @@ mod tests {
         assert_eq!(
             record
                 .next_change(genesis, 3, B256::repeat_byte(4), cut(12))
+                .unwrap()
                 .term,
             4
         );
         assert_eq!(record.approved_above(2), record.approved);
         assert_eq!(record.approved_above(3), None);
+    }
+
+    #[test]
+    fn the_highest_term_can_be_retried_but_never_wraps() {
+        let change = TermChange {
+            genesis_id: B256::repeat_byte(1),
+            term: u64::MAX,
+            holder: B256::repeat_byte(2),
+            cut: TermCut {
+                height: 10,
+                block: B256::repeat_byte(3),
+            },
+        };
+        let record = TermRecord {
+            approved: Some(change),
+            ..TermRecord::default()
+        };
+        assert_eq!(
+            record
+                .next_change(change.genesis_id, u64::MAX - 1, change.holder, change.cut)
+                .unwrap(),
+            change,
+        );
+        assert!(matches!(
+            record.next_change(change.genesis_id, u64::MAX - 1, B256::ZERO, change.cut),
+            Err(TermRefusal::TermExhausted),
+        ));
+        assert!(matches!(
+            record.next_change(change.genesis_id, u64::MAX, change.holder, change.cut),
+            Err(TermRefusal::TermExhausted),
+        ));
     }
 
     #[test]

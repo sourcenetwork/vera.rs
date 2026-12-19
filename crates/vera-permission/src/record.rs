@@ -11,7 +11,7 @@ pub const RECORD_PROOF_BYTES: usize = 4 << 20;
 pub const RECORD_RESPONSE_BYTES: usize = LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
 
 /// Membership or absence of one record in native current storage.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordProof {
     /// Namespace whose partition authenticates this record.
     pub module: ModuleId,

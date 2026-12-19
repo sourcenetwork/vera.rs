@@ -12,6 +12,16 @@ use crate::Block;
 pub trait FinalityTrust {
     /// The revision's canonical block, once its finality is established.
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError>;
+
+    /// As [`Self::finalized_block`], naming the home device that signed when
+    /// the revision's epoch is a home's.
+    #[cfg(feature = "post-quantum")]
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<super::HomeSigner>), LightBlockError> {
+        self.finalized_block(light).map(|block| (block, None))
+    }
 }
 
 // Named by its group so that implementations for other types do not overlap

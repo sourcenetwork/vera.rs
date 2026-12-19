@@ -39,17 +39,17 @@ fn profile(config: &PeerDiscovery) -> Profile {
         mailbox_size: config.mailbox_size,
         send_batch_size: config.send_batch_size,
         synchrony_bound: config.synchrony_bound,
-        handshake_timeout: config.handshake_timeout,
-        dial_timeout: config.dial_timeout,
+        handshake_timeout: config.handshake_timeout.get(),
+        dial_timeout: config.dial_timeout.get(),
         peer_connection_cooldown: config.peer_connection_cooldown,
         max_concurrent_handshakes: config.max_concurrent_handshakes,
         allowed_handshake_rate_per_ip: config.allowed_handshake_rate_per_ip,
         allowed_handshake_rate_per_subnet: config.allowed_handshake_rate_per_subnet,
-        dial_frequency: config.dial_frequency,
+        dial_frequency: config.dial_frequency.get(),
         dial_fail_limit: config.dial_fail_limit,
         tracked_peer_sets: config.tracked_peer_sets,
-        gossip_bit_vec_frequency: config.gossip_bit_vec_frequency,
-        peer_gossip_max_count: config.peer_gossip_max_count,
+        gossip_bit_vec_frequency: config.gossip_bit_vec_frequency.get(),
+        peer_gossip_max_count: config.peer_gossip_max_count.get(),
         block_duration: config.block_duration,
     }
 }
@@ -60,20 +60,8 @@ fn listen() -> SocketAddr {
     "127.0.0.1:30303".parse().unwrap()
 }
 
-fn handshake() -> SakeCups<PrivateKey, ChaCha20Poly1305> {
-    Cups::new(
-        Sake {
-            signer: PrivateKey::from_seed(1),
-            synchrony_bound: Duration::from_secs(5),
-            max_handshake_age: Duration::from_secs(10),
-            version: sake::Version::V1,
-        },
-        cups::Version::V1,
-    )
-}
-
 type Preset = fn(
-    SakeCups<PrivateKey, ChaCha20Poly1305>,
+    ValidatorUpgrader,
     &[u8],
     SocketAddr,
     Ingress,
@@ -84,9 +72,12 @@ type Preset = fn(
 ) -> PeerDiscovery;
 
 fn commonware(preset: Preset) -> Profile {
+    let scope = crate::validator_transport::TransportScope::Runtime(vera_domain::BlockId(
+        alloy_primitives::B256::ZERO,
+    ));
     profile(&preset(
-        handshake(),
-        &[NAMESPACE, P2P_SUFFIX].concat(),
+        ValidatorUpgrader::new(PrivateKey::from_seed(1), scope),
+        &scope.namespace(&[NAMESPACE, P2P_SUFFIX].concat()),
         listen(),
         Ingress::Socket(listen()),
         Vec::new(),

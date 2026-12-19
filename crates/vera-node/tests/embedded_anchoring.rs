@@ -2,20 +2,20 @@
 //! trusts only the anchoring deployment verifies a relayed copy and learns when
 //! it is superseded.
 
+#[path = "support/home_trust.rs"]
+mod home_trust;
+
 use std::{net::SocketAddr, path::Path, time::Duration};
 
 use alloy_primitives::B256;
-use commonware_codec::Encode as _;
+use home_trust::HomeTrust;
 use vera_client::administration::{
     AdministrativeCommand, AdministrativeRequest, OperatorPolicy, SignedAdministrativeRequest,
     approve_administration,
 };
 use vera_client::{
     AccessRequest, Actor, BlsSigner, Object, Operation, VeraClient,
-    anchoring::{
-        AnchorSubmitterGrant, AnchoredSnapshot, AnchoringError, DeploymentRegistration,
-        deployment_id,
-    },
+    anchoring::{AnchorSubmitterGrant, AnchoredSnapshot, AnchoringError, KeylessDeployment},
 };
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis};
 
@@ -42,6 +42,7 @@ const ACCOUNT_SECRET: [u8; 32] = {
 
 fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,
@@ -63,26 +64,10 @@ fn operators() -> OperatorPolicy {
     }
 }
 
-/// The identifier of a deployment's genesis block: the parent of its first block.
-async fn genesis_id(client: &VeraClient, key: &vera_domain::ConsensusPublicKey) -> B256 {
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    loop {
-        if let Ok(first) = client.read_finalized_revision(1, key).await {
-            return first.parent_hash.parse().unwrap();
-        }
-        assert!(tokio::time::Instant::now() < deadline, "no first revision");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Apply `commands` on the anchoring deployment, approved by its account key.
-async fn administer(
-    anchoring: &VeraClient,
-    key: &vera_domain::ConsensusPublicKey,
-    commands: Vec<AdministrativeCommand>,
-) {
+/// Apply `commands` on the anchoring deployment whose genesis block is
+/// `genesis`, approved by its account key.
+async fn administer(anchoring: &VeraClient, genesis: B256, commands: Vec<AdministrativeCommand>) {
     let account = vera_client::Secp256k1SigningKey::from_bytes(&ACCOUNT_SECRET.into()).unwrap();
-    let genesis = genesis_id(anchoring, key).await;
     let operator = BlsSigner::random(anchoring.chain_id().await.unwrap()).unwrap();
     let first = anchoring.administration().await.unwrap().unwrap().sequence;
     for (sequence, command) in (first..).zip(commands) {
@@ -138,23 +123,33 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
         .await
         .unwrap();
     let (d, s) = (client(&owner), client(&anchoring));
-    let owner_key = *owner.consensus_key();
-    let anchoring_key = *anchoring.consensus_key();
-    let deployment = deployment_id(&owner_key);
+    // Both deployments are homes, registered and verified by their genesis
+    // committees: no BLS key certifies a home's revision.
+    let (registration, deployment) =
+        vera_node::home_trust_root(&owner.record().unwrap(), owner.genesis_id())
+            .unwrap()
+            .expect("an embedded node runs a home")
+            .anchor_registration(operators());
+    let owner_home = KeylessDeployment {
+        deployment,
+        finality: HomeTrust::of(&owner),
+    };
+    let anchoring_trust = HomeTrust::of(&anchoring);
 
     let author = BlsSigner::new(81u64.into(), owner_chain).unwrap();
     let created = d
         .native_create_policy(
             &author,
-            POLICY.as_bytes(),
-            1,
+            POLICY,
+            vera_client::PolicyMarshalingType::ShortYaml,
             vera_client::random_policy_nonce(),
         )
         .await
         .unwrap();
-    assert!(created.success);
+    assert!(created.receipt.success);
     let policy = d.get_policy_ids().await.unwrap().remove(0);
     let policy_id = vera_client::parse_policy_id(&policy).unwrap();
+    assert_eq!(policy_id, created.policy_id);
     let registered = d
         .native_register_object(&author, policy_id, "notes", "collection")
         .await
@@ -169,21 +164,16 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     let relay = BlsSigner::new(82u64.into(), anchoring_chain).unwrap();
     // The anchoring deployment's operators admit the owner's deployment and its relay.
     assert!(
-        d.publish_policy_snapshot(&s, &relay, &policy, &owner_key, &anchoring_key, DEADLINE)
+        d.publish_policy_snapshot(&s, &relay, &policy, &owner_home, &anchoring_trust, DEADLINE)
             .await
             .is_err(),
         "nothing is anchored for a deployment that is not registered"
     );
     administer(
         &s,
-        &anchoring_key,
+        anchoring.genesis_id(),
         vec![
-            AdministrativeCommand::RegisterDeployment(DeploymentRegistration {
-                consensus_key: hex::encode(owner_key.encode()),
-                genesis_id: genesis_id(&d, &owner_key).await.0,
-                devices: Vec::new(),
-                operators: operators(),
-            }),
+            AdministrativeCommand::RegisterDeployment(registration),
             AdministrativeCommand::SetAnchorSubmitter(AnchorSubmitterGrant {
                 deployment: deployment.0,
                 submitter: relay.did().to_owned(),
@@ -193,14 +183,14 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     )
     .await;
     let first = d
-        .publish_policy_snapshot(&s, &relay, &policy, &owner_key, &anchoring_key, DEADLINE)
+        .publish_policy_snapshot(&s, &relay, &policy, &owner_home, &anchoring_trust, DEADLINE)
         .await
         .unwrap();
 
     // A third party relays the snapshot as bytes; the reader trusts only the anchoring key.
     let relayed = AnchoredSnapshot::decode(&first.encode()).unwrap();
     let verified = relayed
-        .verify(&deployment, &policy, &anchoring_key, 0)
+        .verify(&deployment, &policy, &anchoring_trust, 0)
         .unwrap();
     assert_eq!(verified.anchor.sequence, 1);
     assert!(verified.state.exists());
@@ -213,7 +203,7 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
             .unwrap()
     );
     let latest = s
-        .read_latest_anchor(&deployment, 0, &anchoring_key)
+        .read_latest_anchor(&deployment, 0, &anchoring_trust)
         .await
         .unwrap();
     verified
@@ -232,14 +222,14 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     *relationships = bytes.into();
     assert!(
         altered
-            .verify(&deployment, &policy, &anchoring_key, 0)
+            .verify(&deployment, &policy, &anchoring_trust, 0)
             .is_err()
     );
 
     // The snapshot of another deployment's anchor is refused.
     assert!(
         first
-            .verify(&B256::repeat_byte(3), &policy, &anchoring_key, 0)
+            .verify(&B256::repeat_byte(3), &policy, &anchoring_trust, 0)
             .is_err()
     );
 
@@ -249,11 +239,11 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
         .unwrap();
     assert!(revoked.success);
     let second = d
-        .publish_policy_snapshot(&s, &relay, &policy, &owner_key, &anchoring_key, DEADLINE)
+        .publish_policy_snapshot(&s, &relay, &policy, &owner_home, &anchoring_trust, DEADLINE)
         .await
         .unwrap();
     let newer = second
-        .verify(&deployment, &policy, &anchoring_key, 0)
+        .verify(&deployment, &policy, &anchoring_trust, 0)
         .unwrap();
     assert_eq!(newer.anchor.sequence, 2);
     assert!(!newer.check(&read(READER)).unwrap());
@@ -261,7 +251,7 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     // The holder of the old snapshot still verifies it on its own, and is told
     // it is stale once it learns the newer anchor.
     let latest = s
-        .read_latest_anchor(&deployment, 0, &anchoring_key)
+        .read_latest_anchor(&deployment, 0, &anchoring_trust)
         .await
         .unwrap()
         .record
@@ -275,17 +265,18 @@ async fn a_relayed_snapshot_verifies_against_the_anchor_and_goes_stale_after_a_r
     let mut mixed = first.clone();
     mixed.anchor = second.anchor.clone();
     assert!(matches!(
-        mixed.verify(&deployment, &policy, &anchoring_key, 0),
+        mixed.verify(&deployment, &policy, &anchoring_trust, 0),
         Err(AnchoringError::NotAnchored { .. })
     ));
 
     // The older revision cannot be anchored again.
     let resubmitted = s
-        .submit_anchor(&relay, &first.revision, &owner_key, None)
+        .submit_anchor(&relay, &first.revision, &deployment, None)
         .await
         .unwrap();
     assert!(matches!(
-        s.await_anchor(resubmitted, &anchoring_key, DEADLINE).await,
+        s.await_anchor(resubmitted, &anchoring_trust, DEADLINE)
+            .await,
         Err(vera_client::ClientError::Anchoring(
             AnchoringError::Refused(_)
         ))

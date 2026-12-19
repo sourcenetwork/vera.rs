@@ -52,10 +52,10 @@ fn byte_budget_batches_small_records_and_splits_large_records() {
             assert!(!operations.is_empty());
             assert!(operations.len() as u64 <= MAX_FETCH_OPS.get());
             let actual: Vec<_> = operations.into_iter().map(|op| op.0).collect();
-            assert!(qmdb::verify_proof::<Sha256, _, _>(
-                &proof,
+            assert!(proof.verify_range_inclusion(
+                &qmdb::hasher::<Sha256>(),
                 start,
-                &actual,
+                &actual.iter().map(|operation| operation.encode()).collect::<Vec<_>>(),
                 &target.root
             ));
             let expected = db

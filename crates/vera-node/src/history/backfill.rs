@@ -21,8 +21,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
-use commonware_codec::DecodeExt as _;
-use vera_domain::{ConsensusPublicKey, LightBlock, verify_finalized_block};
+use vera_domain::LightBlock;
 
 pub(super) const BACKFILL: &[u8] = b"backfill";
 
@@ -37,10 +36,12 @@ struct Backfill {
 
 impl FinalizedHistory {
     fn backfill(&self) -> Result<Option<Backfill>> {
-        self.db
-            .get(BACKFILL)?
-            .map(|bytes| Ok(borsh::from_slice(&bytes)?))
-            .transpose()
+        let Some(bytes) = self.db.get(BACKFILL)? else {
+            return Ok(None);
+        };
+        let backfill: Backfill = borsh::from_slice(&bytes)?;
+        self.check_history_trust_id(&backfill.trusted)?;
+        Ok(Some(backfill))
     }
 
     /// Stage a backfill below `floor`, whose parent the store holds and
@@ -129,10 +130,8 @@ impl FinalizedHistory {
             (block.height, id.0.0) == backfill.next && block.height > 0,
             "history backfill ancestry mismatch"
         );
-        let trusted =
-            ConsensusPublicKey::decode(commonware_codec::Copying(backfill.trusted.as_slice()))?;
         ensure!(
-            verify_finalized_block(proof, &trusted)? == block,
+            self.verify_history_finality(proof, &backfill.trusted)? == block,
             "history finality does not match record"
         );
         let mut batch = WriteBatch::default();

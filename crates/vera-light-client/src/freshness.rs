@@ -1,8 +1,6 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use tokio::time::Instant;
-
-use crate::SyncState;
+use crate::{SyncState, clock::Clock};
 
 /// Local acceptance bounds for authenticated revision timestamps.
 #[derive(Clone, Copy, Debug)]
@@ -24,33 +22,61 @@ impl Default for FreshnessPolicy {
 
 pub(crate) struct ObservedState {
     pub revision: SyncState,
-    observed_at: Instant,
+    observed_at: Duration,
     age_on_arrival: Duration,
+    valid_from: Duration,
 }
 
 impl ObservedState {
-    pub(crate) fn new(revision: SyncState) -> eyre::Result<Self> {
-        let age_on_arrival = unix_now()?.saturating_sub(Duration::from_secs(revision.timestamp));
+    pub(crate) fn new(revision: SyncState, clock: &dyn Clock) -> eyre::Result<Self> {
+        let age_on_arrival =
+            unix_now(clock)?.saturating_sub(Duration::from_secs(revision.timestamp));
         Ok(Self {
+            valid_from: Duration::from_secs(revision.timestamp),
             revision,
-            observed_at: Instant::now(),
+            observed_at: clock.monotonic(),
             age_on_arrival,
         })
     }
 
-    pub(crate) fn check(&self, policy: FreshnessPolicy) -> eyre::Result<()> {
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    pub(crate) fn witnessed(
+        revision: SyncState,
+        issued: (Duration, Duration),
+        policy: FreshnessPolicy,
+        clock: &dyn Clock,
+    ) -> eyre::Result<Self> {
+        let (observed_at, valid_from) = issued;
+        eyre::ensure!(
+            Duration::from_secs(revision.timestamp)
+                <= unix_now(clock)?.saturating_add(policy.max_future_skew),
+            "verified revision timestamp exceeds allowed clock skew"
+        );
+        let state = Self {
+            revision,
+            observed_at,
+            valid_from,
+            age_on_arrival: Duration::ZERO,
+        };
+        state.check(policy, clock)?;
+        Ok(state)
+    }
+
+    pub(crate) fn check(&self, policy: FreshnessPolicy, clock: &dyn Clock) -> eyre::Result<()> {
+        let elapsed = clock.monotonic().saturating_sub(self.observed_at);
         check_age(
             policy,
-            Duration::from_secs(self.revision.timestamp),
-            unix_now()?,
-            self.age_on_arrival
-                .saturating_add(self.observed_at.elapsed()),
+            self.valid_from,
+            unix_now(clock)?,
+            self.age_on_arrival.saturating_add(elapsed),
         )
     }
 }
 
-fn unix_now() -> eyre::Result<Duration> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?)
+fn unix_now(clock: &dyn Clock) -> eyre::Result<Duration> {
+    clock
+        .unix_now()
+        .ok_or_else(|| eyre::eyre!("local clock reads earlier than the Unix epoch"))
 }
 
 fn check_age(

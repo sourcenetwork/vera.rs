@@ -35,6 +35,7 @@ fn fork(deployment: B256, index: u64) -> (Vec<u8>, Option<Vec<u8>>) {
         term: 0,
         ancestor: block_hash,
         reported_at: 100_000 + index,
+        certified_by: vera_modules::vera::anchors::CertifiedBy::Threshold,
     };
     (fork_key(&deployment, &block_hash), Some(record.encode()))
 }

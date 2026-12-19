@@ -13,11 +13,11 @@ pub use vera_modules::acp::types::{PolicyMarshalingType, PolicyNonce};
 /// The definition does not compile.
 pub fn predict_policy_id(
     policy: &str,
-    marshal_type: &PolicyMarshalingType,
+    marshal_type: PolicyMarshalingType,
     nonce: &PolicyNonce,
     creator: &str,
 ) -> Result<String, AcpError> {
-    AcpModule::predict_policy_id(policy, marshal_type, nonce, creator)
+    AcpModule::predict_policy_id(policy, &marshal_type, nonce, creator)
 }
 
 /// A nonce drawn from the operating system's randomness, for a creator that

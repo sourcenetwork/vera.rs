@@ -4,9 +4,12 @@ Identity types shared by Vera's Rust client and access-control libraries.
 
 ## Usage
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
-vera-identity = "0.2.1"
+vera-identity = "0.3.0"
 ```
 
 ```rust

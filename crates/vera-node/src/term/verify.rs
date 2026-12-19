@@ -15,7 +15,7 @@ pub(crate) fn verify(
     guard: &TermGuard,
     certificate: &TermCertificate,
 ) -> Result<(), TermRefusal> {
-    let (operators, devices) = {
+    let (operators, records) = {
         let modules = modules
             .read()
             .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?;
@@ -25,11 +25,11 @@ pub(crate) fn verify(
             .map_err(|error| TermRefusal::Policy(error.to_string()))?
             .ok_or_else(|| TermRefusal::Policy("operator authority is not configured".into()))?
             .policy;
-        let devices = modules
+        let records = modules
             .vera
-            .devices()
+            .device_records()
             .map_err(|error| TermRefusal::Policy(error.to_string()))?;
-        (operators, devices)
+        (operators, records)
     };
     let term = guard.tip().map_or(0, |(_, term)| term);
     vera_permission::verify_term_certificate(
@@ -38,10 +38,32 @@ pub(crate) fn verify(
         &vera_permission::TermPolicy {
             operators: &operators,
             devices: vera_permission::TermDevices::Listed {
-                devices: &devices,
+                devices: &records.devices,
                 term,
+                hybrid_only: records.hybrid_only(),
             },
         },
     )?;
+    Ok(())
+}
+
+/// Refuse a bare certificate between devices that have staged hybrid transport.
+#[cfg(feature = "post-quantum")]
+pub(super) fn require_holder_proof(
+    modules: &SharedModuleState,
+    holder: &B256,
+) -> Result<(), TermRefusal> {
+    let enrolled = modules
+        .read()
+        .map_err(|_| TermRefusal::Policy("module state lock poisoned".into()))?
+        .vera
+        .device_transport(&holder.0)
+        .map_err(|error| TermRefusal::Policy(error.to_string()))?
+        .is_some();
+    if enrolled {
+        return Err(TermRefusal::Policy(
+            "the successor's enrolled transport key requires a certified holder proof".into(),
+        ));
+    }
     Ok(())
 }

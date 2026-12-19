@@ -1,5 +1,10 @@
 # Snapshot recovery
 
+Use this procedure between compatible builds of one deployment. Snapshot
+catch-up cannot convert a 0.2.x data directory to the 0.3.0 layout. See
+[upgrade checks](post-quantum.md#upgrading-a-persistent-02x-home) before
+changing storage versions.
+
 An admitted member can request initial snapshot catch-up by adding this section
 to its node configuration. Genesis, the member's identity and its bootstrap peer
 configuration must already be provisioned.
@@ -77,12 +82,12 @@ remain unavailable to history clients.
 
 ### History below the selected epoch
 
-An embedded backup started on an empty directory stops its import once it has
-staged the first block of the selected revision's epoch and the block before
-it, which recovery at the selected revision and the epoch's verifier material
-need. One write then completes the import at a floor of the store's own, that
-epoch's first block, as an import from a pruned peer does, and records a
-backfill below it. The node publishes its state and starts.
+For an empty history, embedded backups and validators with a verified
+ML-DSA committee schedule first import the selected revision's epoch and
+its parent block. The node can then follow live consensus while the blocks
+after the snapshot are still available. One atomic write sets the history
+floor to the first block of that epoch and records the backfill cursor.
+The node publishes its state and starts.
 
 The backfill then runs in the background. It fetches the next record below the
 floor's parent and its finality proof from the connected peers, checks that
@@ -159,8 +164,11 @@ verify revision certificates and permission evidence independently.
 
 ## Commonware integration
 
-Commonware packages select the official `2026.10.0` registry release. It
-includes the upstream [epoch-boundary recovery change](https://github.com/commonwarexyz/monorepo/pull/5328).
+Commonware packages select a temporary fork revision of Commonware's
+post-quantum stack ([pin](post-quantum.md#commonware-pin)). It includes the
+upstream [epoch-boundary recovery change](https://github.com/commonwarexyz/monorepo/pull/5328)
+and serves an epoch boundary from marshal's archive when the state-sync plan
+never reached it.
 The updated integration still requires Vera's focused DKG and snapshot-recovery
 qualification; inclusion upstream alone does not establish the behavior of this
 Vera release candidate.

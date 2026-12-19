@@ -170,11 +170,7 @@ fn policy_id_to_string(b: &B256) -> String {
 }
 
 const fn marshal_type_from_u8(v: u8) -> PolicyMarshalingType {
-    match v {
-        1 => PolicyMarshalingType::ShortYaml,
-        2 => PolicyMarshalingType::ShortJson,
-        _ => PolicyMarshalingType::Unknown,
-    }
+    PolicyMarshalingType::from_code(v)
 }
 
 fn build_operations(

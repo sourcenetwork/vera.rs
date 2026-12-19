@@ -101,8 +101,8 @@ fn thread_budget_reports_the_configured_counts() {
     )
     .thread_budget();
     let runtime = commonware_runtime::tokio::Config::default();
-    assert_eq!(defaults.workers, runtime.worker_threads());
-    assert_eq!(defaults.max_blocking, runtime.max_blocking_threads());
+    assert_eq!(defaults.workers, runtime.worker_threads().get());
+    assert_eq!(defaults.max_blocking, runtime.max_blocking_threads().get());
     assert!((1..=4).contains(&defaults.verification));
 
     settings.verification_threads = 0;

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use alloy_primitives::{B256, keccak256};
 use tracing::{error, trace, warn};
 use vera_crypto::bls;
-use vera_domain::{Block, NativeTx};
+use vera_domain::{Block, NativeRequest};
 use vera_executor::ExecutionReceipt;
 use vera_indexer::{BlockIndex, IndexedBlock, IndexedLog, IndexedReceipt, IndexedTransaction};
 
@@ -32,9 +32,10 @@ pub fn index_finalized_block(
     let mut block_log_index: u64 = 0;
 
     for (i, tx) in block.txs.iter().enumerate() {
-        let decoded = NativeTx::decode_wire(&tx.bytes)
+        let decoded = NativeRequest::decode_wire(&tx.bytes)
             .map_err(|error| error.to_string())
-            .and_then(|native_tx| {
+            .and_then(|request| {
+                let native_tx = request.into_native();
                 bls::did_from_compressed_pubkey(native_tx.bls_pubkey.as_slice())
                     .map(|did| (native_tx, did))
                     .map_err(|error| error.to_string())

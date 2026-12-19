@@ -1,7 +1,11 @@
 use alloy_primitives::B256;
 use commonware_codec::Encode as _;
 use vera_domain::{Block, LightBlockError, testing::TestDeployment};
-use vera_modules::vera::anchors::{AnchorError, MAX_ANCHOR_ARTIFACT_BYTES, deployment_id};
+use vera_modules::vera::VeraModule;
+use vera_modules::vera::administration::OperatorPolicy;
+use vera_modules::vera::anchors::{
+    AnchorError, DeploymentRecord, MAX_ANCHOR_ARTIFACT_BYTES, deployment_id,
+};
 
 use super::submission::{AnchorRefusal, AnchorSubmission, VerifiedSubmission};
 
@@ -16,10 +20,29 @@ fn submission(deployment: &TestDeployment, block: &Block) -> AnchorSubmission {
     }
 }
 
+/// A deployment registered by the consensus key `key`.
+fn record(key: &[u8]) -> DeploymentRecord {
+    DeploymentRecord {
+        deployment: deployment_id(key),
+        consensus_key: Some(key.to_vec().into()),
+        genesis_id: B256::repeat_byte(9),
+        operators: OperatorPolicy {
+            threshold: 1,
+            keys: vec!["0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into()],
+        },
+        devices: Vec::new(),
+        finality: None,
+        registered_at: 0,
+        term: 0,
+    }
+}
+
+fn check(submission: &AnchorSubmission, key: &[u8]) -> Result<VerifiedSubmission, AnchorRefusal> {
+    submission.verify(&record(key), &VeraModule::new())
+}
+
 fn verify(deployment: &TestDeployment, block: &Block) -> VerifiedSubmission {
-    submission(deployment, block)
-        .verify(&key(deployment))
-        .unwrap()
+    check(&submission(deployment, block), &key(deployment)).unwrap()
 }
 
 #[test]
@@ -61,19 +84,19 @@ fn a_light_block_of_another_deployment_is_refused() {
     let other = TestDeployment::new(50);
     let block = other.block(10, B256::repeat_byte(7), 0, B256::repeat_byte(1));
     let mut foreign = submission(&other, &block);
-    assert_eq!(
-        foreign.verify(&key(&deployment)),
+    assert!(matches!(
+        check(&foreign, &key(&deployment)),
         Err(AnchorRefusal::Finality(
             LightBlockError::UntrustedConsensusKey
         ))
-    );
+    ));
 
     // The other deployment's certificate presented with this deployment's material.
     foreign.artifacts.epoch_material = deployment.finalize(&block).epoch_material;
-    assert_eq!(
-        foreign.verify(&key(&deployment)),
+    assert!(matches!(
+        check(&foreign, &key(&deployment)),
         Err(AnchorRefusal::Finality(LightBlockError::InvalidCertificate))
-    );
+    ));
 }
 
 #[test]
@@ -85,23 +108,23 @@ fn a_forged_light_block_is_refused() {
     let mut altered = honest.clone();
     let other = deployment.block(10, B256::repeat_byte(7), 0, B256::repeat_byte(9));
     altered.artifacts.block = other.encode().to_vec();
-    assert_eq!(
-        altered.verify(&key(&deployment)),
+    assert!(matches!(
+        check(&altered, &key(&deployment)),
         Err(AnchorRefusal::Finality(LightBlockError::ProposalMismatch))
-    );
+    ));
 
     let mut garbled = honest.clone();
     let last = garbled.artifacts.finalization.len() - 1;
     garbled.artifacts.finalization[last] ^= 1;
     assert!(matches!(
-        garbled.verify(&key(&deployment)),
+        check(&garbled, &key(&deployment)),
         Err(AnchorRefusal::Finality(_))
     ));
 
-    assert_eq!(
-        honest.verify(&key(&deployment)[..10]),
+    assert!(matches!(
+        check(&honest, &key(&deployment)[..10]),
         Err(AnchorRefusal::Anchor(AnchorError::InvalidConsensusKey))
-    );
+    ));
 }
 
 #[test]
@@ -110,8 +133,8 @@ fn oversized_artifacts_are_refused_before_verification() {
     let block = deployment.block(10, B256::repeat_byte(7), 0, B256::repeat_byte(1));
     let mut large = submission(&deployment, &block);
     large.artifacts.descendants = vec![vec![0; MAX_ANCHOR_ARTIFACT_BYTES]];
-    assert_eq!(
-        large.verify(&key(&deployment)),
+    assert!(matches!(
+        check(&large, &key(&deployment)),
         Err(AnchorRefusal::Anchor(AnchorError::TooLarge))
-    );
+    ));
 }

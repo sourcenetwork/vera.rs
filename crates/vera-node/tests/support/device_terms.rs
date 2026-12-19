@@ -72,7 +72,9 @@ pub(crate) fn submit(
         )
         .unwrap();
         if let Some(proof) = proof {
-            let receipt = proof.verify(submission, node.consensus_key()).unwrap();
+            let receipt = proof
+                .verify_with_finality(submission, &super::support::HomeTrust::of(node))
+                .unwrap();
             return (receipt.clone(), submission);
         }
         assert!(Instant::now() < deadline, "certified receipt deadline");

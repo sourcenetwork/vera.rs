@@ -1,8 +1,8 @@
-use std::{io, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{io, time::Duration};
 
 use serde_json::json;
 use tokio::{process::Command, sync::oneshot, task::JoinHandle, time::Instant};
-use vera_e2e::cluster::TestCluster;
+use vera_e2e::{cluster::TestCluster, storage::storage_usage};
 
 #[path = "process_io.rs"]
 mod process_io;
@@ -30,52 +30,6 @@ pub(super) async fn storage(cluster: &TestCluster, phase: &str) {
             })
         );
     }
-}
-
-#[derive(Default)]
-struct StorageUsage {
-    logical_bytes: u64,
-    allocated_file_bytes: u64,
-    regular_files: u64,
-}
-
-fn storage_usage(path: &Path) -> io::Result<StorageUsage> {
-    let mut total = StorageUsage::default();
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let metadata = entry.path().symlink_metadata()?;
-        let usage = if metadata.is_dir() {
-            storage_usage(&entry.path())?
-        } else if metadata.is_file() {
-            StorageUsage {
-                logical_bytes: metadata.len(),
-                allocated_file_bytes: metadata
-                    .blocks()
-                    .checked_mul(512)
-                    .ok_or_else(size_overflow)?,
-                regular_files: 1,
-            }
-        } else {
-            continue;
-        };
-        total.logical_bytes = total
-            .logical_bytes
-            .checked_add(usage.logical_bytes)
-            .ok_or_else(size_overflow)?;
-        total.allocated_file_bytes = total
-            .allocated_file_bytes
-            .checked_add(usage.allocated_file_bytes)
-            .ok_or_else(size_overflow)?;
-        total.regular_files = total
-            .regular_files
-            .checked_add(usage.regular_files)
-            .ok_or_else(size_overflow)?;
-    }
-    Ok(total)
-}
-
-fn size_overflow() -> io::Error {
-    io::Error::other("storage size overflow")
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -283,31 +237,5 @@ mod tests {
         for field in ["rss_anon_kib", "rss_file_kib", "rss_shmem_kib"] {
             assert!(sample[field].as_u64().is_some(), "{field}: {sample}");
         }
-    }
-
-    #[test]
-    fn storage_usage_counts_nested_files_without_following_symlinks() {
-        let root = tempfile::tempdir().unwrap();
-        let nested = root.path().join("nested");
-        std::fs::create_dir(&nested).unwrap();
-        let first = root.path().join("record");
-        let second = nested.join("journal");
-        std::fs::write(&first, b"record").unwrap();
-        std::fs::File::create(&second)
-            .unwrap()
-            .set_len(1 << 20)
-            .unwrap();
-        std::os::unix::fs::symlink(root.path(), nested.join("cycle")).unwrap();
-        std::os::unix::fs::symlink(&first, root.path().join("alias")).unwrap();
-        let usage = storage_usage(root.path()).unwrap();
-        assert_eq!(usage.logical_bytes, 6 + (1 << 20));
-        assert_eq!(usage.regular_files, 2);
-        assert_eq!(
-            usage.allocated_file_bytes,
-            [first, second]
-                .iter()
-                .map(|path| std::fs::metadata(path).unwrap().blocks() * 512)
-                .sum::<u64>()
-        );
     }
 }

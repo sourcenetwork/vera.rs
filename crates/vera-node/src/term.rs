@@ -1,18 +1,21 @@
 //! Switching the account's active device.
 //!
-//! Every device of an account holds the deployment's validator key, and one
-//! of them is active. A term certificate moves that role to another device
-//! and raises the term its blocks carry. See `docs/active-term.md`.
+//! A term certificate moves the active role to another device at a certified
+//! cut and raises the term its blocks carry. For post-quantum homes, the
+//! successor votes with its own certified identity and voter key. The former
+//! holder's historical keys stay on that device. See `docs/active-term.md`.
 
 mod actor;
 mod announcement;
 mod archive;
+mod authorization;
 mod contest;
 mod control;
 #[cfg(feature = "fault-injection")]
 pub(crate) mod fault;
 mod floor;
 mod gate;
+mod holders;
 mod inquiry;
 mod journal;
 mod kept;
@@ -29,6 +32,9 @@ mod wire;
 
 pub(crate) use actor::{Parts, run};
 pub(crate) use archive::{Archived, archived};
+pub use authorization::Authorization;
+#[cfg(feature = "post-quantum")]
+pub use authorization::{AccountTermAuthorization, HybridFollowRoute, HybridTermAuthorization};
 pub use contest::Contest;
 pub use control::TermSeat;
 pub(crate) use control::{Accept, TermControl};
@@ -36,6 +42,7 @@ pub(crate) use control::{Accept, TermControl};
 pub(crate) use control::{Asked, Command};
 pub(crate) use floor::seat;
 pub(crate) use gate::WakeGate;
+pub(crate) use holders::TermHolders;
 pub(crate) use inquiry::{Inquiry, refused};
 pub(crate) use journal::settle_role;
 pub(crate) use probe::{Herald, Probe};

@@ -1,3 +1,4 @@
+use vera_domain::FinalityTrust as _;
 use vera_modules::acp::{keys, types::PolicyRecord};
 use vera_permission::{
     AssignmentSelector, ModuleId, PolicyPrefixResponse, RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES,
@@ -49,13 +50,11 @@ impl ProofClient {
             )
             .await?;
         let policy_response: RecordResponse = serde_json::from_value(value)?;
-        policy_response.verify(
-            ModuleId::Acp,
-            &key,
-            minimum,
-            &self.trusted_key,
-            RECORD_PROOF_BYTES,
-        )?;
+        self.following(&policy_response.revision, |finality| {
+            policy_response.verify(ModuleId::Acp, &key, minimum, finality, RECORD_PROOF_BYTES)
+        })
+        .await
+        .map_err(|error| AssignmentReadError::Revision(format!("{error:#}")))??;
         let bytes = policy_response
             .record
             .value
@@ -112,7 +111,12 @@ impl ProofClient {
             },
         };
         let evidence: PolicyPrefixResponse = serde_json::from_value(value)?;
-        let block = vera_domain::verify_finalized_block(&evidence.revision, &self.trusted_key)
+        let block = self
+            .following(&evidence.revision, |finality| {
+                finality.finalized_block(&evidence.revision)
+            })
+            .await
+            .map_err(|error| AssignmentReadError::Revision(format!("{error:#}")))?
             .map_err(|error| AssignmentReadError::Revision(error.to_string()))?;
         if block.height < minimum {
             return Err(AssignmentReadError::Overtaken);
@@ -144,18 +148,12 @@ impl ProofClient {
         {
             return Err(AssignmentReadError::Overtaken);
         }
-        evidence.verify(
-            policy,
-            &prefix,
-            minimum,
-            &self.trusted_key,
-            RECORD_PROOF_BYTES,
-        )?;
+        evidence.verify(policy, &prefix, minimum, &self.finality, RECORD_PROOF_BYTES)?;
         evidence.verify_assignments(
             policy,
             selector,
             minimum,
-            &self.trusted_key,
+            &self.finality,
             RECORD_PROOF_BYTES,
         )?;
         Ok(evidence)

@@ -39,10 +39,15 @@ impl VeraApiImpl {
         let Some(finalization) = finalization else {
             return Ok(None);
         };
-        let Some(material) = light_index.get_epoch_material(finalization.epoch) else {
-            return Ok(None);
+        let material = if light_index.needs_epoch_material(finalization.epoch) {
+            let Some(material) = light_index.get_epoch_material(finalization.epoch) else {
+                return Ok(None);
+            };
+            material.bytes
+        } else {
+            Vec::new()
         };
-        LightBlock::from_encoded_block(&finalization.block, &finalization.bytes, &material.bytes)
+        LightBlock::from_encoded_block(&finalization.block, &finalization.bytes, &material)
             .map(Some)
             .map_err(|error| {
                 RpcError::Internal(format!("light block assembly failed: {error}")).into()

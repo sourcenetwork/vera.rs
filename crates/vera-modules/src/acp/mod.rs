@@ -428,6 +428,20 @@ impl AcpModule {
         budget.encoded_input(&cmd)?;
         self.charge_policy_read(policy_id, budget)?;
         let policy = &self.query_policy(policy_id)?;
+        if crate::bulletin::is_sealed_reader_policy(policy)
+            && matches!(
+                &cmd,
+                PolicyCmd::RegisterObject(_)
+                    | PolicyCmd::RegisterObjectWithRelationships { .. }
+                    | PolicyCmd::RegisterUnderParent { .. }
+                    | PolicyCmd::CommitRegistrations { .. }
+                    | PolicyCmd::RevealRegistration { .. }
+            )
+        {
+            return Err(AcpError::Unauthorized {
+                reason: "only Bulletin can register a sealed namespace".into(),
+            });
+        }
         spelling::command(&mut cmd);
         let creator = &crate::actor::canonical(creator);
         let object_id = match &cmd {

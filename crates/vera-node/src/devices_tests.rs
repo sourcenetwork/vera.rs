@@ -5,7 +5,7 @@ use commonware_utils::channel::mpsc;
 
 use super::*;
 
-type Tracked = Vec<(u64, TrackedPeers<PublicKey>)>;
+type Tracked = Vec<(u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>)>;
 
 #[derive(Clone, Debug, Default)]
 struct Recorded(Arc<Mutex<Tracked>>);
@@ -17,9 +17,12 @@ impl Recorded {
 }
 
 impl Provider for Recorded {
-    type PublicKey = PublicKey;
+    type Name = PublicKey;
 
-    async fn peer_set(&mut self, id: u64) -> Option<TrackedPeers<PublicKey>> {
+    async fn peer_set(
+        &mut self,
+        id: u64,
+    ) -> Option<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> {
         self.0
             .lock()
             .unwrap()
@@ -36,7 +39,7 @@ impl Provider for Recorded {
 impl Manager for Recorded {
     fn track<R>(&mut self, id: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<PublicKey>> + Send,
+        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
     {
         self.0.lock().unwrap().push((id, peers.into()));
         Feedback::Ok
@@ -78,6 +81,18 @@ fn every_tracked_set_gains_the_devices_as_secondary_peers() {
     assert_eq!(tracked[1].0, 1);
     assert_eq!(tracked[1].1.primary, set(&[1, 9]));
     assert_eq!(tracked[1].1.secondary, set(&[2, 8, 9]));
+}
+
+#[test]
+fn a_known_holder_is_the_only_primary_peer_and_the_participants_stay_accepted() {
+    let (recorded, list, mut manager) = manager(&[1, 2]);
+    list.hold(key(2));
+
+    let _ = manager.track(3, TrackedPeers::new(set(&[1]), set(&[5])));
+
+    let tracked = recorded.taken();
+    assert_eq!(tracked[0].1.primary, set(&[2]));
+    assert_eq!(tracked[0].1.secondary, set(&[1, 5]));
 }
 
 #[test]
@@ -185,4 +200,229 @@ fn a_node_sized_for_no_peers_admits_no_device() {
         Err(DeviceRefusal::NoPeerChannels)
     ));
     list.replace(Vec::new()).unwrap();
+}
+
+type Registered = (
+    Recorded,
+    Arc<Mutex<Vec<u64>>>,
+    DeviceList,
+    DeviceManager<Recorded>,
+);
+
+/// A manager whose set of an epoch registers the suites `suites` gives it,
+/// recording the epoch of every set registered.
+fn registering(suites: impl Fn(u64) -> u64 + Send + 'static) -> Registered {
+    let recorded = Recorded::default();
+    let epochs = Arc::new(Mutex::new(Vec::new()));
+    let (mut tracking, registered) = (recorded.clone(), epochs.clone());
+    let registry = Registry {
+        register: Box::new(move |number, epoch, peers| {
+            registered.lock().unwrap().push(epoch);
+            tracking.track(number, peers)
+        }),
+        fingerprint: Some(Box::new(move |epoch, _| suites(epoch))),
+    };
+    let list = DeviceList::new(Vec::new());
+    let manager =
+        DeviceManager::with_registry(recorded.clone(), list.clone(), key(1), LIMITS, registry);
+    (recorded, epochs, list, manager)
+}
+
+/// A manager whose sets register one suite before `switch` and another from it.
+fn switching_suites(switch: Arc<Mutex<u64>>) -> Registered {
+    registering(move |epoch| u64::from(epoch >= *switch.lock().unwrap()))
+}
+
+/// The epochs of the sets Commonware holds after the last registrations.
+fn held(registered: &Mutex<Vec<u64>>) -> Vec<u64> {
+    let mut held: Vec<u64> = registered
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(LIMITS.retained)
+        .copied()
+        .collect();
+    held.reverse();
+    held
+}
+
+fn retained(list: &DeviceList) -> Vec<u64> {
+    list.retained().iter().map(|(epoch, _)| *epoch).collect()
+}
+
+#[test]
+fn the_sets_of_superseded_suites_are_evicted_with_the_epoch_after_the_change() {
+    let (_, registered, _, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    for epoch in [3, 4] {
+        let _ = manager.track(epoch, set(&[1, 2]));
+    }
+    registered.lock().unwrap().clear();
+
+    // The change keeps the set just before it, so a peer that has not moved
+    // on is reached under its old suite for one epoch.
+    let _ = manager.track(5, set(&[1, 2]));
+    let held: Vec<u64> = registered
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(3)
+        .copied()
+        .collect();
+    assert!(held.contains(&4) && held.contains(&5));
+    assert!(!held.contains(&3));
+
+    // The next epoch evicts it: Commonware holds only sets of the new suites.
+    let _ = manager.track(6, set(&[1, 2]));
+    let held: Vec<u64> = registered
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(3)
+        .copied()
+        .collect();
+    assert!(held.iter().all(|epoch| *epoch >= 5), "{held:?}");
+}
+
+#[test]
+fn suites_that_change_inside_an_epoch_register_the_retained_sets_again() {
+    let switch = Arc::new(Mutex::new(u64::MAX));
+    let (_, registered, list, mut manager) = switching_suites(switch.clone());
+    for epoch in [3, 4, 5] {
+        let _ = manager.track(epoch, set(&[1, 2]));
+    }
+    registered.lock().unwrap().clear();
+
+    *switch.lock().unwrap() = 5;
+    list.refresh().unwrap();
+    let held = registered.lock().unwrap().clone();
+    assert_eq!(held.last(), Some(&5));
+    assert!(
+        held.iter().rev().take(3).all(|epoch| *epoch >= 4),
+        "{held:?}"
+    );
+}
+
+#[test]
+fn a_node_that_starts_in_the_epoch_of_a_change_keeps_the_suites_before_it() {
+    let (_, registered, _, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+
+    // A restart in the epoch of the change registers the epoch before it
+    // too, so a peer that has not moved on is still reached.
+    let _ = manager.track(5, set(&[1, 2]));
+    let held = registered.lock().unwrap().clone();
+    assert!(held.contains(&4) && held.last() == Some(&5), "{held:?}");
+
+    // The next epoch evicts it, as for a node that ran through the change.
+    registered.lock().unwrap().clear();
+    let _ = manager.track(6, set(&[1, 2]));
+    let held: Vec<u64> = registered
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(3)
+        .copied()
+        .collect();
+    assert!(held.iter().all(|epoch| *epoch >= 5), "{held:?}");
+}
+
+#[test]
+fn a_node_that_starts_after_a_change_registers_only_its_epoch() {
+    let (_, registered, _, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    let _ = manager.track(6, set(&[1, 2]));
+    let held = registered.lock().unwrap().clone();
+    assert!(held.iter().all(|epoch| *epoch == 6), "{held:?}");
+}
+
+#[test]
+fn a_node_that_starts_two_epochs_after_a_change_does_not_admit_the_old_suites() {
+    let switch = Arc::new(Mutex::new(u64::MAX));
+    let (_, registered, list, mut manager) = switching_suites(switch.clone());
+    let _ = manager.track(7, set(&[1, 2]));
+
+    // Learning of the change at 5 after the start registers nothing of 6.
+    *switch.lock().unwrap() = 5;
+    list.refresh().unwrap();
+    assert_eq!(retained(&list), [7]);
+    assert!(held(&registered).iter().all(|epoch| *epoch == 7));
+}
+
+#[test]
+fn a_node_that_learns_of_the_change_after_it_started_in_its_epoch_keeps_the_suites_before_it() {
+    let switch = Arc::new(Mutex::new(u64::MAX));
+    let (_, registered, list, mut manager) = switching_suites(switch.clone());
+    let _ = manager.track(5, set(&[1, 2]));
+    assert_eq!(retained(&list), [5]);
+
+    // The directory arrives after the first set, as one fetched from the
+    // archive or captured on replay does: the set before is kept as for a
+    // node that ran through the change.
+    *switch.lock().unwrap() = 5;
+    list.refresh().unwrap();
+    assert_eq!(retained(&list), [4, 5]);
+    let holding = held(&registered);
+    assert!(
+        holding.contains(&4) && holding.last() == Some(&5),
+        "{holding:?}"
+    );
+
+    let _ = manager.track(6, set(&[1, 2]));
+    assert_eq!(retained(&list), [5, 6]);
+    assert!(held_from(&registered, 5), "{:?}", held(&registered));
+}
+
+#[test]
+fn a_node_that_skips_past_a_change_does_not_keep_the_suites_before_it() {
+    let (_, registered, list, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    let _ = manager.track(4, set(&[1, 2]));
+    let _ = manager.track(7, set(&[1, 2]));
+    assert_eq!(retained(&list), [7]);
+    assert!(held_from(&registered, 7), "{:?}", held(&registered));
+}
+
+#[test]
+fn a_node_that_skips_to_a_change_keeps_the_set_of_the_epoch_before_it() {
+    let (_, registered, list, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    let _ = manager.track(3, set(&[1, 2]));
+    let _ = manager.track(5, set(&[1, 2]));
+    assert_eq!(retained(&list), [4, 5]);
+    let _ = manager.track(6, set(&[1, 2]));
+    assert_eq!(retained(&list), [5, 6]);
+    assert!(held_from(&registered, 5), "{:?}", held(&registered));
+}
+
+#[test]
+fn a_restart_at_the_boundary_keeps_the_old_suites_for_the_epoch_of_the_change() {
+    let (_, registered, list, mut manager) = switching_suites(Arc::new(Mutex::new(5)));
+    // The first set after the start is the last one before the change.
+    let _ = manager.track(4, set(&[1, 2]));
+    let _ = manager.track(5, set(&[1, 2]));
+    assert_eq!(retained(&list), [4, 5]);
+    let _ = manager.track(6, set(&[1, 2]));
+    assert!(held_from(&registered, 5), "{:?}", held(&registered));
+}
+
+#[test]
+fn a_restart_during_a_key_rotation_keeps_the_old_keys_for_one_epoch() {
+    // Classical before 5, the first directory from 5, a rotation from 8.
+    let suites = |epoch: u64| u64::from(epoch >= 5) + u64::from(epoch >= 8);
+    let (_, registered, list, mut manager) = registering(suites);
+    let _ = manager.track(8, set(&[1, 2]));
+    assert_eq!(retained(&list), [7, 8]);
+    let _ = manager.track(9, set(&[1, 2]));
+    assert_eq!(retained(&list), [8, 9]);
+    assert!(held_from(&registered, 8), "{:?}", held(&registered));
+
+    let (_, registered, list, mut manager) = registering(suites);
+    let _ = manager.track(9, set(&[1, 2]));
+    assert_eq!(retained(&list), [9]);
+    assert!(held_from(&registered, 9), "{:?}", held(&registered));
+}
+
+/// Whether every set Commonware holds is of `epoch` or later.
+fn held_from(registered: &Mutex<Vec<u64>>, epoch: u64) -> bool {
+    held(registered).iter().all(|held| *held >= epoch)
 }

@@ -12,6 +12,8 @@ mod probe;
 mod rpc_address;
 mod run_args;
 mod testnet;
+mod transport_key;
+mod voter_key;
 
 fn main() -> eyre::Result<()> {
     vera_cli::Backtracing::enable();

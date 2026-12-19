@@ -5,33 +5,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment};
+use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode};
 
-use super::short_epochs;
+use super::short_epochs::{self, Home};
 
 /// The active device's settings, with its listener kept across restarts and
 /// `backups` admitted as peers.
-pub(crate) fn active(
-    directory: &Path,
-    deployment: &SoloDeployment,
-    backups: &[&DeviceKey],
-) -> EmbeddedConfig {
-    let mut config = short_epochs::settings(directory, deployment, true);
+pub(crate) fn active(directory: &Path, home: &Home, backups: &[&DeviceKey]) -> EmbeddedConfig {
+    let mut config = short_epochs::settings(directory, home);
     config.backups = backups.iter().map(|key| key.public_key()).collect();
     config
 }
 
-/// A backup's settings for the deployment `active` runs, under `key`.
+/// A backup's settings for the home `active` runs, under `key`. A listed
+/// device's directory holds its voter key ([`Home::install`]).
 pub(crate) fn backup(
     directory: &Path,
-    deployment: &SoloDeployment,
+    home: &Home,
     active: &EmbeddedConfig,
     key: &DeviceKey,
 ) -> EmbeddedConfig {
     let shared = super::support::config(directory, 0);
     let mut config = EmbeddedConfig::backup(
         directory,
-        deployment.record(),
+        home.record(),
         shared.p2p_listen,
         active.p2p_listen,
     )

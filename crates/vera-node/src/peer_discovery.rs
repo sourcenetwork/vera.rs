@@ -2,23 +2,22 @@
 
 use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
 
-use commonware_cryptography::{ChaCha20Poly1305, ed25519::PrivateKey};
+#[cfg(test)]
+use commonware_cryptography::ed25519::PrivateKey;
 use commonware_p2p::authenticated::discovery::{Bootstrapper, Config};
 use commonware_runtime::Quota;
-use commonware_stream::{
-    SakeCups,
-    cups::{self, Cups},
-    sake::{self, Sake},
-};
 use vera_config::{DiscoveryConfig, DiscoveryConfigError, HandshakeRate};
 use vera_domain::PublicKey;
 
-use crate::{MAILBOX_SIZE, MAX_MESSAGE_SIZE, NAMESPACE, P2P_SUFFIX};
+use crate::{
+    MAILBOX_SIZE, MAX_MESSAGE_SIZE, NAMESPACE, P2P_SUFFIX, validator_transport::ValidatorUpgrader,
+};
 
 /// Handshake and discovery configuration of a validator's listener.
-pub(crate) type PeerDiscovery = Config<SakeCups<PrivateKey, ChaCha20Poly1305>>;
+pub(crate) type PeerDiscovery = Config<ValidatorUpgrader>;
 
 /// Commonware's recommended profile with the settings the node states applied.
+#[cfg(test)]
 pub(crate) fn config(
     signer: PrivateKey,
     listen: SocketAddr,
@@ -27,17 +26,35 @@ pub(crate) fn config(
     max_peers_per_set: NonZeroUsize,
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {
-    let mut config = Config::recommended(
-        Cups::<_, ChaCha20Poly1305>::new(
-            Sake {
-                signer,
-                synchrony_bound: Duration::from_secs(5),
-                max_handshake_age: Duration::from_secs(10),
-                version: sake::Version::V1,
-            },
-            cups::Version::V1,
+    with_upgrader(
+        ValidatorUpgrader::new(
+            signer,
+            crate::validator_transport::TransportScope::Runtime(vera_domain::BlockId(
+                alloy_primitives::B256::ZERO,
+            )),
         ),
-        &[NAMESPACE, P2P_SUFFIX].concat(),
+        listen,
+        dialable,
+        bootstrappers,
+        max_peers_per_set,
+        stated,
+    )
+}
+
+pub(crate) fn with_upgrader(
+    upgrader: ValidatorUpgrader,
+    listen: SocketAddr,
+    dialable: SocketAddr,
+    bootstrappers: Vec<Bootstrapper<PublicKey>>,
+    max_peers_per_set: NonZeroUsize,
+    stated: &DiscoveryConfig,
+) -> Result<PeerDiscovery, DiscoveryConfigError> {
+    let namespace = upgrader
+        .scope()
+        .namespace(&[NAMESPACE, P2P_SUFFIX].concat());
+    let mut config = Config::recommended(
+        upgrader,
+        &namespace,
         listen,
         dialable,
         bootstrappers,
@@ -78,13 +95,17 @@ fn apply(config: &mut PeerDiscovery, stated: &DiscoveryConfig) -> Result<(), Dis
         config.allowed_handshake_rate_per_subnet = quota("handshakes_per_subnet", rate)?;
     }
     if let Some(interval) = stated.dial_interval_ms {
-        config.dial_frequency = Duration::from_millis(interval);
+        config.dial_frequency =
+            commonware_utils::NonZeroDuration::new(Duration::from_millis(interval))
+                .ok_or(DiscoveryConfigError::Zero("dial_interval_ms"))?;
     }
     if let Some(failures) = stated.dial_failures_before_refresh {
         config.dial_fail_limit = failures as usize;
     }
     if let Some(interval) = stated.peer_gossip_interval_ms {
-        config.gossip_bit_vec_frequency = Duration::from_millis(interval);
+        config.gossip_bit_vec_frequency =
+            commonware_utils::NonZeroDuration::new(Duration::from_millis(interval))
+                .ok_or(DiscoveryConfigError::Zero("peer_gossip_interval_ms"))?;
     }
     if let Some(duration) = stated.block_duration_seconds {
         config.block_duration = Duration::from_secs(duration);

@@ -325,10 +325,11 @@ fn operators_register_a_deployment_and_grant_and_revoke_its_submitters() {
             .is_err()
     );
     let registration = DeploymentRegistration {
-        consensus_key: hex::encode(&consensus_key),
+        consensus_key: Some(hex::encode(&consensus_key)),
         genesis_id: [9; 32],
         devices: Vec::new(),
         operators: policy,
+        finality: None,
     };
     let register = command(0, AdministrativeCommand::RegisterDeployment(registration));
     // One operator does not register a deployment.

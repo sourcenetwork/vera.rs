@@ -1,12 +1,9 @@
 //! A backup takes over under a term certificate approved by the account's passkey.
 
-#[allow(
-    dead_code,
-    reason = "shared with tests that switch devices in other ways"
-)]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[allow(dead_code, reason = "shared with tests that keep keys in files")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 #[allow(dead_code, reason = "shared with tests that read other state")]
@@ -76,10 +73,10 @@ fn a_passkey_approves_the_takeover_of_the_active_role() {
     let other = Authenticator::new([32; 32]).assert(&change.signing_digest());
     forged.approvals[0].signature = other.signature.into();
     assert!(matches!(
-        block_on(phone.take_over(dealt.keys().clone(), forged)),
+        block_on(phone.take_over(forged)),
         Err(EmbedError::Term(TermRefusal::Certificate(_)))
     ));
-    block_on(phone.take_over(dealt.keys().clone(), certify(&passkey, &policy, change))).unwrap();
+    block_on(phone.take_over(certify(&passkey, &policy, change))).unwrap();
     assert_eq!(phone.term(), 1);
     let after = finalize_a_write(&phone, &signer);
     await_certified_receipt(&phone, before);

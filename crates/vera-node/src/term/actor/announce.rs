@@ -63,8 +63,8 @@ pub(super) struct Reached {
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Tell every device of the address book where this active device is
     /// reached.
@@ -275,7 +275,12 @@ where
     /// above its cut.
     fn note_follower(&mut self, device: &PublicKey, status: &Status) {
         let follows = self.record.certificate.as_ref().is_none_or(|mine| {
-            status.certificate.as_ref() == Some(mine) || status.height > mine.change.cut.height
+            status
+                .certificate
+                .as_ref()
+                .zip(mine.classical())
+                .is_some_and(|(received, held)| received == held)
+                || status.height > mine.change().cut.height
         });
         if !follows || self.view.demoted.borrow().is_some() {
             return;
@@ -308,7 +313,9 @@ where
             && certificate.change.term > self.seen()
             && Some(certificate.change.holder) != this
         {
-            let _ = self.learn(certificate.clone());
+            if let Some(authorization) = status.authorization() {
+                let _ = self.learn(authorization);
+            }
             return History::Other;
         }
         if status.height > self.head().height {

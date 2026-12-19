@@ -11,7 +11,7 @@ use vera_modules::vera::devices::DeviceSet;
 pub struct TermPolicy<'a> {
     /// The deployment's operator policy.
     pub operators: &'a OperatorPolicy,
-    /// The devices two of which approve a certificate.
+    /// The devices a majority of which approves a certificate.
     pub devices: TermDevices<'a>,
 }
 
@@ -26,6 +26,11 @@ pub enum TermDevices<'a> {
         devices: &'a DeviceSet,
         /// Term of the block of the revision read.
         term: u64,
+        /// Every listed device held a transport key at the revision read
+        /// ([`vera_modules::vera::devices::DeviceRecords::hybrid_only`]):
+        /// devices approve only hybrid certificates, so a certificate with
+        /// device approvals is refused.
+        hybrid_only: bool,
     },
     /// The device keys an anchoring deployment registered for a deployment.
     /// Every one counts at any cut.
@@ -35,7 +40,7 @@ pub enum TermDevices<'a> {
 impl TermDevices<'_> {
     fn counts(&self, device: &B256, certificate: &TermCertificate) -> bool {
         match self {
-            Self::Listed { devices, term } => devices.counts(
+            Self::Listed { devices, term, .. } => devices.counts(
                 &device.0,
                 certificate.change.cut.height,
                 certificate.change.term,
@@ -44,16 +49,42 @@ impl TermDevices<'_> {
             Self::Registered(devices) => devices.contains(device),
         }
     }
+
+    /// How many devices count for `certificate`: a device certificate needs
+    /// [`vera_domain::term_device_quorum`] of this many approvals.
+    #[must_use]
+    pub fn counting(&self, certificate: &TermCertificate) -> usize {
+        match self {
+            Self::Listed { devices, term, .. } => devices.counting(
+                certificate.change.cut.height,
+                certificate.change.term,
+                *term,
+            ),
+            Self::Registered(devices) => devices.len(),
+        }
+    }
+
+    /// Device approvals a device certificate for `certificate`'s change
+    /// requires: a majority of the devices that count at its cut.
+    #[must_use]
+    pub fn required(&self, certificate: &TermCertificate) -> usize {
+        vera_domain::term_device_quorum(self.counting(certificate))
+    }
 }
 
 /// Verify that `certificate` records a switch of the active device of the
 /// deployment `genesis_id`, approved under `policy`: by its operators, or by
-/// two of its devices for a holder that is one of them.
+/// a majority of the devices that count at its cut
+/// ([`vera_domain::term_device_quorum`]) for a holder that is one of them.
 ///
 /// `policy` must come from state the caller has verified: the certificate
 /// carries no key, so a policy taken from an unverified source lets its author
 /// approve any switch. A certificate that verifies says who may propose from
 /// its term on; it does not say that its cut is a finalized block.
+///
+/// Once every listed device holds a transport key, devices approve only
+/// hybrid certificates: a certificate with device approvals is refused with
+/// [`TermError::HybridDevices`], and operators still approve.
 ///
 /// A certificate whose JSON encoding exceeds [`MAX_TERM_CERTIFICATE_BYTES`]
 /// does not verify, so a device never holds or sends one that a chain
@@ -67,12 +98,24 @@ pub fn verify_term_certificate(
     {
         return Err(TermError::TooLarge);
     }
+    if let TermDevices::Listed {
+        devices,
+        hybrid_only: true,
+        ..
+    } = policy.devices
+        && !certificate.devices.is_empty()
+    {
+        return Err(TermError::HybridDevices {
+            listed: devices.listed().count(),
+        });
+    }
     let operators = policy.operators;
     certificate.verify(
         genesis_id,
         operators.threshold,
         operators.keys.len(),
         |approval, digest| approves_term(operators, approval, digest),
+        policy.devices.counting(certificate),
         |device| policy.devices.counts(device, certificate),
     )
 }

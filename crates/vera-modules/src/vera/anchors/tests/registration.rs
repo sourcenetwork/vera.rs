@@ -21,7 +21,7 @@ fn only_a_registered_deployment_is_anchored() {
         .register_deployment(&registration(&key), 100)
         .unwrap();
     assert_eq!(record.deployment, deployment);
-    assert_eq!(record.consensus_key.as_ref(), key.as_slice());
+    assert_eq!(record.consensus_key, Some(key.clone().into()));
     assert_eq!(record.genesis_id, B256::repeat_byte(7));
     assert_eq!(record.registered_at, 100);
     assert_eq!(
@@ -39,7 +39,7 @@ fn only_a_registered_deployment_is_anchored() {
     let anchored = module
         .record_anchor(&context(1), &deployment, &revision(10, 0, 1))
         .unwrap();
-    assert_eq!(anchored.record.consensus_key.as_ref(), key.as_slice());
+    assert_eq!(anchored.record.consensus_key, Some(key.into()));
 }
 
 #[test]
@@ -47,9 +47,9 @@ fn a_registration_is_checked_and_only_its_operator_policy_can_be_replaced() {
     let key = key(14);
     let mut module = VeraModule::new();
     let mut short = registration(&key);
-    short.consensus_key.truncate(20);
+    short.consensus_key.as_mut().unwrap().truncate(20);
     let mut upper = registration(&key);
-    upper.consensus_key = upper.consensus_key.to_uppercase();
+    upper.consensus_key = upper.consensus_key.map(|key| key.to_uppercase());
     for malformed in [short, upper] {
         assert_eq!(
             module.register_deployment(&malformed, 1),

@@ -1,10 +1,10 @@
 //! An active device that starts on another address makes itself known to
 //! its backups, which dial the address their hosts configured.
 
-#[expect(dead_code, reason = "these tests switch no device")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;

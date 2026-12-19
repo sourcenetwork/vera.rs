@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use commonware_codec::Encode as _;
 use vera_domain::testing::TestDeployment;
-use vera_modules::vera::anchors::AnchorRecord;
+use vera_modules::vera::anchors::{AnchorRecord, CertifiedBy};
 
 use super::{
     AnchoringError, TermRecord, deployment_id,
@@ -12,7 +12,7 @@ fn record(sequence: u64, block: u8) -> AnchorRecord {
     let key = TestDeployment::new(31).key();
     AnchorRecord {
         deployment: deployment_id(&key),
-        consensus_key: key.encode().to_vec().into(),
+        consensus_key: Some(key.encode().to_vec().into()),
         sequence,
         order: sequence * 2,
         height: sequence * 10,
@@ -21,6 +21,7 @@ fn record(sequence: u64, block: u8) -> AnchorRecord {
         timestamp: 0,
         module_state_root: B256::ZERO,
         anchored_at: sequence,
+        certified_by: CertifiedBy::Threshold,
     }
 }
 

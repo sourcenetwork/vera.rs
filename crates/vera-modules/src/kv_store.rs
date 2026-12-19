@@ -78,6 +78,19 @@ impl InMemoryKvStore {
             .map(|(key, value)| (key.as_slice(), value.as_ref()))
     }
 
+    /// The last entry under `prefix` whose key is at most `key`.
+    pub fn last_at_or_below<'a>(
+        &'a self,
+        prefix: &[u8],
+        key: &[u8],
+    ) -> Option<(&'a [u8], &'a [u8])> {
+        self.data
+            .range(..=key.to_vec())
+            .next_back()
+            .filter(|(found, _)| found.starts_with(prefix))
+            .map(|(found, value)| (found.as_slice(), value.as_ref()))
+    }
+
     /// Construct a store from owned key-value pairs.
     pub fn from_pairs(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
         Self {

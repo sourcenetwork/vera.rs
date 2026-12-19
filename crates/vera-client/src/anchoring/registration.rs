@@ -1,7 +1,7 @@
 //! Reading what an anchoring deployment's operators registered for a deployment.
 
 use alloy_primitives::B256;
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_domain::{FinalityTrust, ModuleId};
 use vera_modules::vera::anchors::{
     DeploymentRecord, SubmitterRecord, deployment_key, submitter_key,
 };
@@ -18,10 +18,10 @@ impl VeraClient {
         &self,
         deployment: &B256,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Option<DeploymentRecord>, ClientError> {
         let evidence = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Vera,
                 &deployment_key(deployment),
                 minimum_height,
@@ -46,10 +46,10 @@ impl VeraClient {
         deployment: &B256,
         submitter: &str,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Option<SubmitterRecord>, ClientError> {
         let evidence = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Vera,
                 &submitter_key(deployment, submitter),
                 minimum_height,

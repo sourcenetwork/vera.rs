@@ -35,7 +35,7 @@ impl Tx {
     pub fn is_native(&self) -> bool {
         self.bytes
             .first()
-            .is_some_and(|byte| crate::NativeTx::is_native_tx(*byte))
+            .is_some_and(|byte| crate::NativeRequest::is_request_type(*byte))
     }
 
     /// Create a new transaction from encoded bytes.
