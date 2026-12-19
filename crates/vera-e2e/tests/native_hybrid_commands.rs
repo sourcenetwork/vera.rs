@@ -1537,9 +1537,6 @@ async fn recover_mldsa65_snapshot(
     .expect("the restarted validator must help form the successor quorum");
 
     if missed_transport_boundaries > 0 {
-        use commonware_codec::{Copying, Read as _, ReadExt as _};
-        use commonware_consensus::simplex::types::Proposal;
-        use commonware_cryptography::certificate::Signers;
         // Votes the stopped validator sent before it was killed can still
         // complete certificates above any height read after the kill, and a
         // certificate holds the first quorum of votes. The first certificate
@@ -1559,30 +1556,9 @@ async fn recover_mldsa65_snapshot(
                 let revision = finalized_with_trust(&validator, height, &schedule)
                     .await
                     .unwrap();
-                let artifacts = revision.artifacts().unwrap();
-                let mut certificate = Copying(&artifacts.finalization);
-                let proposal =
-                    Proposal::<vera_domain::ConsensusDigest>::read(&mut certificate).unwrap();
-                let checkpoint = schedule
-                    .checkpoint_at(proposal.round.epoch().get())
-                    .unwrap();
-                let position = |identity| {
-                    checkpoint
-                        .validators
-                        .iter()
-                        .position(|(member, _)| member == identity)
-                        .expect("the validator belongs to the quorum")
-                };
-                let signers =
-                    Signers::read_cfg(&mut certificate, &checkpoint.validators.len()).unwrap();
-                let signed = |identity| {
-                    let position = position(identity);
-                    signers
-                        .iter()
-                        .any(|signer| signer.get() as usize == position)
-                };
-                if !signed(stopped) {
-                    return signed(recovered);
+                let voters = verified_voters(&revision, &schedule);
+                if !voters.contains(stopped) {
+                    return voters.contains(recovered);
                 }
                 height += 1;
             }
@@ -1911,29 +1887,62 @@ resources:
     assert_eq!(applied.epoch, imported_epoch);
     assert!(!joined.get_policy_ids().await.unwrap().is_empty());
 
-    // A joiner can still be replaying the other validators' old decisions.
-    // Require progress beyond a live peer's height after removing a voter.
-    cluster.kill_node(1);
-    let next = validator.block_number().await.unwrap() + 3;
-    // A current ring proof can cross the snapshot epoch while the node starts.
-    // Force that crossing even when local recovery finishes quickly.
-    let next = if ring.is_some() {
-        next.max((continued_epoch + 1) * epoch_length + 1)
-    } else {
-        next
-    };
-    tokio::time::timeout(deadline, async {
-        while joined.block_number().await.unwrap() < next {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut next = imported;
+    let progress = tokio::time::timeout(deadline, async {
+        // Separate catch-up after a missed rotation from voting with a
+        // reduced quorum. Steady runs still lose a voter immediately on import.
+        if !matches!(recovery, TransportRecovery::Steady) {
+            next = validator.block_number().await.unwrap().max(imported) + 1;
+            joined
+                .wait_for_finalized_height(next, deadline)
+                .await
+                .unwrap();
+        }
+        cluster.kill_node(1);
+        next = validator.block_number().await.unwrap().max(next) + 3;
+        if ring.is_some() {
+            next = next.max((continued_epoch + 1) * epoch_length + 1);
+        }
+        loop {
+            joined
+                .wait_for_finalized_height(next, deadline)
+                .await
+                .unwrap();
+            let recovered = store.restore(&anchor, next / epoch_length).unwrap();
+            let revision = finalized_with_trust(&joined, next, &recovered)
+                .await
+                .expect("verify the quorum reached with the cold validator");
+            let voters = verified_voters(&revision, &recovered);
+            if !voters.contains(&keys.participants()[1]) {
+                assert!(
+                    voters.contains(&keys.participants()[0]),
+                    "cold validator did not sign"
+                );
+                break;
+            }
+            next += 1;
         }
     })
-    .await
-    .expect("the cold validator must vote after importing the snapshot");
-    let required_epoch = next / epoch_length;
-    let recovered = store.restore(&anchor, required_epoch).unwrap();
-    finalized_with_trust(&joined, next, &recovered)
-        .await
-        .expect("verify the quorum reached with the cold validator");
+    .await;
+    if progress.is_err() {
+        let mut states = Vec::new();
+        for index in 0..VALIDATORS {
+            let client = VeraClient::new(cluster.node(index).rpc_url());
+            let status = tokio::time::timeout(Duration::from_secs(2), client.node_status())
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let height = status.as_ref().and_then(|s| s.finalized_height);
+            states.push((
+                index,
+                height.unwrap_or_default(),
+                height,
+                status.as_ref().map_or(0, |s| s.finalized_count),
+                status.is_some(),
+            ));
+        }
+        panic!("timeout waiting for height {next} (node states: {states:?})");
+    }
     if let Some(expected) = &ring {
         active_ring::check_snapshot(&joined, expected, next, &extended, &store, &anchor).await;
     }
@@ -2548,6 +2557,26 @@ async fn device_transport_proofs_follow_certified_admissions_after_restart() {
 }
 
 /// Read a finalized revision, waiting while its certificate is only pending.
+fn verified_voters(
+    revision: &vera_domain::LightBlock,
+    schedule: &vera_domain::Mldsa65TransitionTrust,
+) -> Vec<vera_domain::PublicKey> {
+    use commonware_codec::{Copying, Read as _, ReadExt as _};
+    use commonware_consensus::simplex::types::Proposal;
+    use commonware_cryptography::certificate::Signers;
+    let artifacts = revision.artifacts().unwrap();
+    let mut certificate = Copying(&artifacts.finalization);
+    let proposal = Proposal::<vera_domain::ConsensusDigest>::read(&mut certificate).unwrap();
+    let checkpoint = schedule
+        .checkpoint_at(proposal.round.epoch().get())
+        .unwrap();
+    let signers = Signers::read_cfg(&mut certificate, &checkpoint.validators.len()).unwrap();
+    signers
+        .iter()
+        .map(|index| checkpoint.validators[index.get() as usize].0.clone())
+        .collect()
+}
+
 async fn finalized_with_trust(
     client: &VeraClient,
     height: u64,

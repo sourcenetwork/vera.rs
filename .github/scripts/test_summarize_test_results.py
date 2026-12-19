@@ -65,6 +65,14 @@ class SafeTestEvidence(unittest.TestCase):
                 'transfer_errors': 1, 'staged': 1, 'recovered': 0})
             self.assertNotIn('private', json.dumps(evidence))
 
+    def test_height_timeout_accepts_current_harness_without_index_height(self):
+        message = 'timeout waiting for height 8 (node states: [(0, 6, Some(6), 2, true)])'
+        sample, = self.collect(message + '\n')['height_timeouts']
+        self.assertEqual(sample['nodes'], [{
+            'node': 0, 'effective_height': 6, 'finalized_height': 6,
+            'finalized_count': 2, 'latest_block_height': None, 'healthy': True,
+        }])
+
     def test_height_timeout_exports_only_bounded_numeric_state(self):
         message = ('timeout waiting for height 3 (node states: '
                    '[(0, 1, Some(1), 2, 1, true), (1, 0, None, 0, 0, false)])')

@@ -34,7 +34,7 @@ SNAPSHOT_REJOIN = re.compile(
     r'target_height=(\d{1,20}) snapshot_height=(\d{1,20})')
 HEIGHT_TIMEOUT = re.compile(r'timeout waiting for height (\d{1,20}) \(node states: \[(.*)\]\)$')
 HEIGHT_NODE = re.compile(r'\((\d{1,3}), (\d{1,20}), (None|Some\(\d{1,20}\)), '
-                         r'(\d{1,20}), (\d{1,20}), (true|false)\)')
+                         r'(\d{1,20}), (?:(\d{1,20}), )?(true|false)\)')
 DISK_FULL_EXIT = re.compile(
     r'disk_full_exit enospc=(true|false) write_failed=(true|false) '
     r'sync_failed=(true|false) state_failure=(true|false) panicked=(true|false)')
@@ -176,12 +176,14 @@ def summarize(root, inventory, function_names=frozenset()):
                     for match in parsed:
                         index, effective, finalized, count, latest, healthy = match.groups()
                         finalized = None if finalized == 'None' else int(finalized[5:-1])
-                        numbers = [int(effective), int(count), int(latest)]
-                        if any(value > (1 << 64) - 1 for value in numbers) or (finalized is not None and finalized > (1 << 64) - 1):
+                        effective, count = int(effective), int(count)
+                        latest = None if latest is None else int(latest)
+                        values = (effective, count, finalized, latest)
+                        if any(value >= 1 << 64 for value in values if value is not None):
                             break
-                        entries.append({'node': int(index), 'effective_height': numbers[0],
-                                        'finalized_height': finalized, 'finalized_count': numbers[1],
-                                        'latest_block_height': numbers[2], 'healthy': healthy == 'true'})
+                        entries.append({'node': int(index), 'effective_height': effective,
+                                        'finalized_height': finalized, 'finalized_count': count,
+                                        'latest_block_height': latest, 'healthy': healthy == 'true'})
                     if len(entries) == len(nodes):
                         sample = {'target': int(target), 'nodes': entries}
                         if len(evidence['height_timeouts']) == MAX_TIMEOUT_SAMPLES:
