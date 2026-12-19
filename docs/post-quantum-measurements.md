@@ -1048,7 +1048,14 @@ cargo test --locked -p vera-e2e --features sealed-bulletin,post-quantum \
   finalized_validator_boundary_rotates_and_recovers_mldsa65_snapshot -- --exact
 ```
 
-A separate local check ran the native Go client from
+### Managed Orbis gateway verification
+
+These checks cover the optional managed Orbis deployment. Vera 0.3.0
+and embedded Gents homes run independently of Trust API. The ML-DSA
+committees certify Vera history. The Orbis ring uses its own threshold
+scheme, recorded for each run.
+
+A local check ran the native Go client from
 [Trust API 73a1f2f](https://github.com/sourcenetwork/trust-api/commit/73a1f2febd9b29adafade41375dfe452e5092865)
 against a running validator's live RPC endpoint. Each read started
 a new process with the historical public key, deployment anchor, activation

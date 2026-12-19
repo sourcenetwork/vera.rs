@@ -8,6 +8,11 @@ The first-release scope below separates package publication from the later
 
 ## Vera 0.3.0 post-quantum candidate
 
+Run the Vera, DefraDB and Gents checks below with Trust API stopped. Gents
+uses Vera through DefraDB, and clients can also connect directly to Vera.
+Trust API is a gateway for managed Orbis deployments. Its integration
+tests and deployment pins belong to that service’s release process.
+
 Repeat the [idle and burst tests](post-quantum-measurements.md#idle-traffic-with-default-leader-terms)
 on the pinned build with current timeouts. Require a verified read after
 freshness expires without routine empty blocks, then a successful first
