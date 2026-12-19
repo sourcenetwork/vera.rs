@@ -202,9 +202,15 @@ The announced handover case verifies that the successor starts on the certified
 cut, crosses another epoch, and the former holder cannot restart as a validator.
 The signer restart case checks both signatures, withdrawal and key generation
 changes against the packaged daemon.
-Use the selected daemon binary for the four-validator case. It verifies the
-historical-to-ML-DSA transition, snapshot recovery and delivery of the same
-sealed envelope to the submitting node and a replica.
+Use the selected daemon binary for the four-validator case. The test stages
+each validator's activation pin and keys, then stops the committee and
+restarts all four members together. This prevents the old quorum from
+crossing activation while members wait their turn to load the pin.
+After activation, one validator starts with an archive pin one epoch behind
+the live committee. It must verify the missing successor and recover a
+snapshot while its peers continue finalizing. The test also checks delivery
+of the same sealed envelope to the submitting node and a replica. Rolling
+activation requires separate [archive provisioning](post-quantum.md#finality-schedule).
 
 To include the external Gents consumer in the four-validator run, build its
 Vera-enabled unit-test binary with `cargo test --frozen -p gents-store

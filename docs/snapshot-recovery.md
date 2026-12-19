@@ -82,12 +82,12 @@ remain unavailable to history clients.
 
 ### History below the selected epoch
 
-An embedded backup started on an empty directory stops its import once it has
-staged the first block of the selected revision's epoch and the block before
-it, which recovery at the selected revision and the epoch's verifier material
-need. One write then completes the import at a floor of the store's own, that
-epoch's first block, as an import from a pruned peer does, and records a
-backfill below it. The node publishes its state and starts.
+For an empty history, embedded backups and validators with a verified
+ML-DSA committee schedule first import the selected revision's epoch and
+its parent block. The node can then follow live consensus while the blocks
+after the snapshot are still available. One atomic write sets the history
+floor to the first block of that epoch and records the backfill cursor.
+The node publishes its state and starts.
 
 The backfill then runs in the background. It fetches the next record below the
 floor's parent and its finality proof from the connected peers, checks that

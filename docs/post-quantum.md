@@ -67,6 +67,15 @@ or does not verify, with an error naming the epoch. History recovery binds
 its cursor to the schedule's root (`Mldsa65TransitionTrust::root_commitment`),
 so it stays valid as later committees are added.
 
+Starting with the epoch probe, a validator with a verified committee and
+a configured archive requests the next committee every two seconds during
+snapshot initialization.
+This lets it authenticate a newer snapshot when peers have pruned the last
+one it could verify. It checks each successor against its predecessor
+before installing it. Polling ends when the databases open or startup
+ends, under the existing snapshot deadline. Shared homes continue to use
+their paired devices for committee discovery.
+
 Every checkpoint names the signature scheme of its committee
 (`CommitteeScheme`, one byte in the checkpoint and successor records and in
 the committee commitment; `"scheme": "ml-dsa-65"` in the pin). ML-DSA-65 is

@@ -336,6 +336,35 @@ impl CheckpointCapture {
         Ok(schedule)
     }
 
+    /// Marshal needs the committee of a gossiped finalization before it can
+    /// select that snapshot. Waiting for the database to open first can
+    /// strand a joiner once peers prune its last known epoch.
+    pub(crate) async fn follow_snapshot_archive(&self) -> CaptureError {
+        let Some(archive) = &self.archive else {
+            return std::future::pending().await;
+        };
+        let client = match self.archive_client(&archive.url) {
+            Ok(client) => client,
+            Err(error) => return error,
+        };
+        loop {
+            if self.verified.read().is_some() {
+                let epoch = self.next_committee_epoch();
+                match client.archived_mldsa65_proof(epoch).await {
+                    Ok(proof) => match self.install_committee_evidence(epoch, &proof).await {
+                        // History import can have verified this same successor meanwhile.
+                        Ok(()) | Err(CaptureError::NotNext { .. }) => {}
+                        Err(error) => return error,
+                    },
+                    Err(error) => {
+                        tracing::debug!(epoch, %error, "snapshot committee not available");
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
     /// The epoch after the newest committee this capture verified.
     pub(crate) fn next_committee_epoch(&self) -> u64 {
         self.verified

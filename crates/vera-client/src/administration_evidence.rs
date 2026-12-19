@@ -667,7 +667,12 @@ impl VeraClient {
         Ok(policy)
     }
 
-    async fn archived_mldsa65_proof(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {
+    /// Fetch one bounded committee proof. The returned evidence is unverified.
+    /// Verify it against the pinned activation or the preceding committee before use.
+    pub async fn archived_mldsa65_proof(
+        &self,
+        epoch: u64,
+    ) -> Result<Vec<u8>, Mldsa65EvidenceError> {
         let response: Option<RecordResponse> = self
             .rpc_call_bounded(
                 "vera_getMldsa65CommitteeEvidence",

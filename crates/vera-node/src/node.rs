@@ -1069,6 +1069,14 @@ pub async fn run_node_with_options(
             _ => {}
         }
     }
+    // The epoch probe itself needs a verifier for the peer's latest floor.
+    // Homes learn committees from their paired peer instead of an archive.
+    let mut follow = Box::pin(async {
+        if let Some(capture) = checkpoint_capture.as_ref().filter(|_| !genesis.is_home()) {
+            return capture.follow_snapshot_archive().await;
+        }
+        std::future::pending().await
+    });
     let probe_artifact = match probe_artifact {
         artifact @ Some(_) => artifact,
         // Fresh or resumed joins need the probe artifact to sync, but waiting
@@ -1077,7 +1085,11 @@ pub async fn run_node_with_options(
         // error instead of hanging before consensus starts.
         None if snapshot_sync => {
             let wait = Duration::from_millis(snapshot.initialization_timeout_ms);
-            match ::tokio::time::timeout(wait, probe_mailbox.subscribe()).await {
+            let outcome = ::tokio::select! {
+                result = ::tokio::time::timeout(wait, probe_mailbox.subscribe()) => result,
+                error = &mut follow => return Err(error.into()),
+            };
+            match outcome {
                 Ok(Ok(artifact)) => Some(artifact),
                 Ok(Err(e)) => {
                     return Err(anyhow::anyhow!(
@@ -1499,7 +1511,10 @@ pub async fn run_node_with_options(
             logs: snapshot.logs,
         },
         deadline: Duration::from_millis(snapshot.peer_timeout_ms),
-        defer: is_backup,
+        // Replaying the entire prefix before joining can outlast peers'
+        // consensus retention window. A verified schedule authenticates
+        // the snapshot epoch while the empty store backfills older records.
+        defer: is_backup || (!genesis.is_home() && verified_epoch.is_some()),
         defer_pruned_rejoin: certified_rejoin,
         committees: checkpoint_capture.clone().map(|capture| {
             crate::checkpoint_capture::CommitteeSource {
@@ -2017,6 +2032,7 @@ pub async fn run_node_with_options(
                 Some(refusal) = term_refusals.recv() => {
                     return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
                 }
+                error = &mut follow => return Err(error.into()),
                 _ = stalled => {}
                 _ = ::tokio::time::sleep_until(deadline) => {
                     anyhow::bail!(
@@ -2037,6 +2053,7 @@ pub async fn run_node_with_options(
             }
         }
     };
+    drop(follow);
     let native_databases = databases.native_databases();
     {
         // Hold the module read lock through publication so finalization cannot

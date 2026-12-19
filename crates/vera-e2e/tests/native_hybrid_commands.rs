@@ -974,10 +974,15 @@ async fn recover_mldsa65_snapshot(
             write_transport_pin(index, None, false, archive_url);
         }
     }
+    // No peer has archived activation evidence yet. Stop the quorum before
+    // restarting so every member loads its pin before the activation boundary.
+    for index in 0..VALIDATORS {
+        cluster.kill_node(index);
+    }
     for index in 0..VALIDATORS {
         cluster.restart_node(index).unwrap();
-        cluster.wait_ready(deadline).await.unwrap();
     }
+    cluster.wait_ready(deadline).await.unwrap();
     let successor_roster_frozen_at = boundary - epoch_length;
     cluster
         .observe(Duration::from_millis(50))
@@ -1788,7 +1793,8 @@ resources:
             "commitment": pinned,
             "archive": {
                 "url": cluster.node(node_index).rpc_url(),
-                "through_epoch": continued_epoch,
+                // Start one committee behind the live snapshot.
+                "through_epoch": successor_epoch,
             },
         }))
         .unwrap(),
@@ -1830,14 +1836,19 @@ resources:
             .join(format!("epoch-{continued_epoch:020}.json"));
         assert!(path.is_file());
     }
-    let applied = finalized_with_trust(&joined, imported, &extended)
+    let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
+    let imported_epoch = imported / epoch_length;
+    let imported_trust = store.restore(&anchor, imported_epoch).unwrap();
+    let applied = finalized_with_trust(&joined, imported, &imported_trust)
         .await
         .expect("verify the imported snapshot revision under ML-DSA");
-    assert_eq!(applied.epoch, continued_epoch);
+    assert_eq!(applied.epoch, imported_epoch);
     assert!(!joined.get_policy_ids().await.unwrap().is_empty());
 
-    // With another validator offline, the imported node is now needed for quorum.
-    let next = joined.block_number().await.unwrap() + 2;
+    // A joiner can still be replaying the other validators' old decisions.
+    // Require progress beyond a live peer's height after removing a voter.
+    cluster.kill_node(1);
+    let next = validator.block_number().await.unwrap() + 3;
     // A current ring proof can cross the snapshot epoch while the node starts.
     // Force that crossing even when local recovery finishes quickly.
     let next = if ring.is_some() {
@@ -1845,7 +1856,6 @@ resources:
     } else {
         next
     };
-    cluster.kill_node(1);
     tokio::time::timeout(deadline, async {
         while joined.block_number().await.unwrap() < next {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1854,7 +1864,6 @@ resources:
     .await
     .expect("the cold validator must vote after importing the snapshot");
     let required_epoch = next / epoch_length;
-    let store = Mldsa65EvidenceStore::new(joining.join("committee-evidence"));
     let recovered = store.restore(&anchor, required_epoch).unwrap();
     finalized_with_trust(&joined, next, &recovered)
         .await
@@ -1885,9 +1894,12 @@ resources:
         })
         .await;
         let sequence = administration.value.unwrap().sequence;
-        let add_device =
-            administration::approve(&joined, AdministrativeCommand::AddDevice(device), sequence)
-                .await;
+        // Block one may still be below the joining node's history floor.
+        let add_device = administration::approve_for_genesis(
+            genesis,
+            AdministrativeCommand::AddDevice(device),
+            sequence,
+        );
         assert!(
             joined
                 .native_apply_administration(&relayer, &add_device)
