@@ -58,7 +58,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
-vera-crypto = { workspace = true, features = ["testing"] }
+vera-crypto = { workspace = true, default-features = true, features = ["testing"] }
 bs58 = "0.5"
 futures.workspace = true
 jubjub.workspace = true

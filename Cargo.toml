@@ -57,14 +57,14 @@ vera-modules = { path = "crates/vera-modules", version = "=0.3.0" }
 vera-cli = { path = "crates/vera-cli", version = "=0.3.0" }
 vera-config = { path = "crates/vera-config", version = "=0.3.0" }
 vera-consensus = { path = "crates/vera-consensus", version = "=0.3.0" }
-vera-crypto = { path = "crates/vera-crypto", version = "=0.3.0" }
+vera-crypto = { default-features = false, path = "crates/vera-crypto", version = "=0.3.0" }
 vera-domain = { path = "crates/vera-domain", version = "=0.3.0" }
 vera-indexer = { path = "crates/vera-indexer", version = "=0.3.0" }
 vera-jsonrpc = { path = "crates/vera-jsonrpc", version = "=0.3.0" }
 
 vera-app = { path = "crates/vera-app", version = "=0.3.0" }
 vera-node = { path = "crates/vera-node", version = "=0.3.0" }
-vera-client = { path = "crates/vera-client", version = "=0.3.0" }
+vera-client = { default-features = false, path = "crates/vera-client", version = "=0.3.0" }
 vera-light-client = { path = "crates/vera-light-client", version = "=0.3.0" }
 vera-permission = { path = "crates/vera-permission", version = "=0.3.0" }
 vera-executor = { path = "crates/vera-executor", version = "=0.3.0" }
@@ -149,7 +149,7 @@ zeroize = "1.8"
 axum = "0.8"
 http = "1"
 tower = { version = "0.5", features = ["limit"] }
-jsonrpsee = { version = "0.26", features = ["server-core", "macros", "ws-client"] }
+jsonrpsee = { version = "0.26", features = ["server-core", "macros"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json"] }
 tokio-tungstenite = "0.26"
 

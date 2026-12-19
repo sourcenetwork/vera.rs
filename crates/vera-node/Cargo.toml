@@ -88,7 +88,8 @@ zeroize = "1.8"
 libc.workspace = true
 
 [dev-dependencies]
-vera-crypto = { workspace = true, features = ["testing"] }
+vera-client = { workspace = true, features = ["arkworks"] }
+vera-crypto = { workspace = true, default-features = true, features = ["testing"] }
 vera-domain = { workspace = true, features = ["testing", "post-quantum"] }
 tokio = { workspace = true, features = ["test-util"] }
 alloy-sol-types.workspace = true

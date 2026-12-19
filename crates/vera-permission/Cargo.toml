@@ -25,7 +25,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 borsh.workspace = true
-vera-crypto = { workspace = true, features = ["testing"] }
+vera-crypto = { workspace = true, default-features = true, features = ["testing"] }
 k256.workspace = true
 hex.workspace = true
 

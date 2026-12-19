@@ -69,7 +69,7 @@ commonware-utils.workspace = true
 futures.workspace = true
 sourcenetwork-acp.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
-vera-crypto = { workspace = true, features = ["testing"] }
+vera-crypto = { workspace = true, default-features = true, features = ["testing"] }
 p256.workspace = true
 ark-ff.workspace = true
 ark-std.workspace = true

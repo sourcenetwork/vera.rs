@@ -67,7 +67,7 @@ commonware-cryptography.workspace = true
 commonware-parallel.workspace = true
 commonware-utils.workspace = true
 borsh.workspace = true
-vera-crypto = { workspace = true, features = ["testing"] }
+vera-crypto = { workspace = true, default-features = true, features = ["testing"] }
 vera-domain = { workspace = true, features = ["testing"] }
 rand10 = { package = "rand", version = "0.10", default-features = false, features = ["std_rng"] }
 k256 = { workspace = true, features = ["ecdsa"] }
@@ -76,7 +76,7 @@ k256 = { workspace = true, features = ["ecdsa"] }
 wasm-bindgen-test = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-vera-client.workspace = true
+vera-client = { workspace = true, features = ["arkworks"] }
 vera-backend = { path = "../vera-backend" }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 tokio-rustls = "0.26"

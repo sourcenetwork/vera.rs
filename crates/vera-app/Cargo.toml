@@ -43,7 +43,7 @@ vera-jsonrpc.workspace = true
 commonware-parallel.workspace = true
 commonware-p2p.workspace = true
 commonware-codec.workspace = true
-vera-client.workspace = true
+vera-client = { workspace = true, features = ["arkworks"] }
 alloy-sol-types.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 alloy-primitives.workspace = true
