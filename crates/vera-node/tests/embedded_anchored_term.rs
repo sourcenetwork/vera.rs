@@ -217,6 +217,23 @@ async fn a_device_switch_is_anchored_under_its_certificate_and_continues_from_it
     };
     reach(&phone_client, cut + 2).await;
 
+    // The relay must learn the switch independently of the anchoring deployment.
+    assert!(matches!(
+        phone_client
+            .read_finalized_revision_with_trust(cut + 2, &owner.finality)
+            .await,
+        Err(ClientError::Finalization(
+            vera_domain::LightBlockError::TermNotCertified {
+                term: 1,
+                certified: 0
+            }
+        ))
+    ));
+    let owner = KeylessDeployment {
+        deployment,
+        finality: HomeTrust::of(&phone),
+    };
+
     // The phone's block is in term 1 and does descend from the anchor, but the
     // anchoring deployment holds no certificate of that term yet.
     assert_eq!(
