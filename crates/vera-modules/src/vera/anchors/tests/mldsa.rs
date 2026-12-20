@@ -356,3 +356,80 @@ fn only_a_threshold_anchor_needs_the_consensus_key() {
         Err(AnchorError::MalformedRecord)
     );
 }
+
+#[test]
+fn a_home_relearns_committees_after_a_cut_and_refuses_a_regressing_cut() {
+    let first = home(&[1, 2]);
+    let deployment = keyless_id(&first);
+    let mut module = VeraModule::new();
+    module.register_deployment(&keyless(&first), 1).unwrap();
+    for epoch in 1..=3 {
+        let checkpoint = PublishedCheckpoint {
+            epoch,
+            ..home(&[1, 2, 3])
+        };
+        module.record_committee(&deployment, &checkpoint).unwrap();
+    }
+    let cut = VerifiedTerm {
+        term: 2,
+        holder: B256::repeat_byte(2),
+        cut_height: 3,
+        cut_block: B256::repeat_byte(8),
+    };
+    module.record_term(&context(2), &deployment, &cut).unwrap();
+    let registered = module.registered_deployment(&deployment).unwrap();
+    assert_eq!(registered.finality.unwrap().known_epoch, 0);
+    assert_eq!(
+        module
+            .store
+            .prefix_scan(&committee_prefix(&deployment))
+            .len(),
+        1
+    );
+    let replacement = PublishedCheckpoint { epoch: 1, ..first };
+    module.record_committee(&deployment, &replacement).unwrap();
+    let registered = module.registered_deployment(&deployment).unwrap();
+    assert_eq!(module.committee_at(&registered, 1), Ok(replacement));
+    for stale in [
+        VerifiedTerm {
+            cut_height: 2,
+            ..cut
+        },
+        VerifiedTerm {
+            cut_block: B256::ZERO,
+            ..cut
+        },
+    ] {
+        assert!(matches!(
+            module.record_term(&context(3), &deployment, &VerifiedTerm { term: 5, ..stale }),
+            Err(AnchorError::NotDescendant { .. })
+        ));
+    }
+    module
+        .record_term(
+            &context(4),
+            &deployment,
+            &VerifiedTerm {
+                term: 7,
+                cut_height: 9,
+                ..cut
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        module
+            .next_term_record(&deployment, 0)
+            .unwrap()
+            .unwrap()
+            .term,
+        2
+    );
+    assert_eq!(
+        module
+            .next_term_record(&deployment, 2)
+            .unwrap()
+            .unwrap()
+            .term,
+        7
+    );
+}

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${TLA_TOOLS_JAR:?Set TLA_TOOLS_JAR to the absolute path of tla2tools.jar}"
+cd "$(dirname "$0")/tla"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+check() {
+    local model=$1 case=$2 expected=$3 message=${4:-"Model checking completed. No error has been found."}
+    local status=0
+    echo "Checking $case"
+    java -XX:+UseParallelGC -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 \
+        -metadir "$tmp/$case" -config "$case.cfg" "$model.tla" >"$tmp/log" 2>&1 || status=$?
+    if [[ $status != "$expected" ]] || ! grep -Fq "$message" "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+}
+
+counterexample() {
+    check "$1" "$1$2" 12 "Invariant $3 is violated."
+}
+
+check Handoff Handoff 0
+counterexample Handoff NoAuthorization AuthorizationBound
+counterexample Handoff NoFence OldHolderFenced
+counterexample Handoff CopySecrets KeysStayLocal
+counterexample Handoff Reachability NoStoppedSuccessorFinalization
+check EpochTransition EpochTransition 0
+counterexample EpochTransition NoFence SuccessorEpochFenced
+counterexample EpochTransition WrongScheme EveryCertificateUsesItsEpochScheme
+counterexample EpochTransition Reachability NoSuccessorEpochCommit
+check HandoverCutConfirmation HandoverCutConfirmation 0
+counterexample HandoverCutConfirmation RedBurstOne NoRateLimiterDrop
+counterexample HandoverCutConfirmation RedCrossTermHint NoCrossTermHint
+for case in RedCombined RedNoHintFinalized; do
+    check HandoverCutConfirmation "HandoverCutConfirmation$case" 13 "Temporal properties were violated."
+done

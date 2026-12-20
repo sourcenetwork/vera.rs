@@ -50,6 +50,28 @@ pub struct VeraExecutor {
     crash_marker: Option<std::path::PathBuf>,
 }
 
+pub(crate) fn solo_context(
+    vera: &VeraModule,
+    genesis_id: [u8; 32],
+    length: Option<std::num::NonZeroU64>,
+    height: u64,
+    term: Option<u64>,
+) -> Result<Option<SoloSuccessorContext>, ExecutionError> {
+    Ok(match (length, term) {
+        (Some(blocks_per_epoch), Some(holder_term)) => {
+            let epoch = height / blocks_per_epoch;
+            vera.current_solo_mldsa65_identity(genesis_id, epoch)
+                .map_err(|error| ExecutionError::TxExecution(error.to_string()))?
+                .map(|outgoing_identity| SoloSuccessorContext {
+                    blocks_per_epoch,
+                    holder_term,
+                    outgoing_identity,
+                })
+        }
+        _ => None,
+    })
+}
+
 impl VeraExecutor {
     /// Configure a one-shot process crash marker for persistence tests.
     #[cfg(feature = "fault-injection")]
@@ -259,21 +281,13 @@ impl VeraExecutor {
             },
         };
 
-        let solo = match (self.config.membership_epoch_length, context.term) {
-            (Some(blocks_per_epoch), Some(holder_term)) => {
-                let epoch = context.height / blocks_per_epoch;
-                modules
-                    .vera
-                    .current_solo_mldsa65_identity(self.config.genesis_id, epoch)
-                    .map_err(|error| ExecutionError::TxExecution(error.to_string()))?
-                    .map(|outgoing_identity| SoloSuccessorContext {
-                        blocks_per_epoch,
-                        holder_term,
-                        outgoing_identity,
-                    })
-            }
-            _ => None,
-        };
+        let solo = solo_context(
+            &modules.vera,
+            self.config.genesis_id,
+            self.config.membership_epoch_length,
+            context.height,
+            context.term,
+        )?;
 
         let mut outcome = ExecutionOutcome::new();
         let mut gas_budget = BlockGasBudget::new(context.gas_limit);

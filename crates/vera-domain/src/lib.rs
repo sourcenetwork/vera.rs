@@ -92,17 +92,17 @@ pub use genesis_trust::{
 
 mod light_block;
 pub use light_block::{
-    ConsensusPublicKey, EpochMaterial, FinalityTrust, FinalizedArtifacts,
-    LIGHT_BLOCK_MAX_ARTIFACT_BYTES, LIGHT_BLOCK_MAX_DESCENDANTS, LIGHT_BLOCK_MAX_PARTICIPANTS,
-    LIGHT_BLOCK_NAMESPACE, LIGHT_BLOCK_RESPONSE_BYTES, LightBlock, LightBlockError,
-    LightConsensusScheme, decode_light_block_unverified, verify_finalized_artifacts,
-    verify_finalized_block, verify_finalized_block_unless, verify_light_block,
+    ConsensusPublicKey, EpochMaterial, FinalityTrust, FinalizedArtifacts, HomeSigner, HomeStanding,
+    HomeTerms, LIGHT_BLOCK_MAX_ARTIFACT_BYTES, LIGHT_BLOCK_MAX_DESCENDANTS,
+    LIGHT_BLOCK_MAX_PARTICIPANTS, LIGHT_BLOCK_NAMESPACE, LIGHT_BLOCK_RESPONSE_BYTES, LightBlock,
+    LightBlockError, LightConsensusScheme, decode_light_block_unverified,
+    verify_finalized_artifacts, verify_finalized_block, verify_finalized_block_unless,
+    verify_light_block,
 };
 #[cfg(feature = "post-quantum")]
 pub use light_block::{
-    HOME_SIGNATURE_BYTES, HomeSigner, HomeStanding, HomeTerms, MAX_HOME_VOTERS, Mldsa65Checkpoint,
-    Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
-    verify_before_mldsa65_activation,
+    HOME_SIGNATURE_BYTES, MAX_HOME_VOTERS, Mldsa65Checkpoint, Mldsa65CheckpointError,
+    Mldsa65EpochTrust, Mldsa65TransitionTrust, verify_before_mldsa65_activation,
 };
 pub use vera_crypto::committee_scheme::{CommitteeScheme, UnknownCommitteeScheme};
 #[cfg(feature = "post-quantum")]

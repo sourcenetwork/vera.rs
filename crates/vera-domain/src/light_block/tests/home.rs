@@ -161,7 +161,9 @@ fn a_new_home_term_rechecks_committees_after_its_cut() {
     let successor = |epoch| {
         let mut checkpoint = checkpoint.clone();
         checkpoint.epoch = epoch;
-        Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+        Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
+            .unwrap()
+            .with_certifying_block(B256::repeat_byte(0x52))
     };
     trust.insert_successor(successor(5)).unwrap();
     trust.insert_successor(successor(6)).unwrap();
@@ -174,6 +176,12 @@ fn a_new_home_term_rechecks_committees_after_its_cut() {
             block: B256::repeat_byte(0x52),
         },
     };
+
+    let mut wrong_cut = trust.clone();
+    let mut other = change;
+    other.cut.block = B256::repeat_byte(0x53);
+    wrong_cut.hold_term(other);
+    assert_eq!(wrong_cut.latest_epoch(), 4);
 
     // Epoch 5 was certified by the cut itself; epoch 6 was certified above it.
     let mut restored = trust.clone();

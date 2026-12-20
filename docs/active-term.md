@@ -275,6 +275,14 @@ certificates keep the 32 KiB bound. Nodes serve the certified certificate
 with `vera_getHybridTermCertificate`, and `HybridRpcRoute` lets a holder
 prove its RPC endpoint to a fresh challenge.
 
+A verifier first checks that the known holder signed the cut in its term.
+It compares the admissions at the cut with the certified device list at the
+required read height. An older cut cannot undo a removal the verifier has
+already observed. When the verifier lacks the preceding holder or cannot
+authenticate the policy, it must obtain trusted evidence before proceeding.
+The authenticated device channel can supply missing committee history.
+An HTTP archive has no such authority.
+
 Devices that can approve with hybrid approvals approve only with them:
 
 - Once every listed device holds a transport key enrolled for its current
@@ -284,8 +292,8 @@ Devices that can approve with hybrid approvals approve only with them:
   until it enrolls one.
 - After a hybrid term, a classical certificate approved by devices is
   refused with `TermError::AfterHybridTerm { term }`, by the node
-  (`TermRefusal::Certificate`) and by the light client, whatever the
-  transport keys.
+  (`TermRefusal::Certificate`) by the Rust client and by the light client.
+  The restriction survives operator recovery and node restart.
 - The operators' certificate (`TermCertificate::by_operators`, the account
   key) is accepted in both cases: it settles a contest, recovers a home that
   lost its device majority and moves the role of a home left with one
@@ -429,8 +437,9 @@ configurations for a host that starts a device after it already switched.
 operator policy (the account key) or the listed devices approved, or a
 `HybridTermAuthorization` a majority of the listed devices approved with
 both signature suites. Neither carries key material. `take_over_routed` and
-`follow_routed` take the same with the holder's hybrid RPC route and restore
-it after the restart.
+`follow_routed` check signed routes against the deployment and term before
+switching. A follower can demote itself without receiving the new endpoint.
+It retains the new term as the minimum for a later route update.
 
 - A device starts as validator only as the creator with no stored
   certificate, or as the holder its newest stored certificate (or staged
@@ -1007,10 +1016,11 @@ still accepts a state at), it asks every device of the account whose address
 - An answer that carries a certificate of a later term, held by another
   device and valid under the term policy in this device's own state,
   demotes the device: it stores the certificate, proposes nothing more, and
-  `EmbeddedNode::demoted` resolves with the certificate. Blocks it proposed
-  before it learned still finalize on it; they are above the cut and void.
-  The host then calls `follow`. `resume` and `hand_over` are refused with
-  `TermRefusal::Superseded`.
+  `EmbeddedNode::demoted` resolves with a `TermAuthorization`. Hosts read
+  `authorization.change()` and pass the whole authorization to `follow`
+  so hybrid evidence survives the switch. Blocks above the cut are void.
+  Further attempts to resume or hand over return `Superseded` or
+  `SupersededHybrid`.
 - Any other answer is a contest: no certificate, one the device cannot
   verify (the operators or the devices changed in blocks it does not have, or
   a device that approved it was removed in a block it holds), one of a

@@ -8,6 +8,8 @@ license.workspace = true
 description = "Vera validator node assembly on commonware glue"
 
 [features]
+# Controls the node's hybrid handover APIs. Commonware and the RPC client
+# also use post-quantum primitives independently of these APIs.
 default = ["post-quantum"]
 post-quantum = ["vera-domain/post-quantum", "vera-jsonrpc/post-quantum", "vera-permission/post-quantum"]
 nuclei-rpc = ["vera-jsonrpc/nuclei-rpc"]

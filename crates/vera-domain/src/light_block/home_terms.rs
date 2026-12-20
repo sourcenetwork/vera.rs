@@ -11,8 +11,36 @@ use std::collections::BTreeMap;
 
 use commonware_codec::{Copying, DecodeExt as _};
 
-use super::{HomeSigner, LightBlockError};
+use super::LightBlockError;
 use crate::{PublicKey, TermChange};
+
+/// The device whose key finalized a home's block, and the term and height
+/// of the block it signed.
+///
+/// A home finalizes with one signature by a device key its committee lists,
+/// and only the holder of a block's term may sign it. A verifier judges the
+/// signer against the terms it holds ([`HomeTerms::judge`]), or
+/// compares it with a holder it knows ([`HomeSigner::check_holder`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeSigner {
+    /// Identity of the device whose voter key signed.
+    pub device: PublicKey,
+    /// Term of the certified block: the requested block or its certifying descendant.
+    pub term: u64,
+    /// Height of the certified block.
+    pub height: u64,
+}
+
+impl HomeSigner {
+    /// Refuse the signature unless `holder` is the device that signed.
+    pub fn check_holder(&self, holder: &PublicKey) -> Result<(), LightBlockError> {
+        if &self.device == holder {
+            Ok(())
+        } else {
+            Err(LightBlockError::NotTermHolder { term: self.term })
+        }
+    }
+}
 
 /// Whether the device that signed a home's block is known to hold its term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +174,7 @@ impl HomeTerms {
             });
         }
         self.changes
-            .range(term.saturating_add(1)..)
+            .range((std::ops::Bound::Excluded(term), std::ops::Bound::Unbounded))
             .map(|(_, change)| change)
             .filter(|change| height > change.cut.height)
             .min_by_key(|change| change.cut.height)
@@ -170,6 +198,56 @@ impl HomeTerms {
             Some(holder) if holder == signer.device => Ok(HomeStanding::Holder),
             Some(_) => Err(LightBlockError::NotTermHolder { term: signer.term }),
             None => Ok(HomeStanding::Unknown),
+        }
+    }
+
+    /// Verify a block at a later term's cut against the hash the certificate names.
+    pub fn check_cut_block(
+        &self,
+        term: u64,
+        height: u64,
+        hash: alloy_primitives::B256,
+    ) -> Result<(), LightBlockError> {
+        for change in self.changes.values() {
+            if change.term > term && change.cut.height == height && change.cut.block != hash {
+                return Err(LightBlockError::ConflictingTermCut {
+                    height,
+                    term: change.term,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Judge both the requested block and its certifying home signature.
+    /// A descendant's signature cannot place a voided ancestor on the held branch.
+    pub fn verify_revision(
+        &self,
+        block: &crate::Block,
+        signer: &HomeSigner,
+        light: &crate::LightBlock,
+    ) -> Result<(), LightBlockError> {
+        self.require_holder(signer)?;
+        self.place(block.term, block.height)?;
+        self.check_cut_block(block.term, block.height, block.id().0)?;
+        let artifacts = light.artifacts()?;
+        for descendant in &artifacts.descendants {
+            let descendant_block = super::decode_block(descendant)?;
+            self.place(descendant_block.term, descendant_block.height)?;
+            self.check_cut_block(
+                descendant_block.term,
+                descendant_block.height,
+                alloy_primitives::keccak256(descendant),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Require a signature from the independently known holder of its term.
+    pub fn require_holder(&self, signer: &HomeSigner) -> Result<(), LightBlockError> {
+        match self.judge(signer)? {
+            HomeStanding::Holder => Ok(()),
+            HomeStanding::Unknown => Err(LightBlockError::TermHolderUnknown { term: signer.term }),
         }
     }
 

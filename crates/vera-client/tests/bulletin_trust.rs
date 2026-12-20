@@ -35,6 +35,13 @@ struct Counted {
 }
 
 impl FinalityTrust for Counted {
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.finalized_block(light).map(|block| (block, None))
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.checks.fetch_add(1, Ordering::Relaxed);
         self.key.finalized_block(light)
@@ -45,6 +52,13 @@ impl FinalityTrust for Counted {
 struct Refusing;
 
 impl FinalityTrust for Refusing {
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.finalized_block(light).map(|block| (block, None))
+    }
+
     fn finalized_block(&self, _: &LightBlock) -> Result<Block, LightBlockError> {
         Err(LightBlockError::UntrustedFinalityEpoch(0))
     }

@@ -210,7 +210,7 @@ pub enum TermRefusal {
         /// The term this device holds.
         held: u64,
         /// The later term's certificate, stored for the next start.
-        certificate: Option<Box<TermCertificate>>,
+        certificate: Option<Box<super::Authorization>>,
     },
     /// This device's block at the cut's height is not the cut: its history
     /// left the deployment's below the block the term builds on. The

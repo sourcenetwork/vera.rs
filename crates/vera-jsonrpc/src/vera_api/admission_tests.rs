@@ -58,6 +58,7 @@ fn the_waiting_lead_bounds_minimums_only_once_a_head_is_published() {
     let index = Arc::new(BlockIndex::new());
     index.insert_block(
         IndexedBlock {
+            term: 0,
             hash: B256::repeat_byte(1),
             number: 1,
             parent_hash: B256::ZERO,
@@ -132,6 +133,7 @@ async fn receipt_poll_does_not_wait_for_a_missing_certificate() {
     let index = Arc::new(BlockIndex::new());
     index.insert_block(
         IndexedBlock {
+            term: 0,
             hash,
             number: 1,
             parent_hash: B256::ZERO,
@@ -234,6 +236,7 @@ async fn archived_receipt_waits_for_published_revision() {
     );
     index.insert_block(
         vera_indexer::IndexedBlock {
+            term: 0,
             hash: B256::repeat_byte(1),
             number: 1,
             parent_hash: B256::ZERO,
@@ -314,6 +317,7 @@ async fn evidence_deadline_is_a_retryable_error() {
     let index = Arc::new(BlockIndex::new());
     index.insert_block(
         IndexedBlock {
+            term: 0,
             hash,
             number: 1,
             parent_hash: B256::ZERO,

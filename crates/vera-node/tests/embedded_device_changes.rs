@@ -240,7 +240,7 @@ fn a_removal_above_the_cut_contests_the_takeover_until_the_account_key_settles_i
         assert!(Instant::now() < deadline, "the devices never met");
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert_eq!(contested.certificate, Some(certificate.clone()));
+    assert_eq!(contested.certificate, Some(certificate.clone().into()));
     assert!(!demoted(&laptop));
     assert_eq!(laptop.term(), 0);
     assert!(laptop.term_certificate().is_none());

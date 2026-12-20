@@ -86,12 +86,8 @@ where
     /// key, devices approve only hybrid certificates; the operators' approval
     /// is accepted in either case.
     pub(super) fn verify(&self, certificate: &TermCertificate) -> Result<(), TermRefusal> {
-        if let Some(held) = self
-            .record
-            .deciding()
-            .filter(|held| held.classical().is_none())
-        {
-            certificate.check_after_hybrid(held.change().term)?;
+        if let Some(held) = self.record.hybrid_term() {
+            certificate.check_after_hybrid(held)?;
         }
         super::super::verify(
             &self.modules,

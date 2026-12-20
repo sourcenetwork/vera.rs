@@ -997,7 +997,9 @@ Regolith uses the v0.2.6 tag. These are the two allowed Git sources.
 Its storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
 consumer move together on fresh state. A release depends only on a published
-Commonware. Falcon-512 is not on this line.
+Commonware. Commonware brings in `commonware-cryptography-fn-dsa` transitively.
+Keep its license notice. Vera selects ML-DSA-65 for new finality certificates
+and does not negotiate Falcon-512.
 
 ## Crate Structure
 

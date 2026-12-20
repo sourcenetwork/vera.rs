@@ -27,6 +27,15 @@ pub struct TermCut {
     pub block: B256,
 }
 
+impl TermCut {
+    /// A subsequent cut may advance or reuse the exact same finalized block.
+    /// A greater height still requires independent finality verification.
+    #[must_use]
+    pub fn is_at_or_after(&self, prior: &Self) -> bool {
+        self.height > prior.height || self == prior
+    }
+}
+
 /// A switch of the active device, as every approval signs it.
 ///
 /// It names the device that proposes from `term` on and the block that term

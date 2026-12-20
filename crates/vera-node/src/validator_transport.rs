@@ -41,6 +41,7 @@ struct ActivationPin {
 
 #[derive(Default)]
 struct ArchiveHead {
+    predecessor: Option<TransportDirectory>,
     directory: Option<TransportDirectory>,
     minimum_epoch: u64,
     needs_install: bool,
@@ -67,6 +68,22 @@ impl FinalityTrust for TransportFinality {
             || self.historical.finalized_block(revision),
             |committee| committee.finalized_block(revision),
         )
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn finalized_block_signed(
+        &self,
+        revision: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.committee.as_ref().map_or_else(
+            || self.historical.finalized_block_signed(revision),
+            |committee| committee.finalized_block_signed(revision),
+        )
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        self.committee.as_ref().and_then(FinalityTrust::home_terms)
     }
 }
 
@@ -116,7 +133,12 @@ impl TransportArchive {
         if !head.needs_install || directory.epoch() < head.minimum_epoch {
             return Ok(false);
         }
-        upgrader.install(home, self.anchor.genesis, directory)?;
+        upgrader.install_with_predecessor(
+            home,
+            self.anchor.genesis,
+            head.predecessor.as_ref(),
+            directory,
+        )?;
         head.needs_install = false;
         Ok(true)
     }
@@ -181,7 +203,7 @@ impl TransportArchive {
                     .store
                     .store_activation(&archive.anchor, &proof, trust.as_ref())?,
             };
-            head.directory = Some(directory);
+            head.predecessor = head.directory.replace(directory);
             head.needs_install = archive.live.is_some();
             archive.install_pending(&mut head)
         })
@@ -341,21 +363,23 @@ pub(crate) async fn load(
         pin.through_epoch
             .map_or(anchor.activation_epoch, NonZeroU64::get),
     );
-    let directory = if let Some(url) = pin.archive_url {
+    let pair = if let Some(url) = pin.archive_url {
         VeraClient::new(url)
-            .restore_transport_from_archive(&store, &anchor, epoch, trust.clone())
+            .restore_transport_pair_from_archive(&store, &anchor, epoch, trust.clone())
             .await?
     } else {
         let local = store.clone();
         let trust = trust.clone();
-        tokio::task::spawn_blocking(move || local.restore(&anchor, epoch, trust.as_ref())).await??
+        tokio::task::spawn_blocking(move || local.restore_pair(&anchor, epoch, trust.as_ref()))
+            .await??
     };
-    let directory = tokio::task::spawn_blocking(move || {
-        store.restore_local_successors(directory, trust.as_ref())
+    let (predecessor, directory) = tokio::task::spawn_blocking(move || {
+        store.restore_local_successor_pair(pair, trust.as_ref())
     })
     .await??;
-    upgrader.install(home, genesis, &directory)?;
+    upgrader.install_with_predecessor(home, genesis, predecessor.as_ref(), &directory)?;
     archive.head = Arc::new(parking_lot::Mutex::new(ArchiveHead {
+        predecessor,
         directory: Some(directory),
         ..ArchiveHead::default()
     }));

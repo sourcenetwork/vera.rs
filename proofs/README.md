@@ -3,11 +3,14 @@
 The bounded TLA+ model covers two devices, one handoff, and three possible
 cuts. It enumerates authorized and unauthorized proposals and interleaves
 certification, stops, restarts, activation, and finalization attempts.
-A certificate persists across a stop. A previously active device can
+Both devices start online. Each learns the certificate independently and retains it across a stop. A previously active device can
 restart before it learns it was replaced. The model abstracts consensus
 verification as a check of the certified holder.
 
-Run TLC from the repository root. Use a fresh metadata directory for each run.
+Run all three models and their counterexamples with
+`TLA_TOOLS_JAR=/absolute/path/to/tla2tools.jar bash proofs/check-models.sh`.
+CI uses TLC 1.7.4 and checks the exit code and the specific failed property
+for each counterexample. To run just the handoff model from the repository root:
 
 ```sh
 java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
@@ -18,6 +21,7 @@ java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
 | --- | --- |
 | `Handoff.cfg` | All invariants hold |
 | `HandoffNoAuthorization.cfg` | `AuthorizationBound` fails |
+| `HandoffCopySecrets.cfg` | `KeysStayLocal` fails if activation copies the old keys |
 | `HandoffNoFence.cfg` | `OldHolderFenced` fails |
 | `HandoffReachability.cfg` | `NoStoppedSuccessorFinalization` fails, giving a trace where both devices stop, then the successor finalizes |
 

@@ -56,6 +56,12 @@ impl Mldsa65EvidenceStore {
         self
     }
 
+    /// An independently scoped store for evidence already held on local disk.
+    #[must_use]
+    pub fn for_local_restore(&self) -> Self {
+        Self::new(self.directory.clone()).with_home_terms(self.home_terms().from_followed_device())
+    }
+
     /// Hold `change`, the change of a term certificate the caller verified.
     /// Every clone of the store judges later evidence against it.
     pub fn hold_term(&self, change: vera_domain::TermChange) {
@@ -78,11 +84,35 @@ impl Mldsa65EvidenceStore {
             path: self.directory.clone(),
             source,
         };
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(write_error(error)),
+        };
+        let mut successors = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(write_error)?;
+            let name = entry.file_name();
+            let Some(number) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("epoch-"))
+                .and_then(|name| name.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if number.len() == 20
+                && let Ok(next) = number.parse::<u64>()
+                && next >= epoch
+            {
+                successors.push(next);
+            }
+        }
+        successors.sort_unstable_by(|a, b| b.cmp(a));
         let mut removed = 0;
-        for next in epoch.. {
+        for next in successors {
             match fs::remove_file(self.successor_path(next)) {
                 Ok(()) => removed += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(write_error(error)),
             }
         }
@@ -472,12 +502,19 @@ impl Mldsa65LiveFinality {
 
     /// Hold `change`, the change of a term certificate the caller verified:
     /// a home's later committees are judged against it.
-    pub fn hold_term(&self, change: vera_domain::TermChange) {
+    pub fn hold_term(&self, change: vera_domain::TermChange) -> Result<(), Mldsa65EvidenceError> {
         let mut schedule = self.policy.write();
-        self.store.hold_term(change);
         if let LiveSchedule::Certified(policy) = &mut *schedule {
-            policy.hold_term(change);
+            let mut candidate = policy.clone();
+            candidate.hold_term(change);
+            if candidate.latest_epoch() < policy.latest_epoch() {
+                self.store
+                    .remove_successors_from(candidate.latest_epoch() + 1)?;
+            }
+            **policy = *candidate;
         }
+        self.store.hold_term(change);
+        Ok(())
     }
 
     /// Fetch and verify a bounded sequence of committees through the target epoch.
@@ -553,6 +590,13 @@ impl Mldsa65LiveFinality {
 }
 
 impl FinalityTrust for Mldsa65LiveFinality {
+    fn home_terms(&self) -> Option<HomeTerms> {
+        match &*self.policy.read() {
+            LiveSchedule::Certified(policy) => FinalityTrust::home_terms(&**policy),
+            LiveSchedule::Pending { .. } => None,
+        }
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         match &*self.policy.read() {
             LiveSchedule::Pending {
@@ -574,7 +618,16 @@ impl FinalityTrust for Mldsa65LiveFinality {
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         match &*self.policy.read() {
             LiveSchedule::Certified(policy) => policy.finalized_block_signed(light),
-            LiveSchedule::Pending { .. } => self.finalized_block(light).map(|block| (block, None)),
+            LiveSchedule::Pending {
+                anchor,
+                activation_epoch,
+            } => vera_domain::verify_before_mldsa65_activation(
+                light,
+                &anchor.historical_key,
+                anchor.epoch_length,
+                *activation_epoch,
+            )
+            .map(|block| (block, None)),
         }
     }
 }
@@ -801,5 +854,59 @@ pub enum Mldsa65EvidenceError {
 impl Mldsa65EvidenceError {
     pub(crate) fn is_missing(&self) -> bool {
         matches!(self, Self::Read { source, .. } if source.kind() == io::ErrorKind::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use commonware_cryptography::{Signer as _, ed25519};
+    use vera_domain::{CommitteeScheme, Mldsa65Checkpoint, TermChange, TermCut};
+
+    #[test]
+    fn live_handoff_removes_every_superseded_successor_file() {
+        let temporary = tempfile::tempdir().unwrap();
+        let device = ed25519::PrivateKey::from_seed(17).public_key();
+        let genesis = BlockId(B256::repeat_byte(7));
+        let voter = vera_crypto::mldsa65::SigningKey::from_seed(&[1; 32]).public_key();
+        let committee = |epoch| {
+            let checkpoint = Mldsa65Checkpoint {
+                genesis,
+                epoch,
+                scheme: CommitteeScheme::HomeMlDsa65,
+                validators: vec![(device.clone(), voter)],
+            };
+            Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+        };
+        let store = Mldsa65EvidenceStore::new(temporary.path())
+            .with_home_terms(HomeTerms::new(device.clone()));
+        let mut schedule =
+            Mldsa65TransitionTrust::post_quantum_only(committee(0), NonZeroU64::new(2).unwrap())
+                .with_home_terms(store.home_terms());
+        for epoch in 1..=3 {
+            schedule.insert_successor(committee(epoch)).unwrap();
+            fs::write(store.successor_path(epoch), b"superseded evidence").unwrap();
+        }
+        fs::write(store.successor_path(5), b"superseded evidence after a gap").unwrap();
+        let live = Mldsa65LiveFinality::new(
+            schedule,
+            Arc::new(VeraClient::new("http://127.0.0.1:1")),
+            store.clone(),
+        );
+        live.hold_term(TermChange {
+            genesis_id: genesis.0,
+            term: 1,
+            holder: B256::from_slice(device.as_ref()),
+            cut: TermCut {
+                height: 2,
+                block: B256::repeat_byte(3),
+            },
+        })
+        .unwrap();
+        assert!(store.successor_path(1).exists());
+        for epoch in [2, 3, 5] {
+            assert!(!store.successor_path(epoch).exists());
+        }
+        assert_eq!(live.policy.read().latest_epoch(), Some(1));
     }
 }

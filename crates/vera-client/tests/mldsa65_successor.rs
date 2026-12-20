@@ -86,6 +86,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             let rotated_transport = SigningKey::from_seed(&[4; 32]);
             let transport_second = successor_transport_checkpoint_key(2);
             let transport_third = successor_transport_checkpoint_key(3);
+            let transport_fourth = successor_transport_checkpoint_key(4);
             let second_key = successor_checkpoint_key(2);
             let third_key = successor_checkpoint_key(3);
             let wrong_key = successor_checkpoint_key(4);
@@ -129,6 +130,15 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                         transport_third.clone(),
                         Some(
                             published(3, &rotated_transport)
+                                .transport_publication_digest()
+                                .unwrap()
+                                .to_vec(),
+                        ),
+                    ),
+                    (
+                        transport_fourth.clone(),
+                        Some(
+                            published(4, &rotated_transport)
                                 .transport_publication_digest()
                                 .unwrap()
                                 .to_vec(),
@@ -641,6 +651,11 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                     .identities(),
                 third_transport.identities(),
             );
+            let (predecessor, current) = reopened
+                .restore_pair(&transport_anchor, 3, &restored)
+                .unwrap();
+            assert_eq!(predecessor.unwrap().epoch(), 2);
+            assert_eq!(current.epoch(), 3);
             let restored_activation = reopened.restore(&transport_anchor, 1, &restored).unwrap();
             assert_eq!(restored_activation.epoch(), 1);
             let latest = reopened
@@ -658,6 +673,49 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
             assert!(
                 reopened
                     .restore_local_successors(latest, &restored)
+                    .is_err()
+            );
+            std::fs::remove_file(
+                transport_disk
+                    .path()
+                    .join("epoch-00000000000000000004.json"),
+            )
+            .unwrap();
+            boundary = deployment.block(7, genesis.0, 0, root);
+            boundary.context.leader = identity.clone();
+            boundary.context.round = Round::new(Epoch::new(3), View::new(7));
+            let fourth_evidence = serde_json::to_vec(&RecordResponse {
+                revision: certify(&boundary, &namespace, &rotated),
+                record: record(&transport_fourth).await.unwrap(),
+            })
+            .unwrap();
+            reopened
+                .store_successor(&third_transport, &fourth_evidence, &restored)
+                .unwrap();
+            // Both recent directories still authenticate without an older boundary proof.
+            std::fs::remove_file(
+                transport_disk
+                    .path()
+                    .join("epoch-00000000000000000002.json"),
+            )
+            .unwrap();
+            let (previous, current) = reopened
+                .restore_pair(&transport_anchor, 4, &restored)
+                .unwrap();
+            assert_eq!(previous.unwrap().epoch(), 3);
+            assert_eq!(current.epoch(), 4);
+            assert_eq!(current.identities(), third_transport.identities());
+            // A normalized directory is never sufficient by itself.
+            std::fs::write(
+                transport_disk
+                    .path()
+                    .join("directory-00000000000000000003.bin"),
+                b"invalid",
+            )
+            .unwrap();
+            assert!(
+                reopened
+                    .restore_pair(&transport_anchor, 4, &restored)
                     .is_err()
             );
             let home = tempfile::tempdir().unwrap();

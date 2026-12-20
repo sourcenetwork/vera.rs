@@ -31,6 +31,7 @@ pub struct Voided {
 }
 
 /// A term established under independently anchored finality.
+#[derive(Clone)]
 pub(crate) enum CertifiedTerm {
     Classical(Arc<TermCertificate>),
     #[cfg(feature = "post-quantum")]
@@ -68,6 +69,8 @@ pub(crate) struct Tracked {
     /// Certificate of the newest term this client verified.
     pub certificate: Option<CertifiedTerm>,
     pub voided: Option<Voided>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term: Option<u64>,
 }
 
 impl Tracked {
@@ -75,6 +78,33 @@ impl Tracked {
         self.certificate
             .as_ref()
             .map_or(0, |certificate| certificate.change().term)
+    }
+
+    pub(crate) fn check_change(&self, certificate: &CertifiedTerm) -> eyre::Result<()> {
+        let change = certificate.change();
+        if let Some(held) = &self.certificate {
+            eyre::ensure!(
+                change.term >= held.change().term
+                    && change.cut.is_at_or_after(&held.change().cut)
+                    && (change.term != held.change().term || change == held.change()),
+                "term cut regresses the held term"
+            );
+        }
+        #[cfg(feature = "post-quantum")]
+        if let (Some(held), CertifiedTerm::Classical(classical)) = (self.hybrid_term, certificate) {
+            classical.check_after_hybrid(held)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record(&mut self, certificate: CertifiedTerm) {
+        #[cfg(feature = "post-quantum")]
+        if let CertifiedTerm::Hybrid(change) = &certificate {
+            self.hybrid_term.get_or_insert(change.term);
+        }
+        if certificate.change().term > self.certified_term() {
+            self.certificate = Some(certificate);
+        }
     }
 
     /// Whether `revision` may become the head under the certificate held.
@@ -149,36 +179,6 @@ pub(crate) fn observe_revision(
 /// certificate, so it is compared with the block the node holds at its height,
 /// and counts as void unless the node shows that block: a caller that checks
 /// again what it decided loses nothing, and one that is not told may.
-/// Refuse a home's revision signed by a device other than the holder of its
-/// term, when the client holds that term's certificate. A revision of a term
-/// whose certificate the client does not hold is accepted from any listed key.
-#[cfg(feature = "post-quantum")]
-pub(crate) fn check_signer(
-    state: &RwLock<Tracked>,
-    signer: Option<&vera_domain::HomeSigner>,
-) -> eyre::Result<()> {
-    let Some(signer) = signer else {
-        return Ok(());
-    };
-    let Some(change) = state.read().certificate.as_ref().map(CertifiedTerm::change) else {
-        return Ok(());
-    };
-    eyre::ensure!(
-        change.term != signer.term || change.holder.as_slice() == signer.device.as_ref(),
-        "block of term {} was finalized by a device that does not hold the term",
-        signer.term
-    );
-    Ok(())
-}
-
-#[cfg(not(feature = "post-quantum"))]
-pub(crate) fn check_signer(
-    _: &RwLock<Tracked>,
-    signer: Option<&std::convert::Infallible>,
-) -> eyre::Result<()> {
-    signer.map_or(Ok(()), |never| match *never {})
-}
-
 pub(crate) async fn certify(
     client: &ProofClient,
     state: &RwLock<Tracked>,
@@ -198,9 +198,8 @@ pub(crate) async fn certify(
         }
         _ => None,
     };
+    client.hold_certified(certificate.clone())?;
     adopt(state, certificate, departed.as_ref())?;
-    // A home's next committee is certified in a term this client holds.
-    client.hold_term(change);
     Ok(())
 }
 
@@ -216,12 +215,7 @@ fn adopt(
     if tracked.certified_term() >= change.term {
         return Ok(());
     }
-    #[cfg(feature = "post-quantum")]
-    if let (Some(CertifiedTerm::Hybrid(held)), CertifiedTerm::Classical(classical)) =
-        (&tracked.certificate, &certificate)
-    {
-        classical.check_after_hybrid(held.term)?;
-    }
+    tracked.check_change(&certificate)?;
     let void = tracked.head.as_ref().is_some_and(|head| {
         !change.keeps(head.revision.height, &head.revision.block_hash)
             || departed == Some(&head.revision)
@@ -237,7 +231,7 @@ fn adopt(
             "accepted revision voided by a later term"
         );
     }
-    tracked.certificate = Some(certificate);
+    tracked.record(certificate);
     Ok(())
 }
 
@@ -397,6 +391,16 @@ mod tests {
         // The operators' certificate settles the role after a hybrid term.
         adopt(&state, certificate(2).into(), None).unwrap();
         assert_eq!(state.read().certified_term(), 2);
+        let mut by_devices = certificate(3);
+        by_devices.devices = vec![vera_domain::DeviceApproval {
+            device: B256::repeat_byte(8),
+            signature: alloy_primitives::FixedBytes::repeat_byte(1),
+        }];
+        let error = adopt(&state, by_devices.into(), None).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<vera_domain::TermError>(),
+            Some(&vera_domain::TermError::AfterHybridTerm { term: 1 })
+        );
     }
 
     #[test]
@@ -413,30 +417,5 @@ mod tests {
         adopt(&state, certificate(1).into(), None).unwrap();
         assert_eq!(state.read().certified_term(), 2);
         assert!(state.read().head.is_some());
-    }
-
-    #[cfg(feature = "post-quantum")]
-    #[test]
-    fn a_home_block_of_the_held_term_must_be_signed_by_its_holder() {
-        use commonware_cryptography::{Signer as _, ed25519};
-
-        let holder = ed25519::PrivateKey::from_seed(1).public_key();
-        let other = ed25519::PrivateKey::from_seed(2).public_key();
-        let mut held = certificate(3);
-        held.change.holder = B256::from_slice(holder.as_ref());
-        let state = RwLock::new(Tracked {
-            certificate: Some(CertifiedTerm::from(held)),
-            ..Tracked::default()
-        });
-        let signed = |device: &vera_domain::PublicKey, term| vera_domain::HomeSigner {
-            device: device.clone(),
-            term,
-            height: 0,
-        };
-        assert!(check_signer(&state, Some(&signed(&holder, 3))).is_ok());
-        assert!(check_signer(&state, Some(&signed(&other, 3))).is_err());
-        assert!(check_signer(&state, Some(&signed(&other, 2))).is_ok());
-        assert!(check_signer(&state, None).is_ok());
-        assert!(check_signer(&RwLock::new(Tracked::default()), Some(&signed(&other, 3))).is_ok());
     }
 }

@@ -21,6 +21,7 @@ struct State {
     genesis: B256,
     url: reqwest::Url,
     term: Option<TermChange>,
+    devices: Option<crate::devices::DeviceList>,
     challenge: Option<B256>,
 }
 
@@ -40,8 +41,18 @@ impl HybridRpcEndpoint {
             genesis,
             url,
             term: None,
+            devices: None,
             challenge: None,
         }))))
+    }
+
+    pub(crate) fn observe_devices(&self, devices: &crate::devices::DeviceList) {
+        let mut state = self.0.write();
+        if state.devices.as_ref().is_none_or(|previous| {
+            (devices.term, devices.revision) >= (previous.term, previous.revision)
+        }) {
+            state.devices = Some(devices.clone());
+        }
     }
 
     /// Resolve a request to the currently installed URL.
@@ -65,29 +76,41 @@ impl HybridRpcEndpoint {
 
     /// Verify and install an endpoint for the term the caller has accepted.
     /// The request keeps the previous scheme and URL path.
-    pub fn install(
+    pub async fn install(
         &self,
         expected: &TermChange,
         certificate: &HybridTermCertificate,
         evidence: &HybridTermEvidence,
         route: &HybridRpcRoute,
-        finality: &impl FinalityTrust,
+        finality: &(impl FinalityTrust + Sync),
     ) -> Result<(), ClientError> {
         if certificate.change != *expected {
             return Err(ClientError::InvalidResponse(
                 "RPC route does not match the accepted term",
             ));
         }
-        let current = self.0.read();
-        if expected.genesis_id != current.genesis {
-            return Err(ClientError::InvalidResponse(
-                "RPC route names another deployment",
-            ));
-        }
-        let challenge = current.challenge.ok_or(ClientError::InvalidResponse(
-            "no outstanding RPC route challenge",
-        ))?;
-        drop(current);
+        let (challenge, url, minimum) = {
+            let current = self.0.read();
+            current.verify_term(expected)?;
+            let challenge = current.challenge.ok_or(ClientError::InvalidResponse(
+                "no outstanding RPC route challenge",
+            ))?;
+            let mut minimum = expected.cut.height;
+            if let Some(devices) = &current.devices {
+                vera_permission::judge_hybrid_term_devices(
+                    certificate,
+                    &devices.devices,
+                    devices.term,
+                )?;
+                minimum = minimum.max(devices.revision);
+            }
+            (challenge, current.url.clone(), minimum)
+        };
+        let devices = crate::VeraClient::new_direct(url.as_str())?
+            .read_devices_with_trust(minimum, finality)
+            .await?;
+        self.observe_devices(&devices);
+        vera_permission::judge_hybrid_term_devices(certificate, &devices.devices, devices.term)?;
         let address = route_address(expected, certificate, evidence, route, &challenge, finality)?;
         let mut state = self.0.write();
         if state.challenge != Some(challenge) {
@@ -95,7 +118,19 @@ impl HybridRpcEndpoint {
                 "RPC route challenge has been superseded",
             ));
         }
+        if let Some(current) = &state.devices {
+            vera_permission::judge_hybrid_term_devices(
+                certificate,
+                &current.devices,
+                current.term,
+            )?;
+        }
         state.replace(expected, address)?;
+        if state.devices.as_ref().is_none_or(|previous| {
+            (devices.term, devices.revision) >= (previous.term, previous.revision)
+        }) {
+            state.devices = Some(devices);
+        }
         state.challenge = None;
         Ok(())
     }
@@ -122,6 +157,21 @@ impl HybridRpcEndpoint {
                 "RPC route challenge is not outstanding",
             ));
         }
+        state.challenge = None;
+        Ok(())
+    }
+
+    /// Check a locally accepted term before switching without an RPC route.
+    pub fn check_term(&self, expected: &TermChange) -> Result<(), ClientError> {
+        self.0.read().verify_term(expected)
+    }
+
+    /// Advance the term floor from the local term journal, leaving the URL
+    /// in place until a route for this term is authenticated.
+    pub fn hold_term(&self, expected: &TermChange) -> Result<(), ClientError> {
+        let mut state = self.0.write();
+        state.verify_term(expected)?;
+        state.term = Some(*expected);
         state.challenge = None;
         Ok(())
     }
@@ -164,6 +214,7 @@ impl State {
         }
         if self.term.as_ref().is_some_and(|term| {
             expected.genesis_id != term.genesis_id
+                || !expected.cut.is_at_or_after(&term.cut)
                 || expected.term < term.term
                 || (expected.term == term.term && expected != term)
         }) {
@@ -226,4 +277,35 @@ pub fn hybrid_rpc_url(
     url.set_port(Some(address.port()))
         .map_err(|_| ClientError::InvalidResponse("invalid certified RPC port"))?;
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn following_without_a_route_advances_the_term_floor() {
+        let genesis = B256::repeat_byte(1);
+        let endpoint = HybridRpcEndpoint::new("http://127.0.0.1:1234", genesis).unwrap();
+        let change = TermChange {
+            genesis_id: genesis,
+            term: 2,
+            holder: B256::repeat_byte(2),
+            cut: vera_domain::TermCut {
+                height: 10,
+                block: B256::repeat_byte(3),
+            },
+        };
+        let previous_url = endpoint.url();
+        let challenge = endpoint.challenge().unwrap();
+        endpoint.check_term(&change).unwrap();
+        endpoint.hold_term(&change).unwrap();
+        assert_eq!(endpoint.url(), previous_url);
+        assert!(endpoint.claim_for(&change, &challenge).is_err());
+        assert!(
+            endpoint
+                .check_term(&TermChange { term: 1, ..change })
+                .is_err()
+        );
+    }
 }

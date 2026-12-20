@@ -95,6 +95,13 @@ impl VeraModule {
         &mut self,
         binding: &SoloSuccessorBinding,
     ) -> Result<()> {
+        for key in [&binding.voter_key, &binding.transport_key] {
+            if self.has_command_public_key(key)? {
+                return Err(invalid(
+                    "a solo successor key must differ from every command key",
+                ));
+            }
+        }
         for (purpose, key) in [
             (KeyPurpose::Finality, &binding.voter_key),
             (KeyPurpose::Transport, &binding.transport_key),

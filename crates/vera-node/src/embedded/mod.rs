@@ -302,10 +302,10 @@ impl EmbeddedNode {
     /// the certificate is stored, and a start with
     /// [`EmbeddedConfig::validating`] completes the switch.
     ///
-    /// The call may be dropped. Dropped before the certificate was accepted,
-    /// the backup keeps running and the call is repeated. Dropped after, the
-    /// node is stopped or stopping as after an error: further calls on it
-    /// fail with [`EmbedError::Interrupted`], and [`Self::stop`] joins it.
+    /// The call may be dropped. Once acceptance is requested, further calls
+    /// on a dropped switch fail with [`EmbedError::Interrupted`], and
+    /// [`Self::stop`] joins its node. A start with validating configuration
+    /// completes a takeover whose certificate was stored.
     pub async fn take_over(
         &mut self,
         authorization: impl Into<Authorization>,
@@ -321,10 +321,13 @@ impl EmbeddedNode {
         self.running()?;
         self.check_listed(self.identity(), authorization.change().cut.height)?;
         let config = self.node.config.validating();
-        self.node
-            .term
-            .accept(authorization, Accept::TakeOver)
-            .await?;
+        // The term actor owns the acceptance once its command is enqueued. A
+        // dropped caller may leave a durable takeover behind before it gets the reply.
+        self.interrupted = true;
+        if let Err(refusal) = self.node.term.accept(authorization, Accept::TakeOver).await {
+            self.interrupted = false;
+            return Err(refusal.into());
+        }
         self.restart(config, route).await
     }
 
@@ -459,7 +462,7 @@ impl EmbeddedNode {
     /// [`crate::Switching::freshness`] (the machine slept), and every
     /// freshness window while it proposes. Once this resolves it proposes
     /// nothing more, and the host calls [`Self::follow`] with the certificate.
-    pub async fn demoted(&self) -> TermCertificate {
+    pub async fn demoted(&self) -> Authorization {
         self.node.term.demoted().await
     }
 

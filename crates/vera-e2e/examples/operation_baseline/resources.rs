@@ -1,4 +1,6 @@
-use std::{io, time::Duration};
+#[cfg(any(target_os = "linux", test))]
+use std::io;
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::{process::Command, sync::oneshot, task::JoinHandle, time::Instant};

@@ -159,12 +159,28 @@ impl SuitePlan {
         epoch: u64,
         directory: BTreeMap<PublicKey, TransportPublicKey>,
     ) -> bool {
+        self.install(None, epoch, directory)
+    }
+
+    /// Install a directory and, when restored, its certified predecessor together.
+    pub(crate) fn install(
+        &self,
+        predecessor: Option<(u64, BTreeMap<PublicKey, TransportPublicKey>)>,
+        epoch: u64,
+        directory: BTreeMap<PublicKey, TransportPublicKey>,
+    ) -> bool {
         let mut plan = self.0.write();
-        if plan.get(&epoch).is_some_and(|known| **known == directory) {
-            return false;
+        let mut changed = false;
+        for (epoch, directory) in predecessor.into_iter().chain([(epoch, directory)]) {
+            if plan.get(&epoch).is_none_or(|known| **known != directory) {
+                plan.insert(epoch, Arc::new(directory));
+                changed = true;
+            }
         }
-        plan.insert(epoch, Arc::new(directory));
-        true
+        while plan.len() > 2 {
+            plan.pop_first();
+        }
+        changed
     }
 
     /// The directory in effect at `epoch`.

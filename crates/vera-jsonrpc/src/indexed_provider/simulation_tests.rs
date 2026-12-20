@@ -21,6 +21,7 @@ pub(super) const POLICY: &str = "name: files\nresources:\n  - name: file\n";
 pub(super) fn insert_head(index: &BlockIndex, number: u64, timestamp: u64) {
     index.insert_block(
         IndexedBlock {
+            term: 7,
             hash: B256::from(U256::from(number)),
             number,
             parent_hash: B256::ZERO,
@@ -294,4 +295,12 @@ async fn a_call_that_waited_for_a_slot_observes_the_head_published_meanwhile() {
     assert!(native.success, "{:?}", native.refusal);
     assert_eq!(native.block_number, U64::from(HEAD_NUMBER + 1));
     assert_eq!(native.timestamp, U64::from(HEAD_TIME + 5));
+}
+
+#[test]
+fn simulation_uses_the_holder_term_from_the_indexed_head() {
+    let (modules, _) = committed();
+    let context = provider(modules).head_context();
+    assert_eq!(context.block_number, HEAD_NUMBER);
+    assert_eq!(context.holder_term, Some(7));
 }

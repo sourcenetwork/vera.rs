@@ -338,3 +338,19 @@ fn a_nomination_needs_the_outgoing_voter_as_the_only_member() {
     deployment.module.store.delete(&member_key(address));
     stage(&mut deployment, &staged, ACTIVATION * EPOCH_LENGTH).unwrap();
 }
+
+#[test]
+fn a_solo_successor_cannot_reuse_either_command_key() {
+    let signer = blst::min_pk::SecretKey::key_gen(&[7; 32], &[])
+        .unwrap()
+        .sk_to_pk()
+        .to_bytes();
+    for seed in [4, 5] {
+        let mut home = deployment(true);
+        let request = nomination(&home, SUCCESSOR);
+        let key = SigningKey::from_seed(&[seed; 32]).public_key();
+        home.module.seed_command_keys([(signer, key)]).unwrap();
+        let error = stage(&mut home, &request, ACTIVATION * EPOCH_LENGTH).unwrap_err();
+        assert!(error.to_string().contains("command key"), "{error}");
+    }
+}

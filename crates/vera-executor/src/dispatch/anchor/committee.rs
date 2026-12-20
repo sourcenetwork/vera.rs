@@ -88,6 +88,11 @@ fn home_terms(
     let creator =
         PublicKey::decode(Copying(creator.as_slice())).map_err(|_| AnchorError::MalformedRecord)?;
     let mut terms = HomeTerms::new(creator);
+    // Cuts are monotone. The first later cut bounds this term more tightly
+    // than any subsequent one, even if the term numbers have gaps.
+    if let Some(next) = module.next_term_record(&registered.deployment, certifying)? {
+        terms.hold(change(registered, &next));
+    }
     for term in [certifying, registered.term] {
         if term == 0 || term > registered.term {
             continue;

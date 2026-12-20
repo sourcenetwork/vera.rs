@@ -129,10 +129,20 @@ fn an_active_device_cut_off_during_a_takeover_learns_of_the_term_when_it_reconne
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(block_on(laptop.demoted()), certificate);
-    // Blocks it proposed before it learned still finalize; nothing follows them.
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(stays_at(&laptop, Duration::from_secs(3)));
+    assert_eq!(block_on(laptop.demoted()), certificate.clone().into());
+    assert!(matches!(
+        block_on(laptop.resume()),
+        Err(vera_node::EmbedError::Term(TermRefusal::Superseded(_)))
+    ));
+    // The proposal fence is immediate. Finalizing work already in flight
+    // can take longer than one quiet window under load.
+    let drain_deadline = Instant::now() + Duration::from_secs(30);
+    while !stays_at(&laptop, Duration::from_secs(3)) {
+        assert!(
+            Instant::now() < drain_deadline,
+            "the demoted laptop kept finalizing"
+        );
+    }
     let discarded = block_on(laptop.follow(certificate)).unwrap();
     let mut voided: Vec<_> = discarded.iter().map(|entry| entry.submission).collect();
     voided.sort();

@@ -15,8 +15,8 @@ use devices::{certify, pair, takeover_change};
 use short_epochs::{height, run_until};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
-use vera_domain::TermCertificate;
 use vera_node::EmbeddedNode;
+use vera_node::TermAuthorization;
 
 /// Far longer than either test runs, so only the question asked at the
 /// start can find the other device.
@@ -29,7 +29,7 @@ fn proposed(node: &EmbeddedNode) -> u64 {
 }
 
 /// The certificate the device was demoted with, if it was demoted already.
-fn demoted(node: &EmbeddedNode) -> Option<TermCertificate> {
+fn demoted(node: &EmbeddedNode) -> Option<TermAuthorization> {
     let mut future = std::pin::pin!(node.demoted());
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     match future.as_mut().poll(&mut context) {
@@ -78,7 +78,7 @@ fn a_device_restarted_at_once_learns_of_a_takeover_before_it_proposes() {
         assert!(Instant::now() < deadline, "the laptop was never told");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(learned, certificate);
+    assert_eq!(learned, certificate.clone().into());
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(proposed(&laptop), 0);
     assert_eq!(height(&laptop), restarted_at);

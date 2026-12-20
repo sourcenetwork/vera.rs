@@ -411,7 +411,7 @@ where
                 // The asker may hold a later term than this device: a device
                 // replaced while it could not reach the others learns it here.
                 if !self.backup
-                    && let Some(certificate) = asking.authorization()
+                    && let Some(certificate) = asking.certificate.clone()
                     && self.learn(certificate)
                 {
                     return;
@@ -421,7 +421,7 @@ where
                     self.seen(),
                     self.record.change(),
                     answer.height,
-                    asking.authorization().as_ref().map(|cert| cert.change()),
+                    asking.change(),
                     asking.height,
                     self.blocks_per_epoch,
                 ) {
@@ -529,13 +529,10 @@ where
     /// Store a certificate of a later term held by another device, if it
     /// verifies, and stop proposing for good. Returns whether it did.
     fn learn(&mut self, authorization: Authorization) -> bool {
-        let Some(certificate) = authorization.classical().cloned() else {
-            return false;
-        };
         let Ok(this) = self.this_device() else {
             return false;
         };
-        let change = certificate.change;
+        let change = *authorization.change();
         // A device that follows stores the certificate before its guard is
         // raised, at its next start; storing it again would drop the shared
         // block `follow` recorded for the rewind.
@@ -546,7 +543,7 @@ where
         {
             return false;
         }
-        if let Err(error) = self.store(authorization) {
+        if let Err(error) = self.store(authorization.clone()) {
             tracing::error!(%error, "term certificate could not be stored");
             return false;
         }
@@ -561,7 +558,7 @@ where
         // them; refusing them now would stop the node.
         self.view.guard.raise(change.term, u64::MAX);
         self.view.contested.send_replace(None);
-        self.view.demoted.send_replace(Some(certificate));
+        self.view.demoted.send_replace(Some(authorization));
         true
     }
 
@@ -603,13 +600,7 @@ where
                 .record
                 .certificate
                 .as_ref()
-                .and_then(Authorization::classical)
-                .cloned(),
-            #[cfg(feature = "post-quantum")]
-            account_transport: match &self.record.certificate {
-                Some(Authorization::Account(account)) => Some(Box::new(account.evidence.clone())),
-                _ => None,
-            },
+                .map(Authorization::for_peer),
             // A backup answers under its own key and proposes nothing: its
             // answer must not read as a device that validates.
             waiting: self.backup || self.holds_back(),
@@ -640,18 +631,12 @@ where
     /// Why this device may not act as the active device, if it may not:
     /// another device holds a later term, or this one announced a handover.
     fn displaced(&self, this: &B256) -> Option<TermRefusal> {
-        let later = self
-            .view
-            .demoted
-            .borrow()
-            .clone()
-            .map(Authorization::Classical)
-            .or_else(|| {
-                self.record
-                    .certificate
-                    .clone()
-                    .filter(|certificate| certificate.change().holder != *this)
-            });
+        let later = self.view.demoted.borrow().clone().or_else(|| {
+            self.record
+                .certificate
+                .clone()
+                .filter(|certificate| certificate.change().holder != *this)
+        });
         if let Some(certificate) = later {
             return Some(certificate.superseded());
         }
@@ -861,8 +846,10 @@ where
                     }
                 }
                 let mut record = self.record.clone();
-                record.approved = record.approved_above(change.term);
+                // Retain the change even if seating later abandons this takeover.
+                record.approved = Some(change);
                 record.taking_over = Some(certificate);
+                record.hybrid_term = record.hybrid_term();
                 record.store(&self.data_dir)?;
                 #[cfg(feature = "fault-injection")]
                 crate::crash::point(&self.data_dir, "takeover-accepted");
@@ -881,8 +868,7 @@ where
                     // given the certificate of the term its newest blocks are in.
                     let stored = self.record.change().map_or(0, |held| held.term);
                     let seen = self.seen();
-                    let refresh = self.backup
-                        && certificate.replaces_route_of(self.record.certificate.as_ref());
+                    let refresh = certificate.replaces_route_of(self.record.certificate.as_ref());
                     if refresh && change.term >= seen {
                         let mut record = self.record.clone();
                         record.certificate = Some(certificate.clone());
@@ -890,7 +876,13 @@ where
                         self.record = record;
                         certificate.publish_term_certificate(&self.status);
                         *self.view.certificate.write() = Some(certificate);
-                        return Ok(());
+                        // An already-following backup needs only the route;
+                        // a demoted holder still needs the rewind point.
+                        return if self.backup {
+                            Ok(())
+                        } else {
+                            self.locate(&change).await
+                        };
                     }
                     if change.term <= stored || change.term < seen {
                         return Err(TermRefusal::Stale {
@@ -937,6 +929,7 @@ where
     /// Keep a verified certificate of another device's term. The node
     /// refuses the blocks it voids from its next start on.
     fn verify_authorization(&self, authorization: &Authorization) -> Result<(), TermRefusal> {
+        self.record.check_cut(authorization.change())?;
         match authorization {
             Authorization::Classical(certificate) => {
                 #[cfg(feature = "post-quantum")]
@@ -945,12 +938,13 @@ where
             }
             #[cfg(feature = "post-quantum")]
             Authorization::Account(account) => {
-                super::wire::check_account_transport_size(account)?;
+                super::wire::check_transport_size(authorization)?;
                 self.verify(&account.certificate)?;
                 authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())
             }
             #[cfg(feature = "post-quantum")]
             Authorization::Hybrid(hybrid) => {
+                super::wire::check_transport_size(authorization)?;
                 authorization.verify_recovered(&self.genesis_id, self.finality.as_ref())?;
                 self.verify_hybrid_devices(&hybrid.certificate)
             }
@@ -1039,7 +1033,7 @@ where
         let seen = self.seen();
         let later = answers
             .iter()
-            .filter_map(|(_, status)| status.authorization())
+            .filter_map(|(_, status)| status.certificate.clone())
             .filter(|authorization| {
                 let change = authorization.change();
                 change.term > seen

@@ -33,16 +33,14 @@ pub use trust::FinalityTrust;
 mod home;
 #[cfg(feature = "post-quantum")]
 pub use home::{HOME_SIGNATURE_BYTES, MAX_HOME_VOTERS};
-#[cfg(feature = "post-quantum")]
 mod home_terms;
-#[cfg(feature = "post-quantum")]
-pub use home_terms::{HomeStanding, HomeTerms};
+pub use home_terms::{HomeSigner, HomeStanding, HomeTerms};
 #[cfg(feature = "post-quantum")]
 mod mldsa;
 #[cfg(feature = "post-quantum")]
 pub use mldsa::{
-    HomeSigner, Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust,
-    Mldsa65TransitionTrust, verify_before_mldsa65_activation,
+    Mldsa65Checkpoint, Mldsa65CheckpointError, Mldsa65EpochTrust, Mldsa65TransitionTrust,
+    verify_before_mldsa65_activation,
 };
 
 /// Simplex namespace shared with validator nodes.
@@ -345,8 +343,16 @@ pub enum LightBlockError {
         /// Height of that term's cut.
         cut: u64,
     },
-    /// A home's changed committee is certified in a term whose holder the verifier does not know.
-    #[error("the holder of term {term}, which certifies a changed committee, is not known")]
+    /// A block at a known cut is different from the block the certificate named.
+    #[error("block {height} differs from the cut of term {term}")]
+    ConflictingTermCut {
+        /// Height of the certified cut.
+        height: u64,
+        /// Term whose cut names the block.
+        term: u64,
+    },
+    /// The verifier does not independently know the holder of a home term.
+    #[error("the holder of term {term} is not known")]
     TermHolderUnknown {
         /// Term of the certifying block.
         term: u64,

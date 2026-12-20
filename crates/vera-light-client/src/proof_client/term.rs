@@ -2,7 +2,7 @@
 //! list in certified state.
 
 use eyre::ensure;
-use vera_domain::TermCertificate;
+use vera_domain::{Block, FinalityTrust, LightBlock, LightBlockError, TermCertificate};
 use vera_modules::vera::{administration, devices};
 use vera_permission::{RECORD_PROOF_BYTES, TermDevices, TermPolicy};
 
@@ -12,9 +12,12 @@ use crate::term::CertifiedTerm;
 use crate::types::ModuleId;
 
 /// The device records at a certified revision, with the term of its block.
-struct Listed {
-    records: devices::DeviceRecords,
-    term: u64,
+#[derive(Clone)]
+pub(super) struct Listed {
+    pub(super) records: devices::DeviceRecords,
+    pub(super) term: u64,
+    #[cfg(feature = "post-quantum")]
+    pub(super) height: u64,
 }
 
 impl ProofClient {
@@ -51,8 +54,23 @@ impl ProofClient {
         minimum_height: u64,
     ) -> eyre::Result<CertifiedTerm> {
         self.term_genesis(term)?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(certificate) = self
+            .certified
+            .read()
+            .certificate
+            .as_ref()
+            .filter(|certificate| certificate.change().term == term)
+        {
+            return Ok(certificate.clone());
+        }
         match rpc::term_certificate(self.transport.as_ref()).await {
             Ok(Some(certificate)) => {
+                let minimum_height = if self.finality.home_terms().is_some() {
+                    certificate.change.cut.height
+                } else {
+                    minimum_height
+                };
                 let certificate = self
                     .verify_classical_term(certificate, term, minimum_height)
                     .await?;
@@ -64,14 +82,18 @@ impl ProofClient {
             Err(error) => return Err(error),
         }
         #[cfg(feature = "post-quantum")]
-        if let Some(change) = self.verify_hybrid_term(term).await? {
+        if let Some(change) = self.verify_hybrid_term(term, minimum_height).await? {
             return Ok(CertifiedTerm::Hybrid(change));
         }
         Err(eyre::eyre!("node holds no certificate of term {term}"))
     }
 
     #[cfg(feature = "post-quantum")]
-    async fn verify_hybrid_term(&self, term: u64) -> eyre::Result<Option<vera_domain::TermChange>> {
+    async fn verify_hybrid_term(
+        &self,
+        term: u64,
+        minimum_height: u64,
+    ) -> eyre::Result<Option<vera_domain::TermChange>> {
         let genesis = self.term_genesis(term)?;
         let certified = match rpc::hybrid_term_certificate(self.transport.as_ref()).await {
             Ok(Some(certified)) => certified,
@@ -85,12 +107,37 @@ impl ProofClient {
             "node holds the hybrid certificate of term {}, not of term {term}",
             change.term
         );
-        self.following(&certified.evidence.revision, |finality| {
+        self.following_schedule(&certified.evidence.revision, |finality| {
             certified
                 .evidence
                 .verify(&certified.certificate, &genesis, finality)
         })
         .await??;
+        if let Some(held) = self.devices.read().as_ref() {
+            vera_permission::judge_hybrid_term_devices(
+                &certified.certificate,
+                &held.records.devices,
+                held.term,
+            )?;
+        }
+        let listed = self
+            .listed_devices(minimum_height.max(change.cut.height), Some(change))
+            .await?;
+        vera_permission::judge_hybrid_term_devices(
+            &certified.certificate,
+            &listed.records.devices,
+            listed.term,
+        )?;
+        // The proof may have been signed by the prospective holder. Keep the
+        // prior observation until the change has been accepted independently.
+        if self
+            .finality
+            .home_terms()
+            .and_then(|terms| terms.newest().copied())
+            .is_some_and(|held| held == change)
+        {
+            self.observe_devices(&listed);
+        }
         Ok(Some(change))
     }
 
@@ -106,9 +153,54 @@ impl ProofClient {
             "node holds the certificate of term {}, not of term {term}",
             certificate.change.term
         );
-        let response = self
-            .fetch_and_verify_record(ModuleId::Vera, administration::STATE_KEY, minimum_height)
-            .await?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(terms) = self.finality.home_terms() {
+            let change = certificate.change;
+            ensure!(
+                terms.newest().is_none_or(|held| change.term >= held.term
+                    && change.cut.is_at_or_after(&held.cut)
+                    && (change.term != held.term || change == *held)),
+                "term cut regresses the held term"
+            );
+            if terms.newest().is_none_or(|held| held.term < change.term) {
+                let cut = self.get_light_block(change.cut.height).await?;
+                let (block, signer) = self
+                    .following_schedule(&cut, |finality| finality.finalized_block_signed(&cut))
+                    .await??;
+                ensure!(
+                    block.id().0 == change.cut.block
+                        && block.height == change.cut.height
+                        && block.term == terms.newest().map_or(0, |held| held.term)
+                        && signer.is_some_and(|signer| signer.term == block.term),
+                    "term cut was not finalized by the held home term"
+                );
+            }
+        }
+        #[cfg(feature = "post-quantum")]
+        self.certified
+            .read()
+            .check_change(&CertifiedTerm::from(certificate.clone()))?;
+        #[cfg(feature = "post-quantum")]
+        if let super::ConfiguredFinality::Followed(schedule) = &self.finality {
+            schedule.check_classical(&certificate)?;
+        }
+        let response = rpc::record_proof(
+            self.transport.as_ref(),
+            ModuleId::Vera,
+            administration::STATE_KEY,
+            minimum_height,
+        )
+        .await?;
+        self.following_schedule(&response.revision, |finality| {
+            response.verify(
+                ModuleId::Vera,
+                administration::STATE_KEY,
+                minimum_height,
+                finality,
+                RECORD_PROOF_BYTES,
+            )
+        })
+        .await??;
         let record = response
             .record
             .value
@@ -116,7 +208,7 @@ impl ProofClient {
             .ok_or_else(|| eyre::eyre!("operator authority is not configured"))?;
         let state = administration::AdministrationState::decode(record.as_ref())
             .map_err(|error| eyre::eyre!("invalid administration record: {error}"))?;
-        let listed = self.listed_devices(response.revision.height).await?;
+        let listed = self.listed_devices(response.revision.height, None).await?;
         vera_permission::verify_term_certificate(
             &certificate,
             &genesis,
@@ -140,7 +232,11 @@ impl ProofClient {
 
     /// Read every device record and the devices' transport keys at a
     /// certified revision of at least `minimum_height`.
-    async fn listed_devices(&self, minimum_height: u64) -> eyre::Result<Listed> {
+    async fn listed_devices(
+        &self,
+        minimum_height: u64,
+        candidate: Option<vera_domain::TermChange>,
+    ) -> eyre::Result<Listed> {
         let response = rpc::prefix_proof(
             self.transport.as_ref(),
             ModuleId::Vera,
@@ -149,12 +245,16 @@ impl ProofClient {
         )
         .await?;
         let evidence = self
-            .following(&response.revision, |finality| {
+            .following_schedule(&response.revision, |finality| {
+                let finality = ListedTrust {
+                    finality,
+                    candidate,
+                };
                 response.verify(
                     ModuleId::Vera,
                     devices::DEVICE_RECORDS_PREFIX,
                     minimum_height,
-                    finality,
+                    &finality,
                     RECORD_PROOF_BYTES,
                 )
             })
@@ -166,9 +266,45 @@ impl ProofClient {
                 .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
         )
         .map_err(|error| eyre::eyre!("invalid device record: {error}"))?;
-        Ok(Listed {
+        let state = revision_state(&response.revision)?;
+        let listed = Listed {
             records,
-            term: revision_state(&response.revision)?.term,
-        })
+            term: state.term,
+            #[cfg(feature = "post-quantum")]
+            height: state.height,
+        };
+        #[cfg(feature = "post-quantum")]
+        if candidate.is_none_or(|change| listed.term < change.term) {
+            self.observe_devices(&listed);
+        }
+        Ok(listed)
+    }
+}
+
+/// A certificate independently established at its cut may authorize the later
+/// device-list proof used to judge its approvals against the current state.
+struct ListedTrust<'a> {
+    finality: &'a super::ConfiguredFinality,
+    candidate: Option<vera_domain::TermChange>,
+}
+impl FinalityTrust for ListedTrust<'_> {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finalized_block_signed(light).map(|(block, _)| block)
+    }
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        let (block, signer) = self.finality.raw_signed(light)?;
+        if let Some(signer) = &signer {
+            let mut terms = self.finality.home_terms().unwrap_or_default();
+            if let Some(change) = self.candidate
+                && signer.term >= change.term
+            {
+                terms.hold(change);
+            }
+            terms.verify_revision(&block, signer, light)?;
+        }
+        Ok((block, signer))
     }
 }

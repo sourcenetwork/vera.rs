@@ -75,6 +75,9 @@ impl HomeTrust {
 }
 
 impl vera_domain::FinalityTrust for HomeTrust {
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        Some(self.schedule.lock().unwrap().home_terms().clone())
+    }
     fn finalized_block(
         &self,
         light: &vera_domain::LightBlock,

@@ -59,7 +59,7 @@ pub(crate) fn with_upgrader(
         dialable,
         bootstrappers,
         max_peers_per_set,
-        MAX_MESSAGE_SIZE,
+        MAX_MESSAGE_SIZE.max(crate::committee_peer::MAX_BYTES as u32),
         MAILBOX_SIZE,
     );
     apply(&mut config, stated)?;

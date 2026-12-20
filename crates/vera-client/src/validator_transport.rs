@@ -271,17 +271,116 @@ impl TransportEvidenceStore {
         through_epoch: u64,
         trust: &impl FinalityTrust,
     ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        self.restore_pair(anchor, through_epoch, trust)
+            .map(|(_, directory)| directory)
+    }
+
+    /// Authenticate the requested epoch and retain its predecessor for peer suite continuity.
+    pub fn restore_pair(
+        &self,
+        anchor: &TransportAnchor,
+        through_epoch: u64,
+        trust: &impl FinalityTrust,
+    ) -> Result<(Option<TransportDirectory>, TransportDirectory), Mldsa65EvidenceError> {
         validate_horizon(anchor, through_epoch)?;
+        let mut predecessor = None;
         let mut directory = TransportDirectory::verify_activation(
             &read_evidence(&self.path(anchor, anchor.activation_epoch))?,
             anchor,
             trust,
         )?;
-        for epoch in anchor.activation_epoch..through_epoch {
-            directory = directory
-                .verify_successor(&read_evidence(&self.path(anchor, epoch + 1))?, trust)?;
+        if let Some((previous, current)) = self.restore_cached_pair(anchor, through_epoch, trust)? {
+            return Ok((Some(previous), current));
         }
-        Ok(directory)
+        for epoch in anchor.activation_epoch..through_epoch {
+            let next = directory
+                .verify_successor(&read_evidence(&self.path(anchor, epoch + 1))?, trust)?;
+            self.remember_directory(&next);
+            predecessor = Some(directory);
+            directory = next;
+        }
+        Ok((predecessor, directory))
+    }
+
+    /// Restore the most recent directory pair from authenticated boundary proofs.
+    /// The normalized directory files are only hints for compact continuity
+    /// records. Each hint is checked against the independently verified proof.
+    fn restore_cached_pair(
+        &self,
+        anchor: &TransportAnchor,
+        epoch: u64,
+        trust: &impl FinalityTrust,
+    ) -> Result<Option<(TransportDirectory, TransportDirectory)>, Mldsa65EvidenceError> {
+        if epoch <= anchor.activation_epoch {
+            return Ok(None);
+        }
+        let recover = |epoch| -> Result<Option<TransportDirectory>, Mldsa65EvidenceError> {
+            let evidence = read_evidence(&self.path(anchor, epoch))?;
+            let value = verified_record(
+                &evidence,
+                &successor_transport_checkpoint_key(epoch),
+                anchor.epoch_length,
+                epoch,
+                trust,
+            )?;
+            let record = if value.len() == 32 {
+                let hint = match read_evidence(&self.directory_path(epoch)) {
+                    Ok(bytes) => match decode_directory(&bytes) {
+                        Ok(record) => record,
+                        Err(_) => return Ok(None),
+                    },
+                    Err(_) => return Ok(None),
+                };
+                if publication_digest(&hint)?.as_slice() != value.as_ref() {
+                    return Ok(None);
+                }
+                hint
+            } else {
+                decode_directory(&value)?
+            };
+            if record.epoch != epoch || record.genesis_id != anchor.genesis.0.0 {
+                return Err(ClientError::InvalidResponse(
+                    "transport successor deployment or epoch differs",
+                )
+                .into());
+            }
+            Ok(Some(TransportDirectory::new(record, anchor.epoch_length)?))
+        };
+        if epoch - 1 == anchor.activation_epoch {
+            return Ok(None);
+        }
+        let Some(previous) = recover(epoch - 1)? else {
+            return Ok(None);
+        };
+        let current =
+            previous.verify_successor(&read_evidence(&self.path(anchor, epoch))?, trust)?;
+        self.remember_directory(&previous);
+        self.remember_directory(&current);
+        Ok(Some((previous, current)))
+    }
+
+    fn directory_path(&self, epoch: u64) -> PathBuf {
+        self.directory.join(format!("directory-{epoch:020}.bin"))
+    }
+
+    fn remember_directory(&self, directory: &TransportDirectory) {
+        use std::io::Write as _;
+
+        let path = self.directory_path(directory.epoch());
+        let write = || -> std::io::Result<()> {
+            let bytes = borsh::to_vec(&directory.record)?;
+            if read_evidence(&path).is_ok_and(|existing| existing == bytes) {
+                return Ok(());
+            }
+            let mut staged = tempfile::NamedTempFile::new_in(&self.directory)?;
+            staged.write_all(&bytes)?;
+            staged.as_file().sync_all()?;
+            staged.persist(&path)?;
+            std::fs::File::open(&self.directory)?.sync_all()
+        };
+        if let Err(error) = write() {
+            tracing::warn!(%error, epoch = directory.epoch(), "cannot cache normalized transport directory");
+        }
     }
 
     /// Extend an authenticated directory through consecutive local proofs.
@@ -290,17 +389,32 @@ impl TransportEvidenceStore {
     /// successor prevents startup instead of silently restoring retired keys.
     pub fn restore_local_successors(
         &self,
-        mut directory: TransportDirectory,
+        directory: TransportDirectory,
         trust: &impl FinalityTrust,
     ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        self.restore_local_successor_pair((None, directory), trust)
+            .map(|(_, directory)| directory)
+    }
+
+    /// Extend the authenticated pair through consecutive local proofs.
+    pub fn restore_local_successor_pair(
+        &self,
+        (mut predecessor, mut directory): (Option<TransportDirectory>, TransportDirectory),
+        trust: &impl FinalityTrust,
+    ) -> Result<(Option<TransportDirectory>, TransportDirectory), Mldsa65EvidenceError> {
         while let Some(epoch) = directory.epoch().checked_add(1) {
             match read_evidence(&self.successor_path(epoch)) {
-                Ok(evidence) => directory = directory.verify_successor(&evidence, trust)?,
+                Ok(evidence) => {
+                    let next = directory.verify_successor(&evidence, trust)?;
+                    self.remember_directory(&next);
+                    predecessor = Some(directory);
+                    directory = next;
+                }
                 Err(error) if error.is_missing() => break,
                 Err(error) => return Err(error),
             }
         }
-        Ok(directory)
+        Ok((predecessor, directory))
     }
 
     /// Verify and durably retain the activation record obtained at finalization.
@@ -328,9 +442,11 @@ impl TransportEvidenceStore {
             .epoch()
             .checked_add(1)
             .ok_or(ClientError::InvalidResponse("transport epoch overflow"))?;
-        self.install(&self.successor_path(epoch), evidence, |bytes| {
+        let directory = self.install(&self.successor_path(epoch), evidence, |bytes| {
             predecessor.verify_successor(bytes, trust)
-        })
+        })?;
+        self.remember_directory(&directory);
+        Ok(directory)
     }
 
     fn install(
@@ -395,7 +511,33 @@ impl VeraClient {
         through_epoch: u64,
         trust: Arc<impl FinalityTrust + Send + Sync + 'static>,
     ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        self.restore_transport_pair_from_archive(store, anchor, through_epoch, trust)
+            .await
+            .map(|(_, directory)| directory)
+    }
+
+    /// Restore the requested epoch and its predecessor from local or archived evidence.
+    pub async fn restore_transport_pair_from_archive(
+        &self,
+        store: &TransportEvidenceStore,
+        anchor: &TransportAnchor,
+        through_epoch: u64,
+        trust: Arc<impl FinalityTrust + Send + Sync + 'static>,
+    ) -> Result<(Option<TransportDirectory>, TransportDirectory), Mldsa65EvidenceError> {
         validate_horizon(anchor, through_epoch)?;
+        let local = store.clone();
+        let local_anchor = *anchor;
+        let local_trust = trust.clone();
+        match tokio::task::spawn_blocking(move || {
+            local.restore_pair(&local_anchor, through_epoch, local_trust.as_ref())
+        })
+        .await?
+        {
+            Ok(pair) => return Ok(pair),
+            Err(error) if error.is_missing() => {}
+            Err(error) => return Err(error),
+        }
+        let mut predecessor = None;
         let mut directory: Option<TransportDirectory> = None;
         for epoch in anchor.activation_epoch..=through_epoch {
             let path = store.path(anchor, epoch);
@@ -412,30 +554,31 @@ impl VeraClient {
             let anchor = *anchor;
             let store = store.clone();
             let previous = directory;
-            directory = Some(
-                tokio::task::spawn_blocking(move || {
-                    let verify = |bytes: &[u8]| {
-                        previous.as_ref().map_or_else(
-                            || {
-                                TransportDirectory::verify_activation(
-                                    bytes,
-                                    &anchor,
-                                    trust.as_ref(),
-                                )
-                            },
-                            |directory| directory.verify_successor(bytes, trust.as_ref()),
-                        )
-                    };
-                    if missing {
-                        store.install(&path, &evidence, verify)
-                    } else {
-                        Ok(verify(&evidence)?)
-                    }
-                })
-                .await??,
-            );
+            let (previous, next) = tokio::task::spawn_blocking(move || {
+                let verify = |bytes: &[u8]| {
+                    previous.as_ref().map_or_else(
+                        || TransportDirectory::verify_activation(bytes, &anchor, trust.as_ref()),
+                        |directory| directory.verify_successor(bytes, trust.as_ref()),
+                    )
+                };
+                let next = if missing {
+                    store.install(&path, &evidence, verify)?
+                } else {
+                    verify(&evidence)?
+                };
+                if next.epoch() > anchor.activation_epoch {
+                    store.remember_directory(&next);
+                }
+                Ok::<_, Mldsa65EvidenceError>((previous, next))
+            })
+            .await??;
+            predecessor = previous;
+            directory = Some(next);
         }
-        Ok(directory.expect("the validated horizon includes activation"))
+        Ok((
+            predecessor,
+            directory.expect("the validated horizon includes activation"),
+        ))
     }
 
     async fn archived_transport_proof(&self, epoch: u64) -> Result<Vec<u8>, Mldsa65EvidenceError> {

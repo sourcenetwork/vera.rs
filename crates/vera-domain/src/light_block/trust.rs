@@ -15,12 +15,14 @@ pub trait FinalityTrust {
 
     /// As [`Self::finalized_block`], naming the home device that signed when
     /// the revision's epoch is a home's.
-    #[cfg(feature = "post-quantum")]
     fn finalized_block_signed(
         &self,
         light: &LightBlock,
-    ) -> Result<(Block, Option<super::HomeSigner>), LightBlockError> {
-        self.finalized_block(light).map(|block| (block, None))
+    ) -> Result<(Block, Option<super::HomeSigner>), LightBlockError>;
+
+    /// Independently known home terms, when this trust has them.
+    fn home_terms(&self) -> Option<super::HomeTerms> {
+        None
     }
 }
 
@@ -29,5 +31,12 @@ pub trait FinalityTrust {
 impl FinalityTrust for G2 {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         verify_finalized_block(light, self)
+    }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<super::HomeSigner>), LightBlockError> {
+        self.finalized_block(light).map(|block| (block, None))
     }
 }

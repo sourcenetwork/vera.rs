@@ -206,3 +206,41 @@ fn a_start_during_a_key_rotation_keeps_the_old_key_for_that_epoch() {
             .all(|suite| *suite == PeerSuite::hybrid(transport_key(22)))
     );
 }
+
+#[test]
+fn a_failed_key_rotation_keeps_the_previous_suites() {
+    let mut node = restarted();
+    node.install(5, 11, 21);
+    node.track(6);
+    let before = node.held();
+    let directory = BTreeMap::from([
+        (node.upgrader.name(), transport_key(13)),
+        (node.peer.clone(), transport_key(22)),
+    ]);
+    assert!(
+        node.upgrader
+            .install_directory(node.home.path(), SCOPE, 6, directory)
+            .is_err()
+    );
+    assert_eq!(node.held(), before);
+    node.track(7);
+    assert!(
+        node.held()
+            .iter()
+            .all(|suite| *suite == PeerSuite::hybrid(transport_key(21)))
+    );
+}
+
+#[test]
+fn restarting_after_unchanged_hybrid_epoch_registers_no_classical_predecessor() {
+    let mut node = restarted();
+    node.install(7, 11, 21);
+    node.install(8, 11, 21);
+    node.track(8);
+    assert_eq!(node.retained(), [8]);
+    assert!(
+        node.held()
+            .iter()
+            .all(|suite| *suite == PeerSuite::hybrid(transport_key(21)))
+    );
+}

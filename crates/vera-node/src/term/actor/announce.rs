@@ -278,8 +278,7 @@ where
             status
                 .certificate
                 .as_ref()
-                .zip(mine.classical())
-                .is_some_and(|(received, held)| received == held)
+                .is_some_and(|received| *received == mine.for_peer())
                 || status.height > mine.change().cut.height
         });
         if !follows || self.view.demoted.borrow().is_some() {
@@ -309,13 +308,11 @@ where
     /// this device from proposing.
     fn history_of(&mut self, status: &Status) -> History {
         let this = self.this_device().ok();
-        if let Some(certificate) = &status.certificate
-            && certificate.change.term > self.seen()
-            && Some(certificate.change.holder) != this
+        if let Some(authorization) = &status.certificate
+            && authorization.change().term > self.seen()
+            && Some(authorization.change().holder) != this
         {
-            if let Some(authorization) = status.authorization() {
-                let _ = self.learn(authorization);
-            }
+            let _ = self.learn(authorization.clone());
             return History::Other;
         }
         if status.height > self.head().height {

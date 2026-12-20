@@ -8,6 +8,10 @@ use crate::ExecutionConfig;
 /// What a simulated call observes of its deployment and of the block it runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimulationContext {
+    /// Holder term from the indexed revision, if available.
+    pub holder_term: Option<u64>,
+    /// Deployment epoch length for membership changes.
+    pub epoch_length: Option<std::num::NonZeroU64>,
     /// Chain ID of the deployment.
     pub chain_id: u64,
     /// Genesis record identifier administrative approvals are bound to.
@@ -32,6 +36,8 @@ impl SimulationContext {
         timestamp: u64,
     ) -> Self {
         Self {
+            holder_term: None,
+            epoch_length: config.membership_epoch_length,
             chain_id: config.chain_id,
             genesis_id: config.genesis_id,
             limits: config.membership_limits(),

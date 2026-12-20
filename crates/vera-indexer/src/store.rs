@@ -239,6 +239,7 @@ mod tests {
 
     fn create_test_block(number: u64, hash: B256) -> IndexedBlock {
         IndexedBlock {
+            term: 0,
             hash,
             number,
             parent_hash: B256::ZERO,

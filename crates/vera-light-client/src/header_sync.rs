@@ -217,6 +217,7 @@ impl HeaderChain {
             .as_ref()
             .ok_or_else(|| eyre::eyre!("no verified finalized state available"))?;
         state.check(self.freshness, self.clock.as_ref())?;
+        self.proof_client.admit_revision(&state.revision)?;
         Ok(state.revision.clone())
     }
 
@@ -227,6 +228,7 @@ impl HeaderChain {
     pub(crate) async fn accept_response(&self, revision: SyncState) -> eyre::Result<SyncState> {
         let root = revision.module_state_root;
         term::certify(&self.proof_client, &self.state, &revision).await?;
+        self.proof_client.admit_revision(&revision)?;
         let current = observe_revision(
             &self.state,
             &self.notify,
@@ -335,9 +337,9 @@ async fn run_header_loop(
             continue;
         }
         let accepted = async {
-            let (verified, signer) = authenticate_header(proof_client, &header).await?;
+            let (verified, _) = authenticate_header(proof_client, &header).await?;
             term::certify(proof_client, state, &verified).await?;
-            term::check_signer(state, signer.as_ref())?;
+            proof_client.admit_revision(&verified)?;
             observe_revision(state, notify, freshness, clock, verified)
         };
         match accepted.await {

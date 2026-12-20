@@ -45,13 +45,14 @@ where
         }
         let held = self
             .seen()
-            .max(self.record.change().map_or(0, |held| held.term));
+            .max(self.record.deciding().map_or(0, |held| held.change().term));
         if change.term <= held {
             return Err(TermRefusal::Stale {
                 offered: change.term,
                 held,
             });
         }
+        self.record.check_cut(change)?;
         if self.record.approved != Some(*change) {
             if let Some(refusal) = self.record.contradicts(change) {
                 return Err(refusal);
@@ -286,6 +287,8 @@ where
                         self.finality.as_ref(),
                     )
                     .map_err(refused)?;
+            } else {
+                endpoint.hold_term(change).map_err(refused)?;
             }
         } else {
             let address = address.ok_or_else(|| {
@@ -293,12 +296,14 @@ where
             })?;
             let challenge = endpoint.challenge().map_err(refused)?;
             let statement = self.rpc_route(address, &challenge, None)?;
+            endpoint.claim_for(change, &challenge).map_err(refused)?;
             endpoint
-                .install(
+                .restore(
                     change,
                     &authorization.certificate,
                     &authorization.evidence,
                     &statement,
+                    &challenge,
                     self.finality.as_ref(),
                 )
                 .map_err(refused)?;

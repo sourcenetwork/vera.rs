@@ -187,16 +187,19 @@ impl VeraClient {
         let block = self
             .holder_checked(trusted)
             .finalized_block(&response.revision)?;
-        Ok((
-            DeviceList {
-                revision: block.height,
-                timestamp: block.timestamp,
-                term: block.term,
-                hybrid_only: records.hybrid_only(),
-                devices: records.devices,
-            },
-            block.id(),
-        ))
+        let listed = DeviceList {
+            revision: block.height,
+            timestamp: block.timestamp,
+            term: block.term,
+            hybrid_only: records.hybrid_only(),
+            devices: records.devices,
+        };
+        #[cfg(feature = "post-quantum")]
+        {
+            self.held_term.observe_devices(&listed);
+            self.observe_endpoint_devices(&listed);
+        }
+        Ok((listed, block.id()))
     }
 
     /// Fetch every device record, removed ones included.

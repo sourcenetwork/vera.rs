@@ -145,6 +145,12 @@ impl ServiceFinality {
 }
 
 impl FinalityTrust for ServiceFinality {
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        self.certified
+            .as_ref()
+            .and_then(|(_, schedule)| FinalityTrust::home_terms(&*schedule.policy.read()))
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.finalized_block_signed(light).map(|(block, _)| block)
     }

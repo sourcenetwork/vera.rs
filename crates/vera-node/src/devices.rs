@@ -33,10 +33,18 @@ use vera_domain::PublicKey;
 use crate::DeviceRefusal;
 
 type Register = Box<
-    dyn FnMut(u64, u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>) -> Feedback + Send,
+    dyn FnMut(
+            u64,
+            u64,
+            TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+            &[PublicKey],
+        ) -> Feedback
+        + Send,
 >;
-type Fingerprint =
-    Box<dyn Fn(u64, &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>) -> u64 + Send>;
+type Fingerprint = Box<
+    dyn Fn(u64, &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>, &[PublicKey]) -> u64
+        + Send,
+>;
 
 /// How a list registers an epoch's set under a number Commonware holds it by.
 pub(crate) struct Registry {
@@ -53,7 +61,7 @@ impl Registry {
         M: Manager<Name = PublicKey> + Send + 'static,
     {
         Self {
-            register: Box::new(move |number, _, peers| manager.track(number, peers)),
+            register: Box::new(move |number, _, peers, _| manager.track(number, peers)),
             fingerprint: None,
         }
     }
@@ -68,12 +76,12 @@ impl Registry {
     {
         let fingerprint = upgrader.clone();
         Self {
-            register: Box::new(move |number, epoch, peers| {
-                oracle.track_suites(number, upgrader.suites(epoch, &peers))
+            register: Box::new(move |number, epoch, peers, devices| {
+                oracle.track_suites(number, upgrader.suites(epoch, &peers, devices))
             }),
-            fingerprint: Some(Box::new(move |epoch, peers| {
+            fingerprint: Some(Box::new(move |epoch, peers, devices| {
                 use std::hash::{Hash as _, Hasher as _};
-                let suites = fingerprint.suites(epoch, peers);
+                let suites = fingerprint.suites(epoch, peers, devices);
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 for map in [&suites.primary, &suites.secondary] {
                     map.keys().iter().for_each(|peer| peer.hash(&mut hasher));
@@ -246,7 +254,10 @@ impl Admitted {
         let network = self.network.as_mut()?;
         let number = self.next;
         self.next += 1;
-        Some((number, (network.registry.register)(number, epoch, tracked)))
+        Some((
+            number,
+            (network.registry.register)(number, epoch, tracked, &self.devices),
+        ))
     }
 
     /// The set an epoch registers, with the devices, as [`Self::register`] would.
@@ -304,7 +315,11 @@ impl Admitted {
             return false;
         };
         let newest_epoch = *newest_epoch;
-        let newest = fingerprint(newest_epoch, &self.with_devices(newest_peers));
+        let newest = fingerprint(
+            newest_epoch,
+            &self.with_devices(newest_peers),
+            &self.devices,
+        );
         let candidates = self
             .epochs
             .iter()
@@ -312,7 +327,7 @@ impl Admitted {
             .count();
         let Some(last) = (0..candidates).rev().find(|&index| {
             let (epoch, peers, _) = &self.epochs[index];
-            fingerprint(*epoch, &self.with_devices(peers)) != newest
+            fingerprint(*epoch, &self.with_devices(peers), &self.devices) != newest
         }) else {
             return false;
         };
@@ -366,7 +381,7 @@ impl Admitted {
             return false;
         };
         let peers = self.with_devices(peers);
-        fingerprint(previous, &peers) != fingerprint(epoch, &peers)
+        fingerprint(previous, &peers, &self.devices) != fingerprint(epoch, &peers, &self.devices)
     }
 
     fn track(

@@ -120,7 +120,7 @@ fn a_takeover_killed_at_each_step_completes_on_the_next_start() {
         );
         // The laptop wakes, learns of the term and follows.
         let mut laptop = block_on(EmbeddedNode::start(first.active.clone())).unwrap();
-        assert_eq!(block_on(laptop.demoted()), certificate);
+        assert_eq!(block_on(laptop.demoted()), certificate.clone().into());
         assert!(block_on(laptop.follow(certificate)).unwrap().is_empty());
         for node in [&laptop, &phone] {
             for written in [spec.seen("kept").submission.unwrap(), after] {
@@ -157,7 +157,7 @@ fn rewind_and_wait(spec: &Spec) -> ! {
     note_written(spec, "after", after);
     std::thread::sleep(Duration::from_secs(3));
     let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
-    assert_eq!(block_on(laptop.demoted()), certificate);
+    assert_eq!(block_on(laptop.demoted()), certificate.clone().into());
     arm();
     let _ = block_on(laptop.follow(certificate));
     survived();

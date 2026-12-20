@@ -132,11 +132,72 @@ impl VeraClient {
         minimum: u64,
         trusted: &vera_domain::ConsensusPublicKey,
     ) -> Result<u64, ClientError> {
-        let administration = self.read_administration(minimum, trusted).await?;
+        self.verify_term_certificate_with_trust(
+            certificate,
+            genesis_id,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Verify a classical term certificate with a supplied finality policy.
+    /// For a home the predecessor holder must have certified the exact cut.
+    pub async fn verify_term_certificate_with_trust(
+        &self,
+        certificate: &TermCertificate,
+        genesis_id: &B256,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<u64, ClientError> {
+        use vera_domain::FinalityTrust as _;
+        let change = certificate.change;
+        self.held_term.check_classical(certificate)?;
+        let minimum = if trusted.home_terms().is_some() {
+            let checked = self.holder_checked(trusted);
+            let terms = checked.home_terms().expect("home term context");
+            let held = terms.newest();
+            if held.is_some_and(|held| {
+                change.term < held.term
+                    || !change.cut.is_at_or_after(&held.cut)
+                    || (change.term == held.term && change != *held)
+            }) {
+                return Err(ClientError::InvalidResponse(
+                    "term cut regresses the held term",
+                ));
+            }
+            if held.is_none_or(|held| held.term < change.term) {
+                let light: vera_domain::LightBlock = self
+                    .rpc_call_bounded(
+                        "vera_getLightBlock",
+                        serde_json::json!([change.cut.height]),
+                        vera_domain::LIGHT_BLOCK_RESPONSE_BYTES,
+                    )
+                    .await?;
+                let (block, signer) = checked.finalized_block_signed(&light)?;
+                if block.height != change.cut.height
+                    || block.id().0 != change.cut.block
+                    || block.term != held.map_or(0, |held| held.term)
+                    || !signer.is_some_and(|signer| signer.term == block.term)
+                {
+                    return Err(ClientError::InvalidResponse(
+                        "term cut was not finalized by the held home term",
+                    ));
+                }
+            }
+            minimum.max(change.cut.height)
+        } else {
+            minimum
+        };
+        let administration = self
+            .read_administration_with_trust(minimum, trusted)
+            .await?;
         let state = administration.value.ok_or(ClientError::InvalidResponse(
             "operator authority is not configured",
         ))?;
-        let devices = self.read_devices(administration.revision, trusted).await?;
+        let devices = self
+            .read_devices_with_trust(administration.revision, trusted)
+            .await?;
         verify_term_certificate(
             certificate,
             genesis_id,
@@ -145,7 +206,7 @@ impl VeraClient {
                 devices: devices.term_devices(),
             },
         )?;
-        self.hold_term(certificate.change);
+        self.held_term.hold_classical(certificate)?;
         Ok(administration.revision)
     }
 }

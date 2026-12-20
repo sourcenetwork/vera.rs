@@ -145,3 +145,20 @@ fn the_first_change_held_for_a_term_stays() {
     assert_eq!(terms.holder(1), Some(phone));
     assert_eq!(terms.newest().map(|change| change.cut.height), Some(40));
 }
+
+#[test]
+fn an_intermediate_cut_rejects_a_different_block_at_the_same_height() {
+    let creator = device(1);
+    let first = change(2, &device(2), 7);
+    let terms = HomeTerms::new(creator.clone())
+        .holding(first)
+        .holding(change(9, &device(3), 19));
+    let signer = signed(&creator, 0, 7);
+    terms.require_holder(&signer).unwrap();
+    terms.check_cut_block(0, 7, first.cut.block).unwrap();
+    assert!(matches!(
+        terms.check_cut_block(0, 7, B256::ZERO),
+        Err(LightBlockError::ConflictingTermCut { height: 7, term: 2 })
+    ));
+    assert!(terms.require_holder(&signed(&creator, 0, 8)).is_err());
+}

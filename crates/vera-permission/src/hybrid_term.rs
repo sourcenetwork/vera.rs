@@ -303,9 +303,30 @@ impl HybridTermEvidence {
             return Err(TermError::Deployment.into());
         }
         encoded_size(&self.revision, LIGHT_BLOCK_RESPONSE_BYTES)?;
-        let block = trust
-            .finalized_block(&self.revision)
+        let (block, signer) = trust
+            .finalized_block_signed(&self.revision)
             .map_err(PermissionError::from)?;
+        if let Some(signer) = signer {
+            let terms = trust
+                .home_terms()
+                .ok_or(PermissionError::Invalid("missing holder history"))?;
+            terms
+                .verify_revision(&block, &signer, &self.revision)
+                .map_err(PermissionError::from)?;
+            // A restart can recheck the exact change already recorded at this cut.
+            let prior = terms
+                .changes()
+                .filter(|held| held.term < change.term)
+                .last();
+            if (terms.newest().is_some_and(|held| held.term >= change.term)
+                && !terms.changes().any(|held| held == change))
+                || block.term != prior.map_or(0, |held| held.term)
+                || signer.term != block.term
+                || prior.is_some_and(|held| block.height < held.cut.height)
+            {
+                return Err(PermissionError::Invalid("cut is outside the held term").into());
+            }
+        }
         let cut = change.cut;
         if block.height != cut.height || block.id().0 != cut.block || block.term >= change.term {
             return Err(PermissionError::Invalid("revision differs from term cut").into());

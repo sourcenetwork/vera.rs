@@ -110,6 +110,7 @@ pub fn index_finalized_block(
     }
 
     let indexed_block = IndexedBlock {
+        term: block.term,
         hash: block_hash,
         number: block.height,
         parent_hash: block.parent.0,

@@ -79,6 +79,13 @@ impl VeraClient {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn observe_endpoint_devices(&self, devices: &crate::devices::DeviceList) {
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.observe_devices(devices);
+        }
+    }
+
     /// Reuse a verified endpoint with a submission client.
     #[cfg(feature = "post-quantum")]
     pub fn with_hybrid_endpoint(

@@ -1,9 +1,9 @@
 //! Another device validating beside this one.
 
 use alloy_primitives::B256;
-use vera_domain::{PublicKey, TermCertificate};
+use vera_domain::PublicKey;
 
-use super::wire::Status;
+use super::{Authorization, wire::Status};
 
 /// What another device answered when this one asked where it stands.
 ///
@@ -21,7 +21,7 @@ pub struct Contest {
     /// Identifier of that block.
     pub block: B256,
     /// The newest certificate that device holds. It is not verified.
-    pub certificate: Option<TermCertificate>,
+    pub certificate: Option<Authorization>,
 }
 
 /// Whether the answer `answer` of device `answerer` stops device `asker`,
@@ -35,20 +35,21 @@ pub struct Contest {
 /// and does not stop it. Otherwise [`stands`] decides.
 pub(crate) fn stops(asker: B256, question: &Status, answerer: B256, answer: &Status) -> bool {
     let holding = question
-        .certificate
-        .as_ref()
-        .filter(|certificate| certificate.change.holder == asker)
-        .map_or(0, |certificate| certificate.change.term);
+        .change()
+        .filter(|change| change.holder == asker)
+        .map_or(0, |change| change.term);
     let (term, names_asker) = answer
-        .certificate
-        .as_ref()
-        .map_or((0, false), |certificate| {
-            (certificate.change.term, certificate.change.holder == asker)
-        });
+        .change()
+        .map_or((0, false), |change| (change.term, change.holder == asker));
     // A device that holds the asker's own term follows it, or was replaced
     // by it and has not followed yet.
     let follows = holding > 0 && term == holding && names_asker;
-    term >= holding && !follows && stands(Rank::of(asker, question), Rank::of(answerer, answer))
+    // A later term may cut below this device's head. Until its authorization
+    // is verified, height and the waiting flag cannot settle the contest.
+    (term > holding && !names_asker)
+        || (term >= holding
+            && !follows
+            && stands(Rank::of(asker, question), Rank::of(answerer, answer)))
 }
 
 /// Where a device stands in one exchange of a wake check.
@@ -61,20 +62,12 @@ pub(crate) fn stops(asker: B256, question: &Status, answerer: B256, answer: &Sta
 /// answerer's own check, and neither does its question, whatever the heights.
 pub(crate) fn yields(asker: B256, question: &Status, answerer: B256, answer: &Status) -> bool {
     let holding = answer
-        .certificate
-        .as_ref()
-        .filter(|certificate| certificate.change.holder == answerer)
-        .map_or(0, |certificate| certificate.change.term);
-    let (asked_in, names_answerer) =
-        question
-            .certificate
-            .as_ref()
-            .map_or((0, false), |certificate| {
-                (
-                    certificate.change.term,
-                    certificate.change.holder == answerer,
-                )
-            });
+        .change()
+        .filter(|change| change.holder == answerer)
+        .map_or(0, |change| change.term);
+    let (asked_in, names_answerer) = question.change().map_or((0, false), |change| {
+        (change.term, change.holder == answerer)
+    });
     let follows = holding > 0 && asked_in == holding && names_answerer;
     asked_in >= holding && !follows && !stops(asker, question, answerer, answer)
 }
@@ -121,7 +114,7 @@ pub(crate) fn stands(this: Rank, other: Rank) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use vera_domain::{TermChange, TermCut};
+    use vera_domain::{TermCertificate, TermChange, TermCut};
 
     use super::*;
 
@@ -138,22 +131,22 @@ mod tests {
 
     fn status(waiting: bool, height: u64, certificate: Option<(u64, B256)>) -> Status {
         Status {
-            #[cfg(feature = "post-quantum")]
-            account_transport: None,
             height,
             block: B256::repeat_byte(9),
-            certificate: certificate.map(|(term, holder)| TermCertificate {
-                change: TermChange {
-                    genesis_id: B256::ZERO,
-                    term,
-                    holder,
-                    cut: TermCut {
-                        height: 0,
-                        block: B256::ZERO,
+            certificate: certificate.map(|(term, holder)| {
+                Authorization::Classical(TermCertificate {
+                    change: TermChange {
+                        genesis_id: B256::ZERO,
+                        term,
+                        holder,
+                        cut: TermCut {
+                            height: 0,
+                            block: B256::ZERO,
+                        },
                     },
-                },
-                approvals: Vec::new(),
-                devices: Vec::new(),
+                    approvals: Vec::new(),
+                    devices: Vec::new(),
+                })
             }),
             waiting,
         }
@@ -213,10 +206,7 @@ mod tests {
         let holder = status(true, 3, Some((2, LOW)));
         for replaced in [Some((1, HIGH)), None] {
             let question = status(true, 50, replaced);
-            assert!(
-                !stops(HIGH, &question, LOW, &holder),
-                "heights alone let the asker go on"
-            );
+            assert!(stops(HIGH, &question, LOW, &holder));
             assert!(!yields(HIGH, &question, LOW, &holder));
         }
         // Nor to one that carries the holder's own certificate: it follows.
@@ -242,6 +232,20 @@ mod tests {
             LOW,
             &status(true, 3, Some((2, HIGH)))
         ));
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn a_hybrid_holder_does_not_yield_to_the_classical_term_it_replaced() {
+        let replaced = status(true, 50, Some((1, HIGH)));
+        let change = *status(true, 3, Some((2, LOW))).change().unwrap();
+        let holder = Status {
+            certificate: Some(super::super::authorization::hybrid_fixture(change)),
+            ..status(true, 3, None)
+        };
+        assert!(!yields(HIGH, &replaced, LOW, &holder));
+        assert!(!stops(LOW, &holder, HIGH, &replaced));
+        assert!(stops(HIGH, &replaced, LOW, &holder));
     }
 
     #[test]

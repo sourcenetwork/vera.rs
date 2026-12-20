@@ -32,18 +32,22 @@ impl EmbeddedNode {
     }
 
     /// As [`Self::follow`], then move the host's shared clients to the
-    /// holder's listener that `authorization` carries a signed route for.
+    /// holder's listener if `authorization` carries a signed route. A
+    /// missing route must not prevent following an accepted term.
     pub async fn follow_routed(
         &mut self,
         authorization: crate::HybridTermAuthorization,
         endpoint: vera_client::HybridRpcEndpoint,
     ) -> Result<Vec<DiscardedSubmission>, EmbedError> {
         self.running()?;
-        let rpc = authorization.rpc.as_ref().ok_or_else(|| {
-            TermRefusal::Policy("hybrid follower requires a signed RPC endpoint".into())
-        })?;
-        endpoint
-            .claim(&rpc.challenge)
+        let change = &authorization.certificate.change;
+        authorization
+            .rpc
+            .as_ref()
+            .map_or_else(
+                || endpoint.check_term(change),
+                |rpc| endpoint.claim_for(change, &rpc.challenge),
+            )
             .map_err(|error| TermRefusal::Policy(error.to_string()))?;
         self.follow_to(authorization.into(), Some(endpoint)).await
     }

@@ -119,6 +119,13 @@ impl FinalityTrust for GenesisTrust {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, crate::LightBlockError> {
         self.consensus_key.finalized_block(light)
     }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<crate::HomeSigner>), crate::LightBlockError> {
+        self.consensus_key.finalized_block_signed(light)
+    }
 }
 
 // Named by its group: the `ConsensusPublicKey` projection does not normalize here.

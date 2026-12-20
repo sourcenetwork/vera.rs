@@ -216,11 +216,11 @@ fn registering(suites: impl Fn(u64) -> u64 + Send + 'static) -> Registered {
     let epochs = Arc::new(Mutex::new(Vec::new()));
     let (mut tracking, registered) = (recorded.clone(), epochs.clone());
     let registry = Registry {
-        register: Box::new(move |number, epoch, peers| {
+        register: Box::new(move |number, epoch, peers, _| {
             registered.lock().unwrap().push(epoch);
             tracking.track(number, peers)
         }),
-        fingerprint: Some(Box::new(move |epoch, _| suites(epoch))),
+        fingerprint: Some(Box::new(move |epoch, _, _| suites(epoch))),
     };
     let list = DeviceList::new(Vec::new());
     let manager =

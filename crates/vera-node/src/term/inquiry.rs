@@ -25,15 +25,12 @@ pub(crate) struct Inquiry {
     pub guard: TermGuard,
     #[cfg(feature = "post-quantum")]
     pub finality: std::sync::Arc<crate::validator_transport::TransportFinality>,
-    #[cfg(feature = "post-quantum")]
-    pub staged_transport: bool,
 }
 
 impl Inquiry {
     /// Ask every device for the newest certificate it holds, and return
     /// the latest of term `term` or later that names another device and
-    /// verifies against this node's state. After the hybrid term `record`
-    /// holds, only the operators' approval is accepted.
+    /// verifies against this node's state and the held term's cut and suite.
     async fn certificate(self, term: u64, record: &TermRecord) -> Option<Authorization> {
         let (closed, stopped) = tokio::sync::oneshot::channel();
         if self.close_network.send(closed).is_ok() {
@@ -45,8 +42,6 @@ impl Inquiry {
             height: 0,
             block: B256::ZERO,
             certificate: None,
-            #[cfg(feature = "post-quantum")]
-            account_transport: None,
             waiting: true,
         });
         let probe = self
@@ -55,33 +50,38 @@ impl Inquiry {
             .await
             .inspect_err(|error| tracing::warn!(%error, "the term inquiry has no transport"))
             .ok()?;
-        let hybrid = record
-            .deciding()
-            .filter(|held| held.classical().is_none())
-            .map(|held| held.change().term);
         let accept = |message: wire::Message| {
             let wire::Message::Status(status) = message else {
                 return None;
             };
-            let authorization = status.authorization()?;
-            let certificate = authorization.classical()?;
-            if certificate.change.term < term
-                || certificate.change.holder == self.this
-                || hybrid.is_some_and(|held| certificate.check_after_hybrid(held).is_err())
-            {
+            let authorization = status.certificate?;
+            let change = authorization.change();
+            if change.term < term || change.holder == self.this {
                 return None;
+            }
+            record.check_cut(change).ok()?;
+            if let Some(certificate) = authorization.classical() {
+                if let Some(held) = record.hybrid_term() {
+                    certificate.check_after_hybrid(held).ok()?;
+                }
+                #[cfg(feature = "post-quantum")]
+                if matches!(authorization, Authorization::Classical(_)) {
+                    super::verify::require_holder_proof(&self.modules, &change.holder).ok()?;
+                }
+                super::verify(&self.modules, &self.genesis_id, &self.guard, certificate).ok()?;
             }
             #[cfg(feature = "post-quantum")]
             {
                 authorization
                     .verify_recovered(&self.genesis_id, self.finality.as_ref())
                     .ok()?;
-                if self.staged_transport && matches!(authorization, Authorization::Classical(_)) {
-                    super::verify::require_holder_proof(&self.modules, &certificate.change.holder)
+                if let Authorization::Hybrid(hybrid) = &authorization {
+                    let devices = self.modules.read().ok()?.vera.devices().ok()?;
+                    let term = self.guard.tip().map_or(0, |(_, term)| term);
+                    vera_permission::judge_hybrid_term_devices(&hybrid.certificate, &devices, term)
                         .ok()?;
                 }
             }
-            super::verify(&self.modules, &self.genesis_id, &self.guard, certificate).ok()?;
             Some(authorization)
         };
         futures::future::join_all(self.devices.iter().map(|device| {
@@ -155,9 +155,7 @@ pub(crate) async fn refused(
         height,
         term,
         held,
-        certificate: certificate
-            .and_then(|value| value.classical().cloned())
-            .map(Box::new),
+        certificate: certificate.map(Box::new),
     }
     .into()
 }

@@ -22,6 +22,10 @@ const PENDING: &str = "term.pending";
 pub(crate) struct TermRecord {
     /// The newest certificate this device verified against its own state.
     pub certificate: Option<Authorization>,
+    /// The newest hybrid device-approved term ever accepted. Account recovery
+    /// does not restore the authority of classical device approvals.
+    #[serde(default)]
+    pub hybrid_term: Option<u64>,
     /// A handover this device announced. It proposes nothing until the
     /// handover is certified or the host resumes.
     pub handed_over: Option<TermChange>,
@@ -75,10 +79,15 @@ impl TermRecord {
     pub(crate) fn load(directory: &Path) -> Result<Self, TermRefusal> {
         let path = directory.join(FILE);
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| TermRefusal::Record {
-                path,
-                reason: error.to_string(),
-            }),
+            Ok(bytes) => {
+                let mut record: Self =
+                    serde_json::from_slice(&bytes).map_err(|error| TermRefusal::Record {
+                        path,
+                        reason: error.to_string(),
+                    })?;
+                record.hybrid_term = record.hybrid_term();
+                Ok(record)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(TermRefusal::Io { path, source }),
         }
@@ -106,12 +115,43 @@ impl TermRecord {
         self.taking_over.as_ref().or(self.certificate.as_ref())
     }
 
+    /// Include a staged hybrid takeover before it becomes the running term;
+    /// also retain its floor after an operator-approved change.
+    pub(crate) fn hybrid_term(&self) -> Option<u64> {
+        [self.certificate.as_ref(), self.taking_over.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|held| held.classical().is_none())
+            .map(|held| held.change().term)
+            .chain(self.hybrid_term)
+            .max()
+    }
+
+    /// The term cut cannot move behind a previously accepted cut.
+    pub(crate) fn check_cut(&self, change: &TermChange) -> Result<(), TermRefusal> {
+        if let Some(held) = self.deciding().map(Authorization::change)
+            && change.term > held.term
+            && !change.cut.is_at_or_after(&held.cut)
+        {
+            return Err(TermRefusal::Policy(
+                "term cut conflicts with the accepted term cut".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// This record holding `certificate` of another device's term: a
     /// handover, a takeover and the shared block of an earlier term are
     /// dropped, and so is an approval below the term.
     pub(crate) fn under(&self, certificate: Authorization) -> Self {
         Self {
             approved: self.approved_above(certificate.change().term),
+            hybrid_term: self.hybrid_term().max(
+                certificate
+                    .classical()
+                    .is_none()
+                    .then_some(certificate.change().term),
+            ),
             certificate: Some(certificate),
             handed_over: None,
             taking_over: None,
@@ -237,6 +277,7 @@ mod tests {
                 change(2),
                 Vec::new(),
             ))),
+            hybrid_term: None,
             handed_over: Some(change(3)),
             taking_over: None,
             ran: Some(Role::Validator),
@@ -265,6 +306,26 @@ mod tests {
             TermRecord::load(directory.path()).unwrap(),
             TermRecord::default()
         );
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn a_hybrid_term_remains_held_after_account_recovery_and_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let hybrid = super::super::authorization::hybrid_fixture(change(1));
+        let mut record = TermRecord {
+            taking_over: Some(hybrid),
+            ..TermRecord::default()
+        };
+        record.store(directory.path()).unwrap();
+        record = TermRecord::load(directory.path()).unwrap();
+        assert_eq!(record.hybrid_term(), Some(1));
+        let account = TermCertificate::by_operators(change(2), Vec::new());
+        record = record.under(account.into());
+        record.store(directory.path()).unwrap();
+        let record = TermRecord::load(directory.path()).unwrap();
+        assert_eq!(record.hybrid_term(), Some(1));
+        assert_eq!(record.change(), Some(&change(2)));
     }
 
     #[test]

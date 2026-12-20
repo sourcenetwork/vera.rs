@@ -1,85 +1,189 @@
-//! The term this client holds, and the check of a home's signer against it.
-//!
-//! A home finalizes with one signature by any device key its epoch's
-//! committee lists. A client that holds a verified term certificate refuses
-//! a revision of that term signed by a device other than its holder, as the
-//! light client does; a revision of another term is accepted from any listed
-//! key.
+//! The terms this client holds and the signature checks of a home's revisions.
 
-use std::sync::RwLock;
+use std::{collections::BTreeMap, sync::RwLock};
 
 use vera_domain::{Block, FinalityTrust, LightBlock, LightBlockError, TermChange};
 
-use crate::VeraClient;
+use crate::{ClientError, VeraClient};
 
-/// The change of the newest term certificate this client holds.
 #[derive(Debug, Default)]
-pub(crate) struct HeldTerm(RwLock<Option<TermChange>>);
+struct Terms {
+    changes: BTreeMap<u64, TermChange>,
+    hybrid_term: Option<u64>,
+    #[cfg(feature = "post-quantum")]
+    devices: Option<crate::devices::DeviceList>,
+}
+
+impl Terms {
+    fn check_change(&self, change: &TermChange) -> Result<(), ClientError> {
+        if self.changes.last_key_value().is_some_and(|(_, previous)| {
+            change.genesis_id != previous.genesis_id
+                || change.term < previous.term
+                || !change.cut.is_at_or_after(&previous.cut)
+                || (change.term == previous.term && change != previous)
+        }) {
+            return Err(ClientError::InvalidResponse(
+                "term cut regresses the held term",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), ClientError> {
+        if let Some(hybrid) = self.hybrid_term {
+            certificate.check_after_hybrid(hybrid)?;
+        }
+        self.check_change(&certificate.change)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct HeldTerm(RwLock<Terms>);
 
 impl HeldTerm {
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn observe_devices(&self, devices: &crate::devices::DeviceList) {
+        let mut held = self.0.write().expect("held term lock poisoned");
+        if held.devices.as_ref().is_none_or(|previous| {
+            (devices.term, devices.revision) >= (previous.term, previous.revision)
+        }) {
+            held.devices = Some(devices.clone());
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn check_devices(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), ClientError> {
+        if let Some(listed) = &self.0.read().expect("held term lock poisoned").devices {
+            vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
+        }
+        Ok(())
+    }
+
     fn hold(&self, change: TermChange) {
         let mut held = self.0.write().expect("held term lock poisoned");
-        if held.is_none_or(|held| held.term < change.term) {
-            *held = Some(change);
+        if held.changes.last_key_value().is_none_or(|(_, previous)| {
+            previous.genesis_id == change.genesis_id
+                && previous.term < change.term
+                && change.cut.is_at_or_after(&previous.cut)
+        }) {
+            held.changes.insert(change.term, change);
         }
     }
 
     fn get(&self) -> Option<TermChange> {
-        *self.0.read().expect("held term lock poisoned")
+        self.0
+            .read()
+            .expect("held term lock poisoned")
+            .changes
+            .last_key_value()
+            .map(|(_, change)| *change)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn check_cut(&self, change: &TermChange) -> Result<(), ClientError> {
+        self.0
+            .read()
+            .expect("held term lock poisoned")
+            .check_change(change)
+    }
+
+    pub(crate) fn check_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), ClientError> {
+        self.0
+            .read()
+            .expect("held term lock poisoned")
+            .check_classical(certificate)
+    }
+
+    pub(crate) fn hold_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), ClientError> {
+        let mut held = self.0.write().expect("held term lock poisoned");
+        held.check_classical(certificate)?;
+        held.changes
+            .insert(certificate.change.term, certificate.change);
+        Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hold_hybrid(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), ClientError> {
+        let change = certificate.change;
+        let mut held = self.0.write().expect("held term lock poisoned");
+        if let Some(listed) = &held.devices {
+            vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
+        }
+        held.check_change(&change)?;
+        held.changes.insert(change.term, change);
+        held.hybrid_term.get_or_insert(change.term);
+        Ok(())
     }
 }
 
-/// A finality trust whose home revisions of the held term must carry the
-/// holder's signature.
+/// A finality trust that checks home signatures against the terms held.
 pub(crate) struct HolderChecked<'a, T> {
     trust: &'a T,
-    held: Option<TermChange>,
+    held: &'a HeldTerm,
 }
 
 impl<T: FinalityTrust> FinalityTrust for HolderChecked<'_, T> {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
-        #[cfg(feature = "post-quantum")]
-        return self.finalized_block_signed(light).map(|(block, _)| block);
-        #[cfg(not(feature = "post-quantum"))]
-        return self.trust.finalized_block(light);
+        self.finalized_block_signed(light).map(|(block, _)| block)
     }
 
-    #[cfg(feature = "post-quantum")]
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        let mut terms = self.trust.home_terms().unwrap_or_default();
+        for change in self
+            .held
+            .0
+            .read()
+            .expect("held term lock poisoned")
+            .changes
+            .values()
+        {
+            terms.hold(*change);
+        }
+        Some(terms)
+    }
+
     fn finalized_block_signed(
         &self,
         light: &LightBlock,
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         let (block, signer) = self.trust.finalized_block_signed(light)?;
-        if let (Some(change), Some(signer)) = (&self.held, &signer) {
-            check_holder(change, signer)?;
+        if let Some(signer) = &signer {
+            let terms = self.home_terms().expect("term context");
+            terms.verify_revision(&block, signer, light)?;
         }
         Ok((block, signer))
     }
 }
 
-/// Refuse `signer` when it signed a block of `change`'s term and is not that
-/// term's holder.
-#[cfg(feature = "post-quantum")]
-pub(crate) fn check_holder(
-    change: &TermChange,
-    signer: &vera_domain::HomeSigner,
-) -> Result<(), LightBlockError> {
-    if change.term != signer.term || change.holder.as_slice() == signer.device.as_ref() {
-        Ok(())
-    } else {
-        Err(LightBlockError::NotTermHolder { term: signer.term })
-    }
-}
-
 impl VeraClient {
-    /// Hold `change`, the change of a term certificate the caller verified,
-    /// unless a later term is held. Certified reads then refuse a home
-    /// revision of its term that a device other than its holder signed.
-    ///
-    /// [`Self::verify_term_certificate`] and
-    /// [`Self::read_hybrid_term_evidence`] hold the change they verify.
+    /// Hold the change of a term certificate the caller verified, unless a later term is held.
     pub fn hold_term(&self, change: TermChange) {
         self.held_term.hold(change);
+    }
+
+    /// Hold a hybrid term certificate the caller has verified independently.
+    /// Later classical device-majority certificates will be refused.
+    #[cfg(feature = "post-quantum")]
+    pub fn hold_hybrid_term(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), ClientError> {
+        self.held_term.hold_hybrid(certificate)
     }
 
     /// The change of the newest term this client holds.
@@ -88,27 +192,20 @@ impl VeraClient {
         self.held_term.get()
     }
 
-    /// `trusted`, with home revisions of the held term refused unless its
-    /// holder signed them.
-    pub(crate) fn holder_checked<'a, T>(&self, trusted: &'a T) -> HolderChecked<'a, T> {
+    pub(crate) const fn holder_checked<'a, T>(&'a self, trusted: &'a T) -> HolderChecked<'a, T> {
         HolderChecked {
             trust: trusted,
-            held: self.held_term.get(),
+            held: &self.held_term,
         }
     }
 
-    /// Verify `revision` under `trusted` and name the home device whose key
-    /// finalized it, when its epoch is a home's.
-    ///
-    /// A revision of the held term signed by another device is refused with
-    /// [`LightBlockError::NotTermHolder`]. A caller holding a certificate of
-    /// another term compares the signer with that certificate's holder.
+    /// Verify a revision and name the home device that finalized it, when its epoch is a home's.
     #[cfg(feature = "post-quantum")]
     pub fn verify_signed_revision(
         &self,
         revision: &LightBlock,
         trusted: &impl FinalityTrust,
-    ) -> Result<(Block, Option<vera_domain::HomeSigner>), crate::ClientError> {
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), ClientError> {
         Ok(self
             .holder_checked(trusted)
             .finalized_block_signed(revision)?)

@@ -19,7 +19,7 @@ use crate::checkpoint_capture::CheckpointCapture;
 
 /// Largest evidence message accepted: a committee record of the most voters
 /// a home lists, with its proof.
-const MAX_BYTES: usize = 1 << 20;
+pub(crate) const MAX_BYTES: usize = vera_permission::RECORD_RESPONSE_BYTES + 1024;
 
 /// How long a backup waits for an answer before it asks again.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
@@ -120,12 +120,12 @@ pub(crate) async fn run<S, R>(
                                 None
                             }
                         };
-                        let _ = sender
-                            .send(
-                                Recipients::One(peer),
-                                Message::Evidence { epoch, evidence }.encode(),
-                                false,
-                            );
+                        let bytes = Message::Evidence { epoch, evidence }.encode();
+                        if bytes.len() > MAX_BYTES {
+                            tracing::warn!(epoch, bytes = bytes.len(), "archived committee evidence exceeds the message limit");
+                            continue;
+                        }
+                        let _ = sender.send(Recipients::One(peer), bytes, false);
                     }
                     Some(Message::Evidence { epoch, evidence: Some(evidence) }) => {
                         let Some(learner) = learner
@@ -135,7 +135,7 @@ pub(crate) async fn run<S, R>(
                             continue;
                         };
                         let evidence = serde_json::to_vec(&evidence).unwrap_or_default();
-                        match capture.install_committee_evidence(epoch, &evidence).await {
+                        match capture.install_followed_committee_evidence(epoch, &evidence).await {
                             Ok(()) => {
                                 tracing::debug!(epoch, "verified a home committee the followed device sent");
                                 learner.advance(capture.next_committee_epoch());
@@ -148,6 +148,7 @@ pub(crate) async fn run<S, R>(
                             }
                         }
                     }
+                    None => tracing::debug!(bytes = bytes.len(), "invalid committee message"),
                     _ => {}
                 }
             }
@@ -179,6 +180,24 @@ mod tests {
         ));
         assert!(Message::decode(br#"{"kind":"other"}"#).is_none());
         assert!(Message::decode(&vec![b' '; MAX_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn boundary_evidence_larger_than_the_old_limit_round_trips() {
+        let evidence = serde_json::json!({"revision": {"block": "ab".repeat(600_000)}});
+        let encoded = Message::Evidence {
+            epoch: 2,
+            evidence: Some(evidence),
+        }
+        .encode();
+        assert!(encoded.len() > 1 << 20);
+        assert!(matches!(
+            Message::decode(&encoded),
+            Some(Message::Evidence {
+                epoch: 2,
+                evidence: Some(_)
+            })
+        ));
     }
 
     #[test]

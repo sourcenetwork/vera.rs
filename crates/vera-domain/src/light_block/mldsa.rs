@@ -14,8 +14,8 @@ use commonware_utils::{Faults as _, N3f1, union, union_unique};
 use vera_crypto::mldsa65::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES, verify};
 
 use super::{
-    CertificationTarget, FinalityTrust, FinalizedArtifacts, LIGHT_BLOCK_MAX_PARTICIPANTS,
-    LightBlock, LightBlockError, decode_block, decode_light_block,
+    CertificationTarget, FinalityTrust, FinalizedArtifacts, HomeSigner,
+    LIGHT_BLOCK_MAX_PARTICIPANTS, LightBlock, LightBlockError, decode_block, decode_light_block,
     home::{MAX_HOME_VOTERS, verify_home_certificate},
     verify_bls_certificate,
 };
@@ -71,34 +71,6 @@ impl Mldsa65Checkpoint {
     }
 }
 
-/// The device whose key finalized a home's block, and the term and height
-/// of the block it signed.
-///
-/// A home finalizes with one signature by a device key its committee lists,
-/// and only the holder of a block's term may sign it. A verifier judges the
-/// signer against the terms it holds ([`super::HomeTerms::judge`]), or
-/// compares it with a holder it knows ([`HomeSigner::check_holder`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HomeSigner {
-    /// Identity of the device whose voter key signed.
-    pub device: PublicKey,
-    /// Term of the certified block: the requested block or its certifying descendant.
-    pub term: u64,
-    /// Height of the certified block.
-    pub height: u64,
-}
-
-impl HomeSigner {
-    /// Refuse the signature unless `holder` is the device that signed.
-    pub fn check_holder(&self, holder: &PublicKey) -> Result<(), LightBlockError> {
-        if &self.device == holder {
-            Ok(())
-        } else {
-            Err(LightBlockError::NotTermHolder { term: self.term })
-        }
-    }
-}
-
 /// A checkpoint could not establish or extend the configured finality authority.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Mldsa65CheckpointError {
@@ -144,6 +116,7 @@ pub enum Mldsa65CheckpointError {
 pub struct Mldsa65EpochTrust {
     checkpoint: Mldsa65Checkpoint,
     namespace: Namespace,
+    certifying_block: Option<B256>,
 }
 
 impl Mldsa65EpochTrust {
@@ -179,7 +152,15 @@ impl Mldsa65EpochTrust {
         Ok(Self {
             checkpoint,
             namespace,
+            certifying_block: None,
         })
+    }
+
+    /// Bind a successor to the block whose certificate authenticated it.
+    #[must_use]
+    pub const fn with_certifying_block(mut self, hash: B256) -> Self {
+        self.certifying_block = Some(hash);
+        self
     }
 
     /// The deployment and ordered committee authenticated by this pin.
@@ -301,9 +282,16 @@ impl Mldsa65EpochTrust {
 
 impl FinalityTrust for Mldsa65EpochTrust {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finalized_block_signed(light).map(|(block, _)| block)
+    }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
         let (block, hash, artifacts) = decode_light_block(light)?;
-        self.verify_certified(&block, hash, &artifacts)?;
-        Ok(block)
+        let signer = self.verify_certified(&block, hash, &artifacts)?;
+        Ok((block, signer))
     }
 }
 
@@ -387,12 +375,13 @@ impl Mldsa65TransitionTrust {
         if self.home.insert(change)
             && self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65
         {
-            let last = change
-                .cut
-                .height
-                .checked_add(1)
-                .map_or(u64::MAX, |next| next / self.epoch_length);
-            self.successors.retain(|epoch, _| *epoch <= last);
+            let boundary = change.cut.height % self.epoch_length == self.epoch_length.get() - 1;
+            let last = (change.cut.height / self.epoch_length).saturating_add(u64::from(boundary));
+            self.successors.retain(|epoch, trust| {
+                *epoch < last
+                    || (*epoch == last
+                        && (!boundary || trust.certifying_block == Some(change.cut.block)))
+            });
         }
     }
 
@@ -609,6 +598,14 @@ impl Mldsa65TransitionTrust {
         let signer = self
             .committee(epoch)?
             .verify_certificate(&target, &artifacts)?;
+        if let Some(signer) = &signer {
+            self.home.check_cut_block(block.term, block.height, hash)?;
+            self.home.check_cut_block(
+                signer.term,
+                signer.height,
+                keccak256(artifacts.descendants.last().unwrap_or(&artifacts.block)),
+            )?;
+        }
         Ok((block, signer))
     }
 
@@ -661,6 +658,11 @@ pub fn verify_before_mldsa65_activation(
 }
 
 impl FinalityTrust for Mldsa65TransitionTrust {
+    fn home_terms(&self) -> Option<super::HomeTerms> {
+        (self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65)
+            .then(|| self.home.clone())
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.finalized_block_signed(light).map(|(block, _)| block)
     }

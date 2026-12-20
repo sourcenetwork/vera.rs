@@ -52,13 +52,14 @@ fn change(term: u64, holder: &PublicKey) -> TermChange {
 fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
     let (holder, other) = (device(1), device(2));
     let client = VeraClient::new("http://127.0.0.1:1");
-    let signed_by_other = SignedBy(Some(other.clone()));
+    let signed_by_other = SignedBy(Some(other));
 
-    // Without a held term, any listed device is named and accepted.
-    let (_, signer) = client
-        .verify_signed_revision(&revision(3), &signed_by_other)
-        .unwrap();
-    assert_eq!(signer.unwrap().device, other);
+    assert!(matches!(
+        client.verify_signed_revision(&revision(3), &signed_by_other),
+        Err(crate::ClientError::Finalization(
+            LightBlockError::TermNotCertified { .. }
+        ))
+    ));
 
     client.hold_term(change(3, &holder));
     assert!(matches!(
@@ -78,17 +79,15 @@ fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
         .unwrap();
     assert_eq!(signer.unwrap().device, holder);
 
-    // Another term is judged by the caller against its own certificate.
-    let (_, signer) = client
-        .verify_signed_revision(&revision(2), &signed_by_other)
-        .unwrap();
-    assert_eq!(
-        signer.unwrap(),
-        HomeSigner {
-            device: other,
-            term: 2,
-            height: 12,
-        }
+    assert!(
+        client
+            .verify_signed_revision(&revision(2), &signed_by_other)
+            .is_err()
+    );
+    assert!(
+        client
+            .verify_signed_revision(&revision(4), &signed_by_other)
+            .is_err()
     );
     assert!(
         client
@@ -105,6 +104,75 @@ fn a_held_term_is_replaced_only_by_a_later_one() {
     client.hold_term(change(3, &device(1)));
     client.hold_term(change(2, &device(2)));
     assert_eq!(client.held_term(), Some(change(3, &device(1))));
+    let mut conflicting = change(4, &device(2));
+    conflicting.cut.block = B256::ZERO;
+    client.hold_term(conflicting);
+    assert_eq!(client.held_term(), Some(change(3, &device(1))));
     client.hold_term(change(4, &device(2)));
     assert_eq!(client.held_term(), Some(change(4, &device(2))));
+}
+
+#[test]
+fn hybrid_ratchet_survives_operator_term() {
+    let client = VeraClient::new("http://127.0.0.1:1");
+    let holder = device(1);
+    client
+        .held_term
+        .hold_hybrid(&vera_domain::HybridTermCertificate {
+            change: change(1, &holder),
+            devices: Vec::new(),
+        })
+        .unwrap();
+    client
+        .held_term
+        .hold_classical(&vera_domain::TermCertificate::by_operators(
+            change(2, &holder),
+            Vec::new(),
+        ))
+        .unwrap();
+    let certificate = vera_domain::TermCertificate::by_devices(
+        change(3, &holder),
+        vec![vera_domain::DeviceApproval {
+            device: B256::from_slice(holder.as_ref()),
+            signature: alloy_primitives::FixedBytes::ZERO,
+        }],
+    );
+    assert!(matches!(
+        client.held_term.hold_classical(&certificate),
+        Err(ClientError::Term(vera_domain::TermError::AfterHybridTerm {
+            term: 1
+        }))
+    ));
+}
+
+struct KnownHome(SignedBy, vera_domain::HomeTerms);
+impl FinalityTrust for KnownHome {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.0.finalized_block(light)
+    }
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        self.0.finalized_block_signed(light)
+    }
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        Some(self.1.clone())
+    }
+}
+
+#[test]
+fn term_zero_requires_the_home_creator() {
+    let client = VeraClient::new("http://127.0.0.1:1");
+    let creator = device(1);
+    let terms = vera_domain::HomeTerms::new(creator.clone());
+    let wrong = KnownHome(SignedBy(Some(device(2))), terms.clone());
+    let right = KnownHome(SignedBy(Some(creator)), terms);
+    assert!(matches!(
+        client.verify_signed_revision(&revision(0), &wrong),
+        Err(ClientError::Finalization(LightBlockError::NotTermHolder {
+            term: 0
+        }))
+    ));
+    assert!(client.verify_signed_revision(&revision(0), &right).is_ok());
 }

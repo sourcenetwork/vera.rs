@@ -108,7 +108,7 @@ pub(crate) struct View {
     pub(crate) certificate: RwLock<Option<Authorization>>,
     #[cfg(feature = "post-quantum")]
     hybrid_term_queries: std::sync::OnceLock<Arc<tokio::sync::Semaphore>>,
-    pub(crate) demoted: watch::Sender<Option<TermCertificate>>,
+    pub(crate) demoted: watch::Sender<Option<Authorization>>,
     pub(crate) contested: watch::Sender<Option<crate::Contest>>,
     /// Where the active device last announced its consensus listener to
     /// this backup.
@@ -211,7 +211,7 @@ impl TermControl {
     }
 
     /// Resolves with the certificate of a later term held by another device.
-    pub(crate) async fn demoted(&self) -> TermCertificate {
+    pub(crate) async fn demoted(&self) -> Authorization {
         let mut demoted = self.view.demoted.subscribe();
         let certificate = demoted
             .wait_for(Option::is_some)

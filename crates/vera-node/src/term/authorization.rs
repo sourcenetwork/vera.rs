@@ -139,6 +139,18 @@ impl From<AccountTermAuthorization> for Authorization {
 }
 
 impl Authorization {
+    /// A peer status carries the certificate and cut evidence. The RPC route
+    /// was issued for a particular follower's challenge and is kept locally.
+    pub(crate) fn for_peer(&self) -> Self {
+        #[cfg(feature = "post-quantum")]
+        if let Self::Hybrid(hybrid) = self {
+            let mut hybrid = hybrid.clone();
+            hybrid.rpc = None;
+            return Self::Hybrid(hybrid);
+        }
+        self.clone()
+    }
+
     pub(crate) fn replaces_route_of(&self, previous: Option<&Self>) -> bool {
         #[cfg(feature = "post-quantum")]
         if let (Self::Hybrid(new), Some(Self::Hybrid(old))) = (self, previous) {
@@ -185,7 +197,10 @@ impl Authorization {
         }
     }
 
-    pub(crate) fn superseded(&self) -> TermRefusal {
+    /// Report the accepted successor when a host is displaced during startup.
+    /// Pass the complete authorization to a running node's follow operation.
+    #[must_use]
+    pub fn superseded(&self) -> TermRefusal {
         match self {
             Self::Classical(certificate) => TermRefusal::Superseded(Box::new(certificate.clone())),
             #[cfg(feature = "post-quantum")]
@@ -244,4 +259,46 @@ impl Authorization {
                 .map(Some),
         }
     }
+}
+
+/// A wire-only fixture; its signatures and proofs are deliberately empty.
+#[cfg(all(test, feature = "post-quantum"))]
+pub(super) fn hybrid_fixture(change: TermChange) -> Authorization {
+    use alloy_primitives::{B256, Bytes};
+    HybridTermAuthorization {
+        certificate: vera_domain::HybridTermCertificate {
+            change,
+            devices: vec![vera_domain::HybridDeviceApproval {
+                device: change.holder,
+                admission: 1,
+                ed25519: alloy_primitives::FixedBytes::ZERO,
+                mldsa65: alloy_primitives::FixedBytes::ZERO,
+            }],
+        },
+        evidence: vera_permission::HybridTermEvidence {
+            revision: vera_domain::LightBlock {
+                block_hash: String::new(),
+                parent_hash: String::new(),
+                height: change.cut.height,
+                timestamp: 0,
+                module_state_root: String::new(),
+                epoch: 0,
+                view: 0,
+                parent_view: 0,
+                block: String::new(),
+                descendants: Vec::new(),
+                finalization: String::new(),
+                epoch_material: String::new(),
+            },
+            credentials: Vec::new(),
+            devices: vera_permission::PrefixProof {
+                module: vera_domain::ModuleId::Vera,
+                prefix: Bytes::new(),
+                roots: [B256::ZERO; 4],
+                proof: Bytes::new(),
+            },
+        },
+        rpc: None,
+    }
+    .into()
 }

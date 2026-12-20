@@ -31,6 +31,10 @@ pub struct ProofClient {
     transport: Arc<dyn AcpTransport>,
     finality: ConfiguredFinality,
     genesis: Option<B256>,
+    #[cfg(feature = "post-quantum")]
+    certified: Arc<parking_lot::RwLock<crate::term::Tracked>>,
+    #[cfg(feature = "post-quantum")]
+    devices: Arc<parking_lot::RwLock<Option<term::Listed>>>,
 }
 
 impl std::fmt::Debug for ProofClient {
@@ -67,6 +71,10 @@ impl ProofClient {
             transport,
             finality: ConfiguredFinality::Legacy(Arc::new(trusted.into())),
             genesis: None,
+            #[cfg(feature = "post-quantum")]
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
         }
     }
 
@@ -81,7 +89,10 @@ impl ProofClient {
         Self {
             transport,
             genesis: Some(trust.genesis().0),
-            finality: ConfiguredFinality::Transition(Arc::new(trust)),
+            finality: ConfiguredFinality::Transition(Arc::new(parking_lot::RwLock::new(trust))),
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
         }
     }
 
@@ -97,6 +108,9 @@ impl ProofClient {
             transport,
             genesis: Some(trust.genesis().0),
             finality: ConfiguredFinality::Live(trust),
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
         }
     }
 
@@ -111,27 +125,69 @@ impl ProofClient {
             transport,
             genesis: Some(schedule.genesis().0),
             finality: ConfiguredFinality::Followed(schedule),
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
         }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn observe_devices(&self, listed: &term::Listed) {
+        let mut devices = self.devices.write();
+        if devices
+            .as_ref()
+            .is_none_or(|held| (listed.term, listed.height) >= (held.term, held.height))
+        {
+            *devices = Some(listed.clone());
+        }
+        if let ConfiguredFinality::Followed(schedule) = &self.finality {
+            schedule.observe_devices(listed);
+        }
+    }
+
+    pub(crate) fn hold_certified(
+        &self,
+        certificate: crate::term::CertifiedTerm,
+    ) -> eyre::Result<()> {
+        #[cfg(feature = "post-quantum")]
+        {
+            let mut tracked = self.certified.write();
+            tracked.check_change(&certificate)?;
+            if let ConfiguredFinality::Followed(schedule) = &self.finality {
+                match &certificate {
+                    crate::term::CertifiedTerm::Classical(certificate) => {
+                        schedule.hold_classical(certificate)?;
+                    }
+                    crate::term::CertifiedTerm::Hybrid(change) => {
+                        schedule.hold_hybrid_term(*change)
+                    }
+                }
+            } else {
+                self.hold_term(certificate.change())?;
+            }
+            tracked.record(certificate);
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = certificate;
+        Ok(())
     }
 
     /// Give the followed schedule the change of a certificate this client
     /// verified, so a home's committees certified in its term are admitted.
     #[cfg(feature = "post-quantum")]
-    pub(crate) fn hold_term(&self, change: vera_domain::TermChange) {
+    pub(crate) fn hold_term(&self, change: vera_domain::TermChange) -> eyre::Result<()> {
         match &self.finality {
             #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
-            ConfiguredFinality::Live(trust) => trust.hold_term(change),
+            ConfiguredFinality::Live(trust) => trust.hold_term(change)?,
+            ConfiguredFinality::Transition(trust) => trust.write().hold_term(change),
             #[cfg(feature = "post-quantum")]
             ConfiguredFinality::Followed(schedule) => schedule.hold_term(change),
             _ => {
                 let _ = change;
             }
         }
+        Ok(())
     }
-
-    #[cfg(not(feature = "post-quantum"))]
-    #[allow(clippy::unused_self)]
-    pub(crate) const fn hold_term(&self, _change: vera_domain::TermChange) {}
 
     /// Name the deployment whose term certificates a legacy client accepts.
     ///
@@ -156,6 +212,15 @@ impl ProofClient {
             ConfiguredFinality::Followed(schedule) => Some((schedule, &self.transport)),
             _ => None,
         }
+    }
+
+    /// Recheck a previously verified revision against any terms learned since.
+    pub(crate) fn admit_revision(&self, revision: &SyncState) -> Result<(), LightBlockError> {
+        if let Some(terms) = self.finality.home_terms() {
+            terms.place(revision.term, revision.height)?;
+            terms.check_cut_block(revision.term, revision.height, revision.block_hash)?;
+        }
+        Ok(())
     }
 
     /// Fetch a light block without verifying it.
@@ -240,6 +305,36 @@ impl ProofClient {
         light: &LightBlock,
         verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
     ) -> eyre::Result<Result<T, E>> {
+        let mut result = verify(&self.finality);
+        if result.is_err() && self.follow_schedule(light).await? {
+            result = verify(&self.finality);
+        }
+        #[cfg(feature = "post-quantum")]
+        if let Some(terms) = self.finality.home_terms() {
+            let known = self.certified.read().certified_term();
+            let scheduled = terms.newest().map_or(0, |change| change.term);
+            if (result.is_err() || scheduled > known)
+                && let Ok((block, Some(signer))) = self.finality.raw_signed(light)
+                && signer.term > known
+                && signer.term >= scheduled
+            {
+                let certificate = self.verify_term(signer.term, signer.height).await?;
+                let change = certificate.change();
+                terms
+                    .holding(change)
+                    .verify_revision(&block, &signer, light)?;
+                self.hold_certified(certificate)?;
+                result = verify(&self.finality);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn following_schedule<T, E>(
+        &self,
+        light: &LightBlock,
+        verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
+    ) -> eyre::Result<Result<T, E>> {
         let result = verify(&self.finality);
         if result.is_ok() || !self.follow_schedule(light).await? {
             return Ok(result);
@@ -247,8 +342,8 @@ impl ProofClient {
         Ok(verify(&self.finality))
     }
 
-    /// Fetch the committees a live schedule lacks for `light`'s epoch, within
-    /// 15 seconds. Returns whether it fetched any.
+    /// Fetch the committees a live schedule lacks for `light`'s epoch, with
+    /// a deadline for each bounded refresh. Returns whether it fetched any.
     #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
     async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
         #[cfg(feature = "post-quantum")]
@@ -256,12 +351,14 @@ impl ProofClient {
             && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
                 schedule.finalized_block(light)
         {
-            crate::clock::before(
+            while !crate::clock::before(
                 crate::platform::sleep(SCHEDULE_REFRESH_DEADLINE),
                 schedule.refresh_through(epoch),
             )
             .await
-            .ok_or_else(|| eyre::eyre!("recovering the finality schedule timed out"))??;
+            .ok_or_else(|| eyre::eyre!("recovering the finality schedule timed out"))??
+            {
+            }
             return Ok(true);
         }
         #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
@@ -269,9 +366,10 @@ impl ProofClient {
             && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
                 trust.finalized_block(light)
         {
-            tokio::time::timeout(SCHEDULE_REFRESH_DEADLINE, trust.refresh_through(epoch))
+            while !tokio::time::timeout(SCHEDULE_REFRESH_DEADLINE, trust.refresh_through(epoch))
                 .await
-                .wrap_err("recovering the finality schedule timed out")??;
+                .wrap_err("recovering the finality schedule timed out")??
+            {}
             return Ok(true);
         }
         #[cfg(not(feature = "post-quantum"))]
@@ -447,49 +545,74 @@ impl FinalityTrust for ProofClient {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.finality.finalized_block(light)
     }
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        self.finality.finalized_block_signed(light)
+    }
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        self.finality.home_terms()
+    }
 }
 
 /// The home device that signed a revision; nothing outside a home's epoch.
-#[cfg(feature = "post-quantum")]
 pub(crate) type HomeSigner = vera_domain::HomeSigner;
-#[cfg(not(feature = "post-quantum"))]
-pub(crate) type HomeSigner = std::convert::Infallible;
 
 #[derive(Clone)]
 enum ConfiguredFinality {
     Legacy(Arc<ConsensusPublicKey>),
     #[cfg(feature = "post-quantum")]
-    Transition(Arc<vera_domain::Mldsa65TransitionTrust>),
+    Transition(Arc<parking_lot::RwLock<vera_domain::Mldsa65TransitionTrust>>),
     #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
     Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
     #[cfg(feature = "post-quantum")]
     Followed(Arc<FollowedSchedule>),
 }
 
-impl FinalityTrust for ConfiguredFinality {
-    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+impl ConfiguredFinality {
+    fn raw_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
         match self {
-            Self::Legacy(key) => key.finalized_block(light),
+            Self::Legacy(key) => key.finalized_block_signed(light),
             #[cfg(feature = "post-quantum")]
-            Self::Transition(trust) => trust.finalized_block(light),
+            Self::Transition(trust) => trust.read().finalized_block_signed(light),
             #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
-            Self::Live(trust) => trust.finalized_block(light),
+            Self::Live(trust) => trust.finalized_block_signed(light),
             #[cfg(feature = "post-quantum")]
-            Self::Followed(schedule) => schedule.finalized_block(light),
+            Self::Followed(schedule) => schedule.finalized_block_signed(light),
         }
     }
+}
 
-    #[cfg(feature = "post-quantum")]
+impl FinalityTrust for ConfiguredFinality {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finalized_block_signed(light).map(|(block, _)| block)
+    }
+
     fn finalized_block_signed(
         &self,
         light: &LightBlock,
-    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        let (block, signer) = self.raw_signed(light)?;
+        if let Some(signer) = &signer {
+            let terms = self.home_terms().unwrap_or_default();
+            terms.verify_revision(&block, signer, light)?;
+        }
+        Ok((block, signer))
+    }
+
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
         match self {
-            Self::Legacy(key) => key.finalized_block(light).map(|block| (block, None)),
-            Self::Transition(trust) => trust.finalized_block_signed(light),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Live(trust) => trust.finalized_block_signed(light),
-            Self::Followed(schedule) => schedule.finalized_block_signed(light),
+            Self::Legacy(_) => None,
+            #[cfg(feature = "post-quantum")]
+            Self::Transition(trust) => FinalityTrust::home_terms(&*trust.read()),
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+            Self::Live(trust) => trust.home_terms(),
+            #[cfg(feature = "post-quantum")]
+            Self::Followed(schedule) => schedule.home_terms(),
         }
     }
 }

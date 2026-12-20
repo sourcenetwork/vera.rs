@@ -147,3 +147,19 @@ fn the_status_names_the_epoch_a_peer_is_cut_off_at() {
     );
     assert!(status(&[], false, &open).is_none());
 }
+
+#[test]
+fn only_the_newest_two_directories_are_retained() {
+    let peer = ed25519::PrivateKey::from_seed(1).public_key();
+    let plan = SuitePlan::default();
+    for epoch in 1..=3 {
+        plan.insert(epoch, BTreeMap::from([(peer.clone(), key(epoch as u8))]));
+    }
+    assert!(!plan.names(&peer, &key(1)));
+    assert!(plan.names(&peer, &key(2)));
+    assert!(plan.names(&peer, &key(3)));
+    assert_eq!(
+        plan.at(plan.effective(1)).unwrap().get(&peer),
+        Some(&key(3))
+    );
+}

@@ -214,7 +214,11 @@ pub fn verify_mldsa65_successor(
         let changed = checkpoint.validators != previous.validators;
         policy.home_terms().certifies(signer, changed)?;
     }
+    let artifacts = evidence.revision.artifacts()?;
+    let certifying_block =
+        alloy_primitives::keccak256(artifacts.descendants.last().unwrap_or(&artifacts.block));
     Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint)
+        .map(|trust| trust.with_certifying_block(certifying_block))
         .map_err(|_| EvidenceError::Invalid("invalid certified ML-DSA successor"))
 }
 

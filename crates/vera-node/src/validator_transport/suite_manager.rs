@@ -55,6 +55,6 @@ impl Manager for SuiteManager {
     {
         let peers = peers.into();
         self.oracle
-            .track_suites(index, self.upgrader.suites(index, &peers))
+            .track_suites(index, self.upgrader.suites(index, &peers, &[]))
     }
 }

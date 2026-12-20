@@ -183,6 +183,19 @@ impl VeraModule {
         })
     }
 
+    /// First recorded cut after a certifying term. Terms may be nonconsecutive.
+    pub fn next_term_record(
+        &self,
+        deployment: &B256,
+        term: u64,
+    ) -> Result<Option<TermRecord>, AnchorError> {
+        self.store
+            .prefix_iter_after(&term_prefix(deployment), Some(&term_key(deployment, term)))
+            .next()
+            .map(|(key, bytes)| TermRecord::decode(deployment, key, bytes))
+            .transpose()
+    }
+
     /// Record a certified term of the registered `deployment`.
     ///
     /// The caller must have verified the term's certificate against the
@@ -202,6 +215,20 @@ impl VeraModule {
                 term: verified.term,
             });
         }
+        if registered.term != 0 {
+            let previous = self
+                .term_record(deployment, registered.term)?
+                .ok_or(AnchorError::MalformedRecord)?;
+            if verified.cut_height < previous.cut_height
+                || (verified.cut_height == previous.cut_height
+                    && verified.cut_block != previous.cut_block)
+            {
+                return Err(AnchorError::NotDescendant {
+                    latest: previous.cut_height,
+                    height: verified.cut_height,
+                });
+            }
+        }
         let record = TermRecord {
             deployment: registered.deployment,
             term: verified.term,
@@ -213,6 +240,30 @@ impl VeraModule {
                 .map_or(0, |latest| latest.sequence),
             recorded_at: block_ctx.timestamp.block_height,
         };
+        if let Some(finality) = registered.finality.as_mut() {
+            // Sparse committee records do not retain the certifying block hash.
+            // At an exact boundary reverify the next committee against the cut.
+            let last = (verified.cut_height / finality.epoch_length).max(finality.activation_epoch);
+            if last < finality.known_epoch {
+                let prefix = super::committee_prefix(deployment);
+                let retained = super::committee_key(deployment, last);
+                loop {
+                    let obsolete: Vec<_> = self
+                        .store
+                        .prefix_iter_after(&prefix, Some(&retained))
+                        .take(64)
+                        .map(|(key, _)| key.to_vec())
+                        .collect();
+                    if obsolete.is_empty() {
+                        break;
+                    }
+                    for key in obsolete {
+                        self.store.delete(&key);
+                    }
+                }
+                finality.known_epoch = last;
+            }
+        }
         registered.term = record.term;
         self.store
             .put(&term_key(deployment, record.term), record.encode());

@@ -667,7 +667,7 @@ mod post_quantum {
     }
 
     #[async_test]
-    async fn a_home_committee_finalizes_with_any_listed_device() {
+    async fn a_home_committee_requires_its_creator_in_term_zero() {
         let records = records();
         let (checkpoint, devices) = home_committee();
         let namespace = Namespace::new(&checkpoint.simplex_namespace());
@@ -676,7 +676,8 @@ mod post_quantum {
             deployment.key(),
             Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap(),
             NZU64!(2),
-        );
+        )
+        .with_home_terms(vera_domain::HomeTerms::new(devices[1].0.clone()));
         let mut block = deployment.block(2, B256::repeat_byte(6), 0, records.root);
         block.context.round = Round::new(Epoch::new(1), View::new(2));
         block.context.leader = devices[1].0.clone();
@@ -704,7 +705,14 @@ mod post_quantum {
 
         let proofs = client.proof_client();
         let first = certify_home(&block, &namespace, 0, &devices[0].1);
-        proofs.verify_finalized_block(&first).await.unwrap();
+        assert!(proofs.verify_finalized_block(&first).await.is_err());
+        node.serve_record(&first, &records.proofs[PRESENT]);
+        assert!(
+            proofs
+                .fetch_and_verify_record(ModuleId::Acp, PRESENT, 2)
+                .await
+                .is_err()
+        );
         let misnamed = certify_home(&block, &namespace, 0, &devices[1].1);
         assert!(proofs.verify_finalized_block(&misnamed).await.is_err());
         let unlisted = certify_home(&block, &namespace, 1, &SigningKey::from_seed(&[99; 32]));

@@ -288,7 +288,7 @@ fn a_handover_needs_a_current_successor_and_is_undone_by_resuming() {
 }
 
 /// Wait until `node` reports that another device holds a later term.
-fn await_demotion(node: &EmbeddedNode, term: u64) -> vera_domain::TermCertificate {
+fn await_demotion(node: &EmbeddedNode, term: u64) -> vera_node::TermAuthorization {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while node.term() < term {
         assert!(
@@ -336,7 +336,7 @@ fn a_device_that_wakes_asks_for_the_term_before_it_proposes() {
     // learns of the term before it proposes, and proposes nothing.
     std::thread::sleep(Duration::from_secs(3));
     let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
-    assert_eq!(await_demotion(&laptop, 1), certificate);
+    assert_eq!(await_demotion(&laptop, 1), certificate.clone().into());
     // Its last block may have been stored and not yet applied when it stopped.
     run_until(&laptop, |reached| reached >= certificate.change.cut.height);
     assert_eq!(height(&laptop), certificate.change.cut.height);
@@ -405,7 +405,7 @@ fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a
     let cut = certificate.change.cut.height;
     block_on(phone.take_over(certificate.clone())).unwrap();
     let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
-    assert_eq!(await_demotion(&laptop, 1), certificate);
+    assert_eq!(await_demotion(&laptop, 1), certificate.clone().into());
     let discarded = block_on(laptop.follow(certificate)).unwrap();
     assert!(discarded.iter().any(|record| record.submission == lost));
 
@@ -460,7 +460,7 @@ fn a_device_replaced_while_it_was_down_rewinds_above_the_cut_and_follows() {
     std::thread::sleep(Duration::from_secs(3));
     let mut laptop = block_on(EmbeddedNode::start(first.active.clone())).unwrap();
     assert!(receipt(&laptop, lost));
-    assert_eq!(await_demotion(&laptop, 1), certificate);
+    assert_eq!(await_demotion(&laptop, 1), certificate.clone().into());
     let status: vera_jsonrpc::NodeStatus =
         block_on(laptop.rpc().call_empty("vera_nodeStatus")).unwrap();
     assert_eq!(

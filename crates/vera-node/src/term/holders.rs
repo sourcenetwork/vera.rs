@@ -58,7 +58,15 @@ impl TermHolders {
         record: &super::TermRecord,
         directory: &Path,
     ) -> anyhow::Result<Self> {
-        Self::of_changes(creator, keep(directory, record)?)
+        let changes = keep(directory, record)?;
+        // A staged takeover decides the startup's in-memory scheme, but
+        // seating may abandon it, so archive it only when committed.
+        Self::of_changes(
+            creator,
+            changes
+                .into_iter()
+                .chain(record.taking_over.as_ref().map(|held| *held.change())),
+        )
     }
 
     /// Read archived changes and the latest change accepted by the running node.
@@ -171,6 +179,7 @@ impl TermHolders {
     }
 }
 
+#[cfg(test)]
 fn changes_of(record: &super::TermRecord) -> impl Iterator<Item = TermChange> {
     [record.certificate.as_ref(), record.taking_over.as_ref()]
         .into_iter()
@@ -183,10 +192,10 @@ fn changes_of(record: &super::TermRecord) -> impl Iterator<Item = TermChange> {
 fn keep(directory: &Path, record: &super::TermRecord) -> anyhow::Result<Vec<TermChange>> {
     let mut kept = load_kept(directory)?;
     let before = kept.changes.len();
-    for change in changes_of(record) {
-        if !kept.changes.iter().any(|held| held.term == change.term) {
-            kept.changes.push(change);
-        }
+    if let Some(change) = record.certificate.as_ref().map(|held| *held.change())
+        && !kept.changes.iter().any(|held| held.term == change.term)
+    {
+        kept.changes.push(change);
     }
     if kept.changes.len() != before {
         kept.changes.sort_by_key(|change| change.term);
@@ -270,6 +279,24 @@ mod tests {
         assert_eq!(holders.of(2), Some(creator.clone()));
         assert_eq!(holders.of(0), Some(creator.clone()));
         assert_eq!(holders.current(), &creator);
+    }
+
+    #[test]
+    fn a_provisional_takeover_is_not_archived_before_it_commits() {
+        let directory = tempfile::tempdir().unwrap();
+        let (creator, phone) = (key(1), key(2));
+        let mut record = super::super::TermRecord {
+            certificate: Some(certified(change(1, &phone, 10))),
+            taking_over: Some(certified(change(2, &creator, 20))),
+            ..Default::default()
+        };
+        let staged = TermHolders::kept(creator.clone(), &record, directory.path()).unwrap();
+        assert_eq!(staged.current(), &creator);
+        assert_eq!(staged.of(1), Some(phone.clone()));
+        record.taking_over = None;
+        let reopened = TermHolders::kept(creator, &record, directory.path()).unwrap();
+        assert_eq!(reopened.of(2), None);
+        assert_eq!(reopened.current(), &phone);
     }
 
     /// F2 (c): the holder of a replaced term stays known across restarts,

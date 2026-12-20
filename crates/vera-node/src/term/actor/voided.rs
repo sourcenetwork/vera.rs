@@ -19,16 +19,13 @@ where
     /// node ends with [`TermRefusal::LaterTerm`]: its next start rewinds the
     /// directory to the cut.
     pub(super) fn notice(&mut self, status: &Status) {
-        let (true, Some(authorization)) = (self.backup, status.authorization()) else {
-            return;
-        };
-        let Some(certificate) = authorization.classical().cloned() else {
+        let (true, Some(authorization)) = (self.backup, status.certificate.clone()) else {
             return;
         };
         let Ok(this) = self.this_device() else {
             return;
         };
-        let change = certificate.change;
+        let change = *authorization.change();
         let held = self.view.guard.term();
         let stored = self.record.change().map_or(0, |stored| stored.term);
         if change.term <= held.max(stored)
@@ -38,7 +35,7 @@ where
         {
             return;
         }
-        if let Err(error) = self.store(authorization) {
+        if let Err(error) = self.store(authorization.clone()) {
             tracing::error!(%error, "term certificate could not be stored");
             return;
         }
@@ -51,7 +48,7 @@ where
             height: change.cut.height + 1,
             term: change.term,
             held,
-            certificate: Some(Box::new(certificate)),
+            certificate: Some(Box::new(authorization)),
         });
     }
 

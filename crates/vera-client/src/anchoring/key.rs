@@ -72,4 +72,15 @@ impl<T: FinalityTrust> FinalityTrust for KeylessDeployment<T> {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.finality.finalized_block(light)
     }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.finality.finalized_block_signed(light)
+    }
+
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        self.finality.home_terms()
+    }
 }

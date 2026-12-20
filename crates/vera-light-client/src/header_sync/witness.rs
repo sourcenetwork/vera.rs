@@ -27,7 +27,8 @@ impl HeaderChain {
             .ok_or_else(|| eyre::eyre!("home has no finalized head"))?;
         let light = self.proof_client.get_light_block(height).await?;
         eyre::ensure!(light.height == height, "unexpected home height");
-        self.proof_client.verify_finalized_block(&light).await?;
+        let (revision, _) = self.proof_client.verify_state_signed(&light).await?;
+        term::certify(&self.proof_client, &self.state, &revision).await?;
         let (epoch, holder) = schedule
             .local_authority()
             .ok_or_else(|| eyre::eyre!("expected a certified home holder"))?;
@@ -73,7 +74,6 @@ impl HeaderChain {
         epoch.finalized_block(light)?;
         let (revision, signer) = self.proof_client.verify_state_signed(light).await?;
         term::certify(&self.proof_client, &self.state, &revision).await?;
-        term::check_signer(&self.state, signer.as_ref())?;
         eyre::ensure!(
             signer.as_ref().map(|s| &s.device) == holder,
             "unexpected home signer"
@@ -121,6 +121,7 @@ impl HeaderChain {
             "no fresh quorum for the requested head"
         );
         let mut tracked = self.state.write();
+        self.proof_client.admit_revision(&revision)?;
         tracked.admit(&revision)?;
         if let Some(previous) = &tracked.head {
             eyre::ensure!(

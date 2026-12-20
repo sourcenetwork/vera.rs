@@ -381,6 +381,20 @@ pub async fn run_node_with_options(
         checkpoint_capture.is_none(),
         "ML-DSA finality requires the post-quantum build feature",
     );
+    let startup_holders = if genesis.is_home() {
+        let holders = crate::term::TermHolders::kept(
+            crate::solo::creator(&genesis)?,
+            &term_record,
+            &config.data_dir,
+        )?;
+        if let Some(capture) = &checkpoint_capture {
+            capture.hold_home_terms(holders.terms().clone());
+            capture.drop_void_evidence(&history, holders.terms())?;
+        }
+        Some(holders)
+    } else {
+        None
+    };
     let direct_proof_rpc = {
         #[cfg(feature = "post-quantum")]
         {
@@ -448,13 +462,8 @@ pub async fn run_node_with_options(
     // node knows alone, so a deposed device cannot finalize a block of its own;
     // a backup's, from the device it follows. The sink still refuses a block
     // signed by another device than its term's holder, where the node knows it.
-    if genesis.is_home() {
-        let holders = crate::term::TermHolders::kept(
-            crate::solo::creator(&genesis)?,
-            &term_record,
-            &config.data_dir,
-        )?;
-        let followed = followed(is_backup, &peers, &holders);
+    if let Some(holders) = startup_holders.as_ref() {
+        let followed = followed(is_backup, &peers, holders);
         // Blocks at or below the cut are earlier holders': a node that has
         // not reached it still fetches them.
         let earlier_through = term_record
@@ -464,12 +473,6 @@ pub async fn run_node_with_options(
             .map(|cut| Epoch::new(cut / blocks_per_epoch));
         runtime.hold_term(followed.clone(), earlier_through);
         devices.hold(followed.clone());
-        if let Some(capture) = &checkpoint_capture {
-            // Evidence reaches this node from its own storage and from the
-            // device it follows; what a later term voided goes first.
-            capture.hold_home_terms(holders.terms().clone().from_followed_device());
-            capture.drop_void_evidence(&history, holders.terms())?;
-        }
     }
     let timeout = Duration::from_millis(snapshot.initialization_timeout_ms);
     let mut restarting_with_mldsa65 = false;
@@ -1341,11 +1344,12 @@ pub async fn run_node_with_options(
     );
     let reporting = upgrader.clone();
     let retained_suites = Arc::new(move || -> crate::transport_cutoff::RetainedSuites {
+        let devices = tracked.devices();
         tracked
             .retained()
             .into_iter()
             .map(|(epoch, peers)| {
-                let suites = reporting.suites(epoch, &peers);
+                let suites = reporting.suites(epoch, &peers, &devices);
                 (epoch, peers, suites)
             })
             .collect()
@@ -1887,8 +1891,6 @@ pub async fn run_node_with_options(
                 guard: term.clone(),
                 #[cfg(feature = "post-quantum")]
                 finality: transport_verifier.clone(),
-                #[cfg(feature = "post-quantum")]
-                staged_transport: staged_home_device,
             });
     probe_mailbox.attach(marshal.clone(), state_sync);
     if !snapshot_sync {
@@ -1949,10 +1951,19 @@ pub async fn run_node_with_options(
                     term_record.store(&config.data_dir)?;
                     return Err(refusal.into());
                 }
+                term_record.approved = term_record.approved_above(certificate.change().term);
                 term_record.certificate = Some(certificate);
+                term_record.hybrid_term = term_record.hybrid_term();
                 term_record.handed_over = None;
                 term_record.followed = false;
                 term_record.store(&config.data_dir)?;
+                if genesis.is_home() {
+                    crate::term::TermHolders::kept(
+                        crate::solo::creator(&genesis)?,
+                        &term_record,
+                        &config.data_dir,
+                    )?;
+                }
             }
             if let Some(certificate) = &term_record.certificate {
                 term.raise(certificate.change().term, certificate.change().cut.height);

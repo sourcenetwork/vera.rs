@@ -444,25 +444,34 @@ impl ValidatorUpgrader {
         Ok(self)
     }
 
-    /// Install the certified directory that takes effect at its epoch.
-    pub(crate) fn install(
+    /// Install a certified directory together with its predecessor.
+    pub(crate) fn install_with_predecessor(
         &self,
         home: &Path,
         genesis: BlockId,
+        predecessor: Option<&TransportDirectory>,
         directory: &TransportDirectory,
     ) -> anyhow::Result<()> {
-        let peers = directory
-            .identities()
-            .iter()
-            .map(|(name, key)| {
-                let key = TransportPublicKey::decode(Copying(key))
-                    .map_err(|_| anyhow::anyhow!("invalid certified validator transport key"))?;
-                Ok((name.clone(), key))
-            })
-            .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-        self.install_directory(
+        let decode = |directory: &TransportDirectory| {
+            directory
+                .identities()
+                .iter()
+                .map(|(name, key)| {
+                    let key = TransportPublicKey::decode(Copying(key)).map_err(|_| {
+                        anyhow::anyhow!("invalid certified validator transport key")
+                    })?;
+                    Ok((name.clone(), key))
+                })
+                .collect::<anyhow::Result<BTreeMap<_, _>>>()
+        };
+        let peers = decode(directory)?;
+        let predecessor = predecessor
+            .map(|previous| Ok::<_, anyhow::Error>((previous.epoch(), decode(previous)?)))
+            .transpose()?;
+        self.install_directory_pair(
             home,
             TransportScope::Runtime(genesis),
+            predecessor,
             directory.epoch(),
             peers,
         )?;
@@ -480,6 +489,17 @@ impl ValidatorUpgrader {
         &self,
         home: &Path,
         scope: TransportScope,
+        epoch: u64,
+        peers: BTreeMap<PublicKey, TransportPublicKey>,
+    ) -> anyhow::Result<()> {
+        self.install_directory_pair(home, scope, None, epoch, peers)
+    }
+
+    fn install_directory_pair(
+        &self,
+        home: &Path,
+        scope: TransportScope,
+        predecessor: Option<(u64, BTreeMap<PublicKey, TransportPublicKey>)>,
         epoch: u64,
         peers: BTreeMap<PublicKey, TransportPublicKey>,
     ) -> anyhow::Result<()> {
@@ -505,28 +525,24 @@ impl ValidatorUpgrader {
             }
             LocalTransport::Probe => None,
         };
-        let planned = self.plan.insert(epoch, peers);
         let signing = match key {
             Some(key) if self.credentials.read().hybrid.as_ref() != Some(&key) => {
                 let seed = match self.local {
                     LocalTransport::Validator => self.host.validator.as_ref(),
                     _ => self.host.device.as_ref(),
                 };
-                match Self::load_transport_seed(home, &key, seed) {
-                    Ok(signer) => {
-                        *self.credentials.write() =
-                            Arc::new(Credentials::new(&self.identity, Some(signer)));
-                        Ok(true)
-                    }
-                    Err(error) => Err(error),
-                }
+                let signer = Self::load_transport_seed(home, &key, seed)?;
+                *self.credentials.write() =
+                    Arc::new(Credentials::new(&self.identity, Some(signer)));
+                true
             }
-            _ => Ok(false),
+            _ => false,
         };
-        if planned || matches!(signing, Ok(true)) {
+        let planned = self.plan.install(predecessor, epoch, peers);
+        if planned || signing {
             self.suites_changed();
         }
-        signing.map(|_| ())
+        Ok(())
     }
 
     pub(super) fn load_transport_seed(
@@ -598,12 +614,13 @@ impl ValidatorUpgrader {
         }
     }
 
-    /// The suites a set of `epoch` registers for `peers`. Its secondary
-    /// peers are the account's devices.
+    /// The suites a set of `epoch` registers for `peers`, including the
+    /// account devices and incoming DKG players among the secondary peers.
     pub(crate) fn suites(
         &self,
         epoch: u64,
         peers: &TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
+        account_devices: &[PublicKey],
     ) -> TrackedPeers<commonware_utils::ordered::Map<PublicKey, PeerSuite>> {
         let primary = Map::from_iter_dedup(
             peers
@@ -611,12 +628,10 @@ impl ValidatorUpgrader {
                 .iter()
                 .filter_map(|peer| Some((peer.clone(), self.suite(epoch, peer, false)?))),
         );
-        let secondary = Map::from_iter_dedup(
-            peers
-                .secondary
-                .iter()
-                .filter_map(|peer| Some((peer.clone(), self.suite(epoch, peer, true)?))),
-        );
+        let secondary = Map::from_iter_dedup(peers.secondary.iter().filter_map(|peer| {
+            let device = account_devices.contains(peer) || self.devices.read().contains_key(peer);
+            Some((peer.clone(), self.suite(epoch, peer, device)?))
+        }));
         TrackedPeers::new(primary, secondary)
     }
 

@@ -131,12 +131,14 @@ fn the_sets_of_an_epoch_register_the_suites_of_its_directory() {
     let ([first, second], _homes, keys) = hybrid_pair();
     let listed = second.name();
     let unlisted = ed25519::PrivateKey::from_seed(3).public_key();
+    let device = ed25519::PrivateKey::from_seed(4).public_key();
+    let incoming = ed25519::PrivateKey::from_seed(6).public_key();
     let peers = TrackedPeers::new(
         Set::from_iter_dedup([listed.clone(), unlisted.clone()]),
-        Set::from_iter_dedup([ed25519::PrivateKey::from_seed(4).public_key()]),
+        Set::from_iter_dedup([device.clone(), incoming.clone()]),
     );
 
-    let before = first.suites(0, &peers);
+    let before = first.suites(0, &peers, std::slice::from_ref(&device));
     assert_eq!(
         before.primary.get_value(&listed),
         Some(&PeerSuite::Classical)
@@ -145,9 +147,9 @@ fn the_sets_of_an_epoch_register_the_suites_of_its_directory() {
         before.primary.get_value(&unlisted),
         Some(&PeerSuite::Classical)
     );
-    assert_eq!(before.secondary.len(), 1);
+    assert_eq!(before.secondary.len(), 2);
 
-    let after = first.suites(1, &peers);
+    let after = first.suites(1, &peers, std::slice::from_ref(&device));
     assert_eq!(
         after.primary.get_value(&listed),
         Some(&PeerSuite::hybrid(keys[1].clone()))
@@ -158,7 +160,11 @@ fn the_sets_of_an_epoch_register_the_suites_of_its_directory() {
         after.primary.get_value(&unlisted),
         Some(&PeerSuite::Classical)
     );
-    assert!(after.secondary.is_empty());
+    assert_eq!(
+        after.secondary.get_value(&incoming),
+        Some(&PeerSuite::Classical)
+    );
+    assert!(after.secondary.get_value(&device).is_none());
 }
 
 #[test]
@@ -172,16 +178,17 @@ fn a_node_without_its_seed_stays_classical_until_the_seed_arrives() {
         late.install_directory(empty.path(), SCOPE, 1, directory.clone())
             .is_err()
     );
+    assert!(!late.is_hybrid());
     let peers = TrackedPeers::new(Set::from_iter_dedup([first.name()]), Set::default());
     assert_eq!(
-        late.suites(1, &peers).primary.get_value(&first.name()),
+        late.suites(1, &peers, &[]).primary.get_value(&first.name()),
         Some(&PeerSuite::Classical)
     );
 
     late.install_directory(seeded.path(), SCOPE, 1, directory)
         .unwrap();
     assert_eq!(
-        late.suites(1, &peers).primary.get_value(&first.name()),
+        late.suites(1, &peers, &[]).primary.get_value(&first.name()),
         Some(&PeerSuite::hybrid(keys[0].clone()))
     );
 }

@@ -197,7 +197,15 @@ impl CheckpointCapture {
             let anchor = self.anchor;
             let first = self.activation_epoch;
             tokio::task::spawn_blocking(move || {
-                store.restore_for_startup(&anchor, first, required_epoch)
+                let mut restored = store.for_local_restore().restore_for_startup(
+                    &anchor,
+                    first,
+                    required_epoch,
+                )?;
+                if let Some(policy) = &mut restored {
+                    policy.set_home_terms(store.home_terms());
+                }
+                Ok::<_, CaptureError>(restored)
             })
             .await??
         }
@@ -388,6 +396,24 @@ impl CheckpointCapture {
         epoch: u64,
         evidence: &[u8],
     ) -> Result<(), CaptureError> {
+        self.install_evidence(epoch, evidence, false).await
+    }
+
+    /// Only channel 15 authenticates the source as the followed device.
+    pub(crate) async fn install_followed_committee_evidence(
+        &self,
+        epoch: u64,
+        evidence: &[u8],
+    ) -> Result<(), CaptureError> {
+        self.install_evidence(epoch, evidence, true).await
+    }
+
+    async fn install_evidence(
+        &self,
+        epoch: u64,
+        evidence: &[u8],
+        followed: bool,
+    ) -> Result<(), CaptureError> {
         let Some(verified) = self.verified.read().clone() else {
             return Err(CaptureError::NoSource { epoch });
         };
@@ -398,8 +424,14 @@ impl CheckpointCapture {
         let evidence = evidence.to_vec();
         let schedule = tokio::task::spawn_blocking(move || {
             let mut policy = Mldsa65TransitionTrust::clone(&verified);
-            policy.set_home_terms(store.home_terms());
+            let terms = store.home_terms();
+            policy.set_home_terms(if followed {
+                terms.clone().from_followed_device()
+            } else {
+                terms.clone()
+            });
             let committee = store.store_successor_under(&policy, epoch, &evidence)?;
+            policy.set_home_terms(terms);
             Ok::<_, CaptureError>(policy.with_successor(committee)?)
         })
         .await??;
@@ -574,7 +606,7 @@ impl CheckpointCapture {
             &[]
         };
         let revision = LightBlock::from_parts(block, finalization, epoch_material);
-        let store = self.store.clone();
+        let store = self.store.for_local_restore();
         let anchor = self.anchor;
         let capture = self.clone();
         let first = self.activation_epoch;
@@ -607,9 +639,10 @@ impl CheckpointCapture {
                 }
             }
             if capture.runtime.is_some() {
-                let schedule = store
+                let mut schedule = store
                     .restore_for_startup(&anchor, first, epoch)?
                     .ok_or(CaptureError::Boundary)?;
+                schedule.set_home_terms(capture.store.home_terms());
                 if let Some(proof) = backup_device {
                     capture
                         .persist_backup_device(proof, block.id(), &schedule)
@@ -660,8 +693,23 @@ impl CheckpointCapture {
 
 impl FinalityTrust for CheckpointCapture {
     fn finalized_block(&self, revision: &LightBlock) -> Result<Block, LightBlockError> {
+        let (block, signer) = self.finalized_block_signed(revision)?;
+        if let Some(signer) = signer {
+            self.store
+                .home_terms()
+                .verify_revision(&block, &signer, revision)?;
+        }
+        Ok(block)
+    }
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        Some(self.store.home_terms())
+    }
+    fn finalized_block_signed(
+        &self,
+        revision: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         if let Some(trust) = self.verified.read().clone() {
-            return trust.finalized_block(revision);
+            return trust.finalized_block_signed(revision);
         }
         vera_domain::verify_before_mldsa65_activation(
             revision,
@@ -669,6 +717,7 @@ impl FinalityTrust for CheckpointCapture {
             self.anchor.epoch_length,
             self.activation_epoch,
         )
+        .map(|block| (block, None))
     }
 }
 

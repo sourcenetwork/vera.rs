@@ -46,6 +46,12 @@ pub enum FollowError {
     /// The device approvals or their proofs at the handoff cut failed verification.
     #[error("hybrid handoff does not verify: {0}")]
     Handoff(#[from] vera_permission::HybridTermProofError),
+    /// The current certified device list could not authorize the handoff.
+    #[error("current devices do not authorize the handoff: {0}")]
+    Devices(#[from] vera_domain::TermError),
+    /// The current device-list proof did not verify.
+    #[error("current device-list proof does not verify: {0}")]
+    DeviceEvidence(#[from] vera_permission::PermissionError),
     /// The verified committee does not extend the schedule.
     #[error("committee for epoch {epoch} does not extend the schedule: {source}")]
     Rejected {
@@ -72,6 +78,8 @@ pub struct FollowedSchedule {
     schedule: RwLock<Mldsa65TransitionTrust>,
     transport: Arc<dyn AcpTransport>,
     refresh: futures::lock::Mutex<()>,
+    devices: RwLock<Option<super::term::Listed>>,
+    hybrid_term: RwLock<Option<u64>>,
 }
 
 impl std::fmt::Debug for FollowedSchedule {
@@ -92,7 +100,48 @@ impl FollowedSchedule {
             schedule: RwLock::new(schedule),
             transport,
             refresh: futures::lock::Mutex::new(()),
+            devices: RwLock::default(),
+            hybrid_term: RwLock::default(),
         }
+    }
+
+    pub(super) fn observe_devices(&self, listed: &super::term::Listed) {
+        let mut devices = self.devices.write();
+        if devices
+            .as_ref()
+            .is_none_or(|held| (listed.term, listed.height) >= (held.term, held.height))
+        {
+            *devices = Some(listed.clone());
+        }
+    }
+
+    pub(super) fn check_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), vera_domain::TermError> {
+        if let Some(term) = *self.hybrid_term.read() {
+            certificate.check_after_hybrid(term)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hold_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), vera_domain::TermError> {
+        let hybrid = self.hybrid_term.read();
+        if let Some(term) = *hybrid {
+            certificate.check_after_hybrid(term)?;
+        }
+        self.hold_term(certificate.change);
+        Ok(())
+    }
+
+    /// Hold an independently verified hybrid change and retain its downgrade ratchet.
+    pub fn hold_hybrid_term(&self, change: vera_domain::TermChange) {
+        let mut hybrid = self.hybrid_term.write();
+        self.hold_term(change);
+        hybrid.get_or_insert(change.term);
     }
 
     /// Hold `change`, the change of a term certificate the caller verified:
@@ -127,8 +176,9 @@ impl FollowedSchedule {
         self.schedule.read().latest_epoch()
     }
 
-    /// Fetch and verify the committees through `epoch`, at most 64 in one call.
-    ///
+    /// Fetch and verify the committees through `epoch`, ordinarily at most 64 per call.
+    /// A handoff verifies its entire tentative schedule through the current device-list proof
+    /// before publishing the candidate.
     /// Returns whether `epoch` is covered. Committees admitted before a failure
     /// stay admitted. Concurrent refreshes run one after another.
     pub async fn refresh_through(&self, epoch: u64) -> Result<bool, FollowError> {
@@ -143,7 +193,7 @@ impl FollowedSchedule {
         Ok(self.latest_epoch() >= epoch)
     }
 
-    async fn install(&self, epoch: u64) -> Result<(), FollowError> {
+    async fn evidence(&self, epoch: u64) -> Result<Vec<u8>, FollowError> {
         let response = self
             .transport
             .call(
@@ -155,8 +205,11 @@ impl FollowedSchedule {
         let response: Option<RecordResponse> = serde_json::from_value(response)
             .map_err(|source| FollowError::Malformed { epoch, source })?;
         let response = response.ok_or(FollowError::MissingEpoch(epoch))?;
-        let evidence = serde_json::to_vec(&response)
-            .map_err(|source| FollowError::Malformed { epoch, source })?;
+        serde_json::to_vec(&response).map_err(|source| FollowError::Malformed { epoch, source })
+    }
+
+    async fn install(&self, epoch: u64) -> Result<(), FollowError> {
+        let evidence = self.evidence(epoch).await?;
         let Err(error) = self.install_verified(epoch, &evidence) else {
             return Ok(());
         };
@@ -194,6 +247,7 @@ impl FollowedSchedule {
             return Err(error);
         }
         self.install_after_handoff(epoch, &evidence, &proof, error)
+            .await
     }
 
     fn install_verified(&self, epoch: u64, evidence: &[u8]) -> Result<(), FollowError> {
@@ -205,7 +259,7 @@ impl FollowedSchedule {
             .map_err(|source| FollowError::Rejected { epoch, source })
     }
 
-    fn install_after_handoff(
+    async fn install_after_handoff(
         &self,
         epoch: u64,
         evidence: &[u8],
@@ -213,40 +267,155 @@ impl FollowedSchedule {
         error: FollowError,
     ) -> Result<(), FollowError> {
         let change = proof.certificate.change;
-        let schedule = self.schedule.upgradable_read();
-        let previous = schedule.home_terms().newest().map_or(0, |held| held.term);
-        if previous.checked_add(1) != Some(change.term) {
-            return Err(error);
+        if let Some(held) = self.devices.read().as_ref() {
+            vera_permission::judge_hybrid_term_devices(
+                &proof.certificate,
+                &held.records.devices,
+                held.term,
+            )?;
         }
-        let Ok((block, Some(signer))) = schedule.finalized_block_signed(&proof.evidence.revision)
-        else {
-            return Err(error);
+        let predecessor = {
+            let schedule = self.schedule.read();
+            let previous = schedule.home_terms().newest().map_or(0, |held| held.term);
+            if previous.checked_add(1) != Some(change.term) {
+                return Err(error);
+            }
+            let Ok((block, Some(signer))) =
+                schedule.finalized_block_signed(&proof.evidence.revision)
+            else {
+                return Err(error);
+            };
+            if block.term != previous
+                || signer.term != previous
+                || schedule.home_terms().judge(&signer) != Ok(vera_domain::HomeStanding::Holder)
+            {
+                return Err(error);
+            }
+            proof
+                .evidence
+                .verify(&proof.certificate, &schedule.genesis().0, &*schedule)?;
+            schedule.clone()
         };
-        if block.term != previous
-            || signer.term != previous
-            || schedule.home_terms().judge(&signer) != Ok(vera_domain::HomeStanding::Holder)
-        {
-            return Err(error);
-        }
-        proof
-            .evidence
-            .verify(&proof.certificate, &schedule.genesis().0, &*schedule)?;
-
+        let original = (predecessor.commitment(), predecessor.home_terms().clone());
+        let mut candidate = predecessor.clone();
         // The new cut may prune the predecessor. Publish neither change
-        // until the original boundary verifies under the resulting schedule.
-        let mut candidate = schedule.clone();
+        // until the boundary and current device list verify under the resulting schedule.
         candidate.hold_term(change);
         let committee = verify_mldsa65_successor(evidence, &candidate, epoch)
             .map_err(|source| FollowError::Unverified { epoch, source })?;
         candidate
             .insert_successor(committee)
             .map_err(|source| FollowError::Rejected { epoch, source })?;
-        *RwLockUpgradableReadGuard::upgrade(schedule) = candidate;
+        let prefix = vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
+        let response = self
+            .transport
+            .call(
+                "vera_getCurrentPrefixProof",
+                serde_json::json!([
+                    vera_domain::ModuleId::Vera,
+                    alloy_primitives::Bytes::copy_from_slice(prefix),
+                    change.cut.height
+                ]),
+                vera_domain::LIGHT_BLOCK_RESPONSE_BYTES
+                    + vera_permission::RECORD_PROOF_BYTES
+                    + 1024,
+            )
+            .await?;
+        let response: vera_permission::PrefixResponse = serde_json::from_value(response)
+            .map_err(|source| FollowError::Malformed { epoch, source })?;
+        // The current list can still be signed by the predecessor above the
+        // cut. Use that independently held schedule when it authenticates it.
+        // Otherwise the candidate must extend far enough to authenticate the
+        // list, without publishing any of its committees or the change.
+        let before = verified_home_revision(&predecessor, &response.revision);
+        let predecessor_read = before.is_ok();
+        let (block, device_trust) = if let Ok(block) = before {
+            (block, &predecessor)
+        } else {
+            loop {
+                match verified_home_revision(&candidate, &response.revision) {
+                    Ok(block) => break (block, &candidate),
+                    Err(LightBlockError::UntrustedFinalityEpoch(target))
+                        if target > candidate.latest_epoch() =>
+                    {
+                        let next = candidate.latest_epoch() + 1;
+                        let evidence = self.evidence(next).await?;
+                        let successor = verify_mldsa65_successor(&evidence, &candidate, next)
+                            .map_err(|source| FollowError::Unverified {
+                                epoch: next,
+                                source,
+                            })?;
+                        candidate.insert_successor(successor).map_err(|source| {
+                            FollowError::Rejected {
+                                epoch: next,
+                                source,
+                            }
+                        })?;
+                    }
+                    Err(error) => return Err(vera_permission::PermissionError::from(error).into()),
+                }
+            }
+        };
+        let listed = response.verify(
+            vera_domain::ModuleId::Vera,
+            prefix,
+            change.cut.height,
+            device_trust,
+            vera_permission::RECORD_PROOF_BYTES,
+        )?;
+        let records = vera_modules::vera::devices::DeviceRecords::decode_records(
+            listed
+                .entries
+                .iter()
+                .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
+        )
+        .map_err(|_| vera_permission::PermissionError::Invalid("invalid device records"))?;
+        if predecessor_read {
+            self.observe_devices(&super::term::Listed {
+                records: records.clone(),
+                term: block.term,
+                height: block.height,
+            });
+        }
+        vera_permission::judge_hybrid_term_devices(
+            &proof.certificate,
+            &records.devices,
+            block.term,
+        )?;
+        let mut hybrid = self.hybrid_term.write();
+        let mut schedule = self.schedule.write();
+        if (schedule.commitment(), schedule.home_terms().clone()) != original {
+            return Err(error);
+        }
+        let mut devices = self.devices.write();
+        if let Some(held) = devices.as_ref() {
+            vera_permission::judge_hybrid_term_devices(
+                &proof.certificate,
+                &held.records.devices,
+                held.term,
+            )?;
+        }
+        *schedule = candidate;
+        hybrid.get_or_insert(change.term);
+        if devices
+            .as_ref()
+            .is_none_or(|held| (block.term, block.height) >= (held.term, held.height))
+        {
+            *devices = Some(super::term::Listed {
+                records,
+                term: block.term,
+                height: block.height,
+            });
+        }
         Ok(())
     }
 }
 
 impl FinalityTrust for FollowedSchedule {
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        FinalityTrust::home_terms(&*self.schedule.read())
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.schedule.read().finalized_block(light)
     }
@@ -257,4 +426,17 @@ impl FinalityTrust for FollowedSchedule {
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         self.schedule.read().finalized_block_signed(light)
     }
+}
+
+fn verified_home_revision(
+    schedule: &Mldsa65TransitionTrust,
+    light: &LightBlock,
+) -> Result<Block, LightBlockError> {
+    let (block, signer) = schedule.finalized_block_signed(light)?;
+    if let Some(signer) = &signer {
+        schedule
+            .home_terms()
+            .verify_revision(&block, signer, light)?;
+    }
+    Ok(block)
 }

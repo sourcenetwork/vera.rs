@@ -43,7 +43,7 @@ impl VeraClient {
             )
             .await?;
         evidence
-            .verify_account_holder_transport(change, genesis, trusted)
+            .verify_account_holder_transport(change, genesis, &self.holder_checked(trusted))
             .map_err(term_proof_error)?;
         Ok(evidence)
     }
@@ -57,8 +57,27 @@ impl VeraClient {
         &self,
         certificate: &HybridTermCertificate,
         genesis: &B256,
-        trusted: &impl FinalityTrust,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<HybridTermEvidence, ClientError> {
+        self.read_hybrid_term_evidence_at(
+            certificate,
+            genesis,
+            certificate.change.cut.height,
+            trusted,
+        )
+        .await
+    }
+
+    /// Verify a hybrid certificate with a current device-list proof at `minimum_height` or later.
+    pub async fn read_hybrid_term_evidence_at(
+        &self,
+        certificate: &HybridTermCertificate,
+        genesis: &B256,
+        minimum_height: u64,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<HybridTermEvidence, ClientError> {
+        self.held_term.check_cut(&certificate.change)?;
+        self.held_term.check_devices(certificate)?;
         if certificate.devices.len() > MAX_HYBRID_APPROVALS {
             return Err(ClientError::InvalidResponse(
                 "too many hybrid term approvals",
@@ -80,9 +99,13 @@ impl VeraClient {
             )
             .await?;
         evidence
-            .verify(certificate, genesis, trusted)
+            .verify(certificate, genesis, &self.holder_checked(trusted))
             .map_err(term_proof_error)?;
-        self.hold_term(certificate.change);
+        let current = self
+            .read_devices_with_trust(minimum_height.max(certificate.change.cut.height), trusted)
+            .await?;
+        vera_permission::judge_hybrid_term_devices(certificate, &current.devices, current.term)?;
+        self.held_term.hold_hybrid(certificate)?;
         Ok(evidence)
     }
 }
