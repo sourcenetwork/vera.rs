@@ -23,6 +23,12 @@ use crate::{Device, DeviceList, DeviceRefusal, term::device_id};
 pub struct DeviceRoster(Arc<Mutex<Roster>>);
 
 #[derive(Debug, Default)]
+struct Voters {
+    sequence: Option<u64>,
+    keys: std::collections::BTreeMap<[u8; 32], DeviceVoterKey>,
+}
+
+#[derive(Debug, Default)]
 struct Roster {
     /// This device's transport key, which it never admits.
     this: Option<PublicKey>,
@@ -33,7 +39,7 @@ struct Roster {
     /// The list in finalized state. `None` until the node has read it.
     state: Option<DeviceSet>,
     /// Enrollment can change while the list of admitted devices stays the same.
-    voters: Option<std::collections::BTreeMap<[u8; 32], DeviceVoterKey>>,
+    voters: Option<Voters>,
     /// Where an active device admits peers. A backup admits none.
     peers: Option<DeviceList>,
     /// Devices this node found holding another history than its own. It
@@ -241,7 +247,19 @@ impl DeviceRoster {
                         }
                     }
                 }
-                roster.voters = Some(voters);
+                // The live module state can advance while this snapshot waits
+                // for history persistence. Never pair its keys with a later sequence.
+                let sequence = match modules.vera.administration() {
+                    Ok(state) => state.map(|state| state.sequence),
+                    Err(error) => {
+                        tracing::error!(%error, "device administration could not be read");
+                        return;
+                    }
+                };
+                roster.voters = Some(Voters {
+                    sequence,
+                    keys: voters,
+                });
             }),
             Err(_) => return,
         };
@@ -255,7 +273,13 @@ impl DeviceRoster {
         self.lock()
             .voters
             .as_ref()
-            .map(|keys| keys.get(device).cloned())
+            .map(|voters| voters.keys.get(device).cloned())
+    }
+
+    pub(crate) fn voter_status(&self, device: &[u8; 32]) -> Option<(u64, bool)> {
+        let roster = self.lock();
+        let voters = roster.voters.as_ref()?;
+        Some((voters.sequence?, voters.keys.contains_key(device)))
     }
 
     /// The device list last read from finalized state.

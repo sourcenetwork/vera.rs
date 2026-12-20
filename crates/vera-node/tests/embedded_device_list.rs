@@ -196,6 +196,10 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         other => panic!("{other:?}"),
     }
     assert_eq!(laptop.device_voter(&listed_key(&phone_key)).unwrap(), None);
+    assert_eq!(
+        laptop.device_voter_status(&listed_key(&phone_key)).unwrap(),
+        (1, false)
+    );
     let enrollment = block_on(phone.voter_enrollment(1)).unwrap();
     let enrolled = administer(
         &laptop,
@@ -207,6 +211,10 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     assert_eq!(
         laptop.device_voter(&listed_key(&phone_key)).unwrap(),
         Some(enrollment.key)
+    );
+    assert_eq!(
+        laptop.device_voter_status(&listed_key(&phone_key)).unwrap(),
+        (2, true)
     );
     // The key counts from the next epoch: a handover within this one is refused.
     if (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH == enrolled_in {

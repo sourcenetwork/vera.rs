@@ -53,6 +53,17 @@ impl EmbeddedNode {
             .ok_or(EmbedError::DeviceListUnread)
     }
 
+    /// The next operator sequence and whether the device has an enrolled
+    /// voter, read from the same finalized snapshot. A conditional removal
+    /// must use this sequence so a concurrent enrollment invalidates it.
+    pub fn device_voter_status(&self, device: &[u8; 32]) -> Result<(u64, bool), EmbedError> {
+        self.running()?;
+        self.node
+            .roster
+            .voter_status(device)
+            .ok_or(EmbedError::DeviceListUnread)
+    }
+
     /// This device's voter key enrollment, for the account key to approve
     /// with `AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode())`
     /// at `operator_sequence`.
