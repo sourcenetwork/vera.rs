@@ -20,6 +20,45 @@ pub(super) struct Listed {
     pub(super) height: u64,
 }
 
+#[cfg(feature = "post-quantum")]
+impl Listed {
+    pub(super) fn check_classical(
+        &self,
+        certificate: &TermCertificate,
+    ) -> Result<(), vera_domain::TermError> {
+        if certificate.devices.is_empty() || self.height < certificate.change.cut.height {
+            return Ok(());
+        }
+        let devices = &self.records.devices;
+        if self.records.hybrid_only() {
+            return Err(vera_domain::TermError::HybridDevices {
+                listed: devices.listed().count(),
+            });
+        }
+        let change = &certificate.change;
+        let counts = |key: &alloy_primitives::B256| {
+            devices.counts(&key.0, change.cut.height, change.term, self.term)
+        };
+        if !counts(&change.holder) {
+            return Err(vera_domain::TermError::Holder(change.holder));
+        }
+        for approval in &certificate.devices {
+            if !counts(&approval.device) {
+                return Err(vera_domain::TermError::Device(approval.device));
+            }
+        }
+        let required = vera_domain::term_device_quorum(devices.counting(
+            change.cut.height,
+            change.term,
+            self.term,
+        ));
+        if certificate.devices.len() < required {
+            return Err(vera_domain::TermError::Devices { required });
+        }
+        Ok(())
+    }
+}
+
 impl ProofClient {
     /// Fetch the node's term certificate and verify that it starts `term`
     /// under certified state at `minimum_height` or later: approved by the
@@ -67,7 +106,7 @@ impl ProofClient {
         match rpc::term_certificate(self.transport.as_ref()).await {
             Ok(Some(certificate)) => {
                 let minimum_height = if self.finality.home_terms().is_some() {
-                    certificate.change.cut.height
+                    minimum_height.max(certificate.change.cut.height)
                 } else {
                     minimum_height
                 };
@@ -82,8 +121,8 @@ impl ProofClient {
             Err(error) => return Err(error),
         }
         #[cfg(feature = "post-quantum")]
-        if let Some(change) = self.verify_hybrid_term(term, minimum_height).await? {
-            return Ok(CertifiedTerm::Hybrid(change));
+        if let Some(certificate) = self.verify_hybrid_term(term, minimum_height).await? {
+            return Ok(CertifiedTerm::Hybrid(std::sync::Arc::new(certificate)));
         }
         Err(eyre::eyre!("node holds no certificate of term {term}"))
     }
@@ -93,7 +132,7 @@ impl ProofClient {
         &self,
         term: u64,
         minimum_height: u64,
-    ) -> eyre::Result<Option<vera_domain::TermChange>> {
+    ) -> eyre::Result<Option<vera_domain::HybridTermCertificate>> {
         let genesis = self.term_genesis(term)?;
         let certified = match rpc::hybrid_term_certificate(self.transport.as_ref()).await {
             Ok(Some(certified)) => certified,
@@ -113,7 +152,12 @@ impl ProofClient {
                 .verify(&certified.certificate, &genesis, finality)
         })
         .await??;
-        if let Some(held) = self.devices.read().as_ref() {
+        if let Some(held) = self
+            .devices
+            .read()
+            .as_ref()
+            .filter(|held| held.height >= change.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(
                 &certified.certificate,
                 &held.records.devices,
@@ -138,7 +182,7 @@ impl ProofClient {
         {
             self.observe_devices(&listed);
         }
-        Ok(Some(change))
+        Ok(Some(certified.certificate))
     }
 
     async fn verify_classical_term(
@@ -170,7 +214,7 @@ impl ProofClient {
                 ensure!(
                     block.id().0 == change.cut.block
                         && block.height == change.cut.height
-                        && block.term == terms.newest().map_or(0, |held| held.term)
+                        && terms.permits_cut(&change, block.term)
                         && signer.is_some_and(|signer| signer.term == block.term),
                     "term cut was not finalized by the held home term"
                 );
@@ -221,6 +265,10 @@ impl ProofClient {
                 },
             },
         )?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(observed) = self.devices.read().as_ref() {
+            observed.check_classical(&certificate)?;
+        }
         Ok(certificate)
     }
 

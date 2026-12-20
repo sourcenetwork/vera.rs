@@ -343,6 +343,12 @@ pub enum LightBlockError {
         /// Height of that term's cut.
         cut: u64,
     },
+    /// Two sources supplied different certified changes for one home term.
+    #[error("conflicting certified changes for home term {term}")]
+    ConflictingHomeTerm {
+        /// Term whose changes disagree.
+        term: u64,
+    },
     /// A block at a known cut is different from the block the certificate named.
     #[error("block {height} differs from the cut of term {term}")]
     ConflictingTermCut {

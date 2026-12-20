@@ -162,3 +162,18 @@ fn an_intermediate_cut_rejects_a_different_block_at_the_same_height() {
     ));
     assert!(terms.require_holder(&signed(&creator, 0, 8)).is_err());
 }
+
+#[test]
+fn an_idle_successor_can_only_reuse_the_exact_inherited_cut() {
+    let terms = HomeTerms::new(device(1)).holding(change(1, &device(2), 40));
+    let mut next = change(2, &device(3), 40);
+    assert!(terms.permits_cut(&next, 0));
+    assert!(!terms.permits_cut(&next, 1));
+    next.cut.block = B256::repeat_byte(3);
+    assert!(!terms.permits_cut(&next, 0));
+    next.cut.height = 41;
+    assert!(!terms.permits_cut(&next, 0));
+    assert!(terms.permits_cut(&next, 1));
+    next.cut.height = 39;
+    assert!(!terms.permits_cut(&next, 1));
+}

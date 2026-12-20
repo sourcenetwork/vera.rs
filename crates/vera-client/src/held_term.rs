@@ -59,7 +59,14 @@ impl HeldTerm {
         &self,
         certificate: &vera_domain::HybridTermCertificate,
     ) -> Result<(), ClientError> {
-        if let Some(listed) = &self.0.read().expect("held term lock poisoned").devices {
+        if let Some(listed) = self
+            .0
+            .read()
+            .expect("held term lock poisoned")
+            .devices
+            .as_ref()
+            .filter(|listed| listed.revision >= certificate.change.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
         }
         Ok(())
@@ -121,7 +128,11 @@ impl HeldTerm {
     ) -> Result<(), ClientError> {
         let change = certificate.change;
         let mut held = self.0.write().expect("held term lock poisoned");
-        if let Some(listed) = &held.devices {
+        if let Some(listed) = held
+            .devices
+            .as_ref()
+            .filter(|listed| listed.revision >= change.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
         }
         held.check_change(&change)?;
@@ -137,24 +148,33 @@ pub(crate) struct HolderChecked<'a, T> {
     held: &'a HeldTerm,
 }
 
+impl<T: FinalityTrust> HolderChecked<'_, T> {
+    pub(crate) fn checked_terms(&self) -> Result<vera_domain::HomeTerms, LightBlockError> {
+        let mut terms = self.trust.home_terms().unwrap_or_default();
+        let held = self.held.0.read().expect("held term lock poisoned");
+        for change in terms.changes() {
+            if held
+                .changes
+                .get(&change.term)
+                .is_some_and(|known| known != change)
+            {
+                return Err(LightBlockError::ConflictingHomeTerm { term: change.term });
+            }
+        }
+        for change in held.changes.values() {
+            terms.hold(*change);
+        }
+        Ok(terms)
+    }
+}
+
 impl<T: FinalityTrust> FinalityTrust for HolderChecked<'_, T> {
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
         self.finalized_block_signed(light).map(|(block, _)| block)
     }
 
     fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
-        let mut terms = self.trust.home_terms().unwrap_or_default();
-        for change in self
-            .held
-            .0
-            .read()
-            .expect("held term lock poisoned")
-            .changes
-            .values()
-        {
-            terms.hold(*change);
-        }
-        Some(terms)
+        self.checked_terms().ok()
     }
 
     fn finalized_block_signed(
@@ -162,8 +182,8 @@ impl<T: FinalityTrust> FinalityTrust for HolderChecked<'_, T> {
         light: &LightBlock,
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         let (block, signer) = self.trust.finalized_block_signed(light)?;
+        let terms = self.checked_terms()?;
         if let Some(signer) = &signer {
-            let terms = self.home_terms().expect("term context");
             terms.verify_revision(&block, signer, light)?;
         }
         Ok((block, signer))

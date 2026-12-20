@@ -35,7 +35,7 @@ pub struct Voided {
 pub(crate) enum CertifiedTerm {
     Classical(Arc<TermCertificate>),
     #[cfg(feature = "post-quantum")]
-    Hybrid(TermChange),
+    Hybrid(Arc<vera_domain::HybridTermCertificate>),
 }
 
 impl CertifiedTerm {
@@ -43,7 +43,7 @@ impl CertifiedTerm {
         match self {
             Self::Classical(certificate) => certificate.change,
             #[cfg(feature = "post-quantum")]
-            Self::Hybrid(change) => *change,
+            Self::Hybrid(certificate) => certificate.change,
         }
     }
 
@@ -99,8 +99,8 @@ impl Tracked {
 
     pub(crate) fn record(&mut self, certificate: CertifiedTerm) {
         #[cfg(feature = "post-quantum")]
-        if let CertifiedTerm::Hybrid(change) = &certificate {
-            self.hybrid_term.get_or_insert(change.term);
+        if let CertifiedTerm::Hybrid(proof) = &certificate {
+            self.hybrid_term.get_or_insert(proof.change.term);
         }
         if certificate.change().term > self.certified_term() {
             self.certificate = Some(certificate);
@@ -359,7 +359,15 @@ mod tests {
         observe(&state, old.clone()).unwrap();
 
         let change = certificate(1).change;
-        adopt(&state, CertifiedTerm::Hybrid(change), None).unwrap();
+        adopt(
+            &state,
+            CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                change,
+                devices: Vec::new(),
+            })),
+            None,
+        )
+        .unwrap();
         assert_eq!(state.read().certified_term(), change.term);
         assert!(
             state

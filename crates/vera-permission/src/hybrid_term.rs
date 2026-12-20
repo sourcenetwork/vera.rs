@@ -314,15 +314,10 @@ impl HybridTermEvidence {
                 .verify_revision(&block, &signer, &self.revision)
                 .map_err(PermissionError::from)?;
             // A restart can recheck the exact change already recorded at this cut.
-            let prior = terms
-                .changes()
-                .filter(|held| held.term < change.term)
-                .last();
             if (terms.newest().is_some_and(|held| held.term >= change.term)
                 && !terms.changes().any(|held| held == change))
-                || block.term != prior.map_or(0, |held| held.term)
+                || !terms.permits_cut(change, block.term)
                 || signer.term != block.term
-                || prior.is_some_and(|held| block.height < held.cut.height)
             {
                 return Err(PermissionError::Invalid("cut is outside the held term").into());
             }

@@ -176,3 +176,24 @@ fn term_zero_requires_the_home_creator() {
     ));
     assert!(client.verify_signed_revision(&revision(0), &right).is_ok());
 }
+
+#[test]
+fn supplied_terms_cannot_override_a_held_change() {
+    let client = VeraClient::new("http://127.0.0.1:1");
+    let held = change(3, &device(1));
+    client.hold_term(held);
+    let mut other_cut = held;
+    other_cut.cut.block = B256::repeat_byte(9);
+    for (offered, signer) in [(other_cut, device(1)), (change(3, &device(2)), device(2))] {
+        let trust = KnownHome(
+            SignedBy(Some(signer)),
+            vera_domain::HomeTerms::unknown().holding(offered),
+        );
+        assert!(matches!(
+            client.verify_signed_revision(&revision(3), &trust),
+            Err(ClientError::Finalization(
+                LightBlockError::ConflictingHomeTerm { term: 3 }
+            ))
+        ));
+    }
+}

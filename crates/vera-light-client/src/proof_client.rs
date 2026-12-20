@@ -124,10 +124,9 @@ impl ProofClient {
         Self {
             transport,
             genesis: Some(schedule.genesis().0),
+            devices: schedule.devices.clone(),
             finality: ConfiguredFinality::Followed(schedule),
             certified: Arc::default(),
-            #[cfg(feature = "post-quantum")]
-            devices: Arc::default(),
         }
     }
 
@@ -140,9 +139,6 @@ impl ProofClient {
         {
             *devices = Some(listed.clone());
         }
-        if let ConfiguredFinality::Followed(schedule) = &self.finality {
-            schedule.observe_devices(listed);
-        }
     }
 
     pub(crate) fn hold_certified(
@@ -153,13 +149,31 @@ impl ProofClient {
         {
             let mut tracked = self.certified.write();
             tracked.check_change(&certificate)?;
+            // Keep the observation stable through installation. The followed
+            // schedule takes the same lock before updating its term.
+            let devices = self.devices.read();
+            if let Some(held) = devices
+                .as_ref()
+                .filter(|held| held.height >= certificate.change().cut.height)
+            {
+                match &certificate {
+                    crate::term::CertifiedTerm::Classical(cert) => held.check_classical(cert)?,
+                    crate::term::CertifiedTerm::Hybrid(cert) => {
+                        vera_permission::judge_hybrid_term_devices(
+                            cert,
+                            &held.records.devices,
+                            held.term,
+                        )?
+                    }
+                }
+            }
             if let ConfiguredFinality::Followed(schedule) = &self.finality {
                 match &certificate {
                     crate::term::CertifiedTerm::Classical(certificate) => {
                         schedule.hold_classical(certificate)?;
                     }
-                    crate::term::CertifiedTerm::Hybrid(change) => {
-                        schedule.hold_hybrid_term(*change)
+                    crate::term::CertifiedTerm::Hybrid(proof) => {
+                        schedule.hold_hybrid_term(proof.change)
                     }
                 }
             } else {

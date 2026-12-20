@@ -155,7 +155,7 @@ impl VeraClient {
         self.held_term.check_classical(certificate)?;
         let minimum = if trusted.home_terms().is_some() {
             let checked = self.holder_checked(trusted);
-            let terms = checked.home_terms().expect("home term context");
+            let terms = checked.checked_terms()?;
             let held = terms.newest();
             if held.is_some_and(|held| {
                 change.term < held.term
@@ -177,7 +177,7 @@ impl VeraClient {
                 let (block, signer) = checked.finalized_block_signed(&light)?;
                 if block.height != change.cut.height
                     || block.id().0 != change.cut.block
-                    || block.term != held.map_or(0, |held| held.term)
+                    || !terms.permits_cut(&change, block.term)
                     || !signer.is_some_and(|signer| signer.term == block.term)
                 {
                     return Err(ClientError::InvalidResponse(

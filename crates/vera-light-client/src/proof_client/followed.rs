@@ -78,7 +78,7 @@ pub struct FollowedSchedule {
     schedule: RwLock<Mldsa65TransitionTrust>,
     transport: Arc<dyn AcpTransport>,
     refresh: futures::lock::Mutex<()>,
-    devices: RwLock<Option<super::term::Listed>>,
+    pub(super) devices: Arc<RwLock<Option<super::term::Listed>>>,
     hybrid_term: RwLock<Option<u64>>,
 }
 
@@ -100,7 +100,7 @@ impl FollowedSchedule {
             schedule: RwLock::new(schedule),
             transport,
             refresh: futures::lock::Mutex::new(()),
-            devices: RwLock::default(),
+            devices: Arc::default(),
             hybrid_term: RwLock::default(),
         }
     }
@@ -267,7 +267,12 @@ impl FollowedSchedule {
         error: FollowError,
     ) -> Result<(), FollowError> {
         let change = proof.certificate.change;
-        if let Some(held) = self.devices.read().as_ref() {
+        if let Some(held) = self
+            .devices
+            .read()
+            .as_ref()
+            .filter(|held| held.height >= change.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(
                 &proof.certificate,
                 &held.records.devices,
@@ -285,8 +290,8 @@ impl FollowedSchedule {
             else {
                 return Err(error);
             };
-            if block.term != previous
-                || signer.term != previous
+            if !schedule.home_terms().permits_cut(&change, block.term)
+                || signer.term != block.term
                 || schedule.home_terms().judge(&signer) != Ok(vera_domain::HomeStanding::Holder)
             {
                 return Err(error);
@@ -382,13 +387,16 @@ impl FollowedSchedule {
             &records.devices,
             block.term,
         )?;
+        let mut devices = self.devices.write();
         let mut hybrid = self.hybrid_term.write();
         let mut schedule = self.schedule.write();
         if (schedule.commitment(), schedule.home_terms().clone()) != original {
             return Err(error);
         }
-        let mut devices = self.devices.write();
-        if let Some(held) = devices.as_ref() {
+        if let Some(held) = devices
+            .as_ref()
+            .filter(|held| held.height >= change.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(
                 &proof.certificate,
                 &held.records.devices,

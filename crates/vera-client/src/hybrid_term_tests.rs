@@ -262,6 +262,26 @@ fn devices_removed_above_the_cut_do_not_certify_for_a_verifier_that_finalized_th
         devices: approvals,
     };
 
+    // A list from before admission cannot decide who voted at the cut.
+    // A later observation must still veto the change at installation time.
+    let client = crate::VeraClient::new("http://127.0.0.1:1");
+    let mut observed = crate::devices::DeviceList {
+        revision: HEIGHT - 1,
+        timestamp: 0,
+        term: 1,
+        devices: DeviceSet::decode_records(std::iter::empty()).unwrap(),
+        hybrid_only: false,
+    };
+    client.held_term.observe_devices(&observed);
+    client.held_term.check_devices(&certificate).unwrap();
+    observed.revision = HEIGHT + 5;
+    observed.devices = devices(Some(observed.revision));
+    client.held_term.observe_devices(&observed);
+    assert!(matches!(
+        client.held_term.hold_hybrid(&certificate),
+        Err(crate::ClientError::Term(TermError::Device(_)))
+    ));
+
     // The evidence holds the list at the cut, where devices 1 and 2 are
     // listed: it cannot show that they were removed after it.
     assert_eq!(verify_approved(&records, change, &[1, 2]), None);

@@ -133,6 +133,22 @@ impl HomeTerms {
         self.changes.last_key_value().map(|(_, change)| change)
     }
 
+    /// Whether a verified cut block belongs to the predecessor of this change.
+    /// A holder replaced before its first write inherits the exact same cut.
+    /// The caller must verify the block signature and match its ID and height
+    /// to the proposed cut independently.
+    #[must_use]
+    pub fn permits_cut(&self, change: &TermChange, block_term: u64) -> bool {
+        let Some((_, prior)) = self.changes.range(..change.term).next_back() else {
+            return block_term == 0 && change.term > 0;
+        };
+        if change.cut == prior.cut {
+            block_term < prior.term
+        } else {
+            change.cut.height > prior.cut.height && block_term == prior.term
+        }
+    }
+
     /// The changes held, in term order.
     pub fn changes(&self) -> impl Iterator<Item = &TermChange> {
         self.changes.values()

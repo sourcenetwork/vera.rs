@@ -96,7 +96,11 @@ impl HybridRpcEndpoint {
                 "no outstanding RPC route challenge",
             ))?;
             let mut minimum = expected.cut.height;
-            if let Some(devices) = &current.devices {
+            if let Some(devices) = current
+                .devices
+                .as_ref()
+                .filter(|devices| devices.revision >= expected.cut.height)
+            {
                 vera_permission::judge_hybrid_term_devices(
                     certificate,
                     &devices.devices,
@@ -106,12 +110,13 @@ impl HybridRpcEndpoint {
             }
             (challenge, current.url.clone(), minimum)
         };
+        let address = route_address(expected, certificate, evidence, route, &challenge, finality)?;
+        let url = hybrid_rpc_url(url, address)?;
         let devices = crate::VeraClient::new_direct(url.as_str())?
             .read_devices_with_trust(minimum, finality)
             .await?;
         self.observe_devices(&devices);
         vera_permission::judge_hybrid_term_devices(certificate, &devices.devices, devices.term)?;
-        let address = route_address(expected, certificate, evidence, route, &challenge, finality)?;
         let mut state = self.0.write();
         if state.challenge != Some(challenge) {
             return Err(ClientError::InvalidResponse(
