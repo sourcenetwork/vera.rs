@@ -70,7 +70,6 @@ impl FinalityTrust for TransportFinality {
         )
     }
 
-    #[cfg(feature = "post-quantum")]
     fn finalized_block_signed(
         &self,
         revision: &LightBlock,
@@ -81,7 +80,6 @@ impl FinalityTrust for TransportFinality {
         )
     }
 
-    #[cfg(feature = "post-quantum")]
     fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
         self.committee.as_ref().and_then(FinalityTrust::home_terms)
     }

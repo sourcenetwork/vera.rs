@@ -53,15 +53,17 @@ where
             });
         }
         self.record.check_cut(change)?;
+        if let Some(refusal) = self.record.contradicts(change) {
+            return Err(refusal);
+        }
+        // The durable vote prevents equivocation. It does not establish
+        // that the local head still supports the cut on a retry.
+        if self.backup {
+            self.stands_behind(change)?;
+        } else if self.record.handed_over != Some(*change) {
+            return Err(TermRefusal::Active);
+        }
         if self.record.approved != Some(*change) {
-            if let Some(refusal) = self.record.contradicts(change) {
-                return Err(refusal);
-            }
-            if self.backup {
-                self.stands_behind(change)?;
-            } else if self.record.handed_over != Some(*change) {
-                return Err(TermRefusal::Active);
-            }
             let mut record = self.record.clone();
             record.approved = Some(*change);
             record.store(&self.data_dir)?;

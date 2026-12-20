@@ -665,7 +665,7 @@ where
         let wait = switching.answer_timeout;
         let held = self.hold.is_held();
         let change = self.announce(successor, wait, renewal).await;
-        if change.is_err() && !held {
+        if change.is_err() && !held && self.displaced(&this).is_none() {
             self.hold.release();
         }
         change
@@ -681,8 +681,15 @@ where
             return Err(TermRefusal::Unsettled);
         }
         let cut = self.head();
-        if !renewal && !self.confirmed(&successor, &cut, wait).await {
-            return Err(TermRefusal::SuccessorNotCurrent { height: cut.height });
+        if !renewal {
+            let current = self.confirmed(&successor, &cut, wait).await;
+            // Confirmation also processes incoming term changes.
+            if let Some(refusal) = self.displaced(&self.this_device()?) {
+                return Err(refusal);
+            }
+            if !current {
+                return Err(TermRefusal::SuccessorNotCurrent { height: cut.height });
+            }
         }
         let change =
             self.record

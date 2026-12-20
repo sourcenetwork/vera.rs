@@ -373,7 +373,11 @@ impl EmbeddedNode {
         }
         let holder = self.followed(authorization.change())?;
         let config = self.node.config.following(&holder.key)?;
-        self.node.term.accept(authorization, Accept::Follow).await?;
+        self.interrupted = true;
+        if let Err(refusal) = self.node.term.accept(authorization, Accept::Follow).await {
+            self.interrupted = false;
+            return Err(refusal.into());
+        }
         self.restart(config, route).await?;
         self.discarded()
     }
