@@ -94,7 +94,8 @@ impl Baby {
             .expect("an embedded node runs a home");
         let (registration, deployment) = root.anchor_registration(operators());
         let evidence = tempfile::tempdir().unwrap();
-        let store = Mldsa65EvidenceStore::new(evidence.path());
+        let store = Mldsa65EvidenceStore::new(evidence.path())
+            .with_home_terms(node.accepted_home_terms().unwrap());
         store
             .store_genesis_activation(&root.anchor, &root.committee)
             .unwrap();

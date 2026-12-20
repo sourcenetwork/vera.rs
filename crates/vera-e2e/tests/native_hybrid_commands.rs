@@ -1434,7 +1434,32 @@ async fn recover_mldsa65_snapshot(
                         .exists()
                 );
             }
+            // Hold finality in the late phase during discovery. Otherwise the
+            // survivors can enter the next epoch before the probe runs. Nodes
+            // 0 and 1 still serve the probe, committee archive and snapshot.
+            let paused_peer = force_late_snapshot.then(|| {
+                let peer_pid = cluster.node(2).process.id().unwrap();
+                signal_validator(peer_pid, "-STOP");
+                peer_pid
+            });
             cluster.restart_node(node_index).unwrap();
+            if let Some(peer_pid) = paused_peer {
+                let imported = tokio::time::timeout(deadline, async {
+                    loop {
+                        if validator.node_status().await.is_ok_and(|status| {
+                            status
+                                .snapshot_revision
+                                .is_some_and(|height| height >= target_height)
+                        }) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await;
+                signal_validator(peer_pid, "-CONT");
+                imported.expect("the restarting validator must import the late snapshot");
+            }
             cluster.wait_ready(deadline).await.unwrap();
             assert_ne!(cluster.node(node_index).process.id(), Some(pid));
 
