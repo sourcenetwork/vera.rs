@@ -147,6 +147,7 @@ impl ProofClient {
     ) -> eyre::Result<()> {
         #[cfg(feature = "post-quantum")]
         {
+            use crate::term::CertifiedTerm;
             let mut tracked = self.certified.write();
             tracked.check_change(&certificate)?;
             // Keep the observation stable through installation. The followed
@@ -167,17 +168,22 @@ impl ProofClient {
                     }
                 }
             }
-            if let ConfiguredFinality::Followed(schedule) = &self.finality {
-                match &certificate {
-                    crate::term::CertifiedTerm::Classical(certificate) => {
-                        schedule.hold_classical(certificate)?;
-                    }
-                    crate::term::CertifiedTerm::Hybrid(proof) => {
-                        schedule.hold_hybrid_term(proof.change)
-                    }
+            match (&self.finality, &certificate) {
+                (ConfiguredFinality::Followed(schedule), CertifiedTerm::Classical(cert)) => {
+                    schedule.hold_classical(cert)?
                 }
-            } else {
-                self.hold_term(certificate.change())?;
+                (ConfiguredFinality::Followed(schedule), CertifiedTerm::Hybrid(proof)) => {
+                    schedule.hold_hybrid_term(proof.change)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                (ConfiguredFinality::Live(schedule), CertifiedTerm::Classical(cert)) => {
+                    schedule.hold_classical(cert)?
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                (ConfiguredFinality::Live(schedule), CertifiedTerm::Hybrid(proof)) => {
+                    schedule.hold_hybrid_term(proof.change)?
+                }
+                _ => self.hold_term(certificate.change())?,
             }
             tracked.record(certificate);
         }

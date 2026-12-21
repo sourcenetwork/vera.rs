@@ -299,6 +299,7 @@ mod tests {
                 block: B256::repeat_byte(5),
             }),
             approved: Some(change(4)),
+            vote_recorded: true,
             followers: Followers {
                 term: 2,
                 devices: vec![B256::repeat_byte(6)],

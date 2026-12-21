@@ -15,7 +15,9 @@ const STATUS_BYTES: usize = 256;
 /// answer naming [`MAX_HEIGHTS`] blocks is smaller.
 const CLASSICAL_MAX_BYTES: usize = MAX_TERM_CERTIFICATE_BYTES + STATUS_BYTES;
 #[cfg(feature = "post-quantum")]
-const MAX_BYTES: usize = crate::MAX_MESSAGE_SIZE as usize;
+// The cut carries a hex-encoded light block and record proofs. Bound it
+// by the evidence frame already negotiated for this peer connection.
+const MAX_BYTES: usize = crate::committee_peer::MAX_BYTES;
 #[cfg(not(feature = "post-quantum"))]
 const MAX_BYTES: usize = CLASSICAL_MAX_BYTES;
 
@@ -191,6 +193,8 @@ mod tests {
             unreachable!()
         };
         hybrid.evidence.devices.proof = vec![7; CLASSICAL_MAX_BYTES].into();
+        hybrid.evidence.revision.block = "ab".repeat(9 << 20);
+        check_transport_size(&authorization).unwrap();
         let status = Status {
             height: 12,
             block: B256::repeat_byte(5),
@@ -200,7 +204,7 @@ mod tests {
         assert_eq!(status.change(), Some(&change));
         for message in [Message::Query(status.clone()), Message::Status(status)] {
             let bytes = message.encode();
-            assert!(bytes.len() > CLASSICAL_MAX_BYTES);
+            assert!(bytes.len() > crate::MAX_MESSAGE_SIZE as usize);
             assert_eq!(Message::decode(&bytes), Some(message));
         }
     }

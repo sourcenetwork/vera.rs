@@ -372,17 +372,27 @@ impl Mldsa65TransitionTrust {
     /// Hold a verified term change, discarding successors whose boundary
     /// could belong to the superseded branch above its cut.
     pub fn hold_term(&mut self, change: crate::TermChange) {
-        if self.home.insert(change)
-            && self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65
+        self.hold_term_and_prune(change);
+    }
+
+    /// Apply a verified change and return the first successor epoch that
+    /// must be invalidated, including evidence beyond the loaded schedule.
+    pub fn hold_term_and_prune(&mut self, change: crate::TermChange) -> Option<u64> {
+        if !self.home.insert(change)
+            || self.activation.checkpoint.scheme != CommitteeScheme::HomeMlDsa65
         {
-            let boundary = change.cut.height % self.epoch_length == self.epoch_length.get() - 1;
-            let last = (change.cut.height / self.epoch_length).saturating_add(u64::from(boundary));
-            self.successors.retain(|epoch, trust| {
-                *epoch < last
-                    || (*epoch == last
-                        && (!boundary || trust.certifying_block == Some(change.cut.block)))
-            });
+            return None;
         }
+        let next = (change.cut.height / self.epoch_length).checked_add(1)?;
+        let boundary = change.cut.height % self.epoch_length == self.epoch_length.get() - 1;
+        let keep_next = boundary
+            && self
+                .successors
+                .get(&next)
+                .is_some_and(|trust| trust.certifying_block == Some(change.cut.block));
+        let first = next.checked_add(u64::from(keep_next))?;
+        self.successors.retain(|epoch, _| *epoch < first);
+        Some(first)
     }
 
     /// The terms of the home a successor's certifier is judged against.

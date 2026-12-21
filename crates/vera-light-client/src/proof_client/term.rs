@@ -228,6 +228,10 @@ impl ProofClient {
         if let super::ConfiguredFinality::Followed(schedule) = &self.finality {
             schedule.check_classical(&certificate)?;
         }
+        #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+        if let super::ConfiguredFinality::Live(schedule) = &self.finality {
+            schedule.check_classical(&certificate)?;
+        }
         // A successor cannot establish its own authority. Authenticate the
         // policy and membership at the predecessor cut first, then require
         // a fresh device proof under the independently verified change.

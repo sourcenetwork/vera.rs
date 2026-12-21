@@ -408,6 +408,7 @@ pub(crate) const MAX_LIVE_ARCHIVE_STEPS: usize = 64;
 /// can trigger bounded proof recovery and supplies no authority for the update.
 pub struct Mldsa65LiveFinality {
     policy: Arc<RwLock<LiveSchedule>>,
+    hybrid_term: RwLock<Option<u64>>,
     archive: Option<Arc<VeraClient>>,
     store: Mldsa65EvidenceStore,
     refresh: Arc<tokio::sync::Mutex<()>>,
@@ -461,6 +462,7 @@ impl Mldsa65LiveFinality {
             policy: Arc::new(RwLock::new(LiveSchedule::Certified(Box::new(policy)))),
             archive: Some(archive),
             store,
+            hybrid_term: RwLock::default(),
             refresh: Arc::new(tokio::sync::Mutex::new(())),
             archive_guard: None,
         }
@@ -481,6 +483,7 @@ impl Mldsa65LiveFinality {
             })),
             archive: None,
             store,
+            hybrid_term: RwLock::default(),
             refresh: Arc::new(tokio::sync::Mutex::new(())),
             archive_guard: None,
         }
@@ -500,16 +503,50 @@ impl Mldsa65LiveFinality {
         self.policy.read().genesis()
     }
 
+    /// Check against the first hybrid handoff observed by any client of this schedule.
+    pub fn check_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), vera_domain::TermError> {
+        if let Some(term) = *self.hybrid_term.read() {
+            certificate.check_after_hybrid(term)?;
+        }
+        Ok(())
+    }
+
+    /// Serialize installation with the downgrade check across clients.
+    pub fn hold_classical(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), Mldsa65EvidenceError> {
+        let hybrid = self.hybrid_term.read();
+        if let Some(term) = *hybrid {
+            certificate
+                .check_after_hybrid(term)
+                .map_err(ClientError::from)?;
+        }
+        self.hold_term(certificate.change)
+    }
+
+    /// Record a verified hybrid term even across later operator recoveries.
+    pub fn hold_hybrid_term(
+        &self,
+        change: vera_domain::TermChange,
+    ) -> Result<(), Mldsa65EvidenceError> {
+        let mut hybrid = self.hybrid_term.write();
+        self.hold_term(change)?;
+        hybrid.get_or_insert(change.term);
+        Ok(())
+    }
+
     /// Hold `change`, the change of a term certificate the caller verified:
     /// a home's later committees are judged against it.
     pub fn hold_term(&self, change: vera_domain::TermChange) -> Result<(), Mldsa65EvidenceError> {
         let mut schedule = self.policy.write();
         if let LiveSchedule::Certified(policy) = &mut *schedule {
             let mut candidate = policy.clone();
-            candidate.hold_term(change);
-            if candidate.latest_epoch() < policy.latest_epoch() {
-                self.store
-                    .remove_successors_from(candidate.latest_epoch() + 1)?;
+            if let Some(first) = candidate.hold_term_and_prune(change) {
+                self.store.remove_successors_from(first)?;
             }
             **policy = *candidate;
         }
@@ -865,6 +902,15 @@ mod tests {
 
     #[test]
     fn live_handoff_removes_every_superseded_successor_file() {
+        check_handoff_cleanup(3);
+    }
+
+    #[test]
+    fn handoff_after_a_partial_restore_prunes_unloaded_successors() {
+        check_handoff_cleanup(1);
+    }
+
+    fn check_handoff_cleanup(restored_through: u64) {
         let temporary = tempfile::tempdir().unwrap();
         let device = ed25519::PrivateKey::from_seed(17).public_key();
         let genesis = BlockId(B256::repeat_byte(7));
@@ -884,7 +930,9 @@ mod tests {
             Mldsa65TransitionTrust::post_quantum_only(committee(0), NonZeroU64::new(2).unwrap())
                 .with_home_terms(store.home_terms());
         for epoch in 1..=3 {
-            schedule.insert_successor(committee(epoch)).unwrap();
+            if epoch <= restored_through {
+                schedule.insert_successor(committee(epoch)).unwrap();
+            }
             fs::write(store.successor_path(epoch), b"superseded evidence").unwrap();
         }
         fs::write(store.successor_path(5), b"superseded evidence after a gap").unwrap();
@@ -893,7 +941,7 @@ mod tests {
             Arc::new(VeraClient::new("http://127.0.0.1:1")),
             store.clone(),
         );
-        live.hold_term(TermChange {
+        let first = TermChange {
             genesis_id: genesis.0,
             term: 1,
             holder: B256::from_slice(device.as_ref()),
@@ -901,12 +949,27 @@ mod tests {
                 height: 2,
                 block: B256::repeat_byte(3),
             },
-        })
-        .unwrap();
+        };
+        live.hold_hybrid_term(first).unwrap();
         assert!(store.successor_path(1).exists());
         for epoch in [2, 3, 5] {
             assert!(!store.successor_path(epoch).exists());
         }
         assert_eq!(live.policy.read().latest_epoch(), Some(1));
+        let operator =
+            vera_domain::TermCertificate::by_operators(TermChange { term: 2, ..first }, vec![]);
+        live.hold_classical(&operator).unwrap();
+        let downgrade = vera_domain::TermCertificate::by_devices(
+            TermChange { term: 3, ..first },
+            vec![vera_domain::DeviceApproval {
+                device: first.holder,
+                signature: alloy_primitives::FixedBytes::ZERO,
+            }],
+        );
+        assert!(matches!(
+            live.check_classical(&downgrade),
+            Err(vera_domain::TermError::AfterHybridTerm { term: 1 })
+        ));
+        assert!(live.hold_classical(&downgrade).is_err());
     }
 }
