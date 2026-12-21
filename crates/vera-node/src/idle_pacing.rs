@@ -112,6 +112,17 @@ impl Pacing {
             next = ancestors.next().await;
         }
         if demand {
+            let gap = proposal
+                .round
+                .view()
+                .get()
+                .saturating_sub(proposal.parent.0.get());
+            // After a missed view the parent may be notarized without
+            // finality. Waiting for execution would prevent the child
+            // proposal that lets consensus finalize that parent.
+            if gap > 1 && (self.finalized)() < height {
+                return;
+            }
             // A proposal may have been staged before its parent executed.
             // Recheck only until that parent is reflected in finalized state.
             while (self.finalized)() < height {
@@ -123,11 +134,6 @@ impl Pacing {
                     return;
                 }
             }
-            let gap = proposal
-                .round
-                .view()
-                .get()
-                .saturating_sub(proposal.parent.0.get());
             if gap < MAINTENANCE_VIEW_GAP && !(self.transition)(height) {
                 self.mempool.wait_for_work(&excluded).await;
             }

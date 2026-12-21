@@ -259,3 +259,29 @@ fn maintenance_waits_for_the_view_gap_and_resets_after_a_new_parent() {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     });
 }
+
+#[test]
+fn a_notarized_parent_can_get_a_finalizing_child_after_a_missed_view() {
+    use commonware_consensus::types::{Epoch, Round, View};
+
+    tokio::Runner::default().start(|context| async move {
+        let Pacer { app, finalized, .. } = pacer(Duration::ZERO);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|_| false));
+        finalized.store(7, Ordering::SeqCst);
+        for (view, ready) in [(42, false), (43, true)] {
+            let mut proposal = Block::genesis_context();
+            proposal.round = Round::new(Epoch::zero(), View::new(view));
+            proposal.parent.0 = View::new(41);
+            let result = ::tokio::time::timeout(
+                SHORT,
+                app.propose(
+                    (context.child("recovery"), proposal),
+                    ancestry::from_iter(vec![block(8, vec![])]),
+                    (),
+                ),
+            )
+            .await;
+            assert_eq!(result.is_ok(), ready, "view {view}");
+        }
+    });
+}
