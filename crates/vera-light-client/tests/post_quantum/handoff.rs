@@ -471,6 +471,28 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                 serde_json::json!([change.cut.height]),
                 cut_light,
             );
+            // The authenticated cut alone does not meet the successor's freshness floor.
+            assert!(
+                classical
+                    .verify_finalized_block(&successor_light)
+                    .await
+                    .is_err()
+            );
+            let prefix = vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
+            classical_node.answer_for(
+                "vera_getCurrentPrefixProof",
+                serde_json::json!([
+                    ModuleId::Vera,
+                    format!("0x{}", hex::encode(prefix)),
+                    successor_head.height
+                ]),
+                vera_permission::PrefixResponse {
+                    revision: successor_light.clone(),
+                    prefix: native::prefix_proof_at(db, root, ModuleId::Vera, prefix)
+                        .await
+                        .unwrap(),
+                },
+            );
             assert!(
                 classical
                     .verify_finalized_block(&successor_light)

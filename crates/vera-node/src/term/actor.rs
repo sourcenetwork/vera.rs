@@ -854,6 +854,7 @@ where
                 }
                 let mut record = self.record.clone();
                 // Retain the change even if seating later abandons this takeover.
+                record.vote_recorded &= record.approved == Some(change);
                 record.approved = Some(change);
                 record.taking_over = Some(certificate);
                 record.hybrid_term = record.hybrid_term();

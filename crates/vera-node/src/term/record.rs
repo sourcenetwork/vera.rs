@@ -54,6 +54,11 @@ pub(crate) struct TermRecord {
     /// other change for that term and none for a lower one, until it accepts
     /// a certificate of that term or a later one.
     pub approved: Option<TermChange>,
+    /// Only a vote persisted by the approval path can be replayed after
+    /// advancing past the cut. A takeover reservation also prevents a
+    /// conflicting vote, but never authorizes issuing a new one.
+    #[serde(default)]
+    pub vote_recorded: bool,
     /// The devices that followed this device while it was active.
     pub followers: Followers,
 }
@@ -146,6 +151,8 @@ impl TermRecord {
     pub(crate) fn under(&self, certificate: Authorization) -> Self {
         Self {
             approved: self.approved_above(certificate.change().term),
+            vote_recorded: self.vote_recorded
+                && self.approved_above(certificate.change().term).is_some(),
             hybrid_term: self.hybrid_term().max(
                 certificate
                     .classical()

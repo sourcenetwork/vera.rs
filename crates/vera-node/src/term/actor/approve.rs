@@ -56,15 +56,14 @@ where
         if let Some(refusal) = self.record.contradicts(change) {
             return Err(refusal);
         }
-        // The durable vote prevents equivocation. It does not establish
-        // that the local head still supports the cut on a retry.
-        if self.backup {
-            self.stands_behind(change)?;
-        } else if self.record.handed_over != Some(*change) {
-            return Err(TermRefusal::Active);
-        }
-        if self.record.approved != Some(*change) {
+        if self.record.approved != Some(*change) || !self.record.vote_recorded {
+            if self.backup {
+                self.stands_behind(change)?;
+            } else if self.record.handed_over != Some(*change) {
+                return Err(TermRefusal::Active);
+            }
             let mut record = self.record.clone();
+            record.vote_recorded = true;
             record.approved = Some(*change);
             record.store(&self.data_dir)?;
             self.record = record;

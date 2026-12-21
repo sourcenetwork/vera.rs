@@ -228,18 +228,38 @@ impl ProofClient {
         if let super::ConfiguredFinality::Followed(schedule) = &self.finality {
             schedule.check_classical(&certificate)?;
         }
+        // A successor cannot establish its own authority. Authenticate the
+        // policy and membership at the predecessor cut first, then require
+        // a fresh device proof under the independently verified change.
+        let home = self.finality.home_terms().is_some();
+        let policy_height = if home {
+            certificate.change.cut.height
+        } else {
+            minimum_height
+        };
         let response = rpc::record_proof(
             self.transport.as_ref(),
             ModuleId::Vera,
             administration::STATE_KEY,
-            minimum_height,
+            policy_height,
         )
         .await?;
+        if home {
+            ensure!(
+                response.revision.height == policy_height
+                    && response
+                        .revision
+                        .block_hash
+                        .parse::<alloy_primitives::B256>()?
+                        == certificate.change.cut.block,
+                "administration proof does not match the certified cut"
+            );
+        }
         self.following_schedule(&response.revision, |finality| {
             response.verify(
                 ModuleId::Vera,
                 administration::STATE_KEY,
-                minimum_height,
+                policy_height,
                 finality,
                 RECORD_PROOF_BYTES,
             )
@@ -265,6 +285,13 @@ impl ProofClient {
                 },
             },
         )?;
+        #[cfg(feature = "post-quantum")]
+        if home && minimum_height > listed.height {
+            let fresh = self
+                .listed_devices(minimum_height, Some(certificate.change))
+                .await?;
+            fresh.check_classical(&certificate)?;
+        }
         #[cfg(feature = "post-quantum")]
         if let Some(observed) = self.devices.read().as_ref() {
             observed.check_classical(&certificate)?;
