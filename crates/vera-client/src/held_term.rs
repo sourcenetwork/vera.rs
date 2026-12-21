@@ -15,6 +15,17 @@ struct Terms {
 }
 
 impl Terms {
+    #[cfg(feature = "post-quantum")]
+    fn observe_devices(&mut self, devices: Option<&crate::devices::DeviceList>) {
+        if let Some(devices) = devices
+            && self.devices.as_ref().is_none_or(|previous| {
+                (devices.term, devices.revision) >= (previous.term, previous.revision)
+            })
+        {
+            self.devices = Some(devices.clone());
+        }
+    }
+
     fn check_change(&self, change: &TermChange) -> Result<(), ClientError> {
         if self.changes.last_key_value().is_some_and(|(_, previous)| {
             change.genesis_id != previous.genesis_id
@@ -47,11 +58,7 @@ impl HeldTerm {
     #[cfg(feature = "post-quantum")]
     pub(crate) fn observe_devices(&self, devices: &crate::devices::DeviceList) {
         let mut held = self.0.write().expect("held term lock poisoned");
-        if held.devices.as_ref().is_none_or(|previous| {
-            (devices.term, devices.revision) >= (previous.term, previous.revision)
-        }) {
-            held.devices = Some(devices.clone());
-        }
+        held.observe_devices(Some(devices));
     }
 
     #[cfg(feature = "post-quantum")]
@@ -114,10 +121,30 @@ impl HeldTerm {
         &self,
         certificate: &vera_domain::TermCertificate,
     ) -> Result<(), ClientError> {
+        self.hold_classical_with_devices(certificate, None)
+    }
+
+    pub(crate) fn hold_classical_with_devices(
+        &self,
+        certificate: &vera_domain::TermCertificate,
+        devices: Option<&crate::devices::DeviceList>,
+    ) -> Result<(), ClientError> {
         let mut held = self.0.write().expect("held term lock poisoned");
         held.check_classical(certificate)?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(listed) = held
+            .devices
+            .as_ref()
+            .filter(|listed| listed.revision >= certificate.change.cut.height)
+        {
+            listed.term_devices().check_classical(certificate)?;
+        }
         held.changes
             .insert(certificate.change.term, certificate.change);
+        #[cfg(feature = "post-quantum")]
+        held.observe_devices(devices);
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = devices;
         Ok(())
     }
 
@@ -125,6 +152,15 @@ impl HeldTerm {
     pub(crate) fn hold_hybrid(
         &self,
         certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), ClientError> {
+        self.hold_hybrid_with_devices(certificate, None)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hold_hybrid_with_devices(
+        &self,
+        certificate: &vera_domain::HybridTermCertificate,
+        devices: Option<&crate::devices::DeviceList>,
     ) -> Result<(), ClientError> {
         let change = certificate.change;
         let mut held = self.0.write().expect("held term lock poisoned");
@@ -138,6 +174,7 @@ impl HeldTerm {
         held.check_change(&change)?;
         held.changes.insert(change.term, change);
         held.hybrid_term.get_or_insert(change.term);
+        held.observe_devices(devices);
         Ok(())
     }
 }
@@ -146,9 +183,15 @@ impl HeldTerm {
 pub(crate) struct HolderChecked<'a, T> {
     trust: &'a T,
     held: &'a HeldTerm,
+    candidate: Option<TermChange>,
 }
 
 impl<T: FinalityTrust> HolderChecked<'_, T> {
+    pub(crate) const fn with_candidate(mut self, change: TermChange) -> Self {
+        self.candidate = Some(change);
+        self
+    }
+
     pub(crate) fn checked_terms(&self) -> Result<vera_domain::HomeTerms, LightBlockError> {
         let mut terms = self.trust.home_terms().unwrap_or_default();
         let held = self.held.0.read().expect("held term lock poisoned");
@@ -191,8 +234,21 @@ impl<T: FinalityTrust> FinalityTrust for HolderChecked<'_, T> {
         light: &LightBlock,
     ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
         let (block, signer) = self.trust.finalized_block_signed(light)?;
-        let terms = self.checked_terms()?;
+        let mut terms = self.checked_terms()?;
         if let Some(signer) = &signer {
+            if let Some(change) = self.candidate
+                && signer.term >= change.term
+            {
+                if terms.newest().is_some_and(|held| {
+                    change.genesis_id != held.genesis_id
+                        || change.term < held.term
+                        || !change.cut.is_at_or_after(&held.cut)
+                        || (change.term == held.term && change != *held)
+                }) {
+                    return Err(LightBlockError::ConflictingHomeTerm { term: change.term });
+                }
+                terms.hold(change);
+            }
             terms.verify_revision(&block, signer, light)?;
         }
         Ok((block, signer))
@@ -225,6 +281,7 @@ impl VeraClient {
         HolderChecked {
             trust: trusted,
             held: &self.held_term,
+            candidate: None,
         }
     }
 

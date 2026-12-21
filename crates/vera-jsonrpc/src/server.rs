@@ -398,8 +398,9 @@ fn serve(
         // that echo from overflowing the response limit.
         .max_request_body_size(vera_domain::SUBMISSION_REQUEST_BYTES)
         .max_response_body_size(
-            vera_permission::PERMISSION_RESPONSE_BYTES.max(vera_domain::RECEIPT_RESPONSE_BYTES)
-                as u32,
+            vera_permission::PERMISSION_RESPONSE_BYTES
+                .max(vera_domain::RECEIPT_RESPONSE_BYTES)
+                .max(vera_permission::TERM_EVIDENCE_RESPONSE_BYTES) as u32,
         )
         .max_connections(max_connections)
         .set_batch_request_config(BatchRequestConfig::Limit(64))

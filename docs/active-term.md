@@ -853,15 +853,28 @@ does, and takes part again from the next epoch.
 - `EmbeddedNode::term()` is the term the device holds, and
   `term_certificate()` the certificate of that term. `vera_getTermCertificate`
   returns the certificate over RPC, and `VeraClient::term_certificate`
-  fetches it.
+  fetches it. For a classical handoff in a home, the incoming holder
+  stores the operator policy proof and the complete device list proof
+  with its takeover record before proposing. `vera_getTermEvidence`
+  accepts the exact cut and returns both proofs with one finalized revision.
+  Hybrid handoffs carry their own cut evidence in
+  `vera_getHybridTermCertificate`. Clients first verify the predecessor
+  at that cut, then check the current device list and applicable operator
+  policy at the requested freshness floor under the candidate term.
+  A refused vote can consume a term number. A gap is acceptable only when
+  the client can authenticate the cut against its known history. A missing
+  predecessor that signed a newer cut still requires its own certificate.
 - Devices ask each other where they stand on p2p channel 14: a question, and
   an answer with the newest block and the newest certificate. The active
   device uses it to confirm a successor is current. The active device also
   announces on it where its consensus listener is reached; see
-  [Finding the active device](#finding-the-active-device). A message is at most
-  `MAX_TERM_CERTIFICATE_BYTES` plus 256 bytes for the rest of a status, and
-  a longer one is dropped before it is parsed; a device holds and sends only
-  certificates that verify.
+  [Finding the active device](#finding-the-active-device).
+  Classical messages are limited to `MAX_TERM_CERTIFICATE_BYTES` plus
+  the status envelope. Larger messages must carry a query or status with
+  bounded account or hybrid evidence. The receiver checks the envelope
+  and certificate before decoding evidence and retains only the cut needed
+  to confirm a handover. The transport still shares a frame limit across
+  channels, sized for committee evidence.
 - A backup that holds a certificate refuses a finalized block above the cut
   in a lower term: such a block comes from a device that was replaced. The
   node stops with `TermRefusal::LowerTerm` before the block reaches

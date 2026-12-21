@@ -1990,6 +1990,9 @@ pub async fn run_node_with_options(
     }
     if let Some(certificate) = &term_record.certificate {
         certificate.publish_term_certificate(&node_state);
+        if let Some(evidence) = term_record.cut_evidence.as_deref() {
+            node_state.set_term_evidence(evidence.clone());
+        }
         if let Some(seat) = &seat {
             *seat.view.certificate.write() = Some(certificate.clone());
         }
@@ -2314,7 +2317,23 @@ pub async fn run_node_with_options(
             rate: term_rate,
             timeout: crate::term::Herald::TIMEOUT,
         });
+        let cut_proofs = home_genesis.as_ref().map(|_| {
+            let history = history.clone();
+            let epochs = light_block_index.clone();
+            vera_jsonrpc::VeraApiImpl::new(Arc::new(node_state.clone()), None)
+                .with_index_and_modules(block_index.clone(), modules.clone())
+                .with_native_modules(native_databases.clone(), modules.clone())
+                .with_light_block_index(light_block_index.clone())
+                .with_light_block_lookup(Arc::new(move |height| {
+                    history
+                        .certified_light_block(height, &epochs)
+                        .map_err(|error| {
+                            crate::history::rpc_error(&error, vera_jsonrpc::RpcError::Internal)
+                        })
+                }))
+        });
         let parts = crate::term::Parts {
+            cut_proofs,
             seat,
             record: term_record,
             data_dir: config.data_dir.clone(),

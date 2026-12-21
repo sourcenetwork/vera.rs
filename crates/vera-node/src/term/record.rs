@@ -22,6 +22,8 @@ const PENDING: &str = "term.pending";
 pub(crate) struct TermRecord {
     /// The newest certificate this device verified against its own state.
     pub certificate: Option<Authorization>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_evidence: Option<Box<vera_permission::TermEvidence>>,
     /// The newest hybrid device-approved term ever accepted. Account recovery
     /// does not restore the authority of classical device approvals.
     #[serde(default)]
@@ -159,6 +161,7 @@ impl TermRecord {
                     .is_none()
                     .then_some(certificate.change().term),
             ),
+            cut_evidence: None,
             certificate: Some(certificate),
             handed_over: None,
             taking_over: None,
@@ -280,6 +283,7 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
+            cut_evidence: None,
             certificate: Some(Authorization::Classical(TermCertificate::by_operators(
                 change(2),
                 Vec::new(),

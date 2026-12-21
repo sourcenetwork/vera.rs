@@ -144,6 +144,7 @@ impl ProofClient {
     pub(crate) fn hold_certified(
         &self,
         certificate: crate::term::CertifiedTerm,
+        listed: Option<term::Listed>,
     ) -> eyre::Result<()> {
         #[cfg(feature = "post-quantum")]
         {
@@ -152,7 +153,7 @@ impl ProofClient {
             tracked.check_change(&certificate)?;
             // Keep the observation stable through installation. The followed
             // schedule takes the same lock before updating its term.
-            let devices = self.devices.read();
+            let mut devices = self.devices.write();
             if let Some(held) = devices
                 .as_ref()
                 .filter(|held| held.height >= certificate.change().cut.height)
@@ -186,9 +187,16 @@ impl ProofClient {
                 _ => self.hold_term(certificate.change())?,
             }
             tracked.record(certificate);
+            if let Some(listed) = listed
+                && devices
+                    .as_ref()
+                    .is_none_or(|held| (listed.term, listed.height) >= (held.term, held.height))
+            {
+                *devices = Some(listed);
+            }
         }
         #[cfg(not(feature = "post-quantum"))]
-        let _ = certificate;
+        let _ = (certificate, listed);
         Ok(())
     }
 
@@ -333,17 +341,17 @@ impl ProofClient {
         if let Some(terms) = self.finality.home_terms() {
             let known = self.certified.read().certified_term();
             let scheduled = terms.newest().map_or(0, |change| change.term);
-            if (result.is_err() || scheduled > known)
+            if result.is_err()
                 && let Ok((block, Some(signer))) = self.finality.raw_signed(light)
                 && signer.term > known
                 && signer.term >= scheduled
             {
-                let certificate = self.verify_term(signer.term, signer.height).await?;
+                let (certificate, listed) = self.verify_term(signer.term, signer.height).await?;
                 let change = certificate.change();
                 terms
                     .holding(change)
                     .verify_revision(&block, &signer, light)?;
-                self.hold_certified(certificate)?;
+                self.hold_certified(certificate, listed)?;
                 result = verify(&self.finality);
             }
         }
@@ -651,4 +659,82 @@ pub(crate) fn revision_state(light: &LightBlock) -> eyre::Result<SyncState> {
 
 pub(crate) fn decode_trusted_key(trusted_key_hex: &str) -> eyre::Result<ConsensusPublicKey> {
     vera_domain::decode_consensus_key(trusted_key_hex).wrap_err("invalid trusted consensus key")
+}
+
+#[cfg(all(test, feature = "post-quantum", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::term::CertifiedTerm;
+    use vera_domain::{TermCertificate, TermChange, TermCut, TermError, testing::TestDeployment};
+    use vera_modules::vera::devices::{DeviceEntry, DeviceRecords};
+
+    #[test]
+    fn successor_device_observation_vetoes_a_later_handoff() {
+        let deployment = TestDeployment::new(63);
+        for hybrid in [false, true] {
+            let client = ProofClient::new("http://127.0.0.1:1", deployment.key()).unwrap();
+            let mut first = TermChange {
+                genesis_id: B256::repeat_byte(3),
+                term: 1,
+                holder: B256::ZERO,
+                cut: TermCut {
+                    height: 4,
+                    block: B256::repeat_byte(4),
+                },
+            };
+            let device = vera_domain::DeviceApproval::sign(&[1; 32], &first).device;
+            first.holder = device;
+            let mut records = DeviceRecords::default();
+            records.devices = vec![DeviceEntry {
+                device,
+                admission: 1,
+                admitted: 0,
+                removed: Some(6),
+            }]
+            .try_into()
+            .unwrap();
+            let listed = term::Listed {
+                records,
+                term: 1,
+                height: 6,
+            };
+            let first_certificate = if hybrid {
+                CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                    change: first,
+                    devices: vec![],
+                }))
+            } else {
+                CertifiedTerm::from(TermCertificate::by_operators(first, vec![]))
+            };
+            client
+                .hold_certified(first_certificate, Some(listed))
+                .unwrap();
+            let second = TermChange {
+                term: 2,
+                cut: TermCut {
+                    height: 5,
+                    block: B256::repeat_byte(5),
+                },
+                ..first
+            };
+            let second_certificate = if hybrid {
+                CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                    change: second,
+                    devices: vec![],
+                }))
+            } else {
+                TermCertificate::by_devices(
+                    second,
+                    vec![vera_domain::DeviceApproval::sign(&[1; 32], &second)],
+                )
+                .into()
+            };
+            let error = client.hold_certified(second_certificate, None).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<TermError>(),
+                Some(&TermError::Holder(device))
+            );
+            assert_eq!(client.certified.read().certified_term(), 1);
+        }
+    }
 }

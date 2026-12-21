@@ -247,19 +247,16 @@ impl VeraModule {
             if last < finality.known_epoch {
                 let prefix = super::committee_prefix(deployment);
                 let retained = super::committee_key(deployment, last);
-                loop {
-                    let obsolete: Vec<_> = self
-                        .store
-                        .prefix_iter_after(&prefix, Some(&retained))
-                        .take(64)
-                        .map(|(key, _)| key.to_vec())
-                        .collect();
-                    if obsolete.is_empty() {
-                        break;
-                    }
-                    for key in obsolete {
-                        self.store.delete(&key);
-                    }
+                // Keep rollback work bounded. Further obsolete entries are
+                // inaccessible above known_epoch and cleared as it advances.
+                let obsolete: Vec<_> = self
+                    .store
+                    .prefix_iter_after(&prefix, Some(&retained))
+                    .take(64)
+                    .map(|(key, _)| key.to_vec())
+                    .collect();
+                for key in obsolete {
+                    self.store.delete(&key);
                 }
                 finality.known_epoch = last;
             }

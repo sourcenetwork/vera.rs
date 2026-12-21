@@ -88,7 +88,7 @@ impl VeraClient {
                 POLICY_SNAPSHOT_RESPONSE_BYTES,
             )
             .await?;
-        response.verify(policy, minimum_height, trusted)?;
+        response.verify(policy, minimum_height, &self.holder_checked(trusted))?;
         Ok(response)
     }
 
@@ -156,7 +156,8 @@ impl VeraClient {
         loop {
             match self.read_receipt(submission, trusted).await {
                 Ok(Some(response)) => {
-                    let receipt = response.verify_with_finality(submission, trusted)?;
+                    let receipt =
+                        response.verify_with_finality(submission, &self.holder_checked(trusted))?;
                     if let Some(refusal) = &receipt.refusal {
                         return Err(AnchoringError::Refused(refusal.clone()).into());
                     }

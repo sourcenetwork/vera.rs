@@ -63,16 +63,18 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_701;
     let dealt = short_epochs::deployment(chain_id, 301);
-    let [first, second] = pair(
+    let [first, mut second] = pair(
         [directories[0].path(), directories[1].path()],
         &dealt,
         WINDOW,
     );
+    second.backup.rpc_listen = Some("127.0.0.1:0".parse().unwrap());
     let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
     let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
     let signer = BlsSigner::new(101u64.into(), chain_id).unwrap();
     let before = finalize_a_write(&laptop, &signer);
 
+    let predecessor = support::HomeTrust::of(&phone);
     let change = hand_over(&laptop, &second.key.public_key());
     for node in [&laptop, &phone] {
         assert_eq!(block_on(node.term_approvals_required(&change)).unwrap(), 2);
@@ -91,13 +93,29 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
             .is_empty()
     );
     assert_eq!(laptop.term_certificate(), Some(certificate.clone()));
-    assert_eq!(phone.term_certificate(), Some(certificate));
+    assert_eq!(phone.term_certificate(), Some(certificate.clone()));
 
     let after = finalize_a_write(&phone, &signer);
     for written in [before, after] {
         await_certified_receipt(&laptop, written);
     }
     assert_eq!(block(&laptop, change.cut.height + 1).term, 1);
+    let client =
+        vera_client::VeraClient::new_direct(format!("http://{}", phone.rpc_addr().unwrap()))
+            .unwrap();
+    let revision = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(client.verify_term_certificate_with_trust(
+            &certificate,
+            &change.genesis_id,
+            change.cut.height + 1,
+            &predecessor,
+        ))
+        .unwrap();
+    assert!(revision > change.cut.height);
+    assert_eq!(client.held_term(), Some(change));
     block_on(laptop.stop()).unwrap();
     block_on(phone.stop()).unwrap();
 }

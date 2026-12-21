@@ -13,6 +13,47 @@ use super::{
 };
 
 impl VeraApiImpl {
+    /// Capture both authorization proofs before the new holder starts writing.
+    pub async fn capture_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+    ) -> RpcResult<vera_permission::TermEvidence> {
+        use vera_modules::vera::{administration, devices};
+        let (revision, (policy, devices), _permit) = self
+            .capture_revision(
+                cut.height,
+                Some(cut),
+                "term evidence deadline exceeded",
+                |databases, root| {
+                    Box::pin(async move {
+                        let policy = vera_backend::native::record_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            administration::STATE_KEY,
+                        )
+                        .await?;
+                        let devices = vera_backend::native::prefix_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            devices::DEVICE_RECORDS_PREFIX,
+                        )
+                        .await?;
+                        Ok((policy, devices))
+                    })
+                },
+            )
+            .await?;
+        encoded_size(&policy, vera_permission::RECORD_PROOF_BYTES).map_err(request_error)?;
+        encoded_size(&devices, vera_permission::RECORD_PROOF_BYTES).map_err(request_error)?;
+        Ok(vera_permission::TermEvidence {
+            revision,
+            policy,
+            devices,
+        })
+    }
+
     pub(super) async fn current_record_proof(
         &self,
         module: ModuleId,

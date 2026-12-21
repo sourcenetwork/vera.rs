@@ -146,7 +146,8 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             let revision = certify_home(&cut, &namespace, 0, &creator.voter);
             let change = TermChange {
                 genesis_id: genesis.0,
-                term: 1,
+                // A conflicting vote reserved term 1 without installing a holder.
+                term: 2,
                 holder: B256::from_slice(backup.identity.as_ref()),
                 cut: TermCut {
                     height: 4,
@@ -173,7 +174,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                         .unwrap(),
                 },
             };
-            let mut boundary = deployment.block(6, cut.id().0, 1, root);
+            let mut boundary = deployment.block(6, cut.id().0, change.term, root);
             boundary.context.round = Round::new(Epoch::new(1), View::new(6));
             boundary.context.leader = backup.identity.clone();
             let record = native::record_proof_at(db, root, ModuleId::Vera, &key)
@@ -185,6 +186,41 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                 NZU64!(4),
             )
             .with_home_terms(HomeTerms::new(creator.identity.clone()));
+            // A restore may have loaded only the predecessor even though
+            // the boundary proof reached disk before the handoff.
+            {
+                use vera_client::administration::{Mldsa65EvidenceStore, Mldsa65LiveFinality};
+                let mut last = deployment.block(7, cut.id().0, 0, root);
+                last.context.round = Round::new(Epoch::new(1), View::new(7));
+                last.context.leader = creator.identity.clone();
+                let bytes = serde_json::to_vec(&evidence(
+                    &certify_home(&last, &namespace, 0, &creator.voter),
+                    &record,
+                ))
+                .unwrap();
+                for hash in [last.id().0, B256::ZERO] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let store = Mldsa65EvidenceStore::new(dir.path());
+                    store.store_successor_under(&trust, 2, &bytes).unwrap();
+                    let live = Mldsa65LiveFinality::new(
+                        trust.clone(),
+                        Arc::new(vera_client::VeraClient::new("http://127.0.0.1:1")),
+                        store.clone(),
+                    );
+                    live.hold_term(TermChange {
+                        cut: TermCut {
+                            height: 7,
+                            block: hash,
+                        },
+                        ..change
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        store.archived_evidence(1, 2).unwrap().is_some(),
+                        hash == last.id().0
+                    );
+                }
+            }
             let (node, headers) = Node::new();
             let schedule = Arc::new(FollowedSchedule::new(trust.clone(), node.clone()));
             let method = "vera_getHybridTermCertificate";
@@ -196,7 +232,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             node.answer(committee, &valid);
             assert!(schedule.refresh_through(2).await.is_err());
             let mut skipped = boundary.clone();
-            skipped.term = 2;
+            skipped.term = change.term + 1;
             node.answer(
                 committee,
                 evidence(
@@ -206,7 +242,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             );
             node.asked.lock().clear();
             assert!(schedule.refresh_through(2).await.is_err());
-            assert_eq!(*node.asked.lock(), [committee]);
+            assert_eq!(*node.asked.lock(), [committee, method]);
             node.answer(committee, &valid);
 
             let mut invalid = proof.clone();
@@ -305,7 +341,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             // A new client sees only a header from a far later successor epoch.
             for epoch in 3..=HEAD_EPOCH {
                 let height = epoch * 4 - 1;
-                let mut boundary = deployment.block(height, cut.id().0, 1, root);
+                let mut boundary = deployment.block(height, cut.id().0, change.term, root);
                 boundary.context.round = Round::new(Epoch::new(epoch - 1), View::new(height));
                 boundary.context.leader = backup.identity.clone();
                 let record = native::record_proof_at(
@@ -334,7 +370,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             )
             .unwrap();
             let head_height = HEAD_EPOCH * 4;
-            let mut head = deployment.block(head_height, boundary.id().0, 1, root);
+            let mut head = deployment.block(head_height, boundary.id().0, change.term, root);
             head.context.round = Round::new(Epoch::new(HEAD_EPOCH), View::new(head_height));
             head.context.leader = backup.identity.clone();
             head.timestamp = unix_now();
@@ -428,11 +464,6 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             );
             classical_node.answer("vera_getTermCertificate", operator_certificate);
             let cut_light = certify_home(&cut, &namespace, 0, &creator.voter);
-            classical_node.answer_for(
-                "vera_getLightBlock",
-                serde_json::json!([change.cut.height]),
-                certify_home(&cut, &namespace, 1, &backup.voter),
-            );
             let administration_proof = native::record_proof_at(
                 db,
                 root,
@@ -441,19 +472,16 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             )
             .await
             .unwrap();
-            classical_node.serve_record(&cut_light, &administration_proof);
+            let prefix = vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
+            let device_proof = native::prefix_proof_at(db, root, ModuleId::Vera, prefix)
+                .await
+                .unwrap();
             classical_node.answer(
-                "vera_getCurrentPrefixProof",
-                vera_permission::PrefixResponse {
-                    revision: cut_light.clone(),
-                    prefix: native::prefix_proof_at(
-                        db,
-                        root,
-                        ModuleId::Vera,
-                        vera_modules::vera::devices::DEVICE_RECORDS_PREFIX,
-                    )
-                    .await
-                    .unwrap(),
+                "vera_getTermEvidence",
+                vera_permission::TermEvidence {
+                    revision: certify_home(&cut, &namespace, 1, &backup.voter),
+                    policy: administration_proof.clone(),
+                    devices: device_proof.clone(),
                 },
             );
             let mut successor_head = deployment.block(5, cut.id().0, change.term, root);
@@ -466,10 +494,21 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     .await
                     .is_err()
             );
-            classical_node.answer_for(
-                "vera_getLightBlock",
-                serde_json::json!([change.cut.height]),
-                cut_light,
+            classical_node.answer(
+                "vera_getTermEvidence",
+                vera_permission::TermEvidence {
+                    revision: cut_light.clone(),
+                    policy: administration_proof.clone(),
+                    devices: device_proof.clone(),
+                },
+            );
+            classical_node.serve_record(&cut_light, &administration_proof);
+            classical_node.answer(
+                "vera_getCurrentPrefixProof",
+                vera_permission::PrefixResponse {
+                    revision: cut_light.clone(),
+                    prefix: device_proof.clone(),
+                },
             );
             // The authenticated cut alone does not meet the successor's freshness floor.
             assert!(
@@ -478,14 +517,105 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     .await
                     .is_err()
             );
-            let prefix = vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
-            classical_node.answer_for(
+            classical_node.answer(
                 "vera_getCurrentPrefixProof",
-                serde_json::json!([
+                vera_permission::PrefixResponse {
+                    revision: successor_light.clone(),
+                    prefix: device_proof,
+                },
+            );
+            // A fresh device list alone cannot stand in for a fresh operator policy.
+            assert!(
+                classical
+                    .verify_finalized_block(&successor_light)
+                    .await
+                    .is_err()
+            );
+
+            // The operator who signed the cut certificate may have been rotated out
+            // by the current successor state.
+            let rotated_set = NativeStateSet::init(
+                context.child("rotated"),
+                native::state_config("rotated", CacheRef::new(NZU16!(4084), NZUsize!(64))),
+                None,
+            )
+            .await;
+            let mut rotated = administration.clone();
+            let new_operator = k256::ecdsa::SigningKey::from_slice(&[52; 32]).unwrap();
+            rotated.policy.keys = vec![hex::encode(new_operator.verifying_key().to_sec1_bytes())];
+            rotated_set
+                .apply(
+                    native::prepare(
+                        rotated_set.new_batches().await,
+                        [
+                            vec![],
+                            vec![],
+                            vec![(
+                                vera_modules::vera::administration::STATE_KEY.to_vec(),
+                                Some(borsh::to_vec(&rotated).unwrap()),
+                            )],
+                            vec![],
+                        ],
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .await;
+            let (pa, pb, pv, pn) = futures::join!(
+                rotated_set.0.read(),
+                rotated_set.1.read(),
+                rotated_set.2.read(),
+                rotated_set.3.read()
+            );
+            let rotated_db = [&*pa, &*pb, &*pv, &*pn];
+            let rotated_root = vera_modules::module_state::combine_module_roots(&[
+                pa.root().0,
+                pb.root().0,
+                pv.root().0,
+                pn.root().0,
+            ]);
+            let mut rotated_head = successor_head.clone();
+            rotated_head.module_state_root = rotated_root;
+            let rotated_light = certify_home(&rotated_head, &namespace, 1, &backup.voter);
+            classical_node.serve_record(
+                &rotated_light,
+                &native::record_proof_at(
+                    rotated_db,
+                    rotated_root,
                     ModuleId::Vera,
-                    format!("0x{}", hex::encode(prefix)),
-                    successor_head.height
-                ]),
+                    vera_modules::vera::administration::STATE_KEY,
+                )
+                .await
+                .unwrap(),
+            );
+            classical_node.answer(
+                "vera_getCurrentPrefixProof",
+                vera_permission::PrefixResponse {
+                    revision: rotated_light.clone(),
+                    prefix: native::prefix_proof_at(
+                        rotated_db,
+                        rotated_root,
+                        ModuleId::Vera,
+                        prefix,
+                    )
+                    .await
+                    .unwrap(),
+                },
+            );
+            assert!(matches!(
+                classical
+                    .verify_finalized_block(&rotated_light)
+                    .await
+                    .unwrap_err()
+                    .downcast_ref::<vera_domain::TermError>(),
+                Some(vera_domain::TermError::Signature(_))
+            ));
+
+            // A real successor serves historical evidence only through the term
+            // evidence method; current proofs always name its latest block.
+            classical_node.serve_record(&successor_light, &administration_proof);
+            classical_node.answer(
+                "vera_getCurrentPrefixProof",
                 vera_permission::PrefixResponse {
                     revision: successor_light.clone(),
                     prefix: native::prefix_proof_at(db, root, ModuleId::Vera, prefix)

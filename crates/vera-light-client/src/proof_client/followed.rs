@@ -221,7 +221,7 @@ impl FollowedSchedule {
         else {
             return Err(error);
         };
-        if certified.checked_add(1) != Some(*term) {
+        if term <= certified {
             return Err(error);
         }
         // Only the latest certificate is served. Never infer an intermediate
@@ -282,7 +282,9 @@ impl FollowedSchedule {
         let predecessor = {
             let schedule = self.schedule.read();
             let previous = schedule.home_terms().newest().map_or(0, |held| held.term);
-            if previous.checked_add(1) != Some(change.term) {
+            // A refused vote can consume a term number. The certified cut
+            // below must still belong to a known predecessor.
+            if change.term <= previous {
                 return Err(error);
             }
             let Ok((block, Some(signer))) =
@@ -337,12 +339,18 @@ impl FollowedSchedule {
         let (block, device_trust) = if let Ok(block) = before {
             (block, &predecessor)
         } else {
+            // Allow a second refresh window for the fresh roster beyond the cut.
+            let mut remaining = 2 * MAX_STEPS;
             loop {
                 match verified_home_revision(&candidate, &response.revision) {
                     Ok(block) => break (block, &candidate),
                     Err(LightBlockError::UntrustedFinalityEpoch(target))
                         if target > candidate.latest_epoch() =>
                     {
+                        if remaining == 0 {
+                            return Err(error);
+                        }
+                        remaining -= 1;
                         let next = candidate.latest_epoch() + 1;
                         let evidence = self.evidence(next).await?;
                         let successor = verify_mldsa65_successor(&evidence, &candidate, next)

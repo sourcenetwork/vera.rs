@@ -17,6 +17,8 @@ pub struct NodeState {
     inner: Arc<NodeStateInner>,
 }
 
+use vera_permission::TermEvidence;
+
 #[derive(Debug)]
 struct NodeStateInner {
     chain_id: u64,
@@ -35,6 +37,7 @@ struct NodeStateInner {
     light_lookups: Arc<tokio::sync::Semaphore>,
     proof_progress: tokio::sync::watch::Sender<()>,
     term_certificate: RwLock<Option<PublishedTermCertificate>>,
+    term_evidence: RwLock<Option<Arc<TermEvidence>>>,
     transport: RwLock<Option<crate::TransportSource>>,
 }
 
@@ -67,6 +70,15 @@ fn acquire(
 }
 
 impl NodeState {
+    /// Publish the evidence persisted with the accepted handoff.
+    pub fn set_term_evidence(&self, evidence: TermEvidence) {
+        *self.inner.term_evidence.write() = Some(Arc::new(evidence));
+    }
+
+    pub(crate) fn term_evidence(&self) -> Option<Arc<TermEvidence>> {
+        self.inner.term_evidence.read().clone()
+    }
+
     /// Create node state with the startup configuration, not a live membership roster.
     #[must_use]
     pub fn new(chain_id: u64, validator_index: u32, validator_count: u32) -> Self {
@@ -88,6 +100,7 @@ impl NodeState {
                 light_lookups: Arc::new(tokio::sync::Semaphore::new(8)),
                 proof_progress: tokio::sync::watch::channel(()).0,
                 term_certificate: RwLock::new(None),
+                term_evidence: RwLock::new(None),
                 transport: RwLock::new(None),
             }),
         }

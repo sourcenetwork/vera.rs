@@ -81,6 +81,7 @@ pub(crate) struct Parts<S, R> {
     #[cfg(feature = "post-quantum")]
     pub finality: Arc<crate::validator_transport::TransportFinality>,
     pub status: NodeState,
+    pub cut_proofs: Option<vera_jsonrpc::VeraApiImpl>,
     pub network: (S, R),
     /// What a wake check dials the other devices with.
     pub probe: Option<Probe>,
@@ -118,6 +119,7 @@ struct Actor<S, R> {
     #[cfg(feature = "post-quantum")]
     finality: Arc<crate::validator_transport::TransportFinality>,
     status: NodeState,
+    cut_proofs: Option<vera_jsonrpc::VeraApiImpl>,
     sender: S,
     receiver: R,
     probe: Option<Probe>,
@@ -139,8 +141,6 @@ struct Actor<S, R> {
     announced: u64,
     gate: WakeGate,
     refused: tokio::sync::mpsc::UnboundedSender<TermRefusal>,
-    /// The newest answer of each device.
-    heard: HashMap<PublicKey, Status>,
     /// Whether this device holds a proposal back while it asks the others.
     /// The background check of a device that proposes does not.
     asking: bool,
@@ -197,6 +197,7 @@ where
         #[cfg(feature = "post-quantum")]
         finality: parts.finality,
         status: parts.status,
+        cut_proofs: parts.cut_proofs,
         sender: parts.network.0,
         receiver: parts.network.1,
         probe: parts.probe,
@@ -209,7 +210,6 @@ where
         announced: 0,
         gate: parts.gate,
         refused: parts.refused,
-        heard: HashMap::new(),
         asking: false,
         yielded: None,
     };
@@ -249,7 +249,7 @@ where
                 None => return,
             },
             message = actor.receiver.recv() => match message {
-                Ok((peer, bytes)) => actor.hear(peer, bytes.as_ref()),
+                Ok((peer, bytes)) => { actor.hear(peer, bytes.as_ref()); },
                 Err(_) => return,
             },
             _ = async {
@@ -395,7 +395,7 @@ where
         }
     }
 
-    fn hear(&mut self, peer: PublicKey, bytes: &[u8]) {
+    fn hear(&mut self, peer: PublicKey, bytes: &[u8]) -> Option<TermCut> {
         if self.herald.is_some() {
             self.connected
                 .insert(peer.clone(), tokio::time::Instant::now());
@@ -414,7 +414,7 @@ where
                     && let Some(certificate) = asking.certificate.clone()
                     && self.learn(certificate)
                 {
-                    return;
+                    return None;
                 }
                 if let Some(height) = handover_hint_height(
                     self.backup,
@@ -432,7 +432,10 @@ where
             Some(Message::Status(status)) => {
                 self.judge(&peer, &status);
                 self.notice(&status);
-                self.heard.insert(peer, status);
+                return Some(TermCut {
+                    height: status.height,
+                    block: status.block,
+                });
             }
             Some(Message::WitnessQuery { challenge }) => {
                 if !self.backup
@@ -504,6 +507,7 @@ where
             Some(Message::Active(announcement)) => self.heed(peer, &announcement),
             Some(Message::HolderHeadQuery { .. } | Message::Blocks { .. }) | None => {}
         }
+        None
     }
 
     /// Note that this device answered `peer`, which asked with `asking`, and
@@ -706,7 +710,6 @@ where
     /// Whether `device` reports `cut` as its newest block before `wait` runs out.
     async fn confirmed(&mut self, device: &PublicKey, cut: &TermCut, wait: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + wait;
-        self.heard.remove(device);
         loop {
             let _ = self.sender.send(
                 Recipients::One(device.clone()),
@@ -721,10 +724,9 @@ where
                 }
                 match tokio::time::timeout(next_query - now, self.receiver.recv()).await {
                     Ok(Ok((peer, bytes))) => {
-                        self.hear(peer, bytes.as_ref());
-                        if self.heard.get(device).is_some_and(|status| {
-                            status.height == cut.height && status.block == cut.block
-                        }) {
+                        let successor = &peer == device;
+                        let reported = self.hear(peer, bytes.as_ref());
+                        if successor && reported.as_ref() == Some(cut) {
                             return true;
                         }
                     }
@@ -856,6 +858,14 @@ where
                 // Retain the change even if seating later abandons this takeover.
                 record.vote_recorded &= record.approved == Some(change);
                 record.approved = Some(change);
+                record.cut_evidence = match (&self.cut_proofs, certificate.classical()) {
+                    (Some(api), Some(_)) => Some(Box::new(
+                        api.capture_term_evidence(change.cut)
+                            .await
+                            .map_err(|error| TermRefusal::Policy(error.to_string()))?,
+                    )),
+                    _ => None,
+                };
                 record.taking_over = Some(certificate);
                 record.hybrid_term = record.hybrid_term();
                 record.store(&self.data_dir)?;
@@ -1028,7 +1038,7 @@ where
             tokio::select! {
                 answers = &mut asked => break answers,
                 message = self.receiver.recv() => match message {
-                    Ok((peer, bytes)) => self.hear(peer, bytes.as_ref()),
+                    Ok((peer, bytes)) => { self.hear(peer, bytes.as_ref()); },
                     Err(_) => break asked.await,
                 },
             }

@@ -433,3 +433,47 @@ fn a_home_relearns_committees_after_a_cut_and_refuses_a_regressing_cut() {
         7
     );
 }
+
+#[test]
+fn rollback_bounds_cleanup_without_reactivating_sparse_committees() {
+    let first = home(&[1, 2]);
+    let deployment = keyless_id(&first);
+    let mut module = VeraModule::new();
+    module.register_deployment(&keyless(&first), 1).unwrap();
+    for epoch in 1..=66 {
+        let next = committee(
+            epoch,
+            CommitteeScheme::HomeMlDsa65,
+            &[1, 2, epoch as u8 + 2],
+        );
+        module.record_committee(&deployment, &next).unwrap();
+    }
+    module
+        .record_term(
+            &context(2),
+            &deployment,
+            &VerifiedTerm {
+                term: 2,
+                holder: B256::repeat_byte(2),
+                cut_height: 3,
+                cut_block: B256::repeat_byte(8),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        module
+            .store
+            .prefix_scan(&committee_prefix(&deployment))
+            .len(),
+        3
+    );
+    for epoch in 1..=66 {
+        let unchanged = PublishedCheckpoint {
+            epoch,
+            ..first.clone()
+        };
+        module.record_committee(&deployment, &unchanged).unwrap();
+        let registered = module.registered_deployment(&deployment).unwrap();
+        assert_eq!(module.committee_at(&registered, epoch), Ok(unchanged));
+    }
+}

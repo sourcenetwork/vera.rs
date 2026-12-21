@@ -96,6 +96,86 @@ impl Status {
     }
 }
 
+// Decode the small envelope and certificate before allocating the cut evidence.
+// The normal internally tagged message and untagged authorization buffer
+// their contents before selecting a variant.
+#[cfg(feature = "post-quantum")]
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StandingKind {
+    Query,
+    Status,
+}
+
+#[cfg(feature = "post-quantum")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceStatus<'a> {
+    kind: StandingKind,
+    height: u64,
+    block: B256,
+    #[serde(borrow)]
+    certificate: &'a serde_json::value::RawValue,
+    waiting: bool,
+}
+
+#[cfg(feature = "post-quantum")]
+#[derive(Deserialize)]
+struct EvidenceAuthorization<'a> {
+    #[serde(borrow)]
+    certificate: &'a serde_json::value::RawValue,
+    #[serde(rename = "evidence")]
+    _evidence: serde::de::IgnoredAny,
+}
+
+#[cfg(feature = "post-quantum")]
+impl EvidenceStatus<'_> {
+    fn decode(bytes: &[u8]) -> Option<Message> {
+        use super::{AccountTermAuthorization, HybridTermAuthorization};
+        use vera_domain::{
+            HybridTermCertificate, MAX_HYBRID_TERM_CERTIFICATE_BYTES, TermCertificate,
+        };
+
+        let envelope: EvidenceStatus<'_> = serde_json::from_slice(bytes).ok()?;
+        let authorization = envelope.certificate.get();
+        let evidence: EvidenceAuthorization<'_> = serde_json::from_str(authorization).ok()?;
+        let certificate = evidence.certificate.get();
+        let account = if certificate.len() <= MAX_TERM_CERTIFICATE_BYTES
+            && serde_json::from_str::<TermCertificate>(certificate).is_ok()
+        {
+            serde_json::from_str::<AccountTermAuthorization>(authorization)
+                .ok()
+                .map(Authorization::from)
+        } else {
+            None
+        };
+        let authorization = match account {
+            Some(account) => account,
+            None => {
+                if certificate.len() > MAX_HYBRID_TERM_CERTIFICATE_BYTES
+                    || serde_json::from_str::<HybridTermCertificate>(certificate).is_err()
+                {
+                    return None;
+                }
+                let mut hybrid: HybridTermAuthorization =
+                    serde_json::from_str(authorization).ok()?;
+                hybrid.rpc = None;
+                hybrid.into()
+            }
+        };
+        let status = Status {
+            height: envelope.height,
+            block: envelope.block,
+            certificate: Some(authorization),
+            waiting: envelope.waiting,
+        };
+        Some(match envelope.kind {
+            StandingKind::Query => Message::Query(status),
+            StandingKind::Status => Message::Status(status),
+        })
+    }
+}
+
 impl Message {
     pub(crate) fn encode(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("term messages serialize")
@@ -104,6 +184,10 @@ impl Message {
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_BYTES {
             return None;
+        }
+        #[cfg(feature = "post-quantum")]
+        if bytes.len() > CLASSICAL_MAX_BYTES {
+            return EvidenceStatus::decode(bytes);
         }
         let mut message = serde_json::from_slice(bytes).ok()?;
         if let Self::Query(status) | Self::Status(status) = &mut message {
@@ -114,15 +198,7 @@ impl Message {
             #[cfg(not(feature = "post-quantum"))]
             let _ = status;
         }
-        if bytes.len() <= CLASSICAL_MAX_BYTES {
-            return Some(message);
-        }
-        #[cfg(feature = "post-quantum")]
-        if matches!(&message, Self::Query(status) | Self::Status(status) if matches!(status.certificate, Some(Authorization::Account(_) | Authorization::Hybrid(_))))
-        {
-            return Some(message);
-        }
-        None
+        Some(message)
     }
 }
 
@@ -207,6 +283,65 @@ mod tests {
             assert!(bytes.len() > crate::MAX_MESSAGE_SIZE as usize);
             assert_eq!(Message::decode(&bytes), Some(message));
         }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn account_status_with_large_cut_evidence_round_trips() {
+        let change = TermChange {
+            genesis_id: B256::repeat_byte(1),
+            term: 2,
+            holder: B256::repeat_byte(3),
+            cut: TermCut {
+                height: 9,
+                block: B256::repeat_byte(4),
+            },
+        };
+        let Authorization::Hybrid(hybrid) = super::super::authorization::hybrid_fixture(change)
+        else {
+            unreachable!()
+        };
+        let mut evidence = hybrid.evidence;
+        evidence.devices.proof = vec![7; CLASSICAL_MAX_BYTES].into();
+        let account = super::super::AccountTermAuthorization {
+            certificate: vera_domain::TermCertificate {
+                change,
+                approvals: Vec::new(),
+                devices: Vec::new(),
+            },
+            evidence,
+        };
+        let message = Message::Status(Status {
+            height: 12,
+            block: B256::repeat_byte(5),
+            certificate: Some(account.into()),
+            waiting: true,
+        });
+        let bytes = message.encode();
+        assert!(bytes.len() > CLASSICAL_MAX_BYTES);
+        assert_eq!(Message::decode(&bytes), Some(message));
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn oversized_messages_require_a_bounded_certificate_and_cut_evidence() {
+        let oversized = "00".repeat(CLASSICAL_MAX_BYTES);
+        let status = Status {
+            height: 1,
+            block: B256::ZERO,
+            certificate: None,
+            waiting: false,
+        };
+        let mut padded = Message::Status(status).encode();
+        padded.resize(CLASSICAL_MAX_BYTES + 1, b' ');
+        assert!(Message::decode(&padded).is_none());
+        let ancestry = serde_json::json!({ "kind": "ancestry", "heights": [oversized] });
+        assert!(Message::decode(&serde_json::to_vec(&ancestry).unwrap()).is_none());
+        let alleged_status = serde_json::json!({
+            "kind": "query", "height": 1, "block": B256::ZERO, "waiting": true,
+            "certificate": { "certificate": oversized, "evidence": {} }
+        });
+        assert!(Message::decode(&serde_json::to_vec(&alleged_status).unwrap()).is_none());
     }
 
     #[test]

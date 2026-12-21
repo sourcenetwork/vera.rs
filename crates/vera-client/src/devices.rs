@@ -133,6 +133,26 @@ impl DeviceList {
             hybrid_only: self.hybrid_only,
         }
     }
+
+    pub(crate) fn from_evidence(
+        evidence: &vera_permission::current::PrefixEvidence,
+        block: &vera_domain::Block,
+    ) -> Result<Self, ClientError> {
+        let records = DeviceRecords::decode_records(
+            evidence
+                .entries
+                .iter()
+                .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
+        )
+        .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
+        Ok(Self {
+            revision: block.height,
+            timestamp: block.timestamp,
+            term: block.term,
+            hybrid_only: records.hybrid_only(),
+            devices: records.devices,
+        })
+    }
 }
 
 impl VeraClient {
@@ -177,23 +197,10 @@ impl VeraClient {
                 RECORD_PROOF_BYTES,
             )
             .await?;
-        let records = DeviceRecords::decode_records(
-            evidence
-                .entries
-                .iter()
-                .map(|entry| (entry.key.as_slice(), entry.value.as_ref())),
-        )
-        .map_err(|_| ClientError::InvalidResponse("invalid device record"))?;
         let block = self
             .holder_checked(trusted)
             .finalized_block(&response.revision)?;
-        let listed = DeviceList {
-            revision: block.height,
-            timestamp: block.timestamp,
-            term: block.term,
-            hybrid_only: records.hybrid_only(),
-            devices: records.devices,
-        };
+        let listed = DeviceList::from_evidence(&evidence, &block)?;
         #[cfg(feature = "post-quantum")]
         {
             self.held_term.observe_devices(&listed);

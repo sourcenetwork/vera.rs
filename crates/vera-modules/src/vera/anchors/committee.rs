@@ -196,6 +196,9 @@ impl VeraModule {
         let previous = self.committee_at(&registered, finality.known_epoch)?;
         if previous.scheme != committee.scheme || previous.validators != committee.validators {
             self.seed_committee(deployment, committee);
+        } else {
+            // Never expose an old fork's sparse change at this epoch.
+            self.store.delete(&committee_key(deployment, expected));
         }
         finality.known_epoch = expected;
         registered.finality = Some(finality);

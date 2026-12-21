@@ -78,7 +78,7 @@ rand.workspace = true
 rand_core10 = { package = "rand_core", version = "0.10", default-features = false }
 regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

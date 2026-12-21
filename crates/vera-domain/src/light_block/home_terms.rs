@@ -244,10 +244,17 @@ impl HomeTerms {
         light: &crate::LightBlock,
     ) -> Result<(), LightBlockError> {
         self.require_holder(signer)?;
+        self.verify_ancestry(block, &light.artifacts()?.descendants)
+    }
+
+    pub(super) fn verify_ancestry(
+        &self,
+        block: &crate::Block,
+        descendants: &[Vec<u8>],
+    ) -> Result<(), LightBlockError> {
         self.place(block.term, block.height)?;
         self.check_cut_block(block.term, block.height, block.id().0)?;
-        let artifacts = light.artifacts()?;
-        for descendant in &artifacts.descendants {
+        for descendant in descendants {
             let descendant_block = super::decode_block(descendant)?;
             self.place(descendant_block.term, descendant_block.height)?;
             self.check_cut_block(

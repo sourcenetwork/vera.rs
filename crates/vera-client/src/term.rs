@@ -11,7 +11,12 @@ pub use vera_domain::{
 pub use vera_modules::vera::devices::DeviceSet;
 pub use vera_permission::{TermDevices, TermPolicy, verify_term_certificate};
 
-use crate::{ClientError, VeraClient, administration::OperatorPolicy};
+use crate::{ClientError, VeraClient, administration::OperatorPolicy, devices::DeviceList};
+use vera_domain::FinalityTrust;
+use vera_modules::vera::{administration, devices};
+use vera_permission::{
+    ModuleId, PrefixResponse, RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordResponse,
+};
 
 /// Approve `change` with a secp256k1 operator key, at its index in the operator policy.
 pub fn approve_term(
@@ -150,10 +155,9 @@ impl VeraClient {
         minimum: u64,
         trusted: &(impl vera_domain::FinalityTrust + Sync),
     ) -> Result<u64, ClientError> {
-        use vera_domain::FinalityTrust as _;
         let change = certificate.change;
         self.held_term.check_classical(certificate)?;
-        let minimum = if trusted.home_terms().is_some() {
+        if trusted.home_terms().is_some() {
             let checked = self.holder_checked(trusted);
             let terms = checked.checked_terms()?;
             let held = terms.newest();
@@ -166,29 +170,59 @@ impl VeraClient {
                     "term cut regresses the held term",
                 ));
             }
-            if held.is_none_or(|held| held.term < change.term) {
-                let light: vera_domain::LightBlock = self
-                    .rpc_call_bounded(
-                        "vera_getLightBlock",
-                        serde_json::json!([change.cut.height]),
-                        vera_domain::LIGHT_BLOCK_RESPONSE_BYTES,
-                    )
-                    .await?;
-                let (block, signer) = checked.finalized_block_signed(&light)?;
-                if block.height != change.cut.height
+            let (administration, prefix) = self.cut_term_evidence(change.cut).await?;
+            let (block, signer) = checked.finalized_block_signed(&administration.revision)?;
+            if held.is_none_or(|held| held.term < change.term)
+                && (block.height != change.cut.height
                     || block.id().0 != change.cut.block
                     || !terms.permits_cut(&change, block.term)
-                    || !signer.is_some_and(|signer| signer.term == block.term)
-                {
-                    return Err(ClientError::InvalidResponse(
-                        "term cut was not finalized by the held home term",
-                    ));
-                }
+                    || !signer.is_some_and(|signer| signer.term == block.term))
+            {
+                return Err(ClientError::InvalidResponse(
+                    "term cut was not finalized by the held home term",
+                ));
             }
-            minimum.max(change.cut.height)
-        } else {
-            minimum
-        };
+            let (policy, _) = verify_administration(&administration, change.cut.height, &checked)?;
+            let listed = verify_devices(&prefix, change.cut.height, &checked)?;
+            verify_term_certificate(
+                certificate,
+                genesis_id,
+                &TermPolicy {
+                    operators: &policy,
+                    devices: listed.term_devices(),
+                },
+            )?;
+            let minimum = minimum.max(change.cut.height);
+            let candidate = self.holder_checked(trusted).with_candidate(change);
+            let administration: RecordResponse = self
+                .rpc_call_bounded(
+                    "vera_getCurrentRecordProof",
+                    serde_json::json!([
+                        ModuleId::Vera,
+                        alloy_primitives::Bytes::copy_from_slice(administration::STATE_KEY),
+                        minimum
+                    ]),
+                    RECORD_RESPONSE_BYTES,
+                )
+                .await?;
+            let (policy, revision) = verify_administration(&administration, minimum, &candidate)?;
+            let current = self
+                .read_candidate_devices(revision, change, trusted)
+                .await?;
+            verify_term_certificate(
+                certificate,
+                genesis_id,
+                &TermPolicy {
+                    operators: &policy,
+                    devices: current.term_devices(),
+                },
+            )?;
+            self.held_term
+                .hold_classical_with_devices(certificate, Some(&current))?;
+            #[cfg(feature = "post-quantum")]
+            self.observe_endpoint_devices(&current);
+            return Ok(revision);
+        }
         let administration = self
             .read_administration_with_trust(minimum, trusted)
             .await?;
@@ -209,6 +243,130 @@ impl VeraClient {
         self.held_term.hold_classical(certificate)?;
         Ok(administration.revision)
     }
+
+    async fn cut_term_evidence(
+        &self,
+        cut: TermCut,
+    ) -> Result<(RecordResponse, PrefixResponse), ClientError> {
+        let (administration, prefix) = match self
+            .rpc_call_bounded(
+                "vera_getTermEvidence",
+                serde_json::json!([cut]),
+                vera_permission::TERM_EVIDENCE_RESPONSE_BYTES,
+            )
+            .await
+        {
+            Ok(evidence) => vera_permission::TermEvidence::into_responses(evidence),
+            Err(ClientError::Rpc { code: -32601, .. }) => {
+                let administration: RecordResponse = self
+                    .rpc_call_bounded(
+                        "vera_getCurrentRecordProof",
+                        serde_json::json!([
+                            ModuleId::Vera,
+                            alloy_primitives::Bytes::copy_from_slice(administration::STATE_KEY),
+                            cut.height
+                        ]),
+                        RECORD_RESPONSE_BYTES,
+                    )
+                    .await?;
+                let prefix: PrefixResponse = self
+                    .rpc_call_bounded(
+                        "vera_getCurrentPrefixProof",
+                        serde_json::json!([
+                            ModuleId::Vera,
+                            alloy_primitives::Bytes::copy_from_slice(
+                                devices::DEVICE_RECORDS_PREFIX
+                            ),
+                            cut.height
+                        ]),
+                        RECORD_RESPONSE_BYTES,
+                    )
+                    .await?;
+                (administration, prefix)
+            }
+            Err(error) => return Err(error),
+        };
+        for revision in [&administration.revision, &prefix.revision] {
+            if revision.height != cut.height
+                || revision.block_hash.parse::<B256>().ok() != Some(cut.block)
+            {
+                return Err(ClientError::InvalidResponse(
+                    "term evidence does not match the certified cut",
+                ));
+            }
+        }
+        Ok((administration, prefix))
+    }
+
+    pub(crate) async fn read_candidate_devices(
+        &self,
+        minimum: u64,
+        change: TermChange,
+        trusted: &(impl FinalityTrust + Sync),
+    ) -> Result<DeviceList, ClientError> {
+        let response: PrefixResponse = self
+            .rpc_call_bounded(
+                "vera_getCurrentPrefixProof",
+                serde_json::json!([
+                    ModuleId::Vera,
+                    alloy_primitives::Bytes::copy_from_slice(devices::DEVICE_RECORDS_PREFIX),
+                    minimum
+                ]),
+                RECORD_RESPONSE_BYTES,
+            )
+            .await?;
+        let listed = verify_devices(
+            &response,
+            minimum,
+            &self.holder_checked(trusted).with_candidate(change),
+        )?;
+        #[cfg(feature = "post-quantum")]
+        if listed.term < change.term {
+            self.held_term.observe_devices(&listed);
+            self.observe_endpoint_devices(&listed);
+        }
+        Ok(listed)
+    }
+}
+
+fn verify_administration(
+    response: &RecordResponse,
+    minimum: u64,
+    trusted: &impl FinalityTrust,
+) -> Result<(OperatorPolicy, u64), ClientError> {
+    response.verify(
+        ModuleId::Vera,
+        administration::STATE_KEY,
+        minimum,
+        trusted,
+        RECORD_PROOF_BYTES,
+    )?;
+    let bytes = response
+        .record
+        .value
+        .as_ref()
+        .ok_or(ClientError::InvalidResponse(
+            "operator authority is not configured",
+        ))?;
+    let state = administration::AdministrationState::decode(bytes.as_ref())
+        .map_err(|_| ClientError::InvalidResponse("invalid administration record"))?;
+    Ok((state.policy, response.revision.height))
+}
+
+fn verify_devices(
+    response: &PrefixResponse,
+    minimum: u64,
+    trusted: &impl FinalityTrust,
+) -> Result<DeviceList, ClientError> {
+    let evidence = response.verify(
+        ModuleId::Vera,
+        devices::DEVICE_RECORDS_PREFIX,
+        minimum,
+        trusted,
+        RECORD_PROOF_BYTES,
+    )?;
+    let block = trusted.finalized_block(&response.revision)?;
+    DeviceList::from_evidence(&evidence, &block)
 }
 
 #[cfg(test)]

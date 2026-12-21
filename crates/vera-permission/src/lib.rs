@@ -49,7 +49,10 @@ pub use policy_prefix::{PolicyPrefixProof, PolicyPrefixResponse};
 pub use prefix::{PrefixProof, PrefixResponse};
 mod record;
 mod registration;
-pub use record::{RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordProof, RecordResponse};
+pub use record::{
+    RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordProof, RecordResponse,
+    TERM_EVIDENCE_RESPONSE_BYTES, TermEvidence,
+};
 pub use registration::ObjectRegistration;
 mod response;
 mod snapshot;

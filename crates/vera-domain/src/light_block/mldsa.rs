@@ -281,8 +281,18 @@ impl Mldsa65EpochTrust {
 }
 
 impl FinalityTrust for Mldsa65EpochTrust {
+    fn home_terms(&self) -> Option<super::HomeTerms> {
+        (self.checkpoint.scheme == CommitteeScheme::HomeMlDsa65).then(super::HomeTerms::unknown)
+    }
+
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
-        self.finalized_block_signed(light).map(|(block, _)| block)
+        let (block, signer) = self.finalized_block_signed(light)?;
+        if let Some(signer) = signer {
+            FinalityTrust::home_terms(self)
+                .ok_or(LightBlockError::InvalidCertificate)?
+                .verify_revision(&block, &signer, light)?;
+        }
+        Ok(block)
     }
 
     fn finalized_block_signed(
@@ -373,6 +383,18 @@ impl Mldsa65TransitionTrust {
     /// could belong to the superseded branch above its cut.
     pub fn hold_term(&mut self, change: crate::TermChange) {
         self.hold_term_and_prune(change);
+    }
+
+    /// The committee certified at this home boundary, if it is not loaded yet.
+    #[must_use]
+    pub fn missing_boundary_successor(&self, cut: crate::TermCut) -> Option<u64> {
+        let height = cut.height.checked_add(1)?;
+        let next = height / self.epoch_length;
+        (self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65
+            && height % self.epoch_length == 0
+            && next > self.activation_epoch()
+            && self.checkpoint_at(next).is_none())
+        .then_some(next)
     }
 
     /// Apply a verified change and return the first successor epoch that
@@ -608,13 +630,8 @@ impl Mldsa65TransitionTrust {
         let signer = self
             .committee(epoch)?
             .verify_certificate(&target, &artifacts)?;
-        if let Some(signer) = &signer {
-            self.home.check_cut_block(block.term, block.height, hash)?;
-            self.home.check_cut_block(
-                signer.term,
-                signer.height,
-                keccak256(artifacts.descendants.last().unwrap_or(&artifacts.block)),
-            )?;
+        if signer.is_some() {
+            self.home.verify_ancestry(&block, &artifacts.descendants)?;
         }
         Ok((block, signer))
     }
@@ -674,7 +691,13 @@ impl FinalityTrust for Mldsa65TransitionTrust {
     }
 
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
-        self.finalized_block_signed(light).map(|(block, _)| block)
+        let (block, signer) = self.finalized_block_signed(light)?;
+        if let Some(signer) = signer {
+            FinalityTrust::home_terms(self)
+                .ok_or(LightBlockError::InvalidCertificate)?
+                .verify_revision(&block, &signer, light)?;
+        }
+        Ok(block)
     }
 
     fn finalized_block_signed(

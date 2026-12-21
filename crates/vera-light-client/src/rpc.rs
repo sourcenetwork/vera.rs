@@ -114,7 +114,6 @@ pub(crate) async fn hybrid_term_certificate(
     .await
 }
 
-#[cfg(feature = "post-quantum")]
 pub(crate) fn is_method_not_found(error: &eyre::Report) -> bool {
     matches!(
         error.downcast_ref::<TransportError>(),
@@ -148,6 +147,23 @@ pub(crate) async fn record_proof(
         RECORD_RESPONSE_BYTES,
     )
     .await
+}
+
+pub(crate) async fn term_evidence(
+    transport: &dyn AcpTransport,
+    cut: vera_domain::TermCut,
+) -> eyre::Result<(
+    vera_permission::RecordResponse,
+    vera_permission::PrefixResponse,
+)> {
+    fetch(
+        transport,
+        "vera_getTermEvidence",
+        serde_json::json!([cut]),
+        vera_permission::TERM_EVIDENCE_RESPONSE_BYTES,
+    )
+    .await
+    .map(vera_permission::TermEvidence::into_responses)
 }
 
 pub(crate) async fn prefix_proof(

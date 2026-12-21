@@ -545,6 +545,23 @@ impl Mldsa65LiveFinality {
         let mut schedule = self.policy.write();
         if let LiveSchedule::Certified(policy) = &mut *schedule {
             let mut candidate = policy.clone();
+            // A partial restore can leave the next committee only on disk.
+            // Authenticate it under the predecessor before comparing cut hashes.
+            if let Some(epoch) = candidate.missing_boundary_successor(change.cut)
+                && !candidate
+                    .home_terms()
+                    .changes()
+                    .any(|known| known.term == change.term)
+            {
+                match self.store.read_successor(epoch) {
+                    Ok(bytes) => {
+                        let successor = verify_mldsa65_successor(&bytes, &candidate, epoch)?;
+                        candidate.insert_successor(successor)?;
+                    }
+                    Err(error) if error.is_missing() => {}
+                    Err(error) => return Err(error),
+                }
+            }
             if let Some(first) = candidate.hold_term_and_prune(change) {
                 self.store.remove_successors_from(first)?;
             }

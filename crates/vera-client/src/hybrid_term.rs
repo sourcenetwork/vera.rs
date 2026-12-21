@@ -50,8 +50,8 @@ impl VeraClient {
 
     /// Capture and verify the device credentials for a hybrid term certificate.
     ///
-    /// The node serves this proof only while the cut is current. Retain the
-    /// verified evidence with the certificate if it is needed after a switch.
+    /// The node serves the stored evidence for its held certificate, or
+    /// captures the proof while its cut is current.
     /// A certificate that verifies is held ([`Self::hold_term`]).
     pub async fn read_hybrid_term_evidence(
         &self,
@@ -91,21 +91,39 @@ impl VeraClient {
         devices.push(certificate.change.holder);
         devices.sort_unstable();
         devices.dedup();
-        let evidence: HybridTermEvidence = self
+        let stored: Result<Option<vera_permission::CertifiedHybridTerm>, ClientError> = self
             .rpc_call_bounded(
-                "vera_getHybridTermEvidence",
-                serde_json::json!([certificate.change.cut, devices]),
-                HYBRID_TERM_EVIDENCE_RESPONSE_BYTES,
+                "vera_getHybridTermCertificate",
+                serde_json::json!([]),
+                vera_permission::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES,
             )
-            .await?;
+            .await;
+        let evidence = match stored {
+            Ok(Some(stored)) if stored.certificate == *certificate => stored.evidence,
+            Ok(_) | Err(ClientError::Rpc { code: -32601, .. }) => {
+                self.rpc_call_bounded(
+                    "vera_getHybridTermEvidence",
+                    serde_json::json!([certificate.change.cut, devices]),
+                    HYBRID_TERM_EVIDENCE_RESPONSE_BYTES,
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
         evidence
             .verify(certificate, genesis, &self.holder_checked(trusted))
             .map_err(term_proof_error)?;
         let current = self
-            .read_devices_with_trust(minimum_height.max(certificate.change.cut.height), trusted)
+            .read_candidate_devices(
+                minimum_height.max(certificate.change.cut.height),
+                certificate.change,
+                trusted,
+            )
             .await?;
         vera_permission::judge_hybrid_term_devices(certificate, &current.devices, current.term)?;
-        self.held_term.hold_hybrid(certificate)?;
+        self.held_term
+            .hold_hybrid_with_devices(certificate, Some(&current))?;
+        self.observe_endpoint_devices(&current);
         Ok(evidence)
     }
 }

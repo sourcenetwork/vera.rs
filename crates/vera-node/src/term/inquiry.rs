@@ -76,10 +76,12 @@ impl Inquiry {
                     .verify_recovered(&self.genesis_id, self.finality.as_ref())
                     .ok()?;
                 if let Authorization::Hybrid(hybrid) = &authorization {
-                    let devices = self.modules.read().ok()?.vera.devices().ok()?;
-                    let term = self.guard.tip().map_or(0, |(_, term)| term);
-                    vera_permission::judge_hybrid_term_devices(&hybrid.certificate, &devices, term)
-                        .ok()?;
+                    super::verify::verify_hybrid_devices(
+                        &self.modules,
+                        &self.guard,
+                        &hybrid.certificate,
+                    )
+                    .ok()?;
                 }
             }
             Some(authorization)

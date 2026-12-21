@@ -144,6 +144,13 @@ pub trait VeraApi {
     #[method(name = "getTermCertificate")]
     async fn term_certificate(&self) -> RpcResult<Option<vera_domain::TermCertificate>>;
 
+    /// The predecessor's policy and roster at the accepted handoff.
+    #[method(name = "getTermEvidence")]
+    async fn term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+    ) -> RpcResult<vera_permission::TermEvidence>;
+
     /// Submits a BLS-signed native transaction.
     ///
     /// Accepts wire-format bytes (`0x45 || RLP(NativeTx)`), validates the
@@ -500,6 +507,25 @@ impl VeraApiServer for VeraApiImpl {
         let mut status = self.state.status();
         status.head_height = self.index.as_ref().map(|index| index.head_block_number());
         Ok(status)
+    }
+
+    async fn term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+    ) -> RpcResult<vera_permission::TermEvidence> {
+        let _request = self.state.permission_read_permit()?;
+        let evidence = self.state.term_evidence().filter(|proof| {
+            self.state
+                .term_certificate()
+                .is_some_and(|cert| cert.change.cut == cut)
+                && proof.revision.height == cut.height
+                && proof.revision.block_hash.parse::<B256>() == Ok(cut.block)
+        });
+        if let Some(proof) = evidence {
+            let _permit = self.state.proof_permit()?;
+            return Ok((*proof).clone());
+        }
+        self.capture_term_evidence(cut).await
     }
 
     async fn term_certificate(&self) -> RpcResult<Option<vera_domain::TermCertificate>> {

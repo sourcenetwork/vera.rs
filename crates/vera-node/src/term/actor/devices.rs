@@ -107,9 +107,6 @@ where
         &self,
         certificate: &vera_domain::HybridTermCertificate,
     ) -> Result<(), TermRefusal> {
-        let devices = self.listed()?;
-        let term = self.view.guard.tip().map_or(0, |(_, term)| term);
-        vera_permission::judge_hybrid_term_devices(certificate, &devices, term)?;
-        Ok(())
+        super::super::verify::verify_hybrid_devices(&self.modules, &self.view.guard, certificate)
     }
 }

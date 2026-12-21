@@ -81,3 +81,34 @@ impl RecordResponse {
         self.record.verify(root, module, key, maximum_bytes)
     }
 }
+
+/// One shared finalization artifact, two bounded proofs and the RPC envelope.
+pub const TERM_EVIDENCE_RESPONSE_BYTES: usize = RECORD_RESPONSE_BYTES + RECORD_PROOF_BYTES;
+
+/// Proofs of the authorizing policy and roster at one predecessor cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermEvidence {
+    /// Finalized predecessor revision shared by both proofs.
+    pub revision: vera_domain::LightBlock,
+    /// Operator policy at the cut.
+    pub policy: crate::RecordProof,
+    /// Complete device records at the cut.
+    pub devices: crate::PrefixProof,
+}
+
+impl TermEvidence {
+    /// Split the shared revision for the existing record and prefix verifiers.
+    #[must_use]
+    pub fn into_responses(self) -> (RecordResponse, crate::PrefixResponse) {
+        (
+            RecordResponse {
+                revision: self.revision.clone(),
+                record: self.policy,
+            },
+            crate::PrefixResponse {
+                revision: self.revision,
+                prefix: self.devices,
+            },
+        )
+    }
+}

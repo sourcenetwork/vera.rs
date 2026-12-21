@@ -38,6 +38,38 @@ pub enum TermDevices<'a> {
 }
 
 impl TermDevices<'_> {
+    /// Recheck an already authenticated device certificate against a newer
+    /// roster before installing it. Operator approvals do not rely on this list.
+    pub fn check_classical(&self, certificate: &TermCertificate) -> Result<(), TermError> {
+        if certificate.devices.is_empty() {
+            return Ok(());
+        }
+        if let Self::Listed {
+            devices,
+            hybrid_only: true,
+            ..
+        } = self
+        {
+            return Err(TermError::HybridDevices {
+                listed: devices.listed().count(),
+            });
+        }
+        let holder = certificate.change.holder;
+        if !self.counts(&holder, certificate) {
+            return Err(TermError::Holder(holder));
+        }
+        for approval in &certificate.devices {
+            if !self.counts(&approval.device, certificate) {
+                return Err(TermError::Device(approval.device));
+            }
+        }
+        let required = self.required(certificate);
+        if certificate.devices.len() < required {
+            return Err(TermError::Devices { required });
+        }
+        Ok(())
+    }
+
     fn counts(&self, device: &B256, certificate: &TermCertificate) -> bool {
         match self {
             Self::Listed { devices, term, .. } => devices.counts(

@@ -187,7 +187,7 @@ pub(crate) async fn certify(
     if revision.term <= state.read().certified_term() {
         return Ok(());
     }
-    let certificate = client.verify_term(revision.term, revision.height).await?;
+    let (certificate, listed) = client.verify_term(revision.term, revision.height).await?;
     let change = certificate.change();
     let head = state.read().head.as_ref().map(|head| head.revision.clone());
     let departed = match head {
@@ -198,7 +198,7 @@ pub(crate) async fn certify(
         }
         _ => None,
     };
-    client.hold_certified(certificate.clone())?;
+    client.hold_certified(certificate.clone(), listed)?;
     adopt(state, certificate, departed.as_ref())?;
     Ok(())
 }
