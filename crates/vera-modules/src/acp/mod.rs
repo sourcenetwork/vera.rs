@@ -445,9 +445,14 @@ impl AcpModule {
         spelling::command(&mut cmd);
         let creator = &crate::actor::canonical(creator);
         let object_id = match &cmd {
-            PolicyCmd::SetRelationship(rel) | PolicyCmd::DeleteRelationship(rel) => {
-                Some(rel.object.id.as_str())
+            PolicyCmd::SetRelationship(rel)
+            | PolicyCmd::DeleteRelationship(rel)
+            | PolicyCmd::SetRelationshipWithOperation {
+                relationship: rel, ..
             }
+            | PolicyCmd::DeleteRelationshipIfOwned {
+                relationship: rel, ..
+            } => Some(rel.object.id.as_str()),
             PolicyCmd::TransferObject { object: obj, .. }
             | PolicyCmd::RegisterObject(obj)
             | PolicyCmd::RegisterObjectWithRelationships { object: obj, .. }
@@ -466,8 +471,32 @@ impl AcpModule {
             PolicyCmd::SetRelationship(rel) => {
                 self.cmd_set_relationship(creator, policy, rel, stamp, budget)
             }
+            PolicyCmd::SetRelationshipWithOperation {
+                relationship,
+                operation,
+            } => {
+                if operation == [0; 32] {
+                    return Err(AcpError::InvalidAccessRequest {
+                        reason: "empty grant operation ID".into(),
+                    });
+                }
+                let mut tagged = stamp.clone();
+                tagged.supplied = SuppliedMetadata::for_operation(operation);
+                self.cmd_set_relationship(creator, policy, relationship, &tagged, budget)
+            }
             PolicyCmd::DeleteRelationship(rel) => {
-                self.cmd_delete_relationship(creator, policy, rel, budget)
+                self.cmd_delete_relationship(creator, policy, rel, None, budget)
+            }
+            PolicyCmd::DeleteRelationshipIfOwned {
+                relationship,
+                operation,
+            } => {
+                if operation == [0; 32] {
+                    return Err(AcpError::InvalidAccessRequest {
+                        reason: "empty grant operation ID".into(),
+                    });
+                }
+                self.cmd_delete_relationship(creator, policy, relationship, Some(operation), budget)
             }
             PolicyCmd::TransferObject { object, new_owner } => self
                 .transfer_object_with_budget(creator, policy_id, &object, &new_owner.0, budget)
@@ -977,7 +1006,16 @@ impl AcpModule {
         budget: &CommandBudget,
     ) -> Result<PolicyCmdResult> {
         let policy_id = policy_record.policy.id.as_str();
-        if let Some(record) = self.relationship_in(policy_record, &rel, Some(budget))? {
+        if let Some(mut record) = self.relationship_in(policy_record, &rel, Some(budget))? {
+            // A later independent grant adopts the tuple. A retry of a
+            // tagged operation never takes ownership of an existing grant.
+            if record.supplied_metadata.grant_operation().is_some()
+                && stamp.supplied.grant_operation().is_none()
+            {
+                record.supplied_metadata = stamp.supplied.clone();
+                record.metadata = stamp.metadata(creator);
+                self.set_relationship_with_budget(&record, budget)?;
+            }
             return Ok(PolicyCmdResult::SetRelationship {
                 record_existed: true,
                 record,
@@ -1011,6 +1049,7 @@ impl AcpModule {
         creator: &Did,
         policy: &PolicyRecord,
         rel: Relationship,
+        operation: Option<[u8; 32]>,
         budget: &CommandBudget,
     ) -> Result<PolicyCmdResult> {
         let policy_id = policy.policy.id.as_str();
@@ -1040,6 +1079,12 @@ impl AcpModule {
         }
 
         let existing = self.relationship_in(policy, &rel, Some(budget))?;
+        let existing = existing.filter(|record| {
+            operation.is_none_or(|id| {
+                record.metadata.owner_did == creator.as_str()
+                    && record.supplied_metadata.grant_operation() == Some(id)
+            })
+        });
         let record_found = existing.is_some();
         if let Some(record) = existing {
             let key = keys::relationship_generation_key(

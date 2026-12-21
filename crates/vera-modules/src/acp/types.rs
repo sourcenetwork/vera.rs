@@ -188,6 +188,17 @@ pub enum PolicyCmd {
         object: Object,
         parent: Object,
     },
+    /// Attach a unique operation ID only when this request creates a grant.
+    SetRelationshipWithOperation {
+        relationship: Relationship,
+        operation: [u8; 32],
+    },
+    /// Revoke only a grant stamped by this actor with this operation ID.
+    /// Replays after replacement or independent grants are successful no-ops.
+    DeleteRelationshipIfOwned {
+        relationship: Relationship,
+        operation: [u8; 32],
+    },
 }
 
 /// The result of executing a policy command (matches Go oneof).
@@ -267,6 +278,26 @@ pub struct PolicyCommandRequest {
 }
 
 impl SuppliedMetadata {
+    pub(super) fn for_operation(id: [u8; 32]) -> Self {
+        Self {
+            attributes: [("vera.grant".into(), "operation-v1".into())].into(),
+            blob: id.to_vec(),
+        }
+    }
+
+    pub(super) fn grant_operation(&self) -> Option<[u8; 32]> {
+        if self.attributes.len() == 1
+            && self
+                .attributes
+                .get("vera.grant")
+                .is_some_and(|v| v == "operation-v1")
+        {
+            self.blob.as_slice().try_into().ok()
+        } else {
+            None
+        }
+    }
+
     #[cfg(feature = "runtime")]
     pub(crate) fn validate(&self) -> Result<(), super::AcpError> {
         let encoded =
