@@ -56,11 +56,13 @@ where
         if let Some(refusal) = self.record.contradicts(change) {
             return Err(refusal);
         }
+        // A stored vote survives resume, but the proposal fence does not.
+        if !self.backup && self.record.handed_over != Some(*change) {
+            return Err(TermRefusal::Active);
+        }
         if self.record.approved != Some(*change) || !self.record.vote_recorded {
             if self.backup {
                 self.stands_behind(change)?;
-            } else if self.record.handed_over != Some(*change) {
-                return Err(TermRefusal::Active);
             }
             let mut record = self.record.clone();
             record.vote_recorded = true;

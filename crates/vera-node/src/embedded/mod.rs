@@ -374,8 +374,10 @@ impl EmbeddedNode {
         let holder = self.followed(authorization.change())?;
         let config = self.node.config.following(&holder.key)?;
         self.interrupted = true;
+        let offered = *authorization.change();
         if let Err(refusal) = self.node.term.accept(authorization, Accept::Follow).await {
-            self.interrupted = false;
+            // Locating the rewind point can fail after durable demotion.
+            self.interrupted = self.node.term.accepted_change() == Some(offered);
             return Err(refusal.into());
         }
         self.restart(config, route).await?;

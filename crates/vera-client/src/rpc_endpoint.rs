@@ -115,7 +115,6 @@ impl HybridRpcEndpoint {
         let devices = crate::VeraClient::new_direct(url.as_str())?
             .read_devices_with_trust(minimum, finality)
             .await?;
-        self.observe_devices(&devices);
         vera_permission::judge_hybrid_term_devices(certificate, &devices.devices, devices.term)?;
         let mut state = self.0.write();
         if state.challenge != Some(challenge) {
@@ -123,7 +122,11 @@ impl HybridRpcEndpoint {
                 "RPC route challenge has been superseded",
             ));
         }
-        if let Some(current) = &state.devices {
+        if let Some(current) = state
+            .devices
+            .as_ref()
+            .filter(|current| current.revision >= expected.cut.height)
+        {
             vera_permission::judge_hybrid_term_devices(
                 certificate,
                 &current.devices,

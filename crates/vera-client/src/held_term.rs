@@ -164,6 +164,15 @@ impl<T: FinalityTrust> HolderChecked<'_, T> {
         for change in held.changes.values() {
             terms.hold(*change);
         }
+        let mut previous: Option<&TermChange> = None;
+        for change in terms.changes() {
+            if previous.is_some_and(|prior| {
+                change.genesis_id != prior.genesis_id || !change.cut.is_at_or_after(&prior.cut)
+            }) {
+                return Err(LightBlockError::ConflictingHomeTerm { term: change.term });
+            }
+            previous = Some(change);
+        }
         Ok(terms)
     }
 }

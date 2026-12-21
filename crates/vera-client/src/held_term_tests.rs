@@ -197,3 +197,25 @@ fn supplied_terms_cannot_override_a_held_change() {
         ));
     }
 }
+
+#[test]
+fn supplied_successor_must_extend_the_same_home_history() {
+    let client = VeraClient::new("http://127.0.0.1:1");
+    client.hold_term(change(1, &device(1)));
+    let mut earlier = change(2, &device(2));
+    earlier.cut.height -= 1;
+    let mut other_home = change(2, &device(2));
+    other_home.genesis_id = B256::repeat_byte(8);
+    for offered in [earlier, other_home] {
+        let trust = KnownHome(
+            SignedBy(Some(device(2))),
+            vera_domain::HomeTerms::unknown().holding(offered),
+        );
+        assert!(matches!(
+            client.verify_signed_revision(&revision(2), &trust),
+            Err(ClientError::Finalization(
+                LightBlockError::ConflictingHomeTerm { term: 2 }
+            ))
+        ));
+    }
+}

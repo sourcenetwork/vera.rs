@@ -33,6 +33,32 @@ fn tracking_four_backups(home: &short_epochs::Home) -> short_epochs::Home {
 }
 
 #[test]
+fn resumed_holder_cannot_repeat_a_recorded_vote() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let chain_id = 9_799;
+    let dealt = short_epochs::deployment(chain_id, 301);
+    let [first, second] = pair(
+        [directories[0].path(), directories[1].path()],
+        &dealt,
+        WINDOW,
+    );
+    let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let signer = BlsSigner::new(101u64.into(), chain_id).unwrap();
+    let _ = finalize_a_write(&laptop, &signer);
+
+    let change = hand_over(&laptop, &second.key.public_key());
+    approve(&laptop, &change);
+    block_on(laptop.resume()).unwrap();
+    assert!(matches!(
+        block_on(laptop.approve_term(&change)),
+        Err(EmbedError::Term(TermRefusal::Active))
+    ));
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
+#[test]
 fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let chain_id = 9_701;
