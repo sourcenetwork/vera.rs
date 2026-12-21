@@ -9,7 +9,7 @@ use std::{
 };
 
 use commonware_cryptography::Signer as _;
-use commonware_p2p::{Receiver, Recipients, Sender};
+use commonware_p2p::{Receiver, Sender};
 use commonware_runtime::{Spawner as _, Supervisor as _};
 use tokio::sync::oneshot;
 use vera_domain::{PublicKey, TermCut};
@@ -117,11 +117,7 @@ where
             if !self.caught_up(&device.key) {
                 continue;
             }
-            let _ = self.sender.send(
-                Recipients::One(device.key.clone()),
-                announcement.encode(),
-                true,
-            );
+            announcement.send(&mut self.sender, &device.key);
             if self.connected.contains_key(&device.key) {
                 self.unreached.remove(&device.key);
                 continue;
@@ -257,11 +253,7 @@ where
             // A backup whose blocks a later term voids learns the term
             // from this device's status before it is turned away.
             History::Other => {
-                let _ = self.sender.send(
-                    Recipients::One(device.clone()),
-                    Message::Status(self.standing()).encode(),
-                    true,
-                );
+                Message::Status(self.standing()).send(&mut self.sender, device);
                 self.turn_away(device, None);
             }
             History::Extended => self.note_follower(device, status),
@@ -362,10 +354,6 @@ where
                 tracing::info!(address = %announcement.address, "the active device announced where it is reached");
             }
         }
-        let _ = self.sender.send(
-            Recipients::One(peer),
-            Message::Status(self.standing()).encode(),
-            true,
-        );
+        Message::Status(self.standing()).send(&mut self.sender, &peer);
     }
 }

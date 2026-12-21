@@ -3,10 +3,13 @@
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 use vera_domain::{TermChange, TermCut};
+
+use vera_permission::TermHistoryEntry;
 
 use super::{
     Authorization, TermRefusal,
@@ -24,6 +27,10 @@ pub(crate) struct TermRecord {
     pub certificate: Option<Authorization>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_evidence: Option<Box<vera_permission::TermEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_evidence: Option<Box<vera_permission::TermEvidence>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) history: Vec<Arc<TermHistoryEntry>>,
     /// The newest hybrid device-approved term ever accepted. Account recovery
     /// does not restore the authority of classical device approvals.
     #[serde(default)]
@@ -147,6 +154,60 @@ impl TermRecord {
         Ok(())
     }
 
+    /// Include the active authorization only after seating has accepted it.
+    /// A staged or abandoned takeover must never appear in the served window.
+    pub(crate) fn history_window(&self) -> Vec<Arc<TermHistoryEntry>> {
+        let mut entries = self.history.clone();
+        if let Some(entry) = self.current_entry() {
+            entries.push(Arc::new(entry));
+        }
+        entries
+    }
+
+    fn current_entry(&self) -> Option<TermHistoryEntry> {
+        let held = self.certificate.as_ref()?;
+        #[cfg(feature = "post-quantum")]
+        if let Authorization::Hybrid(term) = held {
+            return Some(TermHistoryEntry::Hybrid(Box::new(
+                vera_permission::CertifiedHybridTerm {
+                    certificate: term.certificate.clone(),
+                    evidence: term.evidence.clone(),
+                },
+            )));
+        }
+        Some(TermHistoryEntry::Classical {
+            certificate: Box::new(held.classical()?.clone()),
+            evidence: self.cut_evidence.clone()?,
+        })
+    }
+
+    fn previous_entries(&self) -> Vec<Arc<TermHistoryEntry>> {
+        const MAX_PRIOR: usize = 7;
+        const MAX_BYTES: usize = 96 << 20;
+        let mut entries = self.history_window();
+        let mut left = MAX_BYTES;
+        let keep = entries
+            .iter()
+            .rev()
+            .take(MAX_PRIOR)
+            .take_while(|entry| {
+                let Ok(bytes) = vera_permission::encoded_size(entry, left) else {
+                    return false;
+                };
+                left -= bytes;
+                true
+            })
+            .count();
+        entries.drain(..entries.len() - keep);
+        entries
+    }
+
+    pub(crate) fn activate(&mut self, certificate: Authorization) {
+        self.history = self.previous_entries();
+        self.cut_evidence = self.pending_evidence.take();
+        self.certificate = Some(certificate);
+    }
+
     /// This record holding `certificate` of another device's term: a
     /// handover, a takeover and the shared block of an earlier term are
     /// dropped, and so is an approval below the term.
@@ -161,6 +222,8 @@ impl TermRecord {
                     .is_none()
                     .then_some(certificate.change().term),
             ),
+            history: self.previous_entries(),
+            pending_evidence: None,
             cut_evidence: None,
             certificate: Some(certificate),
             handed_over: None,
@@ -283,6 +346,8 @@ mod tests {
             TermRecord::default()
         );
         let record = TermRecord {
+            history: Vec::new(),
+            pending_evidence: None,
             cut_evidence: None,
             certificate: Some(Authorization::Classical(TermCertificate::by_operators(
                 change(2),
@@ -318,6 +383,31 @@ mod tests {
             TermRecord::load(directory.path()).unwrap(),
             TermRecord::default()
         );
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn history_keeps_eight_accepted_terms_across_restart_and_excludes_staged_takeover() {
+        use super::super::authorization::hybrid_fixture;
+        let directory = tempfile::tempdir().unwrap();
+        let mut record = TermRecord::default();
+        for term in 1..=10 {
+            let next = hybrid_fixture(change(term));
+            if term % 2 == 0 {
+                record.activate(next);
+            } else {
+                record = record.under(next);
+            }
+        }
+        record.taking_over = Some(hybrid_fixture(change(11)));
+        record.store(directory.path()).unwrap();
+        let restored = TermRecord::load(directory.path()).unwrap();
+        let held: Vec<_> = restored
+            .history_window()
+            .iter()
+            .map(|entry| entry.change().term)
+            .collect();
+        assert_eq!(held, (3..=10).collect::<Vec<_>>());
     }
 
     #[cfg(feature = "post-quantum")]

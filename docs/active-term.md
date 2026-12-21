@@ -864,6 +864,13 @@ does, and takes part again from the next epoch.
   A refused vote can consume a term number. A gap is acceptable only when
   the client can authenticate the cut against its known history. A missing
   predecessor that signed a newer cut still requires its own certificate.
+  `vera_getTermHistory(before_term)` serves one retained entry strictly
+  below the supplied term. A holder keeps up to seven earlier entries
+  (96 MiB of encoded history) alongside its current authorization. A
+  pending takeover never enters this window. Clients walk backwards and
+  verify the links in order from their trusted holder. If an intervening
+  authorization is missing, recovery needs a trusted checkpoint or a peer
+  that retained the missing evidence.
 - Devices ask each other where they stand on p2p channel 14: a question, and
   an answer with the newest block and the newest certificate. The active
   device uses it to confirm a successor is current. The active device also
@@ -873,8 +880,10 @@ does, and takes part again from the next epoch.
   the status envelope. Larger messages must carry a query or status with
   bounded account or hybrid evidence. The receiver checks the envelope
   and certificate before decoding evidence and retains only the cut needed
-  to confirm a handover. The transport still shares a frame limit across
-  channels, sized for committee evidence.
+  to confirm a handover. Large proofs travel as ordered fragments
+  within the normal frame limit. Reassembly checks the length, offset
+  and digest, with a ten-second expiry and a shared budget of two maximum
+  term messages. Committee evidence has a separate single-message budget.
 - A backup that holds a certificate refuses a finalized block above the cut
   in a lower term: such a block comes from a device that was replaced. The
   node stops with `TermRefusal::LowerTerm` before the block reaches

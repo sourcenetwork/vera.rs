@@ -63,3 +63,8 @@ use vera_domain::PublicKey;
 pub(crate) fn device_id(key: &PublicKey) -> B256 {
     B256::from_slice(key.encode().as_ref())
 }
+
+/// Bound partial term evidence jointly across the listener and temporary connections.
+pub(crate) fn evidence_pool() -> crate::evidence_frames::Pool {
+    crate::evidence_frames::Pool::new(wire::MAX_BYTES, 2)
+}

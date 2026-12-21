@@ -115,6 +115,23 @@ impl Certified {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn home_term_evidence(
+        &self,
+        deployment: &vera_domain::testing::MldsaTestDeployment,
+        height: u64,
+        term: u64,
+        signer: usize,
+    ) -> vera_permission::TermEvidence {
+        let mut block = deployment.block(height, B256::repeat_byte(0x10), term, self.root);
+        block.context.leader = deployment.checkpoint(0).validators[signer].0.clone();
+        vera_permission::TermEvidence {
+            revision: deployment.light_block(&block, signer),
+            policy: self.administration.clone(),
+            devices: self.device_records.clone(),
+        }
+    }
+
     /// The operator policy as served at a block at `height` in `term`.
     pub(crate) fn administration(&self, height: u64, term: u64) -> Reply {
         reply(&RecordResponse {

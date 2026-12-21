@@ -9,6 +9,7 @@ mod allocator_memory;
 mod bootstrap;
 mod checkpoint_capture;
 mod committee_peer;
+mod evidence_frames;
 pub use bootstrap::{
     BootstrapSettings, GenesisEpochInfo, epoch_info_hex, run_bootstrap, trusted_setup,
 };

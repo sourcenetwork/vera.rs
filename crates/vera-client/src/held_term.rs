@@ -3,10 +3,11 @@
 use std::{collections::BTreeMap, sync::RwLock};
 
 use vera_domain::{Block, FinalityTrust, LightBlock, LightBlockError, TermChange};
+use vera_permission::TermHistoryEntry;
 
 use crate::{ClientError, VeraClient};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Terms {
     changes: BTreeMap<u64, TermChange>,
     hybrid_term: Option<u64>,
@@ -48,6 +49,56 @@ impl Terms {
             certificate.check_after_hybrid(hybrid)?;
         }
         self.check_change(&certificate.change)
+    }
+
+    fn accept_classical(
+        &mut self,
+        certificate: &vera_domain::TermCertificate,
+    ) -> Result<(), ClientError> {
+        self.check_classical(certificate)?;
+        #[cfg(feature = "post-quantum")]
+        if let Some(listed) = self
+            .devices
+            .as_ref()
+            .filter(|listed| listed.revision >= certificate.change.cut.height)
+        {
+            listed.term_devices().check_classical(certificate)?;
+        }
+        self.changes
+            .insert(certificate.change.term, certificate.change);
+        Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn accept_hybrid(
+        &mut self,
+        certificate: &vera_domain::HybridTermCertificate,
+    ) -> Result<(), ClientError> {
+        let change = certificate.change;
+        self.check_change(&change)?;
+        if let Some(listed) = self
+            .devices
+            .as_ref()
+            .filter(|listed| listed.revision >= change.cut.height)
+        {
+            vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
+        }
+        self.changes.insert(change.term, change);
+        self.hybrid_term.get_or_insert(change.term);
+        Ok(())
+    }
+
+    fn accept_history(&mut self, history: &[TermHistoryEntry]) -> Result<(), ClientError> {
+        for entry in history {
+            match entry {
+                TermHistoryEntry::Classical { certificate, .. } => {
+                    self.accept_classical(certificate)?
+                }
+                #[cfg(feature = "post-quantum")]
+                TermHistoryEntry::Hybrid(proof) => self.accept_hybrid(&proof.certificate)?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -121,30 +172,32 @@ impl HeldTerm {
         &self,
         certificate: &vera_domain::TermCertificate,
     ) -> Result<(), ClientError> {
-        self.hold_classical_with_devices(certificate, None)
+        self.hold_classical_with_history(certificate, None, &[])
     }
 
-    pub(crate) fn hold_classical_with_devices(
+    pub(crate) fn check_history(&self, history: &[TermHistoryEntry]) -> Result<(), ClientError> {
+        self.0
+            .read()
+            .expect("held term lock poisoned")
+            .clone()
+            .accept_history(history)
+    }
+
+    pub(crate) fn hold_classical_with_history(
         &self,
         certificate: &vera_domain::TermCertificate,
         devices: Option<&crate::devices::DeviceList>,
+        history: &[TermHistoryEntry],
     ) -> Result<(), ClientError> {
         let mut held = self.0.write().expect("held term lock poisoned");
-        held.check_classical(certificate)?;
+        let mut candidate = held.clone();
+        candidate.accept_history(history)?;
+        candidate.accept_classical(certificate)?;
         #[cfg(feature = "post-quantum")]
-        if let Some(listed) = held
-            .devices
-            .as_ref()
-            .filter(|listed| listed.revision >= certificate.change.cut.height)
-        {
-            listed.term_devices().check_classical(certificate)?;
-        }
-        held.changes
-            .insert(certificate.change.term, certificate.change);
-        #[cfg(feature = "post-quantum")]
-        held.observe_devices(devices);
+        candidate.observe_devices(devices);
         #[cfg(not(feature = "post-quantum"))]
         let _ = devices;
+        *held = candidate;
         Ok(())
     }
 
@@ -153,28 +206,22 @@ impl HeldTerm {
         &self,
         certificate: &vera_domain::HybridTermCertificate,
     ) -> Result<(), ClientError> {
-        self.hold_hybrid_with_devices(certificate, None)
+        self.hold_hybrid_with_history(certificate, None, &[])
     }
 
     #[cfg(feature = "post-quantum")]
-    pub(crate) fn hold_hybrid_with_devices(
+    pub(crate) fn hold_hybrid_with_history(
         &self,
         certificate: &vera_domain::HybridTermCertificate,
         devices: Option<&crate::devices::DeviceList>,
+        history: &[TermHistoryEntry],
     ) -> Result<(), ClientError> {
-        let change = certificate.change;
         let mut held = self.0.write().expect("held term lock poisoned");
-        if let Some(listed) = held
-            .devices
-            .as_ref()
-            .filter(|listed| listed.revision >= change.cut.height)
-        {
-            vera_permission::judge_hybrid_term_devices(certificate, &listed.devices, listed.term)?;
-        }
-        held.check_change(&change)?;
-        held.changes.insert(change.term, change);
-        held.hybrid_term.get_or_insert(change.term);
-        held.observe_devices(devices);
+        let mut candidate = held.clone();
+        candidate.accept_history(history)?;
+        candidate.accept_hybrid(certificate)?;
+        candidate.observe_devices(devices);
+        *held = candidate;
         Ok(())
     }
 }
@@ -184,11 +231,17 @@ pub(crate) struct HolderChecked<'a, T> {
     trust: &'a T,
     held: &'a HeldTerm,
     candidate: Option<TermChange>,
+    history: Vec<TermChange>,
 }
 
 impl<T: FinalityTrust> HolderChecked<'_, T> {
     pub(crate) const fn with_candidate(mut self, change: TermChange) -> Self {
         self.candidate = Some(change);
+        self
+    }
+
+    pub(crate) fn with_history(mut self, history: &[TermHistoryEntry]) -> Self {
+        self.history = history.iter().map(TermHistoryEntry::change).collect();
         self
     }
 
@@ -205,6 +258,15 @@ impl<T: FinalityTrust> HolderChecked<'_, T> {
             }
         }
         for change in held.changes.values() {
+            terms.hold(*change);
+        }
+        for change in &self.history {
+            if terms
+                .changes()
+                .any(|known| known.term == change.term && known != change)
+            {
+                return Err(LightBlockError::ConflictingHomeTerm { term: change.term });
+            }
             terms.hold(*change);
         }
         let mut previous: Option<&TermChange> = None;
@@ -282,6 +344,7 @@ impl VeraClient {
             trust: trusted,
             held: &self.held_term,
             candidate: None,
+            history: Vec::new(),
         }
     }
 

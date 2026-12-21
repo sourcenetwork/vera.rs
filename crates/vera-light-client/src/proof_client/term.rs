@@ -83,6 +83,22 @@ impl ProofClient {
         {
             return Ok((certificate.clone(), None));
         }
+        #[cfg(feature = "post-quantum")]
+        if let super::ConfiguredFinality::Followed(schedule) = &self.finality {
+            if let Some(certificate) = schedule.recovered_certificate(term, minimum_height) {
+                return Ok((certificate, None));
+            }
+            if schedule
+                .home_terms()
+                .and_then(|terms| terms.newest().copied())
+                .map_or(0, |change| change.term)
+                < term
+                && schedule.recover_terms(term, minimum_height).await?
+                && let Some(certificate) = schedule.recovered_certificate(term, minimum_height)
+            {
+                return Ok((certificate, None));
+            }
+        }
         match rpc::term_certificate(self.transport.as_ref()).await {
             Ok(Some(certificate)) => {
                 let minimum_height = if self.finality.home_terms().is_some() {

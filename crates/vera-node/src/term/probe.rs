@@ -10,13 +10,17 @@
 use std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf, sync::Arc, time::Duration};
 
 use commonware_cryptography::ed25519::PrivateKey;
-use commonware_p2p::{Ingress, Receiver as _, Recipients, Sender as _, authenticated::discovery};
+use commonware_p2p::{Ingress, Receiver as _, authenticated::discovery};
 use commonware_runtime::{Quota, Supervisor as _, tokio::Context};
 use vera_config::DiscoveryConfig;
 use vera_domain::PublicKey;
 
 use super::wire::Message;
-use crate::{transport_suites::PeerSuite, validator_transport::ValidatorUpgrader};
+use crate::{
+    evidence_frames::{MAX_FRAMES, Pool, Reassembly},
+    transport_suites::PeerSuite,
+    validator_transport::ValidatorUpgrader,
+};
 
 /// Every channel a validator sends on. A message on a channel the receiver
 /// never registered ends the connection.
@@ -55,6 +59,7 @@ pub(crate) struct Probe {
     pub max_peers: NonZeroUsize,
     pub rate: Quota,
     pub timeout: Duration,
+    pub evidence: Pool,
 }
 
 /// What the active device makes itself known to a backup with.
@@ -72,6 +77,7 @@ pub(crate) struct Herald {
     pub max_peers: NonZeroUsize,
     pub rate: Quota,
     pub timeout: Duration,
+    pub evidence: Pool,
 }
 
 /// One connection to one device, apart from the node's network.
@@ -86,6 +92,7 @@ struct Link<'a> {
     max_peers: NonZeroUsize,
     rate: Quota,
     timeout: Duration,
+    evidence: Pool,
 }
 
 /// An open [`Link`]. Dropping it closes the connection.
@@ -94,6 +101,7 @@ pub(crate) struct Session {
     sender: discovery::Sender<PublicKey, Context>,
     receiver: discovery::Receiver<PublicKey>,
     peer: PublicKey,
+    evidence: Reassembly,
     deadline: tokio::time::Instant,
 }
 
@@ -104,6 +112,7 @@ pub(crate) struct PreparedProbe {
     max_peers: NonZeroUsize,
     rate: Quota,
     timeout: Duration,
+    evidence: Pool,
 }
 
 impl Probe {
@@ -128,6 +137,7 @@ impl Probe {
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,
+            evidence: self.evidence.clone(),
         })
     }
 }
@@ -154,6 +164,7 @@ impl PreparedProbe {
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,
+            evidence: self.evidence.clone(),
         };
         if let Some(suite) = self.transport.staged_probe_suite(&device.key) {
             link.timeout = self.timeout / 2;
@@ -190,6 +201,7 @@ impl Herald {
             max_peers: self.max_peers,
             rate: self.rate,
             timeout: self.timeout,
+            evidence: self.evidence.clone(),
         };
         let suite = self.transport.device_suite(device)?;
         link.open(context, suite)
@@ -213,7 +225,14 @@ impl Link<'_> {
             discovery::Network::new(context.child("term_probe"), config);
         let mut term = None;
         for channel in CHANNELS {
-            let registered = network.register(channel, self.rate);
+            let rate = if channel == crate::TERM_CHANNEL || channel == crate::COMMITTEE_CHANNEL {
+                let burst = self.rate.burst_size().get().max(MAX_FRAMES);
+                self.rate
+                    .allow_burst(std::num::NonZeroU32::new(burst).expect("nonzero evidence burst"))
+            } else {
+                self.rate
+            };
+            let registered = network.register(channel, rate);
             if channel == crate::TERM_CHANNEL {
                 term = Some(registered);
             }
@@ -230,6 +249,7 @@ impl Link<'_> {
             sender,
             receiver,
             peer: self.peer.clone(),
+            evidence: self.evidence.stream(),
             deadline: tokio::time::Instant::now() + self.timeout,
         })
     }
@@ -243,23 +263,26 @@ impl Session {
         question: &Message,
         expected: impl Fn(Message) -> Option<T>,
     ) -> Option<T> {
-        let question = question.encode();
+        let question = question.frames()?;
+        let mut retry = tokio::time::interval(RETRY);
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let _ = self
-                .sender
-                .send(Recipients::One(self.peer.clone()), question.clone(), true);
-            let heard = tokio::time::timeout(RETRY, self.receiver.recv()).await;
-            match heard {
-                Ok(Ok((_, bytes))) => {
-                    if let Some(answer) = Message::decode(bytes.as_ref()).and_then(&expected) {
+            tokio::select! {
+                _ = tokio::time::sleep_until(self.deadline) => return None,
+                _ = retry.tick() => {
+                    question.send(&mut self.sender, &self.peer, true);
+                }
+                heard = self.receiver.recv() => {
+                    let (peer, bytes) = heard.ok()?;
+                    if peer != self.peer || !Message::accepts_fragment(bytes.as_ref()) {
+                        continue;
+                    }
+                    if let Some(bytes) = self.evidence.receive(&peer, bytes, false, tokio::time::Instant::now())
+                        && let Some(answer) = Message::decode(bytes.as_ref()).and_then(&expected)
+                    {
                         return Some(answer);
                     }
                 }
-                Ok(Err(_)) => return None,
-                Err(_) => {}
-            }
-            if tokio::time::Instant::now() >= self.deadline {
-                return None;
             }
         }
     }
@@ -270,6 +293,7 @@ impl Session {
     /// answered, so an earlier one may have been answered more than once.
     pub(crate) fn forget(&mut self) {
         use futures::FutureExt as _;
+        self.evidence.clear();
         while let Some(Ok(_)) = self.receiver.recv().now_or_never() {}
     }
 }

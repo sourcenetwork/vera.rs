@@ -112,3 +112,56 @@ impl TermEvidence {
         )
     }
 }
+
+/// Maximum response for a single handover, including the RPC envelope.
+pub const TERM_HISTORY_RESPONSE_BYTES: usize = {
+    let classical = TERM_EVIDENCE_RESPONSE_BYTES + (32 << 10) + 1024;
+    #[cfg(feature = "post-quantum")]
+    let hybrid = crate::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES + 1024;
+    #[cfg(not(feature = "post-quantum"))]
+    let hybrid = 0;
+    if hybrid > classical {
+        hybrid
+    } else {
+        classical
+    }
+};
+
+/// One handover and its predecessor proofs. Consumers verify every link from
+/// their trusted holder before accepting any successor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum TermHistoryEntry {
+    /// A policy or classical device authorization.
+    Classical {
+        /// Approval of the change.
+        certificate: Box<vera_domain::TermCertificate>,
+        /// Policy and roster at the certified cut.
+        evidence: Box<TermEvidence>,
+    },
+    /// Device approval with transport credentials at the cut.
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<crate::CertifiedHybridTerm>),
+}
+
+impl TermHistoryEntry {
+    /// Change named by this certificate.
+    #[must_use]
+    pub fn change(&self) -> vera_domain::TermChange {
+        match self {
+            Self::Classical { certificate, .. } => certificate.change,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(term) => term.certificate.change,
+        }
+    }
+
+    /// Finalized predecessor revision against which to verify this entry.
+    #[must_use]
+    pub fn revision(&self) -> &vera_domain::LightBlock {
+        match self {
+            Self::Classical { evidence, .. } => &evidence.revision,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(term) => &term.evidence.revision,
+        }
+    }
+}

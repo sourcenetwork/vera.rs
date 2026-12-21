@@ -1,6 +1,8 @@
 //! An ML-DSA-65 schedule that follows committee rotations through the node it
 //! reads from, keeping what it verified in memory.
 
+mod history;
+
 use std::sync::Arc;
 
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
@@ -43,6 +45,9 @@ pub enum FollowError {
         /// The verification failure.
         source: vera_permission::mldsa65::EvidenceError,
     },
+    /// Historical term authorization did not extend the held deployment.
+    #[error("invalid term history: {0}")]
+    History(&'static str),
     /// The device approvals or their proofs at the handoff cut failed verification.
     #[error("hybrid handoff does not verify: {0}")]
     Handoff(#[from] vera_permission::HybridTermProofError),
@@ -80,6 +85,7 @@ pub struct FollowedSchedule {
     refresh: futures::lock::Mutex<()>,
     pub(super) devices: Arc<RwLock<Option<super::term::Listed>>>,
     hybrid_term: RwLock<Option<u64>>,
+    recovered: RwLock<Vec<crate::term::CertifiedTerm>>,
 }
 
 impl std::fmt::Debug for FollowedSchedule {
@@ -102,6 +108,7 @@ impl FollowedSchedule {
             refresh: futures::lock::Mutex::new(()),
             devices: Arc::default(),
             hybrid_term: RwLock::default(),
+            recovered: RwLock::default(),
         }
     }
 
@@ -182,13 +189,21 @@ impl FollowedSchedule {
     /// Returns whether `epoch` is covered. Committees admitted before a failure
     /// stay admitted. Concurrent refreshes run one after another.
     pub async fn refresh_through(&self, epoch: u64) -> Result<bool, FollowError> {
+        self.refresh_through_at(epoch, 0).await
+    }
+
+    pub(super) async fn refresh_through_at(
+        &self,
+        epoch: u64,
+        minimum_height: u64,
+    ) -> Result<bool, FollowError> {
         let _refresh = self.refresh.lock().await;
         for _ in 0..MAX_STEPS {
             let next = self.latest_epoch() + 1;
             if next > epoch {
                 return Ok(true);
             }
-            self.install(next).await?;
+            self.install(next, minimum_height).await?;
         }
         Ok(self.latest_epoch() >= epoch)
     }
@@ -208,7 +223,7 @@ impl FollowedSchedule {
         serde_json::to_vec(&response).map_err(|source| FollowError::Malformed { epoch, source })
     }
 
-    async fn install(&self, epoch: u64) -> Result<(), FollowError> {
+    async fn install(&self, epoch: u64, minimum_height: u64) -> Result<(), FollowError> {
         let evidence = self.evidence(epoch).await?;
         let Err(error) = self.install_verified(epoch, &evidence) else {
             return Ok(());
@@ -224,8 +239,13 @@ impl FollowedSchedule {
         if term <= certified {
             return Err(error);
         }
-        // Only the latest certificate is served. Never infer an intermediate
-        // holder from an endpoint, or use the new committee to verify its own cut.
+        if self
+            .recover_history(*term, Some(epoch), minimum_height)
+            .await?
+        {
+            return Ok(());
+        }
+        // Older nodes serve only their latest hybrid authorization.
         let response = match self
             .transport
             .call(
@@ -246,7 +266,7 @@ impl FollowedSchedule {
         if proof.certificate.change.term != *term {
             return Err(error);
         }
-        self.install_after_handoff(epoch, &evidence, &proof, error)
+        self.install_after_handoff(epoch, &evidence, &proof, error, minimum_height)
             .await
     }
 
@@ -265,6 +285,7 @@ impl FollowedSchedule {
         evidence: &[u8],
         proof: &CertifiedHybridTerm,
         error: FollowError,
+        minimum_height: u64,
     ) -> Result<(), FollowError> {
         let change = proof.certificate.change;
         if let Some(held) = self
@@ -313,6 +334,7 @@ impl FollowedSchedule {
         candidate
             .insert_successor(committee)
             .map_err(|source| FollowError::Rejected { epoch, source })?;
+        let minimum_height = minimum_height.max(change.cut.height);
         let prefix = vera_modules::vera::devices::DEVICE_RECORDS_PREFIX;
         let response = self
             .transport
@@ -321,7 +343,7 @@ impl FollowedSchedule {
                 serde_json::json!([
                     vera_domain::ModuleId::Vera,
                     alloy_primitives::Bytes::copy_from_slice(prefix),
-                    change.cut.height
+                    minimum_height
                 ]),
                 vera_domain::LIGHT_BLOCK_RESPONSE_BYTES
                     + vera_permission::RECORD_PROOF_BYTES
@@ -372,7 +394,7 @@ impl FollowedSchedule {
         let listed = response.verify(
             vera_domain::ModuleId::Vera,
             prefix,
-            change.cut.height,
+            minimum_height,
             device_trust,
             vera_permission::RECORD_PROOF_BYTES,
         )?;

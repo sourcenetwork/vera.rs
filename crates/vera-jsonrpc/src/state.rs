@@ -17,7 +17,7 @@ pub struct NodeState {
     inner: Arc<NodeStateInner>,
 }
 
-use vera_permission::TermEvidence;
+use vera_permission::{TermEvidence, TermHistoryEntry};
 
 #[derive(Debug)]
 struct NodeStateInner {
@@ -37,6 +37,7 @@ struct NodeStateInner {
     light_lookups: Arc<tokio::sync::Semaphore>,
     proof_progress: tokio::sync::watch::Sender<()>,
     term_certificate: RwLock<Option<PublishedTermCertificate>>,
+    history: RwLock<Vec<Arc<TermHistoryEntry>>>,
     term_evidence: RwLock<Option<Arc<TermEvidence>>>,
     transport: RwLock<Option<crate::TransportSource>>,
 }
@@ -75,6 +76,21 @@ impl NodeState {
         *self.inner.term_evidence.write() = Some(Arc::new(evidence));
     }
 
+    /// Replace the complete window at once so readers never see a partially installed chain.
+    pub fn set_term_history(&self, history: Vec<Arc<TermHistoryEntry>>) {
+        *self.inner.history.write() = history;
+    }
+
+    pub(crate) fn previous_term(&self, before: u64) -> Option<Arc<TermHistoryEntry>> {
+        self.inner
+            .history
+            .read()
+            .iter()
+            .rev()
+            .find(|entry| entry.change().term < before)
+            .cloned()
+    }
+
     pub(crate) fn term_evidence(&self) -> Option<Arc<TermEvidence>> {
         self.inner.term_evidence.read().clone()
     }
@@ -101,6 +117,7 @@ impl NodeState {
                 proof_progress: tokio::sync::watch::channel(()).0,
                 term_certificate: RwLock::new(None),
                 term_evidence: RwLock::new(None),
+                history: RwLock::default(),
                 transport: RwLock::new(None),
             }),
         }

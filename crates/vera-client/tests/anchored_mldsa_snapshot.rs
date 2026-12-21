@@ -9,7 +9,10 @@ use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, 
 use commonware_utils::{NZU16, NZUsize};
 use vera_backend::native::{self, NativeStateSet};
 use vera_client::anchoring::{AnchoredSnapshot, AnchoringError};
-use vera_domain::{CommitteeScheme, Mldsa65EpochTrust, ModuleId, testing::MldsaTestDeployment};
+use vera_domain::{
+    CommitteeScheme, HomeTerms, Mldsa65EpochTrust, Mldsa65TransitionTrust, ModuleId,
+    testing::MldsaTestDeployment,
+};
 use vera_modules::{
     acp::{AcpModule, types::PolicyMarshalingType},
     kv_store::InMemoryKvStore,
@@ -184,9 +187,12 @@ fn anchor_evidence(anchoring: &MldsaTestDeployment, record: &AnchorRecord) -> Re
     }
 }
 
-fn trust(anchoring: &MldsaTestDeployment) -> Mldsa65EpochTrust {
+fn trust(anchoring: &MldsaTestDeployment) -> Mldsa65TransitionTrust {
     let checkpoint = anchoring.checkpoint(0);
-    Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+    let creator = checkpoint.validators[0].0.clone();
+    let epoch = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap();
+    Mldsa65TransitionTrust::post_quantum_only(epoch, std::num::NonZeroU64::new(EPOCH).unwrap())
+        .with_home_terms(HomeTerms::new(creator))
 }
 
 fn verifies_under_the_anchoring_committee(

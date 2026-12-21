@@ -1867,6 +1867,7 @@ pub async fn run_node_with_options(
     let marshal_handle = marshal_actor.start(reporters, buffer, resolver);
     // A backup that refuses a block of a term it does not hold asks the
     // other devices for that term's certificate before it stops.
+    let term_evidence = crate::term::evidence_pool();
     let mut inquiry =
         switching
             .as_ref()
@@ -1875,6 +1876,7 @@ pub async fn run_node_with_options(
                 context: context.child("term_inquiry"),
                 close_network: close_p2p,
                 probe: crate::term::Probe {
+                    evidence: term_evidence.clone(),
                     signer: switching.device_key.signer(),
                     transport: upgrader.clone(),
                     data_dir: data_dir.clone(),
@@ -1948,11 +1950,12 @@ pub async fn run_node_with_options(
                 if let Err(refusal) =
                     crate::term::start_at_cut(recovered.inner().height, &cut, above, at_cut)
                 {
+                    term_record.pending_evidence = None;
                     term_record.store(&config.data_dir)?;
                     return Err(refusal.into());
                 }
                 term_record.approved = term_record.approved_above(certificate.change().term);
-                term_record.certificate = Some(certificate);
+                term_record.activate(certificate);
                 term_record.hybrid_term = term_record.hybrid_term();
                 term_record.handed_over = None;
                 term_record.followed = false;
@@ -1990,6 +1993,7 @@ pub async fn run_node_with_options(
     }
     if let Some(certificate) = &term_record.certificate {
         certificate.publish_term_certificate(&node_state);
+        node_state.set_term_history(term_record.history_window());
         if let Some(evidence) = term_record.cut_evidence.as_deref() {
             node_state.set_term_evidence(evidence.clone());
         }
@@ -2299,6 +2303,7 @@ pub async fn run_node_with_options(
     let following_announced_handover = is_backup && term_record.handed_over.is_some();
     if let Some(seat) = seat {
         let probe = switching.as_ref().map(|switching| crate::term::Probe {
+            evidence: term_evidence.clone(),
             signer: switching.device_key.signer(),
             transport: upgrader.clone(),
             data_dir: data_dir.clone(),
@@ -2311,6 +2316,7 @@ pub async fn run_node_with_options(
         // Only a device that may switch has the transport key an
         // announcement is signed with and the addresses of its backups.
         let herald = (switching.is_some() && !is_backup).then(|| crate::term::Herald {
+            evidence: term_evidence.clone(),
             transport: upgrader.clone(),
             dialable: dial,
             max_peers: max_peers_per_set,
@@ -2333,6 +2339,7 @@ pub async fn run_node_with_options(
                 }))
         });
         let parts = crate::term::Parts {
+            evidence: term_evidence,
             cut_proofs,
             seat,
             record: term_record,

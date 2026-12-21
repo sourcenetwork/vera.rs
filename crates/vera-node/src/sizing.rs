@@ -104,7 +104,8 @@ impl NodeSizing {
             | crate::CERTIFICATE_CHANNEL
             | crate::RESOLVER_CHANNEL
             | crate::BROADCAST_CHANNEL
-            | crate::TERM_CHANNEL => self.consensus_rate(),
+            | crate::TERM_CHANNEL
+            | crate::COMMITTEE_CHANNEL => self.consensus_rate(),
             _ => self.channel_rate(),
         }
     }
@@ -146,11 +147,13 @@ mod tests {
             crate::RESOLVER_CHANNEL,
             crate::BROADCAST_CHANNEL,
             crate::TERM_CHANNEL,
+            crate::COMMITTEE_CHANNEL,
         ];
         for channel in consensus_and_term {
             let rate = NodeSizing::EMBEDDED.channel_rate_for(channel, true);
             assert_eq!(rate.burst_size(), CONSENSUS_BURST);
             assert!(rate.burst_size().get() >= 8);
+            assert!(rate.burst_size().get() >= crate::evidence_frames::MAX_FRAMES);
             assert_eq!(
                 NodeSizing::EMBEDDED
                     .channel_rate_for(channel, false)

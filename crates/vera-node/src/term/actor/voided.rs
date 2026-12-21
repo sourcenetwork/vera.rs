@@ -35,7 +35,7 @@ where
         {
             return;
         }
-        if let Err(error) = self.store(authorization.clone()) {
+        if let Err(error) = self.store(authorization.clone(), None) {
             tracing::error!(%error, "term certificate could not be stored");
             return;
         }

@@ -348,7 +348,9 @@ impl ProofClient {
             {
                 let (certificate, listed) = self.verify_term(signer.term, signer.height).await?;
                 let change = certificate.change();
-                terms
+                self.finality
+                    .home_terms()
+                    .unwrap_or(terms)
                     .holding(change)
                     .verify_revision(&block, &signer, light)?;
                 self.hold_certified(certificate, listed)?;
@@ -381,7 +383,7 @@ impl ProofClient {
         {
             while !crate::clock::before(
                 crate::platform::sleep(SCHEDULE_REFRESH_DEADLINE),
-                schedule.refresh_through(epoch),
+                schedule.refresh_through_at(epoch, light.height),
             )
             .await
             .ok_or_else(|| eyre::eyre!("recovering the finality schedule timed out"))??

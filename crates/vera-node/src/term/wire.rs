@@ -15,11 +15,11 @@ const STATUS_BYTES: usize = 256;
 /// answer naming [`MAX_HEIGHTS`] blocks is smaller.
 const CLASSICAL_MAX_BYTES: usize = MAX_TERM_CERTIFICATE_BYTES + STATUS_BYTES;
 #[cfg(feature = "post-quantum")]
-// The cut carries a hex-encoded light block and record proofs. Bound it
-// by the evidence frame already negotiated for this peer connection.
-const MAX_BYTES: usize = crate::committee_peer::MAX_BYTES;
+// The cut carries a hex-encoded light block and record proofs. Large
+// evidence travels in bounded frames on this channel.
+pub(super) const MAX_BYTES: usize = crate::committee_peer::MAX_BYTES;
 #[cfg(not(feature = "post-quantum"))]
-const MAX_BYTES: usize = CLASSICAL_MAX_BYTES;
+pub(super) const MAX_BYTES: usize = CLASSICAL_MAX_BYTES;
 
 #[cfg(feature = "post-quantum")]
 pub(super) fn check_transport_size(
@@ -181,6 +181,38 @@ impl Message {
         serde_json::to_vec(self).expect("term messages serialize")
     }
 
+    pub(super) fn frames(&self) -> Option<crate::evidence_frames::Frames> {
+        let maximum = match self {
+            #[cfg(feature = "post-quantum")]
+            Self::Query(status) | Self::Status(status)
+                if matches!(
+                    status.certificate,
+                    Some(Authorization::Account(_) | Authorization::Hybrid(_))
+                ) =>
+            {
+                MAX_BYTES
+            }
+            _ => CLASSICAL_MAX_BYTES,
+        };
+        crate::evidence_frames::Frames::prepare(self.encode(), maximum)
+    }
+
+    pub(super) fn accepts_fragment(frame: &[u8]) -> bool {
+        crate::evidence_frames::first_payload(frame).is_none_or(|payload| {
+            payload.starts_with(br#"{"kind":"query","#)
+                || payload.starts_with(br#"{"kind":"status","#)
+        })
+    }
+
+    pub(super) fn send(
+        &self,
+        sender: &mut impl commonware_p2p::Sender<Name = vera_domain::PublicKey>,
+        peer: &vera_domain::PublicKey,
+    ) -> bool {
+        self.frames()
+            .is_some_and(|frames| frames.send(sender, peer, true))
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_BYTES {
             return None;
@@ -255,6 +287,8 @@ mod tests {
     #[cfg(feature = "post-quantum")]
     #[test]
     fn hybrid_statuses_preserve_the_term_and_cut_evidence() {
+        use commonware_cryptography::Signer as _;
+
         let change = TermChange {
             genesis_id: B256::repeat_byte(1),
             term: 2,
@@ -281,6 +315,19 @@ mod tests {
         for message in [Message::Query(status.clone()), Message::Status(status)] {
             let bytes = message.encode();
             assert!(bytes.len() > crate::MAX_MESSAGE_SIZE as usize);
+            let frames = message.frames().unwrap();
+            let mut receive = crate::evidence_frames::Reassembly::new(MAX_BYTES, 1);
+            let peer = commonware_cryptography::ed25519::PrivateKey::from_seed(1).public_key();
+            let mut complete = None;
+            for frame in frames.coalesced() {
+                assert!(Message::accepts_fragment(frame.as_ref()));
+                if let Some(assembled) =
+                    receive.receive(&peer, frame, true, tokio::time::Instant::now())
+                {
+                    complete = Some(assembled);
+                }
+            }
+            assert_eq!(complete.unwrap().as_ref(), bytes);
             assert_eq!(Message::decode(&bytes), Some(message));
         }
     }

@@ -144,6 +144,13 @@ pub trait VeraApi {
     #[method(name = "getTermCertificate")]
     async fn term_certificate(&self) -> RpcResult<Option<vera_domain::TermCertificate>>;
 
+    /// Most recent retained handover strictly before the supplied term.
+    #[method(name = "getTermHistory")]
+    async fn term_history(
+        &self,
+        before_term: u64,
+    ) -> RpcResult<Option<vera_permission::TermHistoryEntry>>;
+
     /// The predecessor's policy and roster at the accepted handoff.
     #[method(name = "getTermEvidence")]
     async fn term_evidence(
@@ -507,6 +514,15 @@ impl VeraApiServer for VeraApiImpl {
         let mut status = self.state.status();
         status.head_height = self.index.as_ref().map(|index| index.head_block_number());
         Ok(status)
+    }
+
+    async fn term_history(
+        &self,
+        before_term: u64,
+    ) -> RpcResult<Option<vera_permission::TermHistoryEntry>> {
+        let _request = self.state.permission_read_permit()?;
+        let _permit = self.state.proof_permit()?;
+        Ok(self.state.previous_term(before_term).as_deref().cloned())
     }
 
     async fn term_evidence(

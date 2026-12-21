@@ -82,7 +82,7 @@ fn commonware(preset: Preset) -> Profile {
         Ingress::Socket(listen()),
         Vec::new(),
         PEERS,
-        MAX_MESSAGE_SIZE.max(crate::committee_peer::MAX_BYTES as u32),
+        MAX_MESSAGE_SIZE,
         MAILBOX_SIZE,
     ))
 }

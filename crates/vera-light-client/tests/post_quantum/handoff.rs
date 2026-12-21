@@ -7,7 +7,9 @@ use commonware_glue::stateful::db::DatabaseSet as _;
 use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_utils::{NZU16, NZUsize};
 use vera_backend::native::{self, NativeStateSet};
-use vera_domain::{HomeTerms, HybridDeviceApproval, HybridTermCertificate, TermChange, TermCut};
+use vera_domain::{
+    FinalityTrust, HomeTerms, HybridDeviceApproval, HybridTermCertificate, TermChange, TermCut,
+};
 use vera_modules::vera::{
     devices::{DEVICE_PREFIX, DeviceRecord, DeviceTransportKey, device_key, device_transport_key},
     mldsa65::{PublishedCheckpoint, ValidatorKey},
@@ -221,6 +223,146 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     );
                 }
             }
+            // A verifier slept through A -> B -> A, with a refused vote
+            // consuming term 2. The later cut is signed by B and cannot be
+            // verified using term zero alone.
+            let mut second_cut = deployment.block(5, cut.id().0, change.term, root);
+            second_cut.context.round = Round::new(Epoch::new(1), View::new(5));
+            second_cut.context.leader = backup.identity.clone();
+            let second = TermChange {
+                genesis_id: genesis.0,
+                term: 3,
+                holder: B256::from_slice(creator.identity.as_ref()),
+                cut: TermCut {
+                    height: second_cut.height,
+                    block: second_cut.id().0,
+                },
+            };
+            let second_revision = certify_home(&second_cut, &namespace, 1, &backup.voter);
+            let second_hybrid =
+                vera_permission::TermHistoryEntry::Hybrid(Box::new(CertifiedHybridTerm {
+                    certificate: HybridTermCertificate {
+                        change: second,
+                        devices: devices
+                            .iter()
+                            .map(|d| {
+                                HybridDeviceApproval::sign(
+                                    &d.seed,
+                                    &second,
+                                    1,
+                                    &d.approval,
+                                    &mut rng,
+                                )
+                                .unwrap()
+                            })
+                            .collect(),
+                    },
+                    evidence: HybridTermEvidence {
+                        revision: second_revision.clone(),
+                        credentials: proof.evidence.credentials.clone(),
+                        devices: proof.evidence.devices.clone(),
+                    },
+                }));
+            let administration_proof = native::record_proof_at(
+                db,
+                root,
+                ModuleId::Vera,
+                vera_modules::vera::administration::STATE_KEY,
+            )
+            .await
+            .unwrap();
+            let device_proof = native::prefix_proof_at(
+                db,
+                root,
+                ModuleId::Vera,
+                vera_modules::vera::devices::DEVICE_RECORDS_PREFIX,
+            )
+            .await
+            .unwrap();
+            let second_operator = vera_permission::TermHistoryEntry::Classical {
+                certificate: Box::new(vera_domain::TermCertificate::by_operators(
+                    second,
+                    vec![vera_client::term::approve_term(&second, 0, &operator).unwrap()],
+                )),
+                evidence: Box::new(vera_permission::TermEvidence {
+                    revision: second_revision.clone(),
+                    policy: administration_proof.clone(),
+                    devices: device_proof.clone(),
+                }),
+            };
+            for (latest, crosses_epoch) in [(second_operator, false), (second_hybrid, true)] {
+                let (sleeping_node, _) = Node::new();
+                let sleeping_schedule =
+                    Arc::new(FollowedSchedule::new(trust.clone(), sleeping_node.clone()));
+                let sleeping = ProofClient::with_followed_schedule(
+                    sleeping_node.clone(),
+                    sleeping_schedule.clone(),
+                );
+                let method = "vera_getTermHistory";
+                sleeping_node.answer_for(method, serde_json::json!([u64::MAX]), &latest);
+                sleeping_node.answer_for(method, serde_json::json!([second.term]), Value::Null);
+                sleeping_node.answer_for(method, serde_json::json!([change.term]), Value::Null);
+
+                let height = if crosses_epoch { 8 } else { 6 };
+                let epoch = if crosses_epoch { 2 } else { 1 };
+                let mut head = deployment.block(height, second_cut.id().0, second.term, root);
+                head.context.round = Round::new(Epoch::new(epoch), View::new(height));
+                head.context.leader = creator.identity.clone();
+                let head_light = certify_home(&head, &namespace, 0, &creator.voter);
+                if crosses_epoch {
+                    let mut boundary = deployment.block(7, second_cut.id().0, second.term, root);
+                    boundary.context.round = Round::new(Epoch::new(1), View::new(7));
+                    boundary.context.leader = creator.identity.clone();
+                    sleeping_node.answer(
+                        "vera_getMldsa65CommitteeEvidence",
+                        evidence(
+                            &certify_home(&boundary, &namespace, 0, &creator.voter),
+                            &record,
+                        ),
+                    );
+                }
+                sleeping_node.serve_record(&head_light, &administration_proof);
+                sleeping_node.answer(
+                    "vera_getCurrentPrefixProof",
+                    vera_permission::PrefixResponse {
+                        revision: head_light.clone(),
+                        prefix: device_proof.clone(),
+                    },
+                );
+                assert!(sleeping.verify_finalized_block(&head_light).await.is_err());
+                assert_eq!(sleeping_schedule.latest_epoch(), 1);
+                assert!(sleeping_schedule.home_terms().unwrap().newest().is_none());
+                sleeping_node.answer_for(
+                    method,
+                    serde_json::json!([second.term]),
+                    vera_permission::TermHistoryEntry::Hybrid(Box::new(proof.clone())),
+                );
+                sleeping_node.answer(
+                    "vera_getCurrentPrefixProof",
+                    vera_permission::PrefixResponse {
+                        revision: second_revision.clone(),
+                        prefix: device_proof.clone(),
+                    },
+                );
+                assert!(sleeping.verify_finalized_block(&head_light).await.is_err());
+                assert_eq!(sleeping_schedule.latest_epoch(), 1);
+                assert!(sleeping_schedule.home_terms().unwrap().newest().is_none());
+                sleeping_node.answer(
+                    "vera_getCurrentPrefixProof",
+                    vera_permission::PrefixResponse {
+                        revision: head_light.clone(),
+                        prefix: device_proof.clone(),
+                    },
+                );
+                sleeping.verify_finalized_block(&head_light).await.unwrap();
+                let terms = sleeping_schedule.home_terms().unwrap();
+                assert_eq!(
+                    terms.changes().copied().collect::<Vec<_>>(),
+                    [change, second]
+                );
+                assert_eq!(sleeping_schedule.latest_epoch(), epoch);
+            }
+
             let (node, headers) = Node::new();
             let schedule = Arc::new(FollowedSchedule::new(trust.clone(), node.clone()));
             let method = "vera_getHybridTermCertificate";
@@ -242,7 +384,10 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             );
             node.asked.lock().clear();
             assert!(schedule.refresh_through(2).await.is_err());
-            assert_eq!(*node.asked.lock(), [committee, method]);
+            assert_eq!(
+                *node.asked.lock(),
+                [committee, "vera_getTermHistory", method]
+            );
             node.answer(committee, &valid);
 
             let mut invalid = proof.clone();

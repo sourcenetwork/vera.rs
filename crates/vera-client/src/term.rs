@@ -1,5 +1,7 @@
 //! Term certificates: approving a switch of the active device and checking one.
 
+mod history;
+
 use alloy_primitives::{B256, FixedBytes};
 use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner as _};
 
@@ -158,7 +160,10 @@ impl VeraClient {
         let change = certificate.change;
         self.held_term.check_classical(certificate)?;
         if trusted.home_terms().is_some() {
-            let checked = self.holder_checked(trusted);
+            let history = self
+                .recover_predecessors(change, genesis_id, trusted)
+                .await?;
+            let checked = self.holder_checked(trusted).with_history(&history);
             let terms = checked.checked_terms()?;
             let held = terms.newest();
             if held.is_some_and(|held| {
@@ -193,7 +198,10 @@ impl VeraClient {
                 },
             )?;
             let minimum = minimum.max(change.cut.height);
-            let candidate = self.holder_checked(trusted).with_candidate(change);
+            let candidate = self
+                .holder_checked(trusted)
+                .with_history(&history)
+                .with_candidate(change);
             let administration: RecordResponse = self
                 .rpc_call_bounded(
                     "vera_getCurrentRecordProof",
@@ -207,7 +215,7 @@ impl VeraClient {
                 .await?;
             let (policy, revision) = verify_administration(&administration, minimum, &candidate)?;
             let current = self
-                .read_candidate_devices(revision, change, trusted)
+                .read_candidate_devices(revision, change, trusted, &history)
                 .await?;
             verify_term_certificate(
                 certificate,
@@ -218,7 +226,7 @@ impl VeraClient {
                 },
             )?;
             self.held_term
-                .hold_classical_with_devices(certificate, Some(&current))?;
+                .hold_classical_with_history(certificate, Some(&current), &history)?;
             #[cfg(feature = "post-quantum")]
             self.observe_endpoint_devices(&current);
             return Ok(revision);
@@ -303,6 +311,7 @@ impl VeraClient {
         minimum: u64,
         change: TermChange,
         trusted: &(impl FinalityTrust + Sync),
+        history: &[vera_permission::TermHistoryEntry],
     ) -> Result<DeviceList, ClientError> {
         let response: PrefixResponse = self
             .rpc_call_bounded(
@@ -318,10 +327,21 @@ impl VeraClient {
         let listed = verify_devices(
             &response,
             minimum,
-            &self.holder_checked(trusted).with_candidate(change),
+            &self
+                .holder_checked(trusted)
+                .with_history(history)
+                .with_candidate(change),
         )?;
         #[cfg(feature = "post-quantum")]
-        if listed.term < change.term {
+        if listed.term < change.term
+            && (history.is_empty()
+                || listed.term
+                    <= self
+                        .holder_checked(trusted)
+                        .checked_terms()?
+                        .newest()
+                        .map_or(0, |change| change.term))
+        {
             self.held_term.observe_devices(&listed);
             self.observe_endpoint_devices(&listed);
         }

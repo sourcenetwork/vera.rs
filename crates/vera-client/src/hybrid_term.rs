@@ -110,25 +110,33 @@ impl VeraClient {
             }
             Err(error) => return Err(error),
         };
+        let history = self
+            .recover_predecessors(certificate.change, genesis, trusted)
+            .await?;
         evidence
-            .verify(certificate, genesis, &self.holder_checked(trusted))
+            .verify(
+                certificate,
+                genesis,
+                &self.holder_checked(trusted).with_history(&history),
+            )
             .map_err(term_proof_error)?;
         let current = self
             .read_candidate_devices(
                 minimum_height.max(certificate.change.cut.height),
                 certificate.change,
                 trusted,
+                &history,
             )
             .await?;
         vera_permission::judge_hybrid_term_devices(certificate, &current.devices, current.term)?;
         self.held_term
-            .hold_hybrid_with_devices(certificate, Some(&current))?;
+            .hold_hybrid_with_history(certificate, Some(&current), &history)?;
         self.observe_endpoint_devices(&current);
         Ok(evidence)
     }
 }
 
-fn term_proof_error(error: HybridTermProofError) -> ClientError {
+pub(crate) fn term_proof_error(error: HybridTermProofError) -> ClientError {
     match error {
         HybridTermProofError::Evidence(error) => ClientError::Permission(error),
         HybridTermProofError::Certificate(error) => ClientError::Term(error),

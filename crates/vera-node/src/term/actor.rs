@@ -9,8 +9,8 @@ mod voided;
 use std::{collections::HashMap, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use alloy_primitives::B256;
-use commonware_p2p::{Receiver, Recipients, Sender};
-use commonware_runtime::{Supervisor as _, tokio::Context};
+use commonware_p2p::{Receiver, Sender};
+use commonware_runtime::{IoBuf, Supervisor as _, tokio::Context};
 use vera_domain::{PublicKey, TermChange, TermCut};
 use vera_executor::SharedModuleState;
 use vera_indexer::BlockIndex;
@@ -23,7 +23,10 @@ use super::{
     probe::{Herald, Probe},
     wire::{Message, Status},
 };
-use crate::ProposalHold;
+use crate::{
+    ProposalHold,
+    evidence_frames::{Pool, Reassembly, is_fragment},
+};
 
 /// Longest a handover waits for the blocks already proposed to finalize.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -83,6 +86,7 @@ pub(crate) struct Parts<S, R> {
     pub status: NodeState,
     pub cut_proofs: Option<vera_jsonrpc::VeraApiImpl>,
     pub network: (S, R),
+    pub evidence: Pool,
     /// What a wake check dials the other devices with.
     pub probe: Option<Probe>,
     /// What an active device makes itself known to its backups with.
@@ -122,6 +126,7 @@ struct Actor<S, R> {
     cut_proofs: Option<vera_jsonrpc::VeraApiImpl>,
     sender: S,
     receiver: R,
+    evidence: Reassembly,
     probe: Option<Probe>,
     herald: Option<Herald>,
     /// This device's announcement of where it is reached, once made.
@@ -171,6 +176,7 @@ where
         mut commands, view, ..
     } = parts.seat;
     let (reached, mut reaching) = tokio::sync::mpsc::unbounded_channel();
+    let evidence = parts.evidence.stream();
     let mut actor = Actor {
         context,
         view,
@@ -200,6 +206,7 @@ where
         cut_proofs: parts.cut_proofs,
         sender: parts.network.0,
         receiver: parts.network.1,
+        evidence,
         probe: parts.probe,
         herald: parts.herald,
         announcement: None,
@@ -233,15 +240,18 @@ where
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval
     });
+    let mut expire = tokio::time::interval(Duration::from_secs(1));
+    expire.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = expire.tick() => actor.evidence.expire(tokio::time::Instant::now()),
             signed = async { actor.signing.as_mut().unwrap().await }, if actor.signing.is_some() => {
                 actor.signing = None;
                 let Ok((peer, answer)) = signed else { continue };
                 if let Message::HolderHead { term, ref head, .. } = answer
                     && term == actor.view.guard.term() && !actor.holds_back() && !actor.hold.is_held()
                     && actor.head() == *head {
-                    let _ = actor.sender.send(Recipients::One(peer), answer.encode(), true);
+                    answer.send(&mut actor.sender, &peer);
                 }
             }
             command = commands.recv() => match command {
@@ -249,7 +259,7 @@ where
                 None => return,
             },
             message = actor.receiver.recv() => match message {
-                Ok((peer, bytes)) => { actor.hear(peer, bytes.as_ref()); },
+                Ok((peer, bytes)) => { actor.hear(peer, bytes, false); },
                 Err(_) => return,
             },
             _ = async {
@@ -364,20 +374,12 @@ where
                     )));
                     return;
                 }
-                if !self
-                    .sender
-                    .send(
-                        Recipients::One(holder.clone()),
-                        (if witness {
-                            Message::WitnessQuery { challenge }
-                        } else {
-                            Message::HolderHeadQuery { challenge }
-                        })
-                        .encode(),
-                        true,
-                    )
-                    .contains(holder)
-                {
+                let question = if witness {
+                    Message::WitnessQuery { challenge }
+                } else {
+                    Message::HolderHeadQuery { challenge }
+                };
+                if !question.send(&mut self.sender, holder) {
                     let _ = reply.send(Err(TermRefusal::Transport(
                         "holder head query could not be sent".into(),
                     )));
@@ -395,19 +397,24 @@ where
         }
     }
 
-    fn hear(&mut self, peer: PublicKey, bytes: &[u8]) -> Option<TermCut> {
+    fn hear(&mut self, peer: PublicKey, frame: IoBuf, confirming: bool) -> Option<TermCut> {
+        if (self.switching.is_none() && is_fragment(frame.as_ref()))
+            || !Message::accepts_fragment(frame.as_ref())
+        {
+            return None;
+        }
+        let preferred = confirming || self.followed_holder.as_ref() == Some(&peer);
+        let bytes = self
+            .evidence
+            .receive(&peer, frame, preferred, tokio::time::Instant::now())?;
         if self.herald.is_some() {
             self.connected
                 .insert(peer.clone(), tokio::time::Instant::now());
         }
-        match Message::decode(bytes) {
+        match Message::decode(bytes.as_ref()) {
             Some(Message::Query(asking)) => {
                 let answer = self.standing();
-                let _ = self.sender.send(
-                    Recipients::One(peer.clone()),
-                    Message::Status(answer.clone()).encode(),
-                    true,
-                );
+                Message::Status(answer.clone()).send(&mut self.sender, &peer);
                 // The asker may hold a later term than this device: a device
                 // replaced while it could not reach the others learns it here.
                 if !self.backup
@@ -469,9 +476,7 @@ where
                     head: self.head(),
                     witness: None,
                 };
-                let _ = self
-                    .sender
-                    .send(Recipients::One(peer), answer.encode(), true);
+                answer.send(&mut self.sender, &peer);
             }
             Some(Message::HolderHead {
                 challenge,
@@ -494,9 +499,7 @@ where
             Some(Message::Ancestry { heights }) => match self.held_blocks(&heights) {
                 Ok((floor, blocks)) => {
                     let blocks = Message::Blocks { floor, blocks };
-                    let _ = self
-                        .sender
-                        .send(Recipients::One(peer), blocks.encode(), true);
+                    blocks.send(&mut self.sender, &peer);
                 }
                 Err(error) => tracing::warn!(
                     height = error.height,
@@ -547,7 +550,7 @@ where
         {
             return false;
         }
-        if let Err(error) = self.store(authorization.clone()) {
+        if let Err(error) = self.store(authorization.clone(), None) {
             tracing::error!(%error, "term certificate could not be stored");
             return false;
         }
@@ -711,11 +714,7 @@ where
     async fn confirmed(&mut self, device: &PublicKey, cut: &TermCut, wait: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            let _ = self.sender.send(
-                Recipients::One(device.clone()),
-                Message::Query(self.standing()).encode(),
-                true,
-            );
+            Message::Query(self.standing()).send(&mut self.sender, device);
             let next_query = (tokio::time::Instant::now() + POLL).min(deadline);
             loop {
                 let now = tokio::time::Instant::now();
@@ -725,7 +724,7 @@ where
                 match tokio::time::timeout(next_query - now, self.receiver.recv()).await {
                     Ok(Ok((peer, bytes))) => {
                         let successor = &peer == device;
-                        let reported = self.hear(peer, bytes.as_ref());
+                        let reported = self.hear(peer, bytes, successor);
                         if successor && reported.as_ref() == Some(cut) {
                             return true;
                         }
@@ -858,7 +857,7 @@ where
                 // Retain the change even if seating later abandons this takeover.
                 record.vote_recorded &= record.approved == Some(change);
                 record.approved = Some(change);
-                record.cut_evidence = match (&self.cut_proofs, certificate.classical()) {
+                record.pending_evidence = match (&self.cut_proofs, certificate.classical()) {
                     (Some(api), Some(_)) => Some(Box::new(
                         api.capture_term_evidence(change.cut)
                             .await
@@ -909,7 +908,15 @@ where
                         });
                     }
                     self.hold.hold();
-                    self.store(certificate)?;
+                    let evidence = match (&self.cut_proofs, certificate.classical()) {
+                        (Some(api), Some(_)) if self.head() == change.cut => api
+                            .capture_term_evidence(change.cut)
+                            .await
+                            .ok()
+                            .map(Box::new),
+                        _ => None,
+                    };
+                    self.store(certificate, evidence)?;
                 }
                 self.locate(&change).await
             }
@@ -969,12 +976,21 @@ where
         }
     }
 
-    fn store(&mut self, certificate: Authorization) -> Result<(), TermRefusal> {
-        let record = self.record.under(certificate.clone());
+    fn store(
+        &mut self,
+        certificate: Authorization,
+        evidence: Option<Box<vera_permission::TermEvidence>>,
+    ) -> Result<(), TermRefusal> {
+        let mut record = self.record.under(certificate.clone());
+        record.cut_evidence = evidence;
         record.store(&self.data_dir)?;
         self.record = record;
         *self.view.certificate.write() = Some(certificate.clone());
         certificate.publish_term_certificate(&self.status);
+        self.status.set_term_history(self.record.history_window());
+        if let Some(evidence) = self.record.cut_evidence.as_deref() {
+            self.status.set_term_evidence(evidence.clone());
+        }
         Ok(())
     }
 
@@ -1038,7 +1054,7 @@ where
             tokio::select! {
                 answers = &mut asked => break answers,
                 message = self.receiver.recv() => match message {
-                    Ok((peer, bytes)) => { self.hear(peer, bytes.as_ref()); },
+                    Ok((peer, bytes)) => { self.hear(peer, bytes, false); },
                     Err(_) => break asked.await,
                 },
             }

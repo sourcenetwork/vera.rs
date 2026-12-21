@@ -51,7 +51,7 @@ mod record;
 mod registration;
 pub use record::{
     RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordProof, RecordResponse,
-    TERM_EVIDENCE_RESPONSE_BYTES, TermEvidence,
+    TERM_EVIDENCE_RESPONSE_BYTES, TERM_HISTORY_RESPONSE_BYTES, TermEvidence, TermHistoryEntry,
 };
 pub use registration::ObjectRegistration;
 mod response;

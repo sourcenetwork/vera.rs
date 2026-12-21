@@ -15,7 +15,10 @@ use commonware_p2p::Recipients;
 use serde::{Deserialize, Serialize};
 use vera_domain::PublicKey;
 
-use crate::checkpoint_capture::CheckpointCapture;
+use crate::{
+    checkpoint_capture::CheckpointCapture,
+    evidence_frames::{Frames, Reassembly, first_payload, is_fragment},
+};
 
 /// Largest evidence message accepted: a committee record of the most voters
 /// a home lists, with its proof.
@@ -96,10 +99,12 @@ pub(crate) async fn run<S, R>(
         asked: capture.next_committee_epoch(),
         refused_until: None,
     });
+    let mut fragments = Reassembly::new(MAX_BYTES, usize::from(learner.is_some()));
     let mut ask_again = tokio::time::interval(ASK_AGAIN);
     loop {
         tokio::select! {
             _ = ask_again.tick(), if learner.is_some() => {
+                fragments.expire(tokio::time::Instant::now());
                 if let Some(learner) = &mut learner {
                     // Committees also arrive with the blocks that publish them.
                     learner.asked = learner.asked.max(capture.next_committee_epoch());
@@ -110,6 +115,15 @@ pub(crate) async fn run<S, R>(
             message = receiver.recv() => {
                 let Ok((peer, bytes)) = message else {
                     return;
+                };
+                let followed = learner.as_ref().is_some_and(|learner| {
+                    learner.takes(&peer, learner.asked, Instant::now())
+                });
+                if is_fragment(bytes.as_ref()) && (!followed || first_payload(bytes.as_ref()).is_some_and(|payload| !payload.starts_with(br#"{"kind":"evidence","#))) {
+                    continue;
+                }
+                let Some(bytes) = fragments.receive(&peer, bytes, followed, tokio::time::Instant::now()) else {
+                    continue;
                 };
                 match Message::decode(bytes.as_ref()) {
                     Some(Message::Ask { epoch }) => {
@@ -125,7 +139,9 @@ pub(crate) async fn run<S, R>(
                             tracing::warn!(epoch, bytes = bytes.len(), "archived committee evidence exceeds the message limit");
                             continue;
                         }
-                        let _ = sender.send(Recipients::One(peer), bytes, false);
+                        if let Some(frames) = Frames::prepare(bytes, MAX_BYTES) {
+                            frames.send(&mut sender, &peer, false);
+                        }
                     }
                     Some(Message::Evidence { epoch, evidence: Some(evidence) }) => {
                         let Some(learner) = learner
@@ -184,15 +200,33 @@ mod tests {
 
     #[test]
     fn boundary_evidence_larger_than_the_old_limit_round_trips() {
-        let evidence = serde_json::json!({"revision": {"block": "ab".repeat(600_000)}});
+        use commonware_cryptography::{Signer as _, ed25519};
+
+        let evidence = serde_json::json!({"revision": {"block": "ab".repeat(9 << 20)}});
         let encoded = Message::Evidence {
             epoch: 2,
             evidence: Some(evidence),
         }
         .encode();
-        assert!(encoded.len() > 1 << 20);
+        assert!(encoded.len() > crate::MAX_MESSAGE_SIZE as usize);
+        let frames = Frames::prepare(encoded.clone(), MAX_BYTES).unwrap();
+        let peer = ed25519::PrivateKey::from_seed(1).public_key();
+        let mut receive = Reassembly::new(MAX_BYTES, 1);
+        let mut assembled = None;
+        for frame in frames.coalesced() {
+            assert!(
+                first_payload(frame.as_ref())
+                    .is_none_or(|payload| payload.starts_with(br#"{"kind":"evidence","#))
+            );
+            if let Some(message) = receive.receive(&peer, frame, true, tokio::time::Instant::now())
+            {
+                assembled = Some(message);
+            }
+        }
+        let assembled = assembled.unwrap();
+        assert_eq!(assembled.as_ref(), encoded);
         assert!(matches!(
-            Message::decode(&encoded),
+            Message::decode(assembled.as_ref()),
             Some(Message::Evidence {
                 epoch: 2,
                 evidence: Some(_)

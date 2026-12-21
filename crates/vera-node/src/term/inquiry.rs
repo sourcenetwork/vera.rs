@@ -36,6 +36,7 @@ impl Inquiry {
         if self.close_network.send(closed).is_ok() {
             let _ = stopped.await;
         }
+        self.probe.evidence.clear();
         // The question claims nothing: no block and no term, and it waits,
         // so it never holds back the device it asks.
         let question = wire::Message::Query(wire::Status {
