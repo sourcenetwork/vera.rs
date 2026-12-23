@@ -65,10 +65,10 @@ relationship `object#agent@parent`, checked and stored as
 `RegisterObjectWithRelationships` is (below). It needs a `create` that
 follows exactly one relation; any other gated resource registers with its
 relationships named. An unregistered or archived parent has no relationships,
-so nobody passes through it. The parent relationship is an ordinary relation
-afterwards: its object's managers may set or delete it (acp-rs ADR 0028), and
-policy edits may change it. `actor:individual` relation types are not part of
-acp-rs.
+so nobody passes through it. Its object's managers may delete the parent
+relationship afterwards, and may set another one as a create carrying it would
+be allowed ([below](#deliberate-differences-and-boundaries)); policy edits may
+change the relation. `actor:individual` relation types are not part of acp-rs.
 
 ## Authority and ordering
 
@@ -139,6 +139,16 @@ This is a feature port, not a claim of identical transport or parser behavior:
   `create` or with `create: "*"` registers as before. Vera does not see the
   document: it trusts the relationships the client submits. Commit-and-reveal
   registration does not run the check.
+- `SetRelationship` through a relation that `create` follows is decided as a
+  create too, besides the management rule: `create` is checked for the linking
+  actor over the new link and the links the object holds in the other followed
+  relations. Links it already holds in the same relation do not count, and a
+  repeated link is decided again. Such a relation admits objects only. A refusal
+  has the kind `Unauthorized`, names no target and stores nothing. A relation
+  `create` does not follow, and a collection without `create` or with
+  `create: "*"`, take relationships under the management rule alone, at the
+  same cost. Deleting a link needs only the management rule. Links stored
+  before the rule, or before a policy edit that adds `create`, stay.
 - Relationship subjects are an actor, all actors (`actor:*`), an object (followed
   by `->` expressions) or an actor set (`object#relation`). Commands, records and
   query results carry them in acp's JSON form, for example
