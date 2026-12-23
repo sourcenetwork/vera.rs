@@ -49,6 +49,17 @@ fn change(term: u64, holder: &PublicKey) -> TermChange {
 }
 
 #[test]
+fn wrapping_non_home_trust_does_not_advertise_home_terms() {
+    let client = VeraClient::new("http://127.0.0.1:1");
+    assert!(
+        client
+            .holder_checked(&SignedBy(None))
+            .home_terms()
+            .is_none()
+    );
+}
+
+#[test]
 fn a_revision_of_the_held_term_must_be_signed_by_its_holder() {
     let (holder, other) = (device(1), device(2));
     let client = VeraClient::new("http://127.0.0.1:1");

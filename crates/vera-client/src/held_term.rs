@@ -246,7 +246,13 @@ impl<T: FinalityTrust> HolderChecked<'_, T> {
     }
 
     pub(crate) fn checked_terms(&self) -> Result<vera_domain::HomeTerms, LightBlockError> {
-        let mut terms = self.trust.home_terms().unwrap_or_default();
+        self.merge_terms(self.trust.home_terms().unwrap_or_default())
+    }
+
+    fn merge_terms(
+        &self,
+        mut terms: vera_domain::HomeTerms,
+    ) -> Result<vera_domain::HomeTerms, LightBlockError> {
         let held = self.held.0.read().expect("held term lock poisoned");
         for change in terms.changes() {
             if held
@@ -288,7 +294,7 @@ impl<T: FinalityTrust> FinalityTrust for HolderChecked<'_, T> {
     }
 
     fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
-        self.checked_terms().ok()
+        self.merge_terms(self.trust.home_terms()?).ok()
     }
 
     fn finalized_block_signed(

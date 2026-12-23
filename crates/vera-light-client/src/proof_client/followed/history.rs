@@ -39,12 +39,13 @@ impl FollowedSchedule {
         &self,
         term: u64,
         minimum: u64,
-    ) -> Result<bool, FollowError> {
+    ) -> Result<Option<CertifiedTerm>, FollowError> {
         let _refresh = self.refresh.lock().await;
-        if self.recovered_certificate(term, minimum).is_some() {
-            return Ok(true);
+        if let Some(certificate) = self.recovered_certificate(term, minimum) {
+            return Ok(Some(certificate));
         }
-        self.recover_history(term, None, minimum).await
+        self.recover_history(term, None, minimum).await?;
+        Ok(self.recovered_certificate(term, minimum))
     }
 
     async fn history_entry(
@@ -77,6 +78,19 @@ impl FollowedSchedule {
             .home_terms()
             .newest()
             .map_or(0, |change| change.term);
+        // A schedule refresh can precede header certification. Keep just the
+        // requested predecessor when replacing the batch with its successors.
+        if epoch.is_none() && target < known {
+            return Ok(false);
+        }
+        let requested = if epoch.is_none() && target == known {
+            let Some(certificate) = self.recovered_certificate(target, 0) else {
+                return Ok(false);
+            };
+            Some(certificate)
+        } else {
+            None
+        };
         let mut entry = match self.history_entry(u64::MAX).await {
             Err(FollowError::Transport(TransportError::Rpc { code: -32601, .. })) => {
                 return Ok(false);
@@ -114,7 +128,7 @@ impl FollowedSchedule {
         let mut remaining = 2 * MAX_STEPS;
         let mut hybrid = *self.hybrid_term.read();
         let original_hybrid = hybrid;
-        let mut certified = Vec::with_capacity(entries.len());
+        let mut certified = Vec::with_capacity(entries.len() + usize::from(requested.is_some()));
         for proof in entries.into_iter().rev() {
             let change = proof.change();
             self.extend_to_revision(&mut candidate, proof.revision(), &mut remaining)
@@ -205,6 +219,10 @@ impl FollowedSchedule {
         check_list(latest, &listed)?;
         if let (CertifiedTerm::Classical(cert), Some(policy)) = (latest, policy) {
             verify_classical(cert, &candidate.genesis().0, &policy, &listed)?;
+        }
+        if let Some(certificate) = requested {
+            check_list(&certificate, &listed)?;
+            certified.insert(0, certificate);
         }
         let mut devices = self.devices.write();
         let mut held_hybrid = self.hybrid_term.write();

@@ -392,16 +392,19 @@ fn serve(
     listener: TcpListener,
 ) -> Result<RpcServerHandle, ServerError> {
     let addr = listener.local_addr().map_err(ServerError::Bind)?;
+    let response_bytes = vera_permission::PERMISSION_RESPONSE_BYTES
+        .max(vera_domain::RECEIPT_RESPONSE_BYTES)
+        .max(vera_permission::TERM_EVIDENCE_RESPONSE_BYTES)
+        .max(vera_permission::TERM_HISTORY_RESPONSE_BYTES);
+    #[cfg(feature = "post-quantum")]
+    let response_bytes =
+        response_bytes.max(vera_permission::HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES);
     let config = ServerConfig::builder()
         // Subscription acknowledgements echo the client's request id;
         // keeping the response budget above the request budget keeps
         // that echo from overflowing the response limit.
         .max_request_body_size(vera_domain::SUBMISSION_REQUEST_BYTES)
-        .max_response_body_size(
-            vera_permission::PERMISSION_RESPONSE_BYTES
-                .max(vera_domain::RECEIPT_RESPONSE_BYTES)
-                .max(vera_permission::TERM_EVIDENCE_RESPONSE_BYTES) as u32,
-        )
+        .max_response_body_size(response_bytes as u32)
         .max_connections(max_connections)
         .set_batch_request_config(BatchRequestConfig::Limit(64))
         .max_subscriptions_per_connection(8)

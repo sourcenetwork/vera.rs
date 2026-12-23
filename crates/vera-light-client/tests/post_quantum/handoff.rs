@@ -291,7 +291,7 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                 }),
             };
             for (latest, crosses_epoch) in [(second_operator, false), (second_hybrid, true)] {
-                let (sleeping_node, _) = Node::new();
+                let (sleeping_node, sleeping_headers) = Node::new();
                 let sleeping_schedule =
                     Arc::new(FollowedSchedule::new(trust.clone(), sleeping_node.clone()));
                 let sleeping = ProofClient::with_followed_schedule(
@@ -361,6 +361,77 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     [change, second]
                 );
                 assert_eq!(sleeping_schedule.latest_epoch(), epoch);
+                if crosses_epoch {
+                    // Following the committee recovered term 3 at height 8, but
+                    // the first header to certify is its cut at height 9. The
+                    // node already serves term 4 as its latest certificate.
+                    let client = AcpLightClient::with_followed_schedule(
+                        sleeping_node.clone(),
+                        sleeping_schedule.clone(),
+                        16,
+                        FreshnessPolicy::default(),
+                    )
+                    .unwrap();
+                    let mut last = deployment.block(9, head.id().0, second.term, root);
+                    last.context.round = Round::new(Epoch::new(2), View::new(9));
+                    last.context.leader = creator.identity.clone();
+                    last.timestamp = unix_now();
+                    let light = certify_home(&last, &namespace, 0, &creator.voter);
+                    let next = TermChange {
+                        term: second.term + 1,
+                        cut: TermCut {
+                            height: last.height,
+                            block: last.id().0,
+                        },
+                        ..change
+                    };
+                    let certificate = vera_domain::TermCertificate::by_operators(
+                        next,
+                        vec![vera_client::term::approve_term(&next, 0, &operator).unwrap()],
+                    );
+                    sleeping_node.answer("vera_getLightBlock", &light);
+                    sleeping_node.answer("vera_getTermCertificate", &certificate);
+                    sleeping_node.answer_for(
+                        method,
+                        serde_json::json!([u64::MAX]),
+                        vera_permission::TermHistoryEntry::Classical {
+                            certificate: Box::new(certificate),
+                            evidence: Box::new(vera_permission::TermEvidence {
+                                revision: light.clone(),
+                                policy: administration_proof.clone(),
+                                devices: device_proof.clone(),
+                            }),
+                        },
+                    );
+                    sleeping_node.answer_for(method, serde_json::json!([next.term]), &latest);
+                    sleeping_node.serve_record(&light, &administration_proof);
+                    sleeping_node.answer(
+                        "vera_getCurrentPrefixProof",
+                        vera_permission::PrefixResponse {
+                            revision: light,
+                            prefix: device_proof.clone(),
+                        },
+                    );
+                    sleeping_node.asked.lock().clear();
+                    sleeping_headers
+                        .unbounded_send(GossipHeader::from_block(&last, 0, 0))
+                        .unwrap();
+                    client
+                        .wait_for_height(last.height, std::time::Duration::from_secs(15))
+                        .await
+                        .unwrap();
+                    assert_eq!(client.header_chain().certified_term_change(), Some(second));
+                    assert_eq!(
+                        sleeping_schedule.home_terms().unwrap().newest(),
+                        Some(&next)
+                    );
+                    assert!(
+                        !sleeping_node
+                            .asked
+                            .lock()
+                            .contains(&"vera_getTermCertificate")
+                    );
+                }
             }
 
             let (node, headers) = Node::new();

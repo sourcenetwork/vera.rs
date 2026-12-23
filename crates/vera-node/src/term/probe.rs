@@ -277,7 +277,7 @@ impl Session {
                     if peer != self.peer || !Message::accepts_fragment(bytes.as_ref()) {
                         continue;
                     }
-                    if let Some(bytes) = self.evidence.receive(&peer, bytes, false, tokio::time::Instant::now())
+                    if let Some(bytes) = self.evidence.receive(&peer, bytes, true, tokio::time::Instant::now())
                         && let Some(answer) = Message::decode(bytes.as_ref()).and_then(&expected)
                     {
                         return Some(answer);

@@ -120,6 +120,12 @@ pub struct Mldsa65EpochTrust {
 }
 
 impl Mldsa65EpochTrust {
+    /// Whether the committee was certified by the exact block at the handoff.
+    #[must_use]
+    pub fn certified_at(&self, cut: crate::TermCut) -> bool {
+        self.certifying_block == Some(cut.block)
+    }
+
     /// Validate the checkpoint and bind it to the independently trusted commitment.
     pub fn new(
         trusted_commitment: B256,
@@ -392,26 +398,32 @@ impl Mldsa65TransitionTrust {
         let next = height / self.epoch_length;
         (self.activation.checkpoint.scheme == CommitteeScheme::HomeMlDsa65
             && height % self.epoch_length == 0
-            && next > self.activation_epoch()
-            && self.checkpoint_at(next).is_none())
+            && next == self.latest_epoch().checked_add(1)?)
         .then_some(next)
     }
 
     /// Apply a verified change and return the first successor epoch that
     /// must be invalidated, including evidence beyond the loaded schedule.
     pub fn hold_term_and_prune(&mut self, change: crate::TermChange) -> Option<u64> {
-        if !self.home.insert(change)
-            || self.activation.checkpoint.scheme != CommitteeScheme::HomeMlDsa65
-        {
+        let inserted = self.home.insert(change);
+        if self.activation.checkpoint.scheme != CommitteeScheme::HomeMlDsa65 {
             return None;
         }
         let next = (change.cut.height / self.epoch_length).checked_add(1)?;
+        if !inserted {
+            // A restored term may predate disk cleanup. Replaying it must not
+            // discard committees already authenticated under the new holder.
+            if self.home.newest() != Some(&change) {
+                return None;
+            }
+            return Some(next.max(self.latest_epoch().checked_add(1)?));
+        }
         let boundary = change.cut.height % self.epoch_length == self.epoch_length.get() - 1;
         let keep_next = boundary
             && self
                 .successors
                 .get(&next)
-                .is_some_and(|trust| trust.certifying_block == Some(change.cut.block));
+                .is_some_and(|trust| trust.certified_at(change.cut));
         let first = next.checked_add(u64::from(keep_next))?;
         self.successors.retain(|epoch, _| *epoch < first);
         Some(first)

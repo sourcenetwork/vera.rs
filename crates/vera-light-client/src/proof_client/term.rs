@@ -88,14 +88,7 @@ impl ProofClient {
             if let Some(certificate) = schedule.recovered_certificate(term, minimum_height) {
                 return Ok((certificate, None));
             }
-            if schedule
-                .home_terms()
-                .and_then(|terms| terms.newest().copied())
-                .map_or(0, |change| change.term)
-                < term
-                && schedule.recover_terms(term, minimum_height).await?
-                && let Some(certificate) = schedule.recovered_certificate(term, minimum_height)
-            {
+            if let Some(certificate) = schedule.recover_terms(term, minimum_height).await? {
                 return Ok((certificate, None));
             }
         }

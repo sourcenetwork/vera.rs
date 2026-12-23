@@ -917,6 +917,19 @@ where
                         _ => None,
                     };
                     self.store(certificate, evidence)?;
+                } else if self.record.cut_evidence.is_none()
+                    && certificate.classical().is_some()
+                    && self.head() == change.cut
+                    && let Some(api) = &self.cut_proofs
+                    && let Ok(evidence) = api.capture_term_evidence(change.cut).await
+                {
+                    // learn() stored the certificate without its cut. Calling
+                    // under() again would discard the saved rewind point.
+                    let mut record = self.record.clone();
+                    record.cut_evidence = Some(Box::new(evidence.clone()));
+                    record.store(&self.data_dir)?;
+                    self.record = record;
+                    self.status.set_term_evidence(evidence);
                 }
                 self.locate(&change).await
             }

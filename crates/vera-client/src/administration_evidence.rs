@@ -548,15 +548,21 @@ impl Mldsa65LiveFinality {
             // A partial restore can leave the next committee only on disk.
             // Authenticate it under the predecessor before comparing cut hashes.
             if let Some(epoch) = candidate.missing_boundary_successor(change.cut)
-                && !candidate
-                    .home_terms()
-                    .changes()
-                    .any(|known| known.term == change.term)
+                && (candidate.home_terms().newest() == Some(&change)
+                    || !candidate
+                        .home_terms()
+                        .changes()
+                        .any(|known| known.term == change.term))
             {
                 match self.store.read_successor(epoch) {
                     Ok(bytes) => {
-                        let successor = verify_mldsa65_successor(&bytes, &candidate, epoch)?;
-                        candidate.insert_successor(successor)?;
+                        // Only an authenticated successor can survive the cut.
+                        // Invalid cached evidence cannot veto a verified handoff.
+                        if let Ok(successor) = verify_mldsa65_successor(&bytes, &candidate, epoch)
+                            && successor.certified_at(change.cut)
+                        {
+                            candidate.insert_successor(successor)?;
+                        }
                     }
                     Err(error) if error.is_missing() => {}
                     Err(error) => return Err(error),
@@ -919,15 +925,25 @@ mod tests {
 
     #[test]
     fn live_handoff_removes_every_superseded_successor_file() {
-        check_handoff_cleanup(3);
+        check_handoff_cleanup(3, 2, false);
     }
 
     #[test]
     fn handoff_after_a_partial_restore_prunes_unloaded_successors() {
-        check_handoff_cleanup(1);
+        check_handoff_cleanup(1, 2, false);
     }
 
-    fn check_handoff_cleanup(restored_through: u64) {
+    #[test]
+    fn invalid_disk_evidence_cannot_veto_a_boundary_handoff() {
+        check_handoff_cleanup(1, 3, false);
+    }
+
+    #[test]
+    fn a_restored_term_still_cleans_up_stale_disk_evidence() {
+        check_handoff_cleanup(1, 3, true);
+    }
+
+    fn check_handoff_cleanup(restored_through: u64, height: u64, restored_term: bool) {
         let temporary = tempfile::tempdir().unwrap();
         let device = ed25519::PrivateKey::from_seed(17).public_key();
         let genesis = BlockId(B256::repeat_byte(7));
@@ -953,26 +969,53 @@ mod tests {
             fs::write(store.successor_path(epoch), b"superseded evidence").unwrap();
         }
         fs::write(store.successor_path(5), b"superseded evidence after a gap").unwrap();
-        let live = Mldsa65LiveFinality::new(
-            schedule,
-            Arc::new(VeraClient::new("http://127.0.0.1:1")),
-            store.clone(),
-        );
         let first = TermChange {
             genesis_id: genesis.0,
             term: 1,
             holder: B256::from_slice(device.as_ref()),
             cut: TermCut {
-                height: 2,
+                height,
                 block: B256::repeat_byte(3),
             },
         };
+        assert_eq!(
+            schedule.missing_boundary_successor(TermCut {
+                height: 9,
+                ..first.cut
+            }),
+            None
+        );
+        if restored_term {
+            schedule = schedule.with_home_terms(store.home_terms().holding(first));
+        }
+        let live = Mldsa65LiveFinality::new(
+            schedule,
+            Arc::new(VeraClient::new("http://127.0.0.1:1")),
+            store.clone(),
+        );
         live.hold_hybrid_term(first).unwrap();
         assert!(store.successor_path(1).exists());
         for epoch in [2, 3, 5] {
             assert!(!store.successor_path(epoch).exists());
         }
         assert_eq!(live.policy.read().latest_epoch(), Some(1));
+        if restored_term {
+            let mut restored = Mldsa65TransitionTrust::post_quantum_only(
+                committee(0),
+                NonZeroU64::new(2).unwrap(),
+            )
+            .with_home_terms(store.home_terms());
+            for epoch in 1..=3 {
+                restored.insert_successor(committee(epoch)).unwrap();
+            }
+            assert_eq!(restored.hold_term_and_prune(first), Some(4));
+            assert_eq!(restored.latest_epoch(), 3);
+            let conflicting = TermChange {
+                holder: B256::ZERO,
+                ..first
+            };
+            assert_eq!(restored.hold_term_and_prune(conflicting), None);
+        }
         let operator =
             vera_domain::TermCertificate::by_operators(TermChange { term: 2, ..first }, vec![]);
         live.hold_classical(&operator).unwrap();
