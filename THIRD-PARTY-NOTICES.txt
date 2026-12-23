@@ -277,6 +277,7 @@ commonware-consensus 2026.11.0 | MIT OR Apache-2.0
 commonware-cryptography 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
   32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-MIT
+  22490266f0ca22a226b60b92151eb5e26a990b80324242e2c3d46beb5ce2dd31  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/cryptography/src/reed_solomon/LICENSE
 
 commonware-cryptography-crc 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
@@ -285,6 +286,7 @@ commonware-cryptography-crc 2026.11.0 | MIT OR Apache-2.0
 commonware-cryptography-fn-dsa 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
   32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-MIT
+  6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/cryptography/fn-dsa/src/fn_dsa/LICENSE
 
 commonware-cryptography-ml-dsa 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
@@ -317,6 +319,8 @@ commonware-p2p 2026.11.0 | MIT OR Apache-2.0
 commonware-parallel 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
   32ff3cca43d7fcec3458ae2a517a4a6b3cdf27ae82ae3dec1aa5ba78ceab8ff5  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-MIT
+  a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/parallel/src/rayon/LICENSE-APACHE
+  0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/parallel/src/rayon/LICENSE-MIT
 
 commonware-resolver 2026.11.0 | MIT OR Apache-2.0
   335998abc649a326acdae907b666b5adc3d2e4811e71946fa2ee930731307eac  https://github.com/sourcenetwork/commonware/blob/d7c10151c65983d46c7fb1214f21819fcdf20b30/LICENSE-APACHE
@@ -3374,6 +3378,87 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+--- SHA-256 22490266f0ca22a226b60b92151eb5e26a990b80324242e2c3d46beb5ce2dd31 ---
+All code from Anders Trier Olesen is under the MIT License (1st license below).
+All code from Markus Laire is under MIT License (2nd license below).
+
+This crate is based on [1] which uses BSD-3-Clause License (3rd license below).
+
+[1] https://github.com/catid/leopard
+
+-----
+
+Copyright (c) 2023 Anders Trier Olesen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-----
+
+Copyright (c) 2022 Markus Laire
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-----
+
+Copyright (c) 2017 Christopher A. Taylor.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice,
+  this list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+* Neither the name of Leopard-RS nor the names of its contributors may be
+  used to endorse or promote products derived from this software without
+  specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
 
 
 --- SHA-256 233b95ccbf90dc67e32f3e8995c489f6312d9191ebd141a931c3b684f1e3be6d ---
@@ -8581,6 +8666,33 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+--- SHA-256 6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e ---
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <https://unlicense.org>
 
 
 --- SHA-256 6df43f6f4b5d4587f3d8d71e45532c688fd168afa5fe89d571cb32fa09c4ef51 ---

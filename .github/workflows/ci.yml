@@ -642,6 +642,18 @@ jobs:
           ${{ matrix.tests }}
           -- --test-threads=1 ${{ matrix.exact }}
 
+      - name: Recover a stale validator after pruning its next block
+        if: matrix.suite == 'post-quantum'
+        env:
+          VERA_E2E_DIR: ${{ runner.temp }}/e2e-logs/pruned-restart
+          VERA_E2E_KEEP: "1"
+        run: |
+          case_name=stale_validator_restarts_after_its_next_block_is_pruned_from_regolith
+          python3 .github/scripts/capture-tests.py --logs "$VERA_E2E_DIR" \
+            cargo test --frozen -p vera-e2e ${{ matrix.test-features }} --test native_hybrid_commands \
+            -- --ignored --exact "$case_name" --test-threads=1
+          grep -q '^test result: ok\. 1 passed; 0 failed;' "$VERA_E2E_DIR/test-output.log"
+
       - name: Run embedded hybrid transport rollout
         if: matrix.suite == 'post-quantum'
         run: cargo test --frozen -p vera-node --test embedded_hybrid_rollout -- --test-threads=1

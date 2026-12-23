@@ -110,6 +110,21 @@ class LinuxReleaseBundle(unittest.TestCase):
         lock = (release.ROOT / 'Cargo.lock').read_bytes()
         release.validate_notices_lockfile(hashlib.sha256(lock).hexdigest())
 
+    def test_commonware_notices_include_vendored_licenses(self):
+        index = release.THIRD_PARTY_NOTICES.read_text().split('LICENSE AND NOTICE TEXTS', 1)[0]
+        for package, path, digest in (
+                ('cryptography-fn-dsa', 'cryptography/fn-dsa/src/fn_dsa/LICENSE',
+                 '6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e'),
+                ('cryptography', 'cryptography/src/reed_solomon/LICENSE',
+                 '22490266f0ca22a226b60b92151eb5e26a990b80324242e2c3d46beb5ce2dd31'),
+                ('parallel', 'parallel/src/rayon/LICENSE-APACHE',
+                 'a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2'),
+                ('parallel', 'parallel/src/rayon/LICENSE-MIT',
+                 '0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720')):
+            with self.subTest(path=path):
+                entry = index.partition(f'\ncommonware-{package} ')[2].partition('\n\n')[0]
+                self.assertRegex(entry, rf'(?m)^  {digest}  .*{re.escape(path)}$')
+
     def test_notice_inventory_preserves_referenced_texts(self):
         notices = release.THIRD_PARTY_NOTICES.read_bytes()
         index, texts = notices.split(b'LICENSE AND NOTICE TEXTS\n========================\n\n', 1)

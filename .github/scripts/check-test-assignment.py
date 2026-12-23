@@ -50,7 +50,7 @@ IGNORED_CASES = {
     ),
     'embedded_history_disk::history_disk_use_as_the_window_fills_and_moves': 'measurement, run explicitly',
     'native_hybrid_commands::stale_validator_restarts_after_its_next_block_is_pruned_from_regolith': (
-        'advances through the full Regolith retention window; run explicitly'
+        'advances through the full Regolith retention window; ci.yml runs it with --ignored in post-quantum'
     ),
 }
 

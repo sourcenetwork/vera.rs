@@ -8,6 +8,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import tomllib
 
 
 REPRODUCTION = runpy.run_path(str(Path(__file__).with_name('reproducible-linux-release.py')))
@@ -85,6 +86,14 @@ def output(root, command):
     return subprocess.check_output(command, cwd=root, text=True, timeout=60).strip()
 
 
+def validate_release_dependencies(root):
+    with (root / 'Cargo.lock').open('rb') as stream:
+        packages = tomllib.load(stream)['package']
+    git_packages = sorted({pkg['name'] for pkg in packages if pkg.get('source', '').startswith('git+')})
+    if git_packages:
+        raise ValueError('tagged releases require published dependencies; git sources: ' + ', '.join(git_packages))
+
+
 def validate(root, source, tag):
     REPRODUCTION['validate_source'](source)
     version = validate_tag(tag)
@@ -95,6 +104,7 @@ def validate(root, source, tag):
     if output(root, ['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}']) != source:
         raise ValueError('release tag differs from release source')
     release_record(root, version)
+    validate_release_dependencies(root)
     metadata = json.loads(output(root, ['cargo', 'metadata', '--offline', '--no-deps',
                                         '--format-version', '1']))
     config = json.loads((root / '.github/release-packages.json').read_text())

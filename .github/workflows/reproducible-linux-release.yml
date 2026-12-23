@@ -23,6 +23,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  APT_SNAPSHOT: '20261020T163000Z'
+  PROTOBUF_VERSION: '3.21.12-8.2ubuntu0.4'
   SOURCE_REF: ${{ inputs.source || github.sha }}
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
 

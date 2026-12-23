@@ -10,3 +10,10 @@ printf 'RELEASE_BUILD_DEPS_SHA256=%s\n' "$(sha256sum SHA256SUMS | cut -d ' ' -f 
 # it can acquire packages only from the verified files supplied below.
 apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
     --no-install-recommends -y install "$PWD"/*.deb
+for package in protobuf-compiler libprotoc32t64 libprotobuf32t64 libprotobuf-lite32t64; do
+    version=$(dpkg-query -W -f='${Version}' "$package")
+    if [[ $version != "${PROTOBUF_VERSION:?missing Protobuf version}" ]]; then
+        echo "$package: expected $PROTOBUF_VERSION, installed $version" >&2
+        exit 1
+    fi
+done
