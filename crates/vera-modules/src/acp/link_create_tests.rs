@@ -593,3 +593,45 @@ fn a_command_the_rule_does_not_concern_costs_what_it_did() {
         (4563, 4205)
     );
 }
+
+#[test]
+fn the_links_held_in_other_followed_relations_are_metered_and_bounded() {
+    let (mut module, policy) = shelves();
+    let mine = || link("either", "x", "author", "mallory");
+    run(
+        &mut module,
+        &policy,
+        "mallory",
+        register(object("either", "x"), vec![mine()]),
+    );
+    let measure = |module: &AcpModule| {
+        let mut candidate = module.clone();
+        let budget = CommandBudget::new(u64::MAX);
+        let result =
+            candidate.direct_policy_cmd_with_budget(&did("mallory"), &policy, set(mine()), &budget);
+        assert!(result.is_ok() || candidate.store.serialize() == module.store.serialize());
+        (result, budget.consumed())
+    };
+    let mut cost = measure(&module).1;
+    let hold = |module: &mut AcpModule, held: std::ops::Range<usize>| {
+        for number in held {
+            let target = format!("{number}{}", "s".repeat(8 << 10));
+            run(
+                module,
+                &policy,
+                "mallory",
+                set(link("either", "x", "shelf", &target)),
+            );
+        }
+    };
+    for number in 0..3 {
+        hold(&mut module, number..number + 1);
+        let (result, next) = measure(&module);
+        result.unwrap();
+        assert!(next > cost, "{next} after {cost}");
+        cost = next;
+    }
+    hold(&mut module, 3..128);
+    let refused = measure(&module).0.unwrap_err();
+    assert!(matches!(refused, AcpError::State(_)), "{refused:?}");
+}

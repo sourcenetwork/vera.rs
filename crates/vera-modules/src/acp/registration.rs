@@ -146,14 +146,15 @@ impl AcpModule {
         }
         // A create is evaluated on an object nothing is stored on, and the
         // linked objects may name this one. No stored key holds an id this
-        // long, so it stands for a new object.
-        let prospective = Object {
-            resource: link.object.resource.to_string(),
-            id: "0".repeat(crate::kv_store::NATIVE_MAX_KEY_BYTES),
-        };
+        // long, so it stands for a new object. The carried links share it.
+        let prospective = ::acp::domain::Object::new(
+            link.object.resource.clone(),
+            "0".repeat(crate::kv_store::NATIVE_MAX_KEY_BYTES),
+        );
         for relationship in &mut carried {
-            relationship.object = (&prospective).into();
+            relationship.object = prospective.clone();
         }
+        let prospective = (&prospective).into();
         if evaluated(&evaluation, creator, &prospective, &carried, budget)? {
             return Ok(());
         }
