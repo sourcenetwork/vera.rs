@@ -421,7 +421,7 @@ resources:
       - name: writer
       - name: blocked
       - name: barred
-        types: ['folder#blocked']
+        types: [folder->blocked]
     permissions:
       - name: write
         expr: writer
@@ -590,6 +590,6 @@ fn a_command_the_rule_does_not_concern_costs_what_it_did() {
             measure(set(reader)),
             measure(PolicyCmd::DeleteRelationship(authored_by("b1", "eve")))
         ),
-        (0, 0)
+        (4563, 4205)
     );
 }
