@@ -524,7 +524,7 @@ fn ring_configuration_and_stored_records_are_bounded_and_validated() {
 }
 
 #[test]
-fn ring_updates_require_acp_authority_and_reject_stale_commands_within_one_revision() {
+fn ring_updates_require_ticket_and_acp_authority_and_reject_stale_commands_within_one_revision() {
     let policy = POLICY.replace("  - name: ring\n", "  - name: ring\n    relations:\n      - name: operator\n    permissions:\n      - name: update_ring\n        expr: operator\n");
     let (mut vera, mut acp, config) = fixture(&policy);
     let initial = apply(&mut vera, &mut acp, &RingCommand::Create(config), 1).unwrap();
