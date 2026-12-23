@@ -549,11 +549,10 @@ fn the_decision_is_metered_and_repeats_exactly() {
     let (admitted, cost) = measure(own());
     assert!(admitted);
     assert_eq!(measure(own()), (admitted, cost));
-    let restored =
+    let mut restored =
         AcpModule::from_store(InMemoryKvStore::deserialize(&module.store.serialize()).unwrap());
     let budget = CommandBudget::new(u64::MAX);
     restored
-        .clone()
         .direct_policy_cmd_with_budget(&did("eve"), &policy, own(), &budget)
         .unwrap();
     assert_eq!(budget.consumed(), cost, "a restored node charges the same");
