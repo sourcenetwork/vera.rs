@@ -204,6 +204,7 @@ async fn read_bounded(
 
 /// What the socket's handlers report, in the order they ran.
 enum SocketEvent {
+    Oversized(usize),
     Open,
     Text(String),
     Binary(usize),
@@ -259,6 +260,13 @@ impl Socket {
         let opened = handler(|_| SocketEvent::Open);
         let message = handler(|event| {
             let data = event.unchecked_ref::<MessageEvent>().data();
+            if let Some(text) = data.dyn_ref::<js_sys::JsString>() {
+                // UTF-16 code units give a lower bound on the UTF-8 byte length.
+                let length = text.length() as usize;
+                if length > HEADER_MESSAGE_BYTES {
+                    return SocketEvent::Oversized(length);
+                }
+            }
             data.as_string().map_or_else(
                 || {
                     SocketEvent::Binary(
@@ -306,6 +314,7 @@ enum Received {
 
 fn received(event: Option<SocketEvent>) -> Received {
     match event {
+        Some(SocketEvent::Oversized(length)) => Received::Failed(too_long(length)),
         Some(SocketEvent::Text(text)) if text.len() > HEADER_MESSAGE_BYTES => {
             Received::Failed(too_long(text.len()))
         }

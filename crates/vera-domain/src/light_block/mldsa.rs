@@ -114,6 +114,7 @@ pub enum Mldsa65CheckpointError {
 /// Verify finality against a checkpoint that matches an independently trusted commitment.
 #[derive(Clone, Debug)]
 pub struct Mldsa65EpochTrust {
+    home: super::HomeTerms,
     checkpoint: Mldsa65Checkpoint,
     namespace: Namespace,
     certifying_block: Option<B256>,
@@ -156,10 +157,18 @@ impl Mldsa65EpochTrust {
         }
         let namespace = Namespace::new(&checkpoint.simplex_namespace());
         Ok(Self {
+            home: super::HomeTerms::unknown(),
             checkpoint,
             namespace,
             certifying_block: None,
         })
+    }
+
+    /// Supply the independently verified term history for a home committee.
+    #[must_use]
+    pub fn with_home_terms(mut self, terms: super::HomeTerms) -> Self {
+        self.home = terms;
+        self
     }
 
     /// Bind a successor to the block whose certificate authenticated it.
@@ -288,7 +297,7 @@ impl Mldsa65EpochTrust {
 
 impl FinalityTrust for Mldsa65EpochTrust {
     fn home_terms(&self) -> Option<super::HomeTerms> {
-        (self.checkpoint.scheme == CommitteeScheme::HomeMlDsa65).then(super::HomeTerms::unknown)
+        (self.checkpoint.scheme == CommitteeScheme::HomeMlDsa65).then(|| self.home.clone())
     }
 
     fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {

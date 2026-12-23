@@ -321,11 +321,12 @@ fn matches_device_key(key: &RegisteredKey, device: &[u8; 32]) -> bool {
         && key.recipient.key_digest == <[u8; 32]>::from(Sha256::digest(key.public_key))
 }
 
-fn require_same_root(expected: B256, observed: &str) -> Result<(), ClientError> {
-    if observed.parse::<B256>().ok() != Some(expected) {
-        return Err(ClientError::InvalidResponse(
-            "sealed bulletin proofs selected different state roots; retry",
-        ));
+fn require_same_root(expected: B256, observed: &str) -> Result<(), SealedPostError> {
+    let root = observed
+        .parse::<B256>()
+        .map_err(|_| ClientError::InvalidResponse("invalid sealed bulletin state root"))?;
+    if root != expected {
+        return Err(SealedPostError::RevisionChanged);
     }
     Ok(())
 }
@@ -438,6 +439,9 @@ impl std::fmt::Debug for DeviceEncryptionKey {
 /// Errors in local sealing or opening. Authentication failures expose no plaintext.
 #[derive(Debug, thiserror::Error)]
 pub enum SealedPostError {
+    /// Retry the whole selection to collect proofs at one certified revision.
+    #[error("sealed bulletin proofs selected different state roots; retry")]
+    RevisionChanged,
     /// Certified recipient eligibility could not be established.
     #[error(transparent)]
     ReaderProof(#[from] crate::ClientError),
@@ -571,15 +575,15 @@ pub fn seal(
     }
 
     let mut key = Zeroizing::new([0; 32]);
-    let mut seed = Zeroizing::new([0; 32]);
     let mut os = rand::rngs::SysRng;
+    let mut rng =
+        rand::rngs::StdRng::try_from_rng(&mut os).map_err(|_| SealedPostError::Entropy)?;
     os.try_fill_bytes(&mut *key)
-        .and_then(|()| os.try_fill_bytes(&mut *seed))
         .and_then(|()| os.try_fill_bytes(&mut header.nonce))
         .and_then(|()| os.try_fill_bytes(&mut header.envelope_id))
         .map_err(|_| SealedPostError::Entropy)?;
     header.key_commitment = key_commitment(&key);
-    encrypt(header, keys, plaintext, &key, &seed)
+    encrypt(header, keys, plaintext, &key, &mut rng)
 }
 
 fn encrypt(
@@ -587,7 +591,7 @@ fn encrypt(
     keys: &[RegisteredKey],
     plaintext: &[u8],
     key: &[u8; 32],
-    seed: &[u8; 32],
+    rng: &mut rand::rngs::StdRng,
 ) -> Result<SealedPost, SealedPostError> {
     let aad = header.authenticated_bytes()?;
     let cipher = ChaCha20Poly1305::new(key.into());
@@ -601,7 +605,6 @@ fn encrypt(
         )
         .map_err(|_| SealedPostError::Authentication)?;
     let ciphertext_digest = Sha256::digest(&ciphertext).into();
-    let mut rng = rand::rngs::StdRng::from_seed(*seed);
     let mut wraps = Vec::with_capacity(keys.len());
     for (index, recipient) in keys.iter().enumerate() {
         let public = <XWing as Kem>::PublicKey::from_bytes(&recipient.public_key)
@@ -613,7 +616,7 @@ fn encrypt(
                 WRAP_DOMAIN,
                 key,
                 &wrap_aad(&aad, &ciphertext_digest, index),
-                &mut rng,
+                rng,
             )
             .map_err(|_| SealedPostError::Authentication)?;
         wraps.push(KeyWrap {

@@ -45,20 +45,30 @@ pub enum ServiceTrustError {
 struct CertifiedSchedule {
     policy: RwLock<Mldsa65TransitionTrust>,
     evidence: Mldsa65EvidenceStore,
-    refresh: Mutex<()>,
+    refresh: Mutex<Option<(u64, std::time::Instant)>>,
 }
 
 impl CertifiedSchedule {
     // Serialize proof installation without blocking reads of known committees on disk I/O.
     fn extend_to(&self, target: u64) -> Result<(), Mldsa65EvidenceError> {
-        let _guard = self.refresh.lock();
+        let mut missing = self.refresh.lock();
         for _ in 0..crate::administration_evidence::MAX_LIVE_ARCHIVE_STEPS {
             let current = self.policy.read().latest_epoch();
             if current >= target {
                 break;
             }
             let next = current + 1;
-            let bytes = self.evidence.read_successor(next)?;
+            if missing.is_some_and(|(epoch, at)| {
+                epoch == next && at.elapsed() < std::time::Duration::from_secs(1)
+            }) {
+                break;
+            }
+            let bytes = self.evidence.read_successor(next).inspect_err(|error| {
+                if error.is_missing() {
+                    *missing = Some((next, std::time::Instant::now()));
+                }
+            })?;
+            *missing = None;
             let successor =
                 crate::administration::verify_mldsa65_successor(&bytes, &self.policy.read(), next)?;
             self.policy.write().insert_successor(successor)?;
@@ -76,6 +86,13 @@ pub struct ServiceFinality {
 }
 
 impl ServiceFinality {
+    /// Forget the one-second missing-file cache after staging new evidence.
+    pub fn evidence_staged(&self) {
+        if let Some((_, schedule)) = &self.certified {
+            *schedule.refresh.lock() = None;
+        }
+    }
+
     /// Use a deployment with no scheduled transition.
     #[must_use]
     pub const fn historical(key: ConsensusPublicKey) -> Self {
@@ -120,7 +137,7 @@ impl ServiceFinality {
                 Arc::new(CertifiedSchedule {
                     policy: RwLock::new(schedule),
                     evidence,
-                    refresh: Mutex::new(()),
+                    refresh: Mutex::new(None),
                 }),
             )),
         })
@@ -136,7 +153,7 @@ impl ServiceFinality {
             || self
                 .certified
                 .as_ref()
-                .is_some_and(|(id, _)| genesis.is_some_and(|expected| *id != expected))
+                .is_some_and(|(id, _)| genesis != Some(*id))
         {
             return Err(ServiceTrustError::Invalid("deployment trust mismatch"));
         }

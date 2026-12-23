@@ -18,7 +18,8 @@ use vera_permission::{RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES, RecordResponse}
 use crate::{
     ClientError, VeraClient,
     administration_evidence::{
-        Mldsa65EvidenceError, persist_evidence, read_evidence, validate_epoch_height,
+        Mldsa65EvidenceError, Mldsa65EvidenceStore, persist_evidence, read_evidence,
+        validate_epoch_height,
     },
 };
 
@@ -289,13 +290,18 @@ impl TransportEvidenceStore {
             anchor,
             trust,
         )?;
-        if let Some((previous, current)) = self.restore_cached_pair(anchor, through_epoch, trust)? {
+        // After a handover the last pair may need committees already pruned.
+        // Find the first void boundary under its still-trusted predecessor.
+        if !trust
+            .home_terms()
+            .is_some_and(|terms| terms.newest().is_some())
+            && let Some((previous, current)) =
+                self.restore_cached_pair(anchor, through_epoch, trust)?
+        {
             return Ok((Some(previous), current));
         }
         for epoch in anchor.activation_epoch..through_epoch {
-            let next = directory
-                .verify_successor(&read_evidence(&self.path(anchor, epoch + 1))?, trust)?;
-            self.remember_directory(&next);
+            let next = self.restore_successor(&directory, epoch + 1, trust)?;
             predecessor = Some(directory);
             directory = next;
         }
@@ -383,9 +389,41 @@ impl TransportEvidenceStore {
         }
     }
 
+    fn restore_successor(
+        &self,
+        previous: &TransportDirectory,
+        epoch: u64,
+        trust: &impl FinalityTrust,
+    ) -> Result<TransportDirectory, Mldsa65EvidenceError> {
+        use vera_domain::LightBlockError::{ConflictingTermCut, VoidedTerm};
+
+        let path = self.successor_path(epoch);
+        let evidence = read_evidence(&path)?;
+        match previous.verify_successor(&evidence, trust) {
+            Err(ClientError::Finalization(
+                error @ (VoidedTerm { .. } | ConflictingTermCut { .. }),
+            )) => {
+                // Both stores use the same epoch filenames and newest-first deletion.
+                // Directory hints cannot authenticate a record without its proof.
+                let removed =
+                    Mldsa65EvidenceStore::new(&self.directory).remove_successors_from(epoch)?;
+                tracing::warn!(epoch, removed, %error, "removed transport evidence a term voided");
+                Err(Mldsa65EvidenceError::Read {
+                    path,
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, error),
+                })
+            }
+            result => {
+                let next = result?;
+                self.remember_directory(&next);
+                Ok(next)
+            }
+        }
+    }
+
     /// Extend an authenticated directory through consecutive local proofs.
     ///
-    /// A missing successor ends the durable prefix. An unreadable or invalid
+    /// A missing or term-voided successor ends the durable prefix. Any other invalid
     /// successor prevents startup instead of silently restoring retired keys.
     pub fn restore_local_successors(
         &self,
@@ -403,10 +441,8 @@ impl TransportEvidenceStore {
         trust: &impl FinalityTrust,
     ) -> Result<(Option<TransportDirectory>, TransportDirectory), Mldsa65EvidenceError> {
         while let Some(epoch) = directory.epoch().checked_add(1) {
-            match read_evidence(&self.successor_path(epoch)) {
-                Ok(evidence) => {
-                    let next = directory.verify_successor(&evidence, trust)?;
-                    self.remember_directory(&next);
+            match self.restore_successor(&directory, epoch, trust) {
+                Ok(next) => {
                     predecessor = Some(directory);
                     directory = next;
                 }
@@ -540,38 +576,36 @@ impl VeraClient {
         let mut predecessor = None;
         let mut directory: Option<TransportDirectory> = None;
         for epoch in anchor.activation_epoch..=through_epoch {
-            let path = store.path(anchor, epoch);
-            let local = path.clone();
-            let (evidence, missing) =
-                match tokio::task::spawn_blocking(move || read_evidence(&local)).await? {
-                    Ok(evidence) => (evidence, false),
-                    Err(error) if error.is_missing() => {
-                        (self.archived_transport_proof(epoch).await?, true)
-                    }
-                    Err(error) => return Err(error),
-                };
-            let trust = trust.clone();
             let anchor = *anchor;
-            let store = store.clone();
-            let previous = directory;
-            let (previous, next) = tokio::task::spawn_blocking(move || {
-                let verify = |bytes: &[u8]| {
-                    previous.as_ref().map_or_else(
-                        || TransportDirectory::verify_activation(bytes, &anchor, trust.as_ref()),
-                        |directory| directory.verify_successor(bytes, trust.as_ref()),
-                    )
-                };
-                let next = if missing {
-                    store.install(&path, &evidence, verify)?
-                } else {
-                    verify(&evidence)?
-                };
-                if next.epoch() > anchor.activation_epoch {
-                    store.remember_directory(&next);
-                }
-                Ok::<_, Mldsa65EvidenceError>((previous, next))
+            let local = store.clone();
+            let policy = trust.clone();
+            let (previous, restored) = tokio::task::spawn_blocking(move || {
+                let result = directory.as_ref().map_or_else(
+                    || local.restore(&anchor, epoch, policy.as_ref()),
+                    |previous| local.restore_successor(previous, epoch, policy.as_ref()),
+                );
+                (directory, result)
             })
-            .await??;
+            .await?;
+            let (previous, next) = match restored {
+                Ok(next) => (previous, next),
+                Err(error) if error.is_missing() => {
+                    let evidence = self.archived_transport_proof(epoch).await?;
+                    let local = store.clone();
+                    let policy = trust.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let next = match &previous {
+                            Some(previous) => {
+                                local.store_successor(previous, &evidence, policy.as_ref())?
+                            }
+                            None => local.store_activation(&anchor, &evidence, policy.as_ref())?,
+                        };
+                        Ok::<_, Mldsa65EvidenceError>((previous, next))
+                    })
+                    .await??
+                }
+                Err(error) => return Err(error),
+            };
             predecessor = previous;
             directory = Some(next);
         }
@@ -613,4 +647,127 @@ const fn validate_horizon(anchor: &TransportAnchor, through_epoch: u64) -> Resul
         ));
     }
     validate_epoch_height(anchor.epoch_length, through_epoch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::fixture::{Certified, key};
+    use vera_domain::{
+        CommitteeScheme, HomeTerms, Mldsa65EpochTrust, Mldsa65TransitionTrust, TermChange, TermCut,
+        testing::MldsaTestDeployment,
+    };
+    use vera_modules::vera::mldsa65::ValidatorKey;
+
+    #[test]
+    fn a_home_cut_voids_only_the_superseded_transport_tail() {
+        let genesis = B256::repeat_byte(7);
+        let home = MldsaTestDeployment::new(
+            genesis,
+            CommitteeScheme::HomeMlDsa65,
+            4,
+            &[(key(1).0, [11; 32]), (key(2).0, [12; 32])],
+        );
+        let creator = home.index_of(&key(1).0);
+        let backup = home.index_of(&key(2).0);
+        let committee = |epoch| {
+            let checkpoint = home.checkpoint(epoch);
+            Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+        };
+        let terms = HomeTerms::new(home.checkpoint(0).validators[creator].0.clone());
+        let length = NonZeroU64::new(4).unwrap();
+        let trust = Mldsa65TransitionTrust::post_quantum_only(committee(0), length)
+            .with_home_terms(terms.clone())
+            .with_successor(committee(1))
+            .unwrap();
+        let directory = |epoch| PublishedCheckpoint {
+            genesis_id: genesis.0,
+            epoch,
+            scheme: CommitteeScheme::MlDsa65,
+            validators: vec![ValidatorKey {
+                identity: key(1).0,
+                public_key: [9; PUBLIC_KEY_BYTES],
+            }],
+        };
+        let anchor = TransportAnchor {
+            genesis: home.genesis(),
+            epoch_length: length,
+            activation_epoch: 1,
+            commitment: publication_digest(&directory(1)).unwrap(),
+        };
+        let proof = |epoch, term, signer| {
+            let target = if epoch == 1 {
+                TRANSPORT_CHECKPOINT_KEY.to_vec()
+            } else {
+                successor_transport_checkpoint_key(epoch)
+            };
+            let state = Certified::with_record_proofs(
+                vec![(target.clone(), borsh::to_vec(&directory(epoch)).unwrap())],
+                vec![target],
+            );
+            let height = epoch * 4 - 1;
+            serde_json::to_vec(&RecordResponse {
+                revision: state
+                    .home_term_evidence(&home, height, term, signer)
+                    .revision,
+                record: state
+                    .hybrid_term_evidence(height, term)
+                    .credentials
+                    .remove(0),
+            })
+            .unwrap()
+        };
+        let disk = tempfile::tempdir().unwrap();
+        let store = TransportEvidenceStore::new(disk.path());
+        let activation = store
+            .store_activation(&anchor, &proof(1, 0, creator), &trust)
+            .unwrap();
+        let old = proof(2, 0, creator);
+        store.store_successor(&activation, &old, &trust).unwrap();
+        assert_eq!(store.restore(&anchor, 2, &trust).unwrap().epoch(), 2);
+        for height in [6, 7] {
+            let held = trust
+                .clone()
+                .with_home_terms(terms.clone().holding(TermChange {
+                    genesis_id: genesis,
+                    term: 1,
+                    holder: key(2),
+                    cut: TermCut {
+                        height,
+                        block: B256::repeat_byte(3),
+                    },
+                }));
+            std::fs::write(store.successor_path(2), &old).unwrap();
+            std::fs::write(store.successor_path(4), b"tail after gap").unwrap();
+            let pair = store.restore_pair(&anchor, 1, &held).unwrap();
+            assert_eq!(
+                store
+                    .restore_local_successor_pair(pair, &held)
+                    .unwrap()
+                    .1
+                    .epoch(),
+                1
+            );
+            assert!(!store.successor_path(4).exists());
+            assert!(store.restore(&anchor, 2, &held).unwrap_err().is_missing());
+        }
+        let held = trust.with_home_terms(terms.holding(TermChange {
+            genesis_id: genesis,
+            term: 1,
+            holder: key(2),
+            cut: TermCut {
+                height: 6,
+                block: B256::repeat_byte(3),
+            },
+        }));
+        std::fs::write(store.successor_path(2), b"corrupt").unwrap();
+        assert!(!store.restore(&anchor, 2, &held).unwrap_err().is_missing());
+        assert!(store.successor_path(2).exists());
+        std::fs::write(store.successor_path(2), old).unwrap();
+        assert!(store.restore(&anchor, 2, &held).unwrap_err().is_missing());
+        store
+            .store_successor(&activation, &proof(2, 1, backup), &held)
+            .unwrap();
+        assert_eq!(store.restore(&anchor, 2, &held).unwrap().epoch(), 2);
+    }
 }

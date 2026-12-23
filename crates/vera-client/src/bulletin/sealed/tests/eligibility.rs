@@ -253,12 +253,7 @@ async fn sdk_seals_only_when_recipient_evidence_allows_at_one_certified_root() {
                 "{sealed:?}"
             ),
             "mixed" => assert!(
-                matches!(
-                    sealed,
-                    Err(SealedPostError::ReaderProof(ClientError::InvalidResponse(
-                        "sealed bulletin proofs selected different state roots; retry"
-                    )))
-                ),
+                matches!(sealed, Err(SealedPostError::RevisionChanged)),
                 "{sealed:?}"
             ),
             _ => unreachable!(),

@@ -36,7 +36,7 @@ tracing.workspace = true
 rand10 = { package = "rand", version = "0.10", optional = true, default-features = false, features = ["sys_rng"] }
 vera-client = { workspace = true, optional = true, features = ["post-quantum"] }
 reqwest.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 rustls = { version = "0.23.35", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-platform-verifier = "0.7"

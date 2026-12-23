@@ -121,6 +121,14 @@ impl HeaderChain {
             "no fresh quorum for the requested head"
         );
         let mut tracked = self.state.write();
+        if let Some(current) = &tracked.head
+            && current.revision.height > height
+            && current.revision.term >= revision.term
+        {
+            current.check(self.freshness, clock)?;
+            self.proof_client.admit_revision(&current.revision)?;
+            return Ok(current.revision.clone());
+        }
         self.proof_client.admit_revision(&revision)?;
         tracked.admit(&revision)?;
         if let Some(previous) = &tracked.head {

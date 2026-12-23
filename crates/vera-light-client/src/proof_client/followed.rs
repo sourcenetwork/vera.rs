@@ -174,7 +174,8 @@ impl FollowedSchedule {
         let holder = schedule.home_terms().current()?;
         let epoch =
             vera_domain::Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint.clone())
-                .ok()?;
+                .ok()?
+                .with_home_terms(schedule.home_terms().clone());
         Some((epoch, holder))
     }
 

@@ -71,6 +71,35 @@ fn trust(checkpoint: Mldsa65Checkpoint) -> Mldsa65TransitionTrust {
 }
 
 #[test]
+fn a_home_epoch_needs_the_independently_followed_holder() {
+    let (checkpoint, keys) = home_committee(2);
+    let mut block = home_block();
+    block.term = 0;
+    let proof = signed(&checkpoint, &block, 0, &keys[0]);
+    let light = LightBlock::from_parts(&block, &proof.finalization, &[]);
+    let epoch = Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint.clone()).unwrap();
+    assert_eq!(
+        epoch.finalized_block(&light),
+        Err(LightBlockError::TermHolderUnknown { term: 0 })
+    );
+    let terms = |index: usize| crate::HomeTerms::new(checkpoint.validators[index].0.clone());
+    assert_eq!(
+        epoch
+            .clone()
+            .with_home_terms(terms(1))
+            .finalized_block(&light),
+        Err(LightBlockError::NotTermHolder { term: 0 })
+    );
+    assert_eq!(
+        epoch
+            .with_home_terms(terms(0))
+            .finalized_block(&light)
+            .unwrap(),
+        block
+    );
+}
+
+#[test]
 fn any_listed_device_finalizes_and_is_named() {
     let (checkpoint, keys) = home_committee(3);
     let identities: Vec<_> = checkpoint

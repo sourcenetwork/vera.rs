@@ -267,7 +267,8 @@ fn route_address(
         .map_err(|_| ClientError::InvalidResponse("RPC route signature did not verify"))
 }
 
-/// Replace the socket in a host-configured RPC URL while preserving its scheme and path.
+/// HTTPS names retain their TLS identity and use the certified port. Literal
+/// HTTPS addresses require a certificate covering the new IP address.
 pub fn hybrid_rpc_url(
     mut url: reqwest::Url,
     address: std::net::SocketAddr,
@@ -275,13 +276,18 @@ pub fn hybrid_rpc_url(
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
+        || address.port() == 0
+        || address.ip().is_unspecified()
+        || address.ip().is_multicast()
     {
         return Err(ClientError::InvalidResponse(
             "unsupported certified RPC URL",
         ));
     }
-    url.set_ip_host(address.ip())
-        .map_err(|_| ClientError::InvalidResponse("invalid certified RPC host"))?;
+    if url.scheme() != "https" || url.domain().is_none() {
+        url.set_ip_host(address.ip())
+            .map_err(|_| ClientError::InvalidResponse("invalid certified RPC host"))?;
+    }
     url.set_port(Some(address.port()))
         .map_err(|_| ClientError::InvalidResponse("invalid certified RPC port"))?;
     Ok(url)
@@ -290,6 +296,18 @@ pub fn hybrid_rpc_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_preserves_tls_name_and_replaces_literal_sockets() {
+        let address = "192.0.2.2:8443".parse().unwrap();
+        for (host, expected) in [("node.example", "node.example"), ("192.0.2.1", "192.0.2.2")] {
+            let url = reqwest::Url::parse(&format!("https://{host}/rpc")).unwrap();
+            assert_eq!(
+                hybrid_rpc_url(url, address).unwrap().as_str(),
+                format!("https://{expected}:8443/rpc")
+            );
+        }
+    }
 
     #[test]
     fn following_without_a_route_advances_the_term_floor() {

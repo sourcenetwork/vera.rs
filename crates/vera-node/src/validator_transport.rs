@@ -371,6 +371,8 @@ pub(crate) async fn load(
         tokio::task::spawn_blocking(move || local.restore_pair(&anchor, epoch, trust.as_ref()))
             .await??
     };
+    // Only the tail beyond the required horizon is optional. A term-voided
+    // proof inside the horizon must have been replaced or failed restore above.
     let (predecessor, directory) = tokio::task::spawn_blocking(move || {
         store.restore_local_successor_pair(pair, trust.as_ref())
     })

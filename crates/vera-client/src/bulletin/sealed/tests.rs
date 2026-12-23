@@ -135,7 +135,8 @@ fn a_content_key_other_than_the_committed_one_is_refused() {
     header.envelope_id = [4; 32];
     header.nonce = [5; 12];
     header.key_commitment = key_commitment(&[6; 32]);
-    let post = encrypt(header, &keys, b"body", &[7; 32], &[8; 32]).unwrap();
+    let mut rng = rand::rngs::StdRng::from_seed([8; 32]);
+    let post = encrypt(header, &keys, b"body", &[7; 32], &mut rng).unwrap();
     for (private, registered) in [&first, &second].into_iter().zip(&keys) {
         assert!(matches!(
             open(private, &post, &registered.recipient),

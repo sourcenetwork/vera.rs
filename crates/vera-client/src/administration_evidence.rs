@@ -568,12 +568,44 @@ impl Mldsa65LiveFinality {
                     Err(error) => return Err(error),
                 }
             }
+            let replay = candidate.home_terms().newest() == Some(&change);
             if let Some(first) = candidate.hold_term_and_prune(change) {
-                self.store.remove_successors_from(first)?;
+                if replay {
+                    self.restore_replayed_tail(&mut candidate, first)?;
+                } else {
+                    self.store.remove_successors_from(first)?;
+                }
             }
             **policy = *candidate;
         }
         self.store.hold_term(change);
+        Ok(())
+    }
+
+    // A partial restore leaves unexamined successors on disk. Only discard a
+    // tail at a known invalid link, never at the work limit.
+    fn restore_replayed_tail(
+        &self,
+        policy: &mut Mldsa65TransitionTrust,
+        first: u64,
+    ) -> Result<(), Mldsa65EvidenceError> {
+        for _ in 0..MAX_LIVE_ARCHIVE_STEPS {
+            let Some(epoch) = policy.latest_epoch().checked_add(1) else {
+                break;
+            };
+            let bytes = match self.store.read_successor(epoch) {
+                Ok(bytes) => bytes,
+                Err(error) if error.is_missing() => break,
+                Err(error) => return Err(error),
+            };
+            let Ok(successor) = verify_mldsa65_successor(&bytes, policy, epoch) else {
+                if epoch >= first {
+                    self.store.remove_successors_from(epoch)?;
+                }
+                break;
+            };
+            policy.insert_successor(successor)?;
+        }
         Ok(())
     }
 

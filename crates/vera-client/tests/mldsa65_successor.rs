@@ -308,6 +308,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 let successor = dir.join("evidence/epoch-00000000000000000002.json");
                 assert!(running.finalized_block(&genuine).is_err());
                 std::fs::write(&successor, &third_evidence).unwrap();
+                running.evidence_staged();
                 assert!(running.finalized_block_signed(&genuine).is_err());
                 let mut third = deployment.block(6, genesis.0, 0, root);
                 third.context.round = Round::new(Epoch::new(3), View::new(6));
@@ -332,6 +333,7 @@ fn certified_predecessors_restore_a_contiguous_schedule() {
                 config["required_through"] = json!(2);
                 std::fs::write(dir.join("anchor.json"), config.to_string()).unwrap();
                 let service_trust = ServiceFinality::load(dir).unwrap();
+                assert!(service_trust.check(&anchor.historical_key, None).is_err());
                 service_trust
                     .check(&anchor.historical_key, Some(genesis))
                     .unwrap();
