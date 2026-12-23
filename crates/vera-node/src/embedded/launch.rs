@@ -69,9 +69,8 @@ pub(super) fn launch(
     }
     let mut node_config = config.node_config();
     let mut configured = Box::new(config.clone());
-    super::refuse_role(&config)?;
     let claim = directory::claim(&config.data_dir)?;
-    // Nothing below may touch a directory another node runs on.
+    super::refuse_role(&config)?;
     let storage = config.data_dir.join("commonware");
     if storage.is_dir() {
         directory::refuse_held(&storage)?;

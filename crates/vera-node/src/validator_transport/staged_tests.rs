@@ -120,7 +120,8 @@ fn start(context: &deterministic::Context, index: u8, names: &[PublicKey]) -> No
         },
         Registry::suites(oracle, upgrader.clone()),
     );
-    upgrader.on_suites_changed(move || devices.refresh().unwrap());
+    let refresh = devices.weak_refresh();
+    upgrader.on_suites_changed(move || refresh().unwrap());
     Node {
         upgrader,
         home: tempfile::tempdir().unwrap(),

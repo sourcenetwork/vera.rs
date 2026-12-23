@@ -722,8 +722,9 @@ pub async fn run_node_with_options(
         },
         crate::devices::Registry::suites(oracle.clone(), upgrader.clone()),
     );
+    let refresh = devices.weak_refresh();
     upgrader.on_suites_changed(move || {
-        if let Err(error) = devices.refresh() {
+        if let Err(error) = refresh() {
             tracing::warn!(%error, "cannot register the peer sets with their new suites");
         }
     });

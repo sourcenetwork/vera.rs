@@ -93,8 +93,8 @@ fn restarted() -> Restarted {
         },
         Registry::suites(recorder.clone(), upgrader.clone()),
     );
-    let refreshed = list.clone();
-    upgrader.on_suites_changed(move || refreshed.refresh().unwrap());
+    let refresh = list.weak_refresh();
+    upgrader.on_suites_changed(move || refresh().unwrap());
     Restarted {
         upgrader,
         home,
@@ -103,6 +103,16 @@ fn restarted() -> Restarted {
         recorder,
         peer: ed25519::PrivateKey::from_seed(2).public_key(),
     }
+}
+
+#[test]
+fn suite_refresh_does_not_retain_the_registry() {
+    let node = restarted();
+    let registry = Arc::downgrade(&node.recorder.0);
+    let upgrader = node.upgrader.clone();
+    drop(node);
+    assert!(registry.upgrade().is_none());
+    drop(upgrader);
 }
 
 impl Restarted {

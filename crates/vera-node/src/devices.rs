@@ -188,6 +188,16 @@ impl DeviceList {
         admitted.register_again()
     }
 
+    pub(crate) fn weak_refresh(&self) -> impl Fn() -> Result<(), DeviceRefusal> + 'static {
+        // The registry owns clones of the upgrader that stores this callback.
+        let devices = Arc::downgrade(&self.0);
+        move || {
+            devices
+                .upgrade()
+                .map_or(Ok(()), |list| Self(list).refresh())
+        }
+    }
+
     /// Register the retained sets again after the suites they register
     /// changed, evicting the sets they superseded.
     pub(crate) fn refresh(&self) -> Result<(), DeviceRefusal> {

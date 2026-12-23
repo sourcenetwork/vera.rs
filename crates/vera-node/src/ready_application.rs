@@ -37,6 +37,14 @@ impl<A> ReadyApplication<A> {
         )
     }
 
+    fn record_if_fresh(&self, height: u64) -> bool {
+        if !self.gate.try_propose() {
+            return false;
+        }
+        self.hold.record(height);
+        true
+    }
+
     /// Lets a test hold a staged block back, see `term::fault::stall_staged`,
     /// and stop the process once a block is proposed, see `crate::crash`.
     #[cfg(feature = "fault-injection")]
@@ -89,11 +97,9 @@ where
         };
         // The build can outlast the freshness window; the request that
         // follows asks the other devices first.
-        if !self.gate.fresh() {
+        if !self.record_if_fresh(height) {
             return Handoff::Wait;
         }
-        self.hold.record(height);
-        self.gate.proposed();
         drop(building);
         handoff
     }
@@ -132,8 +138,9 @@ where
             } => proposal,
         };
         if let Some(block) = &proposal {
-            self.hold.record(block.height().get());
-            self.gate.proposed();
+            if !self.record_if_fresh(block.height().get()) {
+                return None;
+            }
             #[cfg(feature = "fault-injection")]
             if let Some(directory) = &self.stall {
                 crate::crash::point(directory, "proposed");

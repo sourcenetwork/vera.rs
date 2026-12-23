@@ -579,9 +579,7 @@ where
         if self.hold.is_held() || self.view.demoted.borrow().is_some() || !self.gate.fresh() {
             return;
         }
-        if self.probe(false).await == Asked::Contested {
-            self.gate.expire();
-        }
+        self.probe(false).await;
     }
 
     /// The newest finalized block this node serves.
@@ -1023,6 +1021,12 @@ where
     /// device for good; anything else is reported to the host and asked again
     /// at the next proposal.
     async fn probe(&mut self, held: bool) -> Asked {
+        let answer = self.ask_devices(held).await;
+        self.gate.apply_probe(held, answer);
+        answer
+    }
+
+    async fn ask_devices(&mut self, held: bool) -> Asked {
         let (Some(switching), Some(probe), false) = (&self.switching, &self.probe, self.backup)
         else {
             return Asked::Clear;
@@ -1031,9 +1035,6 @@ where
         let devices = self.devices.devices();
         if devices.is_empty() {
             self.view.contested.send_replace(None);
-            if held {
-                self.gate.cleared();
-            }
             return Asked::Clear;
         }
         let probe = match probe.prepare().await {
@@ -1114,10 +1115,6 @@ where
                 return Asked::Contested;
             }
             self.view.contested.send_replace(None);
-            // A device asked from here on must hear that this one proposes.
-            if held {
-                self.gate.cleared();
-            }
             return Asked::Clear;
         };
         tracing::warn!(%device, height = status.height, "another device validates this deployment");

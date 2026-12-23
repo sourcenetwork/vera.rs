@@ -658,6 +658,12 @@ mod tests {
             ..TermRecord::default()
         };
         record.store(directory.path()).unwrap();
+        let claim = super::directory::claim(directory.path()).unwrap();
+        assert!(matches!(
+            super::launch::launch(config.clone(), None),
+            Err(EmbedError::DirectoryInUse(_))
+        ));
+        drop(claim);
         assert!(matches!(
             refuse_role(&config),
             Err(EmbedError::Term(TermRefusal::HandedOver(_)))
