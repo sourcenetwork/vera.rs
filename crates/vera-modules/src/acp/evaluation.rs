@@ -14,7 +14,7 @@ use ::acp::domain::{
 use std::num::NonZeroUsize;
 
 use ::acp::eval::{EvalError, Evaluator, Grants, Limits, Page};
-use ::acp::policy::Compiled;
+use ::acp::policy::{Compiled, validate_relationship};
 use vera_identity::Did;
 
 use super::permission_budget::PermissionBudget;
@@ -108,6 +108,23 @@ impl<S: RecordStore> Evaluation<S> {
             None => evaluator.check_management(&object, &relation, &actor),
         }
         .map_err(evaluation_error)
+    }
+
+    /// The live relationships on `object#relation` the policy admits, in key
+    /// order. One the relation's types no longer admit does not count.
+    pub(super) fn admitted(
+        &self,
+        object: &AcpObject,
+        relation: &RelationName,
+    ) -> Result<Vec<Relationship>> {
+        let mut relationships = Vec::new();
+        for record in self.grants.live_records(object, relation)? {
+            let Compiled { policy, model, .. } = &*self.compiled;
+            if validate_relationship(policy, model, &record.relationship).is_ok() {
+                relationships.push(record.relationship);
+            }
+        }
+        Ok(relationships)
     }
 
     /// Whether `actor` may create `object` under its resource's collection

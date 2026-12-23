@@ -994,6 +994,7 @@ impl AcpModule {
             });
         }
 
+        self.check_link(creator, policy_record, &policy, &rel, budget)?;
         self.insert_authorized_relationship(creator, policy_record, rel, stamp, budget)
     }
 
