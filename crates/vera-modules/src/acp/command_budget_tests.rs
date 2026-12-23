@@ -351,6 +351,18 @@ fn cleanup_only_removes_the_callers_original_grant() {
         cleanup(&mut module, &did("stranger"), 1),
         Err(AcpError::Unauthorized { .. })
     ));
+    assert!(matches!(
+        cleanup(&mut module, &did("backup"), 1).unwrap(),
+        PolicyCmdResult::DeleteRelationship {
+            record_found: false
+        }
+    ));
+    let original = module
+        .get_relationship(&policy, &relationship)
+        .unwrap()
+        .expect("another manager must not remove the original grant");
+    assert_eq!(original.metadata.owner_did, actor.as_str());
+    assert_eq!(original.supplied_metadata.grant_operation(), Some([1; 32]));
     for (id, expected) in [(2, false), (1, true), (1, false)] {
         assert!(
             matches!(cleanup(&mut module, &actor, id).unwrap(), PolicyCmdResult::DeleteRelationship { record_found } if record_found == expected)

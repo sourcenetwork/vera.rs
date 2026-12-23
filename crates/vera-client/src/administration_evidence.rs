@@ -80,6 +80,14 @@ impl Mldsa65EvidenceStore {
     /// own finalized history does not hold: a later term voided them. Returns
     /// how many records were deleted.
     pub fn remove_successors_from(&self, epoch: u64) -> Result<usize, Mldsa65EvidenceError> {
+        self.prune_successors(epoch, File::sync_all)
+    }
+
+    fn prune_successors(
+        &self,
+        epoch: u64,
+        mut sync: impl FnMut(&File) -> io::Result<()>,
+    ) -> Result<usize, Mldsa65EvidenceError> {
         let write_error = |source| Mldsa65EvidenceError::Write {
             path: self.directory.clone(),
             source,
@@ -108,18 +116,18 @@ impl Mldsa65EvidenceStore {
             }
         }
         successors.sort_unstable_by(|a, b| b.cmp(a));
+        let directory = File::open(&self.directory).map_err(write_error)?;
+        // A previous attempt may have unlinked the tail but failed to sync it.
+        sync(&directory).map_err(write_error)?;
         let mut removed = 0;
         for next in successors {
             match fs::remove_file(self.successor_path(next)) {
                 Ok(()) => removed += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(write_error(error)),
             }
-        }
-        if removed > 0 {
-            File::open(&self.directory)
-                .and_then(|directory| directory.sync_all())
-                .map_err(write_error)?;
+            // A crash must not leave a successor without its predecessor.
+            sync(&directory).map_err(write_error)?;
         }
         Ok(removed)
     }
@@ -954,6 +962,32 @@ mod tests {
     use super::*;
     use commonware_cryptography::{Signer as _, ed25519};
     use vera_domain::{CommitteeScheme, Mldsa65Checkpoint, TermChange, TermCut};
+
+    #[test]
+    fn failed_tail_sync_preserves_the_predecessor_until_retry() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = Mldsa65EvidenceStore::new(temporary.path());
+        for epoch in 1..=3 {
+            fs::write(store.successor_path(epoch), b"evidence").unwrap();
+        }
+        let result = store.prune_successors(2, |_| {
+            if store.successor_path(3).exists() {
+                Ok(())
+            } else {
+                Err(io::Error::other("directory sync failed"))
+            }
+        });
+        assert!(matches!(result, Err(Mldsa65EvidenceError::Write { .. })));
+        assert!(!store.successor_path(3).exists());
+        assert!(store.successor_path(2).exists());
+        assert_eq!(store.remove_successors_from(2).unwrap(), 1);
+        assert!(store.successor_path(1).exists());
+        assert!(
+            store
+                .prune_successors(2, |_| Err(io::Error::other("sync")))
+                .is_err()
+        );
+    }
 
     #[test]
     fn live_handoff_removes_every_superseded_successor_file() {

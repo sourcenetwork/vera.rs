@@ -115,12 +115,12 @@ impl WakeGate {
             return;
         }
         let (reply, answer) = oneshot::channel();
-        if inner.commands.send(Command::Probe { reply }).is_ok()
-            && matches!(answer.await, Ok(Asked::Clear))
+        // Only the actor clears a probe. Its answer may already have expired
+        // or been superseded by a contest when this proposal resumes.
+        if inner.commands.send(Command::Probe { reply }).is_err()
+            || !matches!(answer.await, Ok(Asked::Clear))
+            || !self.fresh()
         {
-            self.cleared();
-        } else {
-            // A stopped actor cannot clear a stale proposal. The next proposal asks again.
             std::future::pending().await
         }
     }
@@ -133,10 +133,14 @@ mod tests {
     fn answering(answer: Asked) -> (WakeGate, tokio::task::JoinHandle<usize>) {
         let (sender, mut commands) = mpsc::unbounded_channel();
         let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let inner = Arc::downgrade(gate.0.as_ref().unwrap());
         let asked = tokio::spawn(async move {
             let mut asked = 0;
             while let Some(Command::Probe { reply }) = commands.recv().await {
                 asked += 1;
+                if matches!(answer, Asked::Clear) {
+                    WakeGate(inner.upgrade()).cleared();
+                }
                 let _ = reply.send(answer);
             }
             asked
@@ -203,6 +207,22 @@ mod tests {
             assert!(passed.is_err(), "{answer:?}");
             assert!(!gate.fresh());
         }
+    }
+
+    #[tokio::test]
+    async fn a_delayed_clear_cannot_undo_a_newer_contest() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let mut proposal = std::pin::pin!(gate.pass());
+        assert!(futures::poll!(&mut proposal).is_pending());
+        let Command::Probe { reply } = commands.try_recv().unwrap() else {
+            panic!("expected a term probe");
+        };
+        gate.cleared();
+        reply.send(Asked::Clear).unwrap();
+        gate.expire();
+        assert!(futures::poll!(&mut proposal).is_pending());
+        assert!(!gate.fresh());
     }
 
     #[tokio::test]

@@ -142,6 +142,14 @@ fn store_seed(home: &Path, id: B256, seed: &[u8; 32]) -> io::Result<()> {
 /// interrupted afterwards finds the same key.
 pub fn device_voter_key(home: &Path) -> Result<SigningKey, VoterKeyError> {
     std::fs::create_dir_all(home)?;
+    // Concurrent creators would choose different seed filenames, so no-clobber
+    // alone cannot enforce one key per home. Hold through durable publication.
+    let claim = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join(".voter-hold"))?;
+    claim.lock()?;
     let directory = home.join(VOTER_DIRECTORY);
     let seeds = seed_files(&directory)?;
     match seeds.as_slice() {
@@ -217,6 +225,30 @@ pub(crate) fn holds_foreign_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_first_enrollments_share_one_durable_home_voter() {
+        let home = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(4);
+        let keys = std::thread::scope(|scope| {
+            let callers = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        device_voter_key(home.path()).unwrap().public_key()
+                    })
+                })
+                .collect::<Vec<_>>();
+            callers
+                .into_iter()
+                .map(|caller| caller.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let directory = home.path().join(VOTER_DIRECTORY);
+        assert_eq!(seed_files(&directory).unwrap().len(), 1);
+        let reopened = device_voter_key(home.path()).unwrap().public_key();
+        assert!(keys.iter().all(|key| *key == reopened));
+    }
 
     #[test]
     fn interrupted_staging_is_ignored_and_published_seeds_are_never_replaced() {
