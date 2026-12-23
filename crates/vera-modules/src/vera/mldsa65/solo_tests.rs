@@ -13,7 +13,7 @@ use crate::{
     types::Timestamp,
     validator_registry::{MemberRecord, MembershipLimits, consensus_address, member_key},
     vera::{
-        devices::DeviceTransportEnrollment,
+        devices::{DeviceError, DeviceTransportEnrollment},
         solo_successor::{SoloSuccessor, SoloSuccessorContext, SoloSuccessorScope},
     },
 };
@@ -238,6 +238,29 @@ fn a_staged_nomination_becomes_the_committee_of_its_epoch_and_the_registry_follo
             Some(device)
         );
     }
+}
+
+#[test]
+fn a_pending_solo_successor_cannot_be_removed_before_publication() {
+    let mut deployment = deployment(true);
+    let staged = nomination(&deployment, SUCCESSOR);
+    let height = ACTIVATION * EPOCH_LENGTH + 5;
+    stage(&mut deployment, &staged, height).unwrap();
+    let module = &mut deployment.module;
+    let device = deployment.device;
+    let other = identity(4);
+    module.add_device(&other, height).unwrap();
+    module.remove_device(&other, height + 1).unwrap();
+    for completed in ACTIVATION..SUCCESSOR {
+        assert_eq!(
+            module.remove_device(&device, completed * EPOCH_LENGTH + 6),
+            Err(DeviceError::PendingSoloSuccessor)
+        );
+        assert!(module.device_transport(&device).unwrap().is_some());
+        module.close_membership_epoch(completed, GENESIS).unwrap();
+    }
+    assert_eq!(module.active_consensus_keys().unwrap(), vec![device]);
+    assert!(module.pending_solo_successor().unwrap().is_none());
 }
 
 #[test]

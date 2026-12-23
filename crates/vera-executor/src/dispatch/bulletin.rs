@@ -61,10 +61,8 @@ pub(super) fn dispatch(
                 None
             } else {
                 let Ok(key) = call.publicKey.as_ref().try_into() else {
-                    return Ok(err_dispatch(
-                        vera_modules::bulletin::error::BulletinError::Unauthorized {
-                            reason: "invalid recipient encryption key length".into(),
-                        },
+                    return Err(super::ModuleError::invalid(
+                        "invalid recipient encryption key length",
                     ));
                 };
                 Some(key)
@@ -388,6 +386,41 @@ fn sealed_error(error: BulletinError) -> DispatchReturn {
 mod tests {
     use super::*;
     use alloy_sol_types::SolEvent;
+
+    #[test]
+    fn malformed_sealed_reader_key_is_an_invalid_argument() {
+        let mut bulletin = BulletinModule::new();
+        bulletin.seed_sealed_bulletin();
+        let tx = TxExecCtx {
+            sequence: 0,
+            tx_hash: vec![1; 32],
+            signer: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".into(),
+        };
+        for length in [1215, 1217] {
+            let input = IBulletin::setSealedReaderCall {
+                namespace: "sealed".into(),
+                device: [1; 32].into(),
+                publicKey: vec![7; length].into(),
+                possession: vec![8; 64].into(),
+            }
+            .abi_encode();
+            assert!(matches!(
+                dispatch(
+                    &mut bulletin,
+                    &mut AcpModule::new(),
+                    &VeraModule::new(),
+                    &BlockExecCtx::default(),
+                    &tx,
+                    &input,
+                    WRITE_GAS,
+                ),
+                Err(super::super::ModuleError::Refused {
+                    kind: vera_domain::RefusalKind::InvalidArgument,
+                    ..
+                })
+            ));
+        }
+    }
 
     #[test]
     fn sealed_calls_fault_on_unreadable_reader_state() {

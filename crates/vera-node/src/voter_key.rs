@@ -1,6 +1,6 @@
 //! Destination-local provisioning for the scheduled ML-DSA finality key.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, io::Write as _, path::Path};
 
 use alloy_primitives::B256;
 use rand::{TryRng as _, rngs::SysRng};
@@ -104,13 +104,7 @@ pub fn stage_voter_key(
         &mut commonware_utils::sys_rng(),
     )?;
     if key_id.is_none() {
-        fs::create_dir_all(&directory)?;
-        vera_cli::write_private(
-            directory.join(format!("{}.seed", hex::encode(staged_id))),
-            seed.as_ref(),
-        )?;
-        #[cfg(unix)]
-        fs::File::open(home)?.sync_all()?;
+        store_seed(home, staged_id, &seed)?;
     }
 
     Ok(StagedVoterKey {
@@ -121,6 +115,23 @@ pub fn stage_voter_key(
 
 /// Directory of a node's ML-DSA-65 voter seeds, one file per key.
 pub(crate) const VOTER_DIRECTORY: &str = "mldsa65-voters";
+
+fn store_seed(home: &Path, id: B256, seed: &[u8; 32]) -> io::Result<()> {
+    let directory = home.join(VOTER_DIRECTORY);
+    fs::create_dir_all(&directory)?;
+    // Only complete seeds may become visible to seed_files, even after a crash.
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    vera_cli::validate_private_acl(file.as_file())?;
+    file.write_all(seed)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(directory.join(format!("{}.seed", hex::encode(id))))?;
+    #[cfg(unix)]
+    {
+        fs::File::open(&directory)?.sync_all()?;
+        fs::File::open(home)?.sync_all()?;
+    }
+    Ok(())
+}
 
 /// This device's home voter key: the one seed in `home`'s voter directory,
 /// created from operating-system randomness when there is none.
@@ -152,19 +163,7 @@ pub fn device_voter_key(home: &Path) -> Result<SigningKey, VoterKeyError> {
     let mut seed = Zeroizing::new([0; 32]);
     SysRng.try_fill_bytes(seed.as_mut())?;
     let key = SigningKey::from_seed(&seed);
-    fs::create_dir_all(&directory)?;
-    vera_cli::write_private(
-        directory.join(format!(
-            "{}.seed",
-            hex::encode(voter_key_id(&key.public_key()))
-        )),
-        seed.as_ref(),
-    )?;
-    #[cfg(unix)]
-    {
-        fs::File::open(&directory)?.sync_all()?;
-        fs::File::open(home)?.sync_all()?;
-    }
+    store_seed(home, voter_key_id(&key.public_key()), &seed)?;
     #[cfg(feature = "fault-injection")]
     crate::crash::point(home, "voter-seed");
     Ok(key)
@@ -213,4 +212,23 @@ pub(crate) fn holds_foreign_seed(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_staging_is_ignored_and_published_seeds_are_never_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join(VOTER_DIRECTORY);
+        fs::create_dir(&directory).unwrap();
+        let mut partial = tempfile::NamedTempFile::new_in(&directory).unwrap();
+        partial.write_all(&[1; 4]).unwrap();
+        let key = device_voter_key(home.path()).unwrap().public_key();
+        let error = store_seed(home.path(), voter_key_id(&key), &[2; 32]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(seed_files(&directory).unwrap().len(), 1);
+        assert_eq!(device_voter_key(home.path()).unwrap().public_key(), key);
+    }
 }

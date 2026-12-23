@@ -115,13 +115,13 @@ impl WakeGate {
             return;
         }
         let (reply, answer) = oneshot::channel();
-        if inner.commands.send(Command::Probe { reply }).is_err() {
-            return;
-        }
-        match answer.await {
-            Ok(Asked::Clear) | Err(_) => self.cleared(),
-            // The next proposal asks again.
-            Ok(Asked::Contested | Asked::Replaced) => std::future::pending().await,
+        if inner.commands.send(Command::Probe { reply }).is_ok()
+            && matches!(answer.await, Ok(Asked::Clear))
+        {
+            self.cleared();
+        } else {
+            // A stopped actor cannot clear a stale proposal. The next proposal asks again.
+            std::future::pending().await
         }
     }
 }
@@ -203,6 +203,22 @@ mod tests {
             assert!(passed.is_err(), "{answer:?}");
             assert!(!gate.fresh());
         }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_actor_cannot_clear_a_stale_proposal() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let actor = tokio::spawn(async move { drop(commands.recv().await) });
+        for _ in 0..2 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), gate.pass())
+                    .await
+                    .is_err()
+            );
+            assert!(!gate.fresh());
+        }
+        actor.await.unwrap();
     }
 
     #[tokio::test]

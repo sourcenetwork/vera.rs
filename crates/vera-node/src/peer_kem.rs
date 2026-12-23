@@ -51,7 +51,7 @@ mod tests {
     use commonware_utils::test_rng;
 
     #[test]
-    fn hybrid_exchange_confirms_both_ciphertext_components() {
+    fn hybrid_kem_rejects_noncontributing_keys_and_implicitly_rejects_bad_mlkem() {
         let mut rng = test_rng();
         let (private, public) = HybridKem::generate(&mut rng);
         let (ciphertext, sent) = HybridKem::encapsulate(&mut rng, &public).unwrap();
@@ -68,5 +68,52 @@ mod tests {
         ciphertext[0] ^= 1;
         let rejected = HybridKem::decapsulate(private, &ciphertext).unwrap();
         assert_ne!(rejected, sent);
+    }
+
+    #[test]
+    fn hybrid_exchange_authenticates_both_ciphertext_components() {
+        use commonware_codec::{Copying, DecodeExt as _, Encode as _};
+        use commonware_cryptography::{Signer as _, handshake::sake};
+        use commonware_cryptography_ml_dsa::{MlDsa65, PrivateKey};
+
+        let mut rng = test_rng();
+        let version = sake::Version::V2(crate::transport_suites::HYBRID_SCHEME);
+        for tamper in [None, Some(0), Some(CIPHERTEXT_BYTES - 32)] {
+            let dialer = PrivateKey::<MlDsa65>::decode(Copying(&[1; 32])).unwrap();
+            let listener = PrivateKey::<MlDsa65>::decode(Copying(&[2; 32])).unwrap();
+            let peer = dialer.public_key();
+            let (dial, syn) = sake::dial_start(
+                &mut rng,
+                sake::Context::<_, _, HybridKem>::new(
+                    b"test",
+                    0,
+                    0..1,
+                    dialer,
+                    listener.public_key(),
+                    version,
+                ),
+                sake::Names::new(b"a", b"b"),
+            );
+            let (listen, response) = sake::listen_start(
+                &mut rng,
+                sake::Context::<_, _, HybridKem>::new(b"test", 0, 0..1, listener, peer, version),
+                sake::Names::new(b"b", b"a"),
+                syn,
+            )
+            .unwrap();
+            let mut wire = response.encode().to_vec();
+            if let Some(offset) = tamper {
+                // The SAKE SynAck starts with a u64 timestamp followed by the X-Wing ciphertext.
+                wire[size_of::<u64>() + offset] ^= 1;
+            }
+            let response = sake::SynAck::decode(Copying(wire.as_slice())).unwrap();
+            let result = sake::dial_end(dial, response);
+            if tamper.is_some() {
+                assert!(matches!(result, Err(sake::Error::InvalidSignature)));
+            } else {
+                let (ack, _) = result.unwrap();
+                sake::listen_end(listen, ack).unwrap();
+            }
+        }
     }
 }

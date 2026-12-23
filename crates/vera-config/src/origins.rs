@@ -124,7 +124,7 @@ fn check(entry: &str) -> Result<(), &'static str> {
         let number: u16 = port
             .parse()
             .ok()
-            .filter(|number| *number != 0 && !port.starts_with('0'))
+            .filter(|_| !port.starts_with('0') && port.bytes().all(|byte| byte.is_ascii_digit()))
             .ok_or("has a port that is not a number from 1 to 65535 without leading zeros")?;
         if matches!((scheme, number), ("http", 80) | ("https", 443)) {
             return Err("names the scheme's default port, which browsers leave out");

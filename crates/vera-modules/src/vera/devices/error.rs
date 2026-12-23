@@ -25,6 +25,9 @@ pub enum DeviceError {
     /// to another device before its holder is removed.
     #[error("the device holds the current term; change the term to another device first")]
     TermHolder,
+    /// The device is committed to take over as the sole validator.
+    #[error("the device is the pending solo successor")]
+    PendingSoloSuccessor,
     /// Every admission number is taken.
     #[error("device admissions are exhausted")]
     Exhausted,

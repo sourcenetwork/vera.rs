@@ -52,6 +52,7 @@ fn refuses_entries_a_browser_never_sends() {
         "https://app.example:0",
         "https://app.example:080",
         "https://app.example:65536",
+        "https://app.example:+8443",
         "https://app.example:443",
         "http://app.example:80",
         "https://*.example",

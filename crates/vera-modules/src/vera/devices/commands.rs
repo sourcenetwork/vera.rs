@@ -67,6 +67,14 @@ impl VeraModule {
         if voters.len() == 1 && voters[0].0 == *device {
             return Err(DeviceError::LastVoter);
         }
+        // The successor's roster can already be frozen before the registry switches.
+        if self
+            .pending_solo_successor()
+            .map_err(|_| DeviceError::Corrupt("unreadable staged solo successor"))?
+            .is_some_and(|pending| pending.binding.scope.nominated_device == *device)
+        {
+            return Err(DeviceError::PendingSoloSuccessor);
+        }
         self.put_device(
             device,
             &DeviceRecord {
