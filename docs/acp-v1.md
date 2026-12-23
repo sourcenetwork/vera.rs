@@ -139,8 +139,8 @@ This is a feature port, not a claim of identical transport or parser behavior:
   `create` or with `create: "*"` registers as before. Vera does not see the
   document: it trusts the relationships the client submits. Commit-and-reveal
   registration does not run the check.
-- `SetRelationship` through a relation that `create` follows is decided as a
-  create too, besides the management rule: `create` is checked for the linking
+- `SetRelationship` and `SetRelationshipWithOperation` through a relation that
+  `create` follows are decided as a create too, besides the management rule: `create` is checked for the linking
   actor over the new link and the links the object holds in the other followed
   relations. Links it already holds in the same relation do not count, and a
   repeated link is decided again. Such a relation admits objects only. A refusal

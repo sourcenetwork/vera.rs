@@ -99,6 +99,27 @@ fn calls(fixture: &Fixture, author: &str) -> Vec<(&'static str, Vec<u8>)> {
             .abi_encode(),
         ),
         (
+            "executePolicyCommand with an operation",
+            IAcp::executePolicyCommandCall {
+                policyId: policy,
+                request: serde_json::to_vec(&PolicyCommandRequest {
+                    command: PolicyCmd::SetRelationshipWithOperation {
+                        relationship: relationship(
+                            "book",
+                            "b1",
+                            "author",
+                            object_subject("author", author),
+                        ),
+                        operation: [9; 32],
+                    },
+                    metadata: Default::default(),
+                })
+                .unwrap()
+                .into(),
+            }
+            .abi_encode(),
+        ),
+        (
             "bearerPolicyCmd",
             IAcp::bearerPolicyCmdCall {
                 bearerToken: fixture.token_for(&DelegatedOperation::PolicyCommand(
