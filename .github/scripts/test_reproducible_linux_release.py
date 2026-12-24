@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -47,7 +48,57 @@ class IndependentReleaseEvidence(unittest.TestCase):
                 {'packages': 'libc6\t2.39', 'source_path': '/candidate'}
                 if environment is None else environment)},
         }))
+        if builder == '1':
+            (destination / 'lifecycle.json').write_text(json.dumps({
+                'test': reproduction.LIFECYCLE, 'source_commit': SOURCE,
+                'binary_sha256': hashlib.sha256(executable).hexdigest(),
+            }))
         return destination
+
+    def test_lifecycle_runs_the_archived_binary_and_records_its_digest(self):
+        first = self.bundle('first', '1')
+        (first / 'compilation.json').unlink()
+        record = first / 'lifecycle.json'
+        expected = json.loads(record.read_text())
+        record.unlink()
+
+        def run(command, *, cwd, env, **kwargs):
+            self.assertEqual(cwd, self.root)
+            self.assertIn('native_rings', command)
+            self.assertIn(reproduction.LIFECYCLE, command)
+            executable = Path(env['VERAD_BINARY'])
+            self.assertEqual(executable.read_bytes(), ELF)
+            self.assertEqual(executable.stat().st_mode & 0o777, 0o500)
+            return subprocess.CompletedProcess(command, 0, stdout=f'test {reproduction.LIFECYCLE} ... ok\n')
+
+        with patch.object(reproduction, 'output', return_value=SOURCE), \
+                patch.object(subprocess, 'run', side_effect=run):
+            reproduction.qualify(self.root, first, SOURCE)
+        self.assertEqual(json.loads(record.read_text()), expected)
+
+    def test_missing_or_failed_test_and_changed_binary_leave_no_evidence(self):
+        first = self.bundle('first', '1')
+        record = first / 'lifecycle.json'
+        record.unlink()
+        with patch.object(reproduction, 'output', return_value=SOURCE), \
+                patch.object(subprocess, 'run') as run:
+            run.return_value.stdout = 'test result: ok. 0 passed; 0 failed\n'
+            with self.assertRaisesRegex(ValueError, 'did not run'):
+                reproduction.qualify(self.root, first, SOURCE)
+            run.side_effect = subprocess.CalledProcessError(101, 'cargo test')
+            with self.assertRaises(subprocess.CalledProcessError):
+                reproduction.qualify(self.root, first, SOURCE)
+
+            def replace(command, *, env, **kwargs):
+                path = Path(env['VERAD_BINARY'])
+                path.unlink()
+                path.write_bytes(b'changed')
+                return subprocess.CompletedProcess(command, 0, stdout=f'test {reproduction.LIFECYCLE} ... ok\n')
+
+            run.side_effect = replace
+            with self.assertRaisesRegex(ValueError, 'changed during'):
+                reproduction.qualify(self.root, first, SOURCE)
+        self.assertFalse(record.exists())
 
     def test_equal_independent_builds_preserve_the_measured_binary_and_source(self):
         first = self.bundle('first', '1')

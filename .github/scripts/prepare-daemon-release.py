@@ -121,7 +121,7 @@ def prepare(root, source, tag, first, second, destination):
     version = validate(root, source, tag)
     record = release_record(root, version)
     evidence = REPRODUCTION['compare'](first, second, source)
-    metadata, _, _ = REPRODUCTION['bundle'](first, source)
+    metadata, _ = REPRODUCTION['bundle'](first, source)
     if metadata['source_tree'] != output(root, ['git', 'rev-parse', 'HEAD^{tree}']):
         raise ValueError('release provenance differs from checkout tree')
     for filename, field in (('Cargo.lock', 'cargo_lock_sha256'),

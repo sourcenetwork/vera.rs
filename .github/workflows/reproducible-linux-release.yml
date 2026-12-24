@@ -124,6 +124,11 @@ jobs:
           --output "$RUNNER_TEMP/clean-release"
       - name: Smoke-test the compiled daemon
         run: candidate/target/release/verad --help
+      - name: Check native submission and restart with the packaged daemon
+        if: matrix.member == '1'
+        run: >-
+          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" qualify
+          --root "$GITHUB_WORKSPACE/candidate" --directory "$RUNNER_TEMP/clean-release"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: clean-release-${{ matrix.member }}

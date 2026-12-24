@@ -227,7 +227,10 @@ The [Reproducible Linux release workflow](../.github/workflows/reproducible-linu
 builds the selected commit twice from clean targets on separate hosted runners
 inside the same digest-pinned official `buildpack-deps:noble-curl` container
 (Ubuntu 24.04). It compares the complete recorded container environments and
-binary/archive hashes and retains the evidence.
+binary/archive hashes and retains the evidence. The first builder runs the
+native ring lifecycle against `verad` extracted from its archive. The draft
+requires the test's source commit and executable SHA-256 to match both builds
+and records them under `lifecycle` in `release.json`.
 Outer runner metadata is recorded separately; job setup logs identify each host
 image version. GitHub can assign different host revisions during a rollout.
 Build dependencies use a dated [Ubuntu archive snapshot](https://snapshot.ubuntu.com/)
