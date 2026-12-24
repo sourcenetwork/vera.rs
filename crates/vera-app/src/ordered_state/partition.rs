@@ -9,7 +9,7 @@
 //! lineage for pipelined consensus.
 
 use commonware_cryptography::sha256::Digest;
-use commonware_glue::stateful::db::{DatabaseSet as _, ManagedDb, Merkleized as _, Shared};
+use commonware_glue::stateful::db::{DatabaseSet as _, ManagedDb, Merkleized as _, Reader, Single};
 use commonware_storage::{
     merkle::mmr,
     qmdb::{Error as QmdbError, sync::Target},
@@ -28,13 +28,13 @@ pub(super) enum PartitionPending {
     /// Built over an applied partition state, either directly from `new_batches`
     /// or forked across unchanged ancestors above that applied state.
     Base {
-        db: Shared<NativeDb>,
+        db: Reader<NativeDb>,
         root: Digest,
         target: NativeTarget,
     },
     /// Forked from an unapplied merkleized ancestor batch.
     Child {
-        db: Shared<NativeDb>,
+        db: Reader<NativeDb>,
         parent: NativeMerkleized,
     },
 }
@@ -44,24 +44,24 @@ pub(super) enum PartitionPending {
 pub(super) enum PartitionSealed {
     /// This revision mutated the partition and produced a new batch to apply.
     Changed {
-        db: Shared<NativeDb>,
+        db: Reader<NativeDb>,
         batch: NativeMerkleized,
     },
     /// This revision did not mutate the partition; its state matches an unapplied ancestor.
     UnchangedChild {
-        db: Shared<NativeDb>,
+        db: Reader<NativeDb>,
         parent: NativeMerkleized,
     },
     /// This revision did not mutate the partition; its state matches the applied base.
     UnchangedBase {
-        db: Shared<NativeDb>,
+        db: Reader<NativeDb>,
         root: Digest,
         target: NativeTarget,
     },
 }
 
 impl PartitionPending {
-    pub(super) fn from_base(db: &Shared<NativeDb>, guard: &NativeDb) -> Self {
+    pub(super) fn from_base(db: &Reader<NativeDb>, guard: &NativeDb) -> Self {
         Self::Base {
             db: db.clone(),
             root: guard.root(),
@@ -77,7 +77,7 @@ impl PartitionPending {
         if entries.is_empty() {
             return match self {
                 Self::Base { db, root, target } => {
-                    let guard = db.read().await;
+                    let guard = db.read().await?;
                     if guard.sync_target() != target || guard.root() != root {
                         return Err(BackendError::Storage(
                             QmdbError::<mmr::Family>::StaleBatch.to_string(),
@@ -90,7 +90,7 @@ impl PartitionPending {
                     // Release the ancestor batch once it has already been applied so continuous
                     // empty pipelining does not pin historical CurrentMerkleized handles in RAM.
                     let applied = {
-                        let guard = db.read().await;
+                        let guard = db.read().await?;
                         let current = guard.sync_target();
                         (NativeDb::matches_sync_target(&parent, &current)
                             && guard.root() == parent.root())
@@ -108,14 +108,14 @@ impl PartitionPending {
         match self {
             Self::Base { db, root, target } => {
                 {
-                    let guard = db.read().await;
+                    let guard = db.read().await?;
                     if guard.sync_target() != target || guard.root() != root {
                         return Err(BackendError::Storage(
                             QmdbError::<mmr::Family>::StaleBatch.to_string(),
                         ));
                     }
                 }
-                let batch = db.new_batches().await;
+                let batch = <NativeDb as ManagedDb<Ctx>>::new_batch(db.clone()).await?;
                 let merkleized = native::seal_partition(batch, entries).await?;
                 if merkleized.bounds().base.size != *target.range.end()
                     || merkleized.bounds().base.root != target.root
@@ -195,13 +195,14 @@ impl PartitionSealed {
         }
     }
 
-    pub(super) async fn apply(self, db: &Shared<NativeDb>) {
+    pub(super) async fn apply(self, db: Single<NativeDb>) -> Single<NativeDb> {
         match self {
             Self::Changed { batch, .. } => {
-                db.apply(batch).await;
+                return db.apply(batch).await;
             }
             Self::UnchangedChild { parent, .. } => {
-                let guard = db.read().await;
+                let reader = db.reader();
+                let guard = reader.read().await.expect("live partition writer");
                 let current = guard.sync_target();
                 assert!(
                     NativeDb::matches_sync_target(&parent, &current)
@@ -210,7 +211,8 @@ impl PartitionSealed {
                 );
             }
             Self::UnchangedBase { root, target, .. } => {
-                let guard = db.read().await;
+                let reader = db.reader();
+                let guard = reader.read().await.expect("live partition writer");
                 assert_eq!(
                     guard.sync_target(),
                     target,
@@ -223,5 +225,6 @@ impl PartitionSealed {
                 );
             }
         }
+        db
     }
 }

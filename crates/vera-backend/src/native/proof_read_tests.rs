@@ -1,5 +1,6 @@
 use super::*;
 use alloy_primitives::B256;
+use commonware_glue::stateful::db::Writer;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use commonware_utils::NZU16;
 use vera_permission::{AccessRequest, Actor, Object, Operation, PERMISSION_LIMITS};
@@ -10,12 +11,22 @@ fn proof_readers_release_partial_guards_while_a_partition_is_busy() {
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let set =
-                NativeStateSet::init(context.child("proof"), state_config("proof", cache), None)
-                    .await;
+            let (a, b, c, d) = state_config("proof", cache);
+            let mut owners = Vec::new();
+            for (name, config) in ["acp", "bulletin", "vera", "nonces"]
+                .into_iter()
+                .zip([a, b, c, d])
+            {
+                let db = <NativeDb as ManagedDb<_>>::init(context.child(name), config, None)
+                    .await
+                    .unwrap();
+                owners.push(Some(Writer::new(name, db)));
+            }
+            let reader = |i: usize| owners[i].as_ref().unwrap().reader();
+            let set = (reader(0), reader(1), reader(2), reader(3));
             let partitions = [&set.0, &set.1, &set.2, &set.3];
             {
-                let guards = read_partitions(partitions).await;
+                let guards = read_partitions(partitions).await.unwrap();
                 let root = combine_module_roots(&guards.each_ref().map(|db| db.root().0));
                 assert_ne!(root, B256::ZERO);
             }
@@ -35,7 +46,13 @@ fn proof_readers_release_partial_guards_while_a_partition_is_busy() {
             };
             for permission in [false, true] {
                 for blocked in 0..4 {
-                    let (slot, database) = partitions[blocked].write().await;
+                    let (release, wait) = futures::channel::oneshot::channel();
+                    let change = owners[blocked].take().unwrap().mutate(|db| async move {
+                        wait.await.unwrap();
+                        (db, ())
+                    });
+                    futures::pin_mut!(change);
+                    assert!(futures::poll!(&mut change).is_pending());
                     let proof = async {
                         if permission {
                             permission_proof(
@@ -54,21 +71,21 @@ fn proof_readers_release_partial_guards_while_a_partition_is_busy() {
                     };
                     futures::pin_mut!(proof);
                     assert!(futures::poll!(&mut proof).is_pending());
-                    for (index, partition) in partitions.iter().enumerate() {
+                    for (index, owner) in owners.iter_mut().enumerate() {
                         if index != blocked {
-                            let writer = partition.write();
+                            let writer = owner.take().unwrap().mutate(|db| async move { (db, ()) });
                             futures::pin_mut!(writer);
-                            let std::task::Poll::Ready((other, value)) =
-                                futures::poll!(&mut writer)
+                            let std::task::Poll::Ready((other, ())) = futures::poll!(&mut writer)
                             else {
                                 panic!(
                                     "proof reader held partition {index} while waiting on {blocked}"
                                 );
                             };
-                            other.put(value);
+                            *owner = Some(other);
                         }
                     }
-                    slot.put(database);
+                    release.send(()).unwrap();
+                    owners[blocked] = Some(change.await.0);
                     let std::task::Poll::Ready(result) = futures::poll!(&mut proof) else {
                         panic!("proof reader did not resume after writer released partition");
                     };

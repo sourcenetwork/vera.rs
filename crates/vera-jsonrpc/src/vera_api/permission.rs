@@ -90,7 +90,8 @@ impl VeraApiImpl {
                         &databases.2,
                         &databases.3,
                     ])
-                    .await;
+                    .await
+                    .map_err(|_| retryable("state database closed"))?;
                     lock_time += stage.map_or(Duration::ZERO, |s| s.elapsed());
                     let selected = match index.latest_block() {
                         Some(selected) => selected,

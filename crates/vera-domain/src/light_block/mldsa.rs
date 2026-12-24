@@ -121,6 +121,11 @@ pub struct Mldsa65EpochTrust {
 }
 
 impl Mldsa65EpochTrust {
+    pub(crate) fn committee_size(&self) -> std::num::NonZeroU32 {
+        let count = u32::try_from(self.checkpoint.validators.len()).expect("bounded validator set");
+        std::num::NonZeroU32::new(count).expect("nonempty validator set")
+    }
+
     /// Whether the committee was certified by the exact block at the handoff.
     #[must_use]
     pub fn certified_at(&self, cut: crate::TermCut) -> bool {
@@ -276,7 +281,7 @@ impl Mldsa65EpochTrust {
         let validators = &self.checkpoint.validators;
         let signers = Signers::read_cfg(&mut input, &validators.len())?;
         if signers.len() != validators.len()
-            || signers.count() < N3f1::quorum(validators.len()) as usize
+            || signers.count() < N3f1::quorum(self.committee_size()) as usize
         {
             return Err(LightBlockError::InvalidCertificate);
         }

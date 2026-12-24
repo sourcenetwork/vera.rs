@@ -8,7 +8,8 @@ fn owner_prefix_evidence_distinguishes_live_archived_and_absent_objects() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let owner = "did:key:owner".parse().unwrap();
             let mut state = ModuleState::default();
             let id = state
@@ -42,9 +43,9 @@ fn owner_prefix_evidence_distinguishes_live_archived_and_absent_objects() {
                     .direct_policy_cmd(&owner, &id, PolicyCmd::RegisterObject(archived.clone()))
                     .is_err()
             );
-            let root = apply(&set, state.diff_from(&ModuleState::default())).await;
+            let (_owner, root) = apply(writer, state.diff_from(&ModuleState::default())).await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
             let mut proofs = Vec::new();
             for object in [&archived, &live, &never] {

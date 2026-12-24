@@ -1,4 +1,4 @@
-//! Block DKG wire artifacts for targets without the Commonware Glue runtime.
+//! The WebAssembly API for Vera's block DKG artifacts.
 
 use bytes::BufMut;
 use commonware_codec::{Buf, EncodeSize, Error, RangeCfg, Read, ReadExt, Write};
@@ -27,7 +27,7 @@ pub struct EpochInfo {
     pub next_players: Set<PublicKey>,
 }
 
-/// Commonware Glue's DKG payload wire format with Vera's concrete key and directory types.
+/// The same wire format as `crate::epoch::Payload`, with a zero-byte directory.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(unreachable_pub))]
 pub enum Payload {

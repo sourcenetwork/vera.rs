@@ -13,10 +13,10 @@ use crate::runtime_scheme::{RuntimeCertificateConfig, RuntimeScheme};
 use commonware_codec::Decode as _;
 use commonware_consensus::Epochable as _;
 use commonware_cryptography::Digestible as _;
-use commonware_glue::dkg::{state_sync::StateSync, types::Payload};
 use commonware_storage::archive::{Archive, Identifier};
 use commonware_utils::sequence::Unit;
 use vera_domain::{ConsensusDigest, DkgVariant};
+use vera_epoch::dkg::{state_sync::StateSync, types::Payload};
 
 use super::seating::{Certificate, Finalizations};
 use crate::{FinalizedHistory, bootstrap::GenesisEpochInfo};

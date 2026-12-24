@@ -30,6 +30,7 @@ mod portable_dkg;
 pub use portable_dkg::EpochInfo as DkgEpochInfo;
 
 mod block;
+pub mod epoch;
 pub use block::{
     BLOCK_FORMAT_VERSION, Block, BlockCfg, DKG_PAYLOAD_CFG, DkgDirectory, DkgPayload,
     DkgPayloadCfg, DkgSigner, DkgVariant, MAX_DKG_PARTICIPANTS,

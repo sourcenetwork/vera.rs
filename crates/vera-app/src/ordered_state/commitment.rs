@@ -2,8 +2,7 @@ use std::convert::Infallible;
 
 use commonware_cryptography::sha256::Digest;
 use commonware_glue::stateful::db::{
-    AttachableResolver, BatchContext, InitError, ManagedDb, Merkleized, Shared, StateSyncDb,
-    SyncEngineConfig, Unmerkleized,
+    Closed, InitError, ManagedDb, Merkleized, Reader, StateSyncDb, SyncEngineConfig, Unmerkleized,
 };
 use commonware_runtime::Handle;
 use commonware_utils::channel::{mpsc, ring};
@@ -36,6 +35,7 @@ impl Merkleized for Commitment {
 }
 
 impl ManagedDb<Ctx> for Commitment {
+    type Snapshot = ();
     type Unmerkleized = Self;
     type Merkleized = Self;
     type Config = ();
@@ -52,8 +52,8 @@ impl ManagedDb<Ctx> for Commitment {
     fn initial_sync_target() -> Self::SyncTarget {
         None
     }
-    fn new_batch(context: BatchContext<'_, Self>) -> Self {
-        context.into_parts().0.clone()
+    async fn new_batch(db: Reader<Self>) -> Result<Self, Closed> {
+        Ok(db.read().await?.clone())
     }
     fn matches_sync_target(batch: &Self, target: &Self::SyncTarget) -> bool {
         batch.0 == *target
@@ -61,16 +61,15 @@ impl ManagedDb<Ctx> for Commitment {
     async fn apply(self, batch: Self) -> Result<Self, Infallible> {
         Ok(batch)
     }
-    async fn finalize(self) -> Result<(Self, Handle<()>), Infallible> {
-        Ok((self, Handle::ready(Ok(()))))
+    async fn finalize(self) -> Result<(Self, (), Handle<()>), Infallible> {
+        Ok((self, (), Handle::ready(Ok(()))))
+    }
+    async fn snapshot(self) -> Result<(Self, ()), Infallible> {
+        Ok((self, ()))
     }
     fn sync_target(&self) -> Self::SyncTarget {
         self.0
     }
-}
-
-impl AttachableResolver<Commitment> for () {
-    async fn attach_database(&self, _: Shared<Commitment>) {}
 }
 
 impl StateSyncDb<Ctx, ()> for Commitment {

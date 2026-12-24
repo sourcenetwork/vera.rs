@@ -15,10 +15,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use bytes::BufMut;
 use commonware_codec::{Buf, Error as CodecError, FixedSize, Read, ReadExt as _, Write};
-use commonware_consensus::simplex::{
-    scheme::{Namespace, multi},
-    types::Subject,
-};
+use commonware_consensus::simplex::{scheme::Namespace, types::Subject};
 use commonware_cryptography::{
     Digest, Signer as _, Verifier as _,
     certificate::{
@@ -238,7 +235,6 @@ impl HomeScheme {
 impl Verifier for HomeScheme {
     type Subject<'a, D: Digest> = Subject<'a, D>;
     type Faults = N3f1;
-    type Name = PublicKey;
     type Certificate = HomeSignature;
 
     fn verify_certificate<R, D>(
@@ -255,10 +251,6 @@ impl Verifier for HomeScheme {
         self.verify_signature(subject, certificate)
     }
 
-    fn is_batchable() -> bool {
-        false
-    }
-
     fn max_certificate_size(_: u32) -> usize {
         HomeSignature::SIZE
     }
@@ -266,8 +258,8 @@ impl Verifier for HomeScheme {
     fn certificate_codec_config(&self) {}
 }
 
-impl certificate::Scheme for HomeScheme {
-    type Signature = HomeSignature;
+impl certificate::Roster for HomeScheme {
+    type Name = PublicKey;
 
     fn me(&self) -> Option<Membership> {
         self.signer
@@ -278,7 +270,9 @@ impl certificate::Scheme for HomeScheme {
     fn participants(&self) -> &Set<Self::Name> {
         &self.participants
     }
+}
 
+impl certificate::Signer for HomeScheme {
     fn sign<D: Digest>(&self, subject: Self::Subject<'_, D>) -> Option<Attestation<Self>> {
         let (device, key) = self.signer.as_ref()?;
         let signature = key.sign(subject.namespace(&self.namespace), &subject.message());
@@ -290,6 +284,14 @@ impl certificate::Scheme for HomeScheme {
             }
             .into(),
         })
+    }
+}
+
+impl certificate::Attester for HomeScheme {
+    type Signature = HomeSignature;
+
+    fn is_batchable() -> bool {
+        false
     }
 
     fn verify_attestation<R, D>(
@@ -322,9 +324,8 @@ impl certificate::Scheme for HomeScheme {
         R: CryptoRng,
         D: Digest,
         I: IntoIterator<Item = Attestation<Self>>,
-        I::IntoIter: ExactSizeIterator + Send,
+        I::IntoIter: ExactSizeIterator,
         J: IntoIterator<Item = &'a Attestation<Self>>,
-        J::IntoIter: Send,
     {
         certificate::verify_then_assemble::<_, _, D, _, _>(
             self, rng, subject, pending, verified, strategy,
@@ -337,7 +338,7 @@ impl certificate::Scheme for HomeScheme {
         _: &impl Strategy,
     ) -> Result<Self::Certificate, AssemblyError>
     where
-        I: Iterator<Item = Attestation<Self>> + Send,
+        I: Iterator<Item = Attestation<Self>>,
     {
         let mut attestations = attestations.into_iter();
         let first = attestations.next().expect("non-empty attestations");
@@ -356,12 +357,6 @@ impl certificate::Scheme for HomeScheme {
 
     fn is_attributable() -> bool {
         true
-    }
-}
-
-impl multi::Native for HomeScheme {
-    fn subject<'a, D: Digest>(subject: Subject<'a, D>) -> Self::Subject<'a, D> {
-        subject
     }
 }
 

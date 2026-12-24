@@ -18,9 +18,9 @@ use commonware_cryptography::{
     },
     transcript::Summary,
 };
-use commonware_glue::dkg;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use vera_epoch::dkg;
 
 mod observer;
 mod source;

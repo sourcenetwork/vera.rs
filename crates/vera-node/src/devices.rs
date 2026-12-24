@@ -18,7 +18,7 @@
 //! A set registers a suite per peer. Once the suites change, the sets of
 //! the epoch before the change stay for one epoch, so a peer that has not
 //! moved on is still reached under its old suite, and are evicted with the
-//! next epoch's set; Commonware then closes the connections made under them.
+//! next epoch's set. Vera retires bootstrap links that discovery keeps open.
 
 use std::{
     collections::VecDeque,
@@ -49,6 +49,7 @@ type Fingerprint = Box<
 /// How a list registers an epoch's set under a number Commonware holds it by.
 pub(crate) struct Registry {
     register: Register,
+    transport: Option<crate::validator_transport::ValidatorUpgrader>,
     /// What the set of an epoch registers for its peers, to tell when it changes.
     fingerprint: Option<Fingerprint>,
 }
@@ -58,10 +59,11 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn tracking<M>(mut manager: M) -> Self
     where
-        M: Manager<Name = PublicKey> + Send + 'static,
+        M: Manager<Name = PublicKey, Suite = ()> + Send + 'static,
     {
         Self {
             register: Box::new(move |number, _, peers, _| manager.track(number, peers)),
+            transport: None,
             fingerprint: None,
         }
     }
@@ -76,6 +78,7 @@ impl Registry {
     {
         let fingerprint = upgrader.clone();
         Self {
+            transport: Some(upgrader.clone()),
             register: Box::new(move |number, epoch, peers, devices| {
                 oracle.track_suites(number, upgrader.suites(epoch, &peers, devices))
             }),
@@ -207,8 +210,11 @@ impl DeviceList {
         admitted.register_again()
     }
 
-    /// The retained sets, oldest first, each with its epoch and the devices
-    /// as it is registered.
+    pub(crate) fn retained_suites(&self) -> crate::transport_cutoff::RetainedSuites {
+        self.lock().retained_suites()
+    }
+
+    #[cfg(test)]
     pub(crate) fn retained(
         &self,
     ) -> Vec<(u64, TrackedPeers<commonware_utils::ordered::Set<PublicKey>>)> {
@@ -222,6 +228,30 @@ impl DeviceList {
 }
 
 impl Admitted {
+    fn transport(&self) -> Option<&crate::validator_transport::ValidatorUpgrader> {
+        self.network.as_ref()?.registry.transport.as_ref()
+    }
+
+    fn retained_suites(&self) -> crate::transport_cutoff::RetainedSuites {
+        let Some(transport) = self.transport() else {
+            return Vec::new();
+        };
+        self.epochs
+            .iter()
+            .map(|(epoch, peers, _)| {
+                let peers = self.with_devices(peers);
+                let suites = transport.suites(*epoch, &peers, &self.devices);
+                (*epoch, peers, suites)
+            })
+            .collect()
+    }
+
+    fn retain_sessions(&self) {
+        if let Some(transport) = self.transport() {
+            transport.retain_sessions(&self.retained_suites());
+        }
+    }
+
     fn check(&self, devices: &[PublicKey]) -> Result<(), DeviceRefusal> {
         let Some(network) = &self.network else {
             return Ok(());
@@ -426,8 +456,12 @@ impl Admitted {
         while self.epochs.len() > retained {
             self.epochs.pop_front();
         }
-        if self.evict_superseded() && self.register_again().is_err() {
-            return Feedback::Closed;
+        if self.evict_superseded() {
+            if self.register_again().is_err() {
+                return Feedback::Closed;
+            }
+        } else {
+            self.retain_sessions();
         }
         feedback
     }
@@ -454,6 +488,7 @@ impl Admitted {
             let (epoch, peers) = (self.epochs[index].0, self.epochs[index].1.clone());
             self.epochs[index].2 = self.accepted(epoch, peers)?;
         }
+        self.retain_sessions();
         Ok(())
     }
 
@@ -479,7 +514,7 @@ pub(crate) struct DeviceManager<M> {
 
 impl<M> DeviceManager<M>
 where
-    M: Manager<Name = PublicKey> + Clone + Send + 'static,
+    M: Manager<Name = PublicKey, Suite = ()> + Clone + Send + 'static,
 {
     /// `local` is this node's network identity, which the list never admits.
     #[cfg(test)]
@@ -532,11 +567,16 @@ impl<M: Provider<Name = PublicKey>> Provider for DeviceManager<M> {
 }
 
 impl<M: Provider<Name = PublicKey>> Manager for DeviceManager<M> {
+    type Suite = ();
     fn track<R>(&mut self, epoch: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
+        R: Into<commonware_p2p::PeerSet<PublicKey, ()>> + Send,
     {
-        self.devices.lock().track(epoch, peers.into())
+        let peers = peers.into().into_inner();
+        self.devices.lock().track(
+            epoch,
+            TrackedPeers::new(peers.primary.into_keys(), peers.secondary.into_keys()),
+        )
     }
 }
 

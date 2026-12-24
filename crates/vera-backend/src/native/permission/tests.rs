@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::NativeStateSet;
 use bytes::Bytes;
 use commonware_codec::Decode as _;
 use commonware_glue::stateful::db::DatabaseSet as _;
@@ -38,11 +39,13 @@ fn native_proof_decoders_bound_keys_values_and_merkle_paths() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let mut empty = set
                 .0
                 .read()
                 .await
+                .unwrap()
                 .exclusion_proof(&b"missing".to_vec())
                 .await
                 .unwrap();
@@ -52,8 +55,8 @@ fn native_proof_decoders_bound_keys_values_and_merkle_paths() {
             };
             *metadata = Some(Bytes::from(vec![0; MAX_VALUE_BYTES + 1]));
             assert!(exclusion(&empty.encode()).is_err());
-            apply(
-                &set,
+            let (_owner, _) = apply(
+                writer,
                 [
                     vec![(b"p/a".to_vec(), Some(vec![1]))],
                     vec![],
@@ -62,7 +65,7 @@ fn native_proof_decoders_bound_keys_values_and_merkle_paths() {
                 ],
             )
             .await;
-            let db = set.0.read().await;
+            let db = set.0.read().await.unwrap();
             let (proof, _) = db.key_value_proof(&b"p/a".to_vec()).await.unwrap();
             let encoded = proof.encode();
             assert!(membership(&encoded).is_ok());
@@ -106,19 +109,19 @@ async fn init(context: &crate::Ctx) -> NativeStateSet {
     .await
 }
 
-async fn apply(set: &NativeStateSet, changes: ModuleChanges) -> B256 {
-    set.apply(
-        super::super::prepare(set.new_batches().await, changes)
-            .await
-            .unwrap(),
+async fn apply(set: NativeStateSet, changes: ModuleChanges) -> (NativeStateSet, B256) {
+    let readers = set.readers();
+    let batches = NativeStateSet::new_batches(&readers).await.unwrap();
+    let set = set
+        .apply(super::super::prepare(batches, changes).await.unwrap())
+        .await;
+    let guards = super::super::read_partitions([&readers.0, &readers.1, &readers.2, &readers.3])
+        .await
+        .unwrap();
+    (
+        set,
+        combine_module_roots(&guards.each_ref().map(|db| db.root().0)),
     )
-    .await;
-    combine_module_roots(&[
-        set.0.read().await.root().0,
-        set.1.read().await.root().0,
-        set.2.read().await.root().0,
-        set.3.read().await.root().0,
-    ])
 }
 
 #[test]
@@ -126,7 +129,8 @@ fn permission_evidence_replays_deny_and_revocation_at_one_revision() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path()));
     runtime.start(|context| async move {
-        let set = init(&context).await;
+        let writer = init(&context).await;
+        let set = writer.readers();
         let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
             .parse()
             .unwrap();
@@ -206,7 +210,7 @@ fn permission_evidence_replays_deny_and_revocation_at_one_revision() {
                 permission: "read".into(),
             }],
         };
-        let root = apply(&set, state.diff_from(&ModuleState::default())).await;
+        let (writer, root) = apply(writer, state.diff_from(&ModuleState::default())).await;
         let proof = permission_proof(
             &set,
             root,
@@ -361,7 +365,7 @@ fn permission_evidence_replays_deny_and_revocation_at_one_revision() {
             .acp
             .direct_policy_cmd(&owner, &policy, PolicyCmd::DeleteRelationship(blocked))
             .unwrap();
-        let next_root = apply(&set, state.diff_from(&before)).await;
+        let (writer, next_root) = apply(writer, state.diff_from(&before)).await;
         assert!(verify(&proof, next_root, PERMISSION_LIMITS).is_err());
         assert!(
             permission_proof(
@@ -392,7 +396,7 @@ fn permission_evidence_replays_deny_and_revocation_at_one_revision() {
             .acp
             .direct_policy_cmd(&owner, &policy, PolicyCmd::DeleteRelationship(reader))
             .unwrap();
-        let revoked_root = apply(&set, state.diff_from(&before)).await;
+        let (_owner, revoked_root) = apply(writer, state.diff_from(&before)).await;
         let revoked = permission_proof(
             &set,
             revoked_root,
@@ -413,14 +417,15 @@ fn prefix_evidence_handles_boundaries_and_rejects_noncanonical_or_excessive_data
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let mut writer = init(&context).await;
+            let set = writer.readers();
             for keys in [
                 vec![],
                 vec![b"p".to_vec()],
                 vec![b"p/a".to_vec(), b"p/b".to_vec(), b"q".to_vec()],
             ] {
-                apply(
-                    &set,
+                (writer, _) = apply(
+                    writer,
                     [
                         keys.into_iter().map(|key| (key, Some(vec![1]))).collect(),
                         vec![],
@@ -429,7 +434,7 @@ fn prefix_evidence_handles_boundaries_and_rejects_noncanonical_or_excessive_data
                     ],
                 )
                 .await;
-                let db = set.0.read().await;
+                let db = set.0.read().await.unwrap();
                 for prefix in [
                     b"".as_slice(),
                     b"a",
@@ -492,7 +497,8 @@ fn native_records_bind_module_key_value_and_current_root() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let key = b"record";
             let modules = [
                 ModuleId::Acp,
@@ -500,10 +506,11 @@ fn native_records_bind_module_key_value_and_current_root() {
                 ModuleId::Vera,
                 ModuleId::NativeNonce,
             ];
-            let root = apply(&set, std::array::from_fn(|_| vec![])).await;
+            let (writer, root) = apply(writer, std::array::from_fn(|_| vec![])).await;
             {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 for module in modules {
                     let absent = record_proof_at([&a, &b, &h, &n], root, module, key)
                         .await
@@ -514,14 +521,15 @@ fn native_records_bind_module_key_value_and_current_root() {
                         .unwrap();
                 }
             }
-            let root = apply(
-                &set,
+            let (writer, root) = apply(
+                writer,
                 std::array::from_fn(|i| vec![(key.to_vec(), Some(vec![i as u8]))]),
             )
             .await;
             let retained = {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 let mut retained = Vec::new();
                 for module in modules {
                     let record = record_proof_at([&a, &b, &h, &n], root, module, key)
@@ -593,9 +601,10 @@ fn native_records_bind_module_key_value_and_current_root() {
                 );
                 retained
             };
-            let next = apply(&set, std::array::from_fn(|_| vec![(key.to_vec(), None)])).await;
+            let (_owner, next) =
+                apply(writer, std::array::from_fn(|_| vec![(key.to_vec(), None)])).await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             for record in retained {
                 assert!(
                     record
@@ -627,17 +636,19 @@ fn native_prefixes_bind_complete_coverage_module_and_root() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let modules = [
                 ModuleId::Acp,
                 ModuleId::Bulletin,
                 ModuleId::Vera,
                 ModuleId::NativeNonce,
             ];
-            let root = apply(&set, std::array::from_fn(|_| vec![])).await;
+            let (writer, root) = apply(writer, std::array::from_fn(|_| vec![])).await;
             {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 for module in modules {
                     let proof = prefix_proof_at([&a, &b, &h, &n], root, module, b"p/")
                         .await
@@ -651,8 +662,8 @@ fn native_prefixes_bind_complete_coverage_module_and_root() {
                     );
                 }
             }
-            let root = apply(
-                &set,
+            let (writer, root) = apply(
+                writer,
                 std::array::from_fn(|i| {
                     [b"p/".as_slice(), b"p/a", b"p/b", b"q/"]
                         .into_iter()
@@ -663,7 +674,8 @@ fn native_prefixes_bind_complete_coverage_module_and_root() {
             .await;
             let retained = {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 let mut retained = Vec::new();
                 for module in modules {
                     let proof = prefix_proof_at([&a, &b, &h, &n], root, module, b"p/")
@@ -741,9 +753,13 @@ fn native_prefixes_bind_complete_coverage_module_and_root() {
                 );
                 retained
             };
-            let next = apply(&set, std::array::from_fn(|_| vec![(b"p/a".to_vec(), None)])).await;
+            let (_owner, next) = apply(
+                writer,
+                std::array::from_fn(|_| vec![(b"p/a".to_vec(), None)]),
+            )
+            .await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             for proof in retained {
                 assert!(
                     proof

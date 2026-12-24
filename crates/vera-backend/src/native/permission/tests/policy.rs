@@ -10,7 +10,8 @@ fn policy_evidence_revokes_retained_relationships_at_the_deletion_root() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let actor = "did:key:owner".parse().unwrap();
             let mut state = ModuleState::default();
             let policy = state
@@ -43,10 +44,11 @@ fn policy_evidence_revokes_retained_relationships_at_the_deletion_root() {
                 start: prefix.clone().into(),
                 limit: 2,
             };
-            let root = apply(&set, state.diff_from(&ModuleState::default())).await;
+            let (writer, root) = apply(writer, state.diff_from(&ModuleState::default())).await;
             let (live_prefix, live_page) = {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
                 let proof = policy_prefix_proof_at(dbs, root, &policy, &prefix)
                     .await
@@ -119,10 +121,11 @@ fn policy_evidence_revokes_retained_relationships_at_the_deletion_root() {
             let before = state.clone();
             assert!(state.acp.delete_policy(&actor, &policy).unwrap());
             assert_eq!(state.acp.store().prefix_iter(&prefix).count(), 1);
-            let deleted = apply(&set, state.diff_from(&before)).await;
+            let (writer, deleted) = apply(writer, state.diff_from(&before)).await;
             {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
                 let proof = policy_prefix_proof_at(dbs, deleted, &policy, &prefix)
                     .await
@@ -180,8 +183,8 @@ fn policy_evidence_revokes_retained_relationships_at_the_deletion_root() {
                         .is_err()
                 );
             }
-            let malformed = apply(
-                &set,
+            let (_owner, malformed) = apply(
+                writer,
                 [
                     vec![(keys::policy_key(&policy), Some(b"malformed".to_vec()))],
                     vec![],
@@ -191,7 +194,7 @@ fn policy_evidence_revokes_retained_relationships_at_the_deletion_root() {
             )
             .await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             assert!(
                 policy_prefix_proof_at([&a, &b, &h, &n], malformed, &policy, &prefix)
                     .await
@@ -222,7 +225,8 @@ resources:
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let actor = "did:key:owner".parse().unwrap();
             let mut state = ModuleState::default();
             let policy = state
@@ -277,10 +281,12 @@ resources:
                 start: old_key.into(),
                 limit: 1,
             };
-            let original_root = apply(&set, state.diff_from(&ModuleState::default())).await;
+            let (writer, original_root) =
+                apply(writer, state.diff_from(&ModuleState::default())).await;
             let original_policy = {
                 let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                    futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read())
+                        .unwrap();
                 policy_prefix_page_at([&a, &b, &h, &n], original_root, id, &request)
                     .await
                     .unwrap()
@@ -309,9 +315,9 @@ resources:
                 .unwrap();
             let fresh_pair = recreated.relations.pair(&direct).unwrap();
             assert_ne!(fresh_pair, policy.relations.pair(&direct).unwrap());
-            let root = apply(&set, state.diff_from(&before)).await;
+            let (_owner, root) = apply(writer, state.diff_from(&before)).await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
             let raw = prefix_proof_at(dbs, root, ModuleId::Acp, &prefix)
                 .await
@@ -393,7 +399,8 @@ resources:
     let directory = tempfile::tempdir().unwrap();
     let runtime = tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path()));
     runtime.start(|context| async move {
-        let set = init(&context).await;
+        let mut writer = init(&context).await;
+        let set = writer.readers();
         let issuer = "did:key:issuer".parse().unwrap();
         let host = Actor("did:key:host".parse().unwrap()).0;
         let mut state = ModuleState::default();
@@ -455,10 +462,11 @@ resources:
                     PolicyCmdResult::DeleteRelationship { record_found: true }
                 ));
             }
-            let root = apply(&set, state.diff_from(&previous)).await;
+            let root;
+            (writer, root) = apply(writer, state.diff_from(&previous)).await;
             previous = state.clone();
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let databases: [&NativeDb; 4] = [&a, &b, &h, &n];
             for (name, prefix) in [("policy", &all), ("assigned", &scoped)] {
                 let result = policy_prefix_proof_at(databases, root, id, prefix).await;
@@ -573,8 +581,9 @@ resources:
             .unwrap();
         let new_generation = updated.relations.pair(&assigned).unwrap().target;
         assert_ne!(generation, new_generation);
-        let root = apply(&set, state.diff_from(&before)).await;
-        let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+        let (_owner, root) = apply(writer, state.diff_from(&before)).await;
+        let (a, b, h, n) =
+            futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
         let databases: [&NativeDb; 4] = [&a, &b, &h, &n];
         let old = policy_prefix_proof_at(databases, root, id, &scoped)
             .await

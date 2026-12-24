@@ -56,7 +56,7 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     extra_modules: Vec<jsonrpsee::RpcModule<()>>,
     vera_index: Option<Arc<BlockIndex>>,
     vera_modules: Option<SharedModuleState>,
-    vera_native_modules: Option<(vera_backend::native::NativeStateSet, SharedModuleState)>,
+    vera_native_modules: Option<(vera_backend::native::NativeReaders, SharedModuleState)>,
     vera_light_block_index: Option<Arc<LightBlockIndex>>,
     head_lookup: Option<crate::vera_api::HeadLookup>,
     vera_light_block_lookup: Option<LightBlockLookup>,
@@ -193,7 +193,7 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
     #[must_use]
     pub fn with_vera_native_modules(
         mut self,
-        databases: vera_backend::native::NativeStateSet,
+        databases: vera_backend::native::NativeReaders,
         modules: SharedModuleState,
     ) -> Self {
         self.vera_native_modules = Some((databases, modules));

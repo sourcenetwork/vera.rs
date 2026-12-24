@@ -139,14 +139,14 @@ pub(super) async fn load_or_create(
             .initialize_node_demerits(&genesis.node_demerits)?;
     }
     let sealed = native::prepare(
-        native.new_batches().await,
+        NativeStateSet::new_batches(&native.readers()).await?,
         modules.diff_from(&ModuleState::default()),
     )
     .await?;
     let module_root = native::state_root(&sealed);
-    native.apply(sealed).await;
+    let (native, _, barrier) = native.apply(sealed).await.finalize().await;
     ensure!(
-        native.finalize().await.durable().await,
+        barrier.durable().await,
         "native genesis did not become durable"
     );
     let native_targets = native.committed_targets().await;
@@ -222,7 +222,7 @@ pub(crate) fn stored_id(
         &fingerprint(genesis)?,
     )?;
     Ok(block
-        .with_payload(commonware_glue::dkg::types::Payload::EpochInfo(epoch_info))
+        .with_payload(vera_epoch::dkg::types::Payload::EpochInfo(epoch_info))
         .id()
         .0)
 }

@@ -6,10 +6,10 @@ use commonware_utils::NZU16;
 
 async fn root(set: &NativeStateSet) -> B256 {
     combine_module_roots(&[
-        set.0.read().await.root().0,
-        set.1.read().await.root().0,
-        set.2.read().await.root().0,
-        set.3.read().await.root().0,
+        set.0.reader().read().await.unwrap().root().0,
+        set.1.reader().read().await.unwrap().root().0,
+        set.2.reader().read().await.unwrap().root().0,
+        set.3.reader().read().await.unwrap().root().0,
     ])
 }
 
@@ -19,11 +19,13 @@ fn proofs_bind_all_namespaces_and_commit_ranges_after_pruning() {
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let set =
+            let mut set =
                 NativeStateSet::init(context.child("source"), state_config("source", cache), None)
                     .await;
             let initial_root = root(&set).await;
-            let initial = SyncProof::capture(&set, initial_root).await.unwrap();
+            let initial = SyncProof::capture(&set.readers(), initial_root)
+                .await
+                .unwrap();
             assert_eq!(
                 initial.verify(initial_root).unwrap(),
                 set.committed_targets().await
@@ -39,17 +41,22 @@ fn proofs_bind_all_namespaces_and_commit_ranges_after_pruning() {
                         })
                         .collect()
                 });
-                set.apply(prepare(set.new_batches().await, changes).await.unwrap())
+                let batches = NativeStateSet::new_batches(&set.readers()).await.unwrap();
+                let (next, _, barrier) = set
+                    .apply(prepare(batches, changes).await.unwrap())
+                    .await
+                    .finalize()
                     .await;
-                assert!(set.finalize().await.durable().await);
+                assert!(barrier.durable().await);
+                set = next;
             }
             let target = set.committed_targets().await;
-            set.prune(&target).await;
+            let (set, snapshots) = set.prune(&target).await.snapshot().await;
             for (db, target) in [
-                (&set.0, &target.0),
-                (&set.1, &target.1),
-                (&set.2, &target.2),
-                (&set.3, &target.3),
+                (&snapshots.0, &target.0),
+                (&snapshots.1, &target.1),
+                (&snapshots.2, &target.2),
+                (&snapshots.3, &target.3),
             ] {
                 assert!(*target.range.start() > 0);
                 assert!(
@@ -63,8 +70,12 @@ fn proofs_bind_all_namespaces_and_commit_ranges_after_pruning() {
                 );
             }
             let expected = root(&set).await;
-            assert!(SyncProof::capture(&set, initial_root).await.is_err());
-            let proof = SyncProof::capture(&set, expected).await.unwrap();
+            assert!(
+                SyncProof::capture(&set.readers(), initial_root)
+                    .await
+                    .is_err()
+            );
+            let proof = SyncProof::capture(&set.readers(), expected).await.unwrap();
             let bytes = proof.encode();
             assert_eq!(bytes.len(), proof.encode_size());
             assert_eq!(

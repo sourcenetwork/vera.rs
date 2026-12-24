@@ -11,6 +11,9 @@ description = "Commonware-storage based backend for vera QMDB"
 [lints]
 workspace = true
 
+[features]
+testing = ["dep:commonware-stream", "dep:commonware-p2p", "dep:commonware-resolver"]
+
 [dependencies]
 vera-modules.workspace = true
 vera-permission.workspace = true
@@ -24,15 +27,18 @@ commonware-glue.workspace = true
 commonware-parallel.workspace = true
 commonware-runtime.workspace = true
 commonware-storage.workspace = true
+commonware-p2p = { workspace = true, optional = true }
+commonware-resolver = { workspace = true, optional = true, features = ["mocks"] }
+commonware-stream = { workspace = true, optional = true }
 commonware-utils.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+commonware-resolver = { workspace = true, features = ["mocks"] }
 commonware-stream.workspace = true
 commonware-p2p.workspace = true
-governor = "0.10.4"
 serde_json.workspace = true
 tempfile.workspace = true
 vera-identity.workspace = true

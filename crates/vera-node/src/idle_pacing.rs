@@ -147,7 +147,7 @@ impl<A> Application<Context> for IdlePacing<A>
 where
     A: Application<Context, Block = Block, Context = ConsensusContext>,
 {
-    type SigningScheme = A::SigningScheme;
+    type Verifier = A::Verifier;
     type Context = A::Context;
     type Block = Block;
     type Input = A::Input;

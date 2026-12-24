@@ -5,7 +5,10 @@ use crate::history::{
 };
 use alloy_primitives::B256;
 use commonware_cryptography::ChaCha20Poly1305;
-use commonware_cryptography::{Signer as _, ed25519::PrivateKey};
+use commonware_cryptography::{
+    Signer as _,
+    ed25519::{self, PrivateKey},
+};
 use commonware_p2p::{Address, AddressableManager as _, authenticated::lookup};
 use commonware_runtime::{Quota, Runner as _, Supervisor as _, tokio};
 use commonware_stream::{
@@ -122,18 +125,21 @@ fn peer_import_rejects_bad_records_and_resumes_after_cancellation() {
             let mut clients = Vec::new();
             let mut productions = Vec::new();
             for (i, (key, listener)) in keys.into_iter().zip(listeners).enumerate() {
+                use commonware_stream::Entry as _;
+                let wire = Cups::<_, ChaCha20Poly1305>::new(Sake::new(
+                    sake::Identity::new(key.public_key())
+                        .with::<commonware_cryptography::Blake3>(key, sake::X25519),
+                    Duration::from_secs(5),
+                    Duration::from_secs(10),
+                    commonware_parallel::Sequential,
+                ));
+                let keyed = wire.keyed::<ed25519::PublicKey, _, commonware_cryptography::Blake3>(
+                    sake::X25519,
+                    sake::KeyedVersion::V1,
+                    cups::Version::V1,
+                );
                 let mut cfg = lookup::Config::local(
-                    Cups::<_, ChaCha20Poly1305>::new(
-                        Sake {
-                            name: key.public_key(),
-                            signer: key,
-                            kem: sake::X25519,
-                            synchrony_bound: std::time::Duration::from_secs(5),
-                            max_handshake_age: std::time::Duration::from_secs(10),
-                            version: sake::Version::V1,
-                        },
-                        cups::Version::V1,
-                    ),
+                    wire,
                     b"vera-history-transfer-test",
                     addresses[i],
                     NZUsize!(3),
@@ -145,7 +151,7 @@ fn peer_import_rejects_bad_records_and_resumes_after_cancellation() {
                 let peer_context = context.child(["honest", "corrupt", "replica"][i]);
                 let (mut network, mut oracle) =
                     lookup::Network::new(peer_context.child("network"), cfg);
-                oracle.track(0, membership.clone());
+                oracle.track(0, keyed.peers(membership.clone()));
                 let producer = HistoryProducer::new(histories[i].clone(), epochs.clone());
                 productions.push(producer.productions.clone());
                 let (client, handle) = start(

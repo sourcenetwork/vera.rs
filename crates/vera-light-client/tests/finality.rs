@@ -106,14 +106,24 @@ fn build_fixture(
                     .map(|(k, v)| (k.clone(), Some(v.clone())))
                     .collect();
                 changes.sort_by(|a, b| a.0.cmp(&b.0));
-                set.apply(
-                    native::prepare(set.new_batches().await, [changes, vec![], vec![], vec![]])
+                let readers = set.readers();
+                let _set = set
+                    .apply(
+                        native::prepare(
+                            native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                            [changes, vec![], vec![], vec![]],
+                        )
                         .await
                         .unwrap(),
+                    )
+                    .await;
+                let (a, b, h, n) = futures::try_join!(
+                    readers.0.read(),
+                    readers.1.read(),
+                    readers.2.read(),
+                    readers.3.read()
                 )
-                .await;
-                let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                .unwrap();
                 let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
                 let root = vera_modules::module_state::combine_module_roots(&roots);
                 let mut points = std::collections::BTreeMap::new();
@@ -1004,8 +1014,8 @@ async fn epoch_end_reproposal_preserves_requested_state_and_timestamp() {
     let (output, shares) =
         deal::<MinSig, _, N3f1>(TestRng::new(42), Mode::NonZeroCounter, players.clone()).unwrap();
     child.payload = Some(vera_domain::DkgPayload::EpochInfo(
-        commonware_glue::dkg::types::EpochInfo {
-            outcome: commonware_glue::dkg::types::EpochOutcome::Success,
+        vera_domain::epoch::EpochInfo {
+            outcome: vera_domain::epoch::EpochOutcome::Success,
             epoch: Epoch::new(2),
             output: output.clone(),
             players: players.clone(),

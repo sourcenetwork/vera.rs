@@ -860,7 +860,7 @@ above the parent's. See `docs/active-term.md`.
 
 Finality is BLS threshold until an operator-approved activation epoch and
 ML-DSA-65 attributable certificates after it: marshal holds both under
-Commonware's `simplex::scheme::either` (`RuntimeScheme`), and
+Vera's `RuntimeScheme`, and
 `runtime_engine::start` runs each epoch's Simplex on that epoch's scheme and
 lifts its notarizations, finalizations and nullifications. Activation needs
 enrolled voter keys (`verad stage-voter-key`), a BLS-certified
@@ -873,10 +873,10 @@ ML-DSA key per purpose: a key a rotation or its removal retired is refused.
 `vera_permission::mldsa65` verifies that
 evidence, and `vera-domain` and `vera-permission` build for
 `wasm32-unknown-unknown` (checked in CI). Peers use SAKE V2 on
-`sake::Multi`: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
+Commonware CUPS V1: classical X25519/Ed25519 at scheme byte 0, hybrid X-Wing
 (X25519 + ML-KEM-768) with a dedicated ML-DSA-65 transport key at scheme
 byte 1. Every tracked peer set registers a suite per peer through
-Commonware's `track_suites`, from the certified transport directory of its
+Commonware's `Manager::track`, from the certified transport directory of its
 epoch or genesis `validator_transport`; the set before a suite change is
 evicted with the next epoch's set, so a peer without the hybrid suite is
 reached over the classical one until then (one epoch, not configurable; a
@@ -887,9 +887,8 @@ reports each peer's registered and connected suite under `transport`, and
 during the epoch of a change `cutOffAt` for a peer the next epoch cuts off
 (a device without a binding, a peer still connected only classically),
 also through `EmbeddedNode::transport_cut_offs` and a logged warning.
-Both
-suites run under one genesis-bound namespace; discovery records stay
-Ed25519-signed.
+Both suites run under one genesis-bound namespace. Discovery records use
+the signing key of the registered suite.
 Devices enroll their own ML-DSA-65 transport key per admission
 (`EnrollDeviceTransportKey`); `HybridTermCertificate` takes both device
 signatures. See docs/post-quantum.md.
@@ -988,13 +987,10 @@ the device's Ed25519 `ReaderPossessionScope` signature over genesis,
 namespace, admission and key digest, refused as `InvalidProof` otherwise
 (docs/sealed-bulletin.md).
 
-The 0.3 candidate pins `sourcenetwork/commonware` at revision
-`d7c10151`. It retains the epoch-specific Glue and certificate handling
-and includes runtime shutdown, SIMD CRC and test registration fixes
-through upstream #6223 plus the Merkle ancestor fix from #5963.
-Upstream #6221 removed the DKG module Vera uses.
-Regolith uses the v0.2.6 tag. These are the two allowed Git sources.
-Its storage, proof and
+Vera uses Commonware 2026.12.0 from crates.io. `vera-epoch` owns validator
+DKG orchestration. `vera-node` selects the certificate scheme for each epoch.
+Regolith v0.2.6 is the only allowed Git source.
+Commonware's storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
 consumer move together on fresh state. A release depends only on a published
 Commonware. Commonware brings in `commonware-cryptography-fn-dsa` transitively.
@@ -1020,6 +1016,7 @@ vera.rs/
         vera-e2e/               # End-to-end test harness (see crates/vera-e2e/README.md)
         vera-executor/          # Block execution: native requests, module call shims, VeraExecutor
         vera-genesis/           # Genesis configuration (operators, devices, policies, validators, consensus)
+        vera-epoch/             # Validator bootstrap, resharing and epoch recovery
         vera-harness/           # Node manager, cluster builder, observability (test-only)
         vera-indexer/           # Block/tx/light-block indexes backing RPC queries
         vera-jsonrpc/           # Native vera_* RPC and header subscriptions

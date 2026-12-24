@@ -120,7 +120,7 @@ mod tests {
         }
         history
             .db
-            .put(hash_key(BLOCK_HASH, &STRAY), 1_u64.to_be_bytes())
+            .put(hash_key(BLOCK_DIGEST, &STRAY), 1_u64.to_be_bytes())
             .unwrap();
         Chain {
             history,
@@ -160,7 +160,7 @@ mod tests {
         }
 
         fn kept_whole_index(&self) -> bool {
-            let stray = self.history.db.get(hash_key(BLOCK_HASH, &STRAY));
+            let stray = self.history.db.get(hash_key(BLOCK_DIGEST, &STRAY));
             stray.unwrap().is_some()
         }
     }

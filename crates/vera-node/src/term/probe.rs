@@ -216,7 +216,11 @@ impl Link<'_> {
             self.transport.clone(),
             listen,
             self.dialable.unwrap_or(listen),
-            vec![(self.peer.clone(), Ingress::Socket(self.address))],
+            vec![(
+                self.peer.clone(),
+                Ingress::Socket(self.address),
+                suite.clone(),
+            )],
             self.max_peers,
             &DiscoveryConfig::local(),
         )
@@ -238,6 +242,7 @@ impl Link<'_> {
             }
         }
         let (sender, receiver) = term?;
+        use crate::transport_suites::TrackSuites as _;
         let _ = oracle.track_suites(
             0,
             commonware_p2p::TrackedPeers::primary(commonware_utils::ordered::Map::from_iter_dedup(

@@ -11,7 +11,7 @@ fn object_retirement_is_proven_without_reviving_grants_or_losing_page_continuati
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
+            let writer = init(&context).await; let set = writer.readers();
             let owner = "did:key:owner".parse().unwrap();
             let actor = Actor("did:key:reader".parse().unwrap());
             let mut state = ModuleState::default();
@@ -32,7 +32,7 @@ fn object_retirement_is_proven_without_reviving_grants_or_losing_page_continuati
             let page_request = PrefixPageRequest {
                 module: ModuleId::Acp, prefix: prefix.clone().into(), start: old_key.into(), limit: 1,
             };
-            let initial = apply(&set, state.diff_from(&ModuleState::default())).await;
+            let (writer, initial) = apply(writer, state.diff_from(&ModuleState::default())).await;
             let allowed = permission_proof(&set, initial, state.acp.store().clone(), id, &request, PERMISSION_LIMITS).await.unwrap();
             assert!(verify_permission_proof(initial, id, &request, &allowed, PERMISSION_LIMITS).unwrap());
             assert!(allowed.reads.iter().any(|read| matches!(read, PermissionRead::CurrentPoint { key, value: None, .. } if key.as_ref() == state_key)));
@@ -40,7 +40,7 @@ fn object_retirement_is_proven_without_reviving_grants_or_losing_page_continuati
             missing.reads.retain(|read| !matches!(read, PermissionRead::CurrentPoint { key, .. } if key.as_ref() == state_key));
             assert!(verify_permission_proof(initial, id, &request, &missing, PERMISSION_LIMITS).is_err());
             let initial_page = {
-                let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                let (a, b, h, n) = futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
                 let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
                 let complete = policy_prefix_proof_at(dbs, initial, id, &prefix).await.unwrap();
                 assert_eq!(complete.objects.len(), 1);
@@ -54,16 +54,16 @@ fn object_retirement_is_proven_without_reviving_grants_or_losing_page_continuati
             for command in [PolicyCmd::ArchiveObject(object.clone()), PolicyCmd::UnarchiveObject(object.clone())] {
                 state.acp.direct_policy_cmd(&owner, id, command).unwrap();
             }
-            let retired = apply(&set, state.diff_from(&before)).await;
+            let (writer, retired) = apply(writer, state.diff_from(&before)).await;
             let denied = permission_proof(&set, retired, state.acp.store().clone(), id, &request, PERMISSION_LIMITS).await.unwrap();
             assert!(!verify_permission_proof(retired, id, &request, &denied, PERMISSION_LIMITS).unwrap());
             assert!(verify_permission_proof(retired, id, &request, &allowed, PERMISSION_LIMITS).is_err());
             let before = state.clone();
             state.acp.direct_policy_cmd(&owner, id, PolicyCmd::SetRelationship(relation)).unwrap();
-            let current = apply(&set, state.diff_from(&before)).await;
+            let (_owner, current) = apply(writer, state.diff_from(&before)).await;
             let fresh = permission_proof(&set, current, state.acp.store().clone(), id, &request, PERMISSION_LIMITS).await.unwrap();
             assert!(verify_permission_proof(current, id, &request, &fresh, PERMISSION_LIMITS).unwrap());
-            let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+            let (a, b, h, n) = futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let dbs: [&crate::native::NativeDb; 4] = [&a, &b, &h, &n];
             assert!(policy_prefix_proof_at(dbs, current, id, &prefix).await.is_err());
             let page = policy_prefix_page_at(dbs, current, id, &page_request).await.unwrap();

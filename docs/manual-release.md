@@ -12,8 +12,7 @@ selected version. Every validator of a deployment must run the same version.
 
 Keep the 0.2.x branch on Commonware 2026.10.0. Before offering an upgrade
 of an existing home, complete the [storage transfer and rollback checks](post-quantum.md#upgrading-a-persistent-02x-home).
-The 0.3.0 integration pin is for source builds. Verify the registry graph
-before publishing the SDK.
+Verify the registry graph before publishing the SDK.
 
 `0.2.0` is not compatible with `0.1.x`, on the wire or on disk:
 
@@ -51,10 +50,10 @@ qualification.
 
 ## Prerequisites
 
-Vera 0.3.0 daemon and consumer artifacts use the exact qualified Commonware
-fork revision recorded in their lockfiles. Follow the
+Verify that Vera 0.3.0 daemon and consumer lockfiles use Commonware
+2026.12.0 from crates.io. Follow the
 [release qualification checklist](release-qualification.md#vera-030-post-quantum-candidate).
-Crates.io uploads follow a compatible published Commonware dependency set.
+Tagged daemon builds require a lockfile without Git dependencies.
 
 Before publishing crates:
 

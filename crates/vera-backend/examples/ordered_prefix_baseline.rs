@@ -64,7 +64,6 @@ fn config<T: Translator + Default>(_context: &tokio::Context) -> Config<T, LogCo
         },
         grafted_metadata_partition: "prefix-graft".into(),
         translator: T::default(),
-        init_cache: Some(NZUsize!(1024)),
         init_buffer: NZUsize!(1 << 21),
         init_concurrency: NZUsize!(1),
     }

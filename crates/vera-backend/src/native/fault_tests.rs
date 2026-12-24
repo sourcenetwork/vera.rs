@@ -14,7 +14,7 @@ use super::{
 use bytes::Bytes;
 use commonware_codec::{DecodeExt as _, Encode as _};
 use commonware_cryptography::{Sha256, sha256};
-use commonware_glue::stateful::db::{DatabaseSet as _, Reader, Shared};
+use commonware_glue::stateful::db::{DatabaseSet as _, Reader, Single};
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_storage::merkle::mmr;
@@ -32,10 +32,10 @@ type FaultyDb = commonware_storage::qmdb::current::ordered::variable::Db<
 >;
 
 type FaultySet = (
-    Shared<FaultyDb>,
-    Shared<FaultyDb>,
-    Shared<FaultyDb>,
-    Shared<FaultyDb>,
+    Single<FaultyDb>,
+    Single<FaultyDb>,
+    Single<FaultyDb>,
+    Single<FaultyDb>,
 );
 
 type FaultyReaders = (
@@ -127,22 +127,29 @@ fn injected_io_failures_are_fatal_and_recovery_republishes_the_anchor() {
             let faulty = FaultyCtx::new(context);
             let set = open(&faulty).await;
             let baseline = std::array::from_fn(|index| changes(index, 1)[index].clone());
-            let sealed = super::prepare(set.new_batches().await, baseline)
-                .await
-                .unwrap();
-            set.apply(sealed).await;
-            assert!(set.finalize().await.durable().await);
+            let sealed = super::prepare(
+                FaultySet::new_batches(&set.readers()).await.unwrap(),
+                baseline,
+            )
+            .await
+            .unwrap();
+            let set = set.apply(sealed).await;
+            let (set, _, barrier) = set.finalize().await;
+            assert!(barrier.durable().await);
             write_anchor(
                 std::path::Path::new(&sidecar),
                 &set.committed_targets().await,
             );
             let module_name = ["acp", "bulletin", "vera", "nonces"][module];
             faulty.arm(failure, format!("fault-native-{module_name}-"));
-            let batch = super::prepare(set.new_batches().await, changes(module, 2))
-                .await
-                .unwrap();
-            set.apply(batch).await;
-            let _ = set.finalize().await.durable().await;
+            let batch = super::prepare(
+                FaultySet::new_batches(&set.readers()).await.unwrap(),
+                changes(module, 2),
+            )
+            .await
+            .unwrap();
+            let set = set.apply(batch).await;
+            let _ = set.finalize().await.2.durable().await;
         });
         panic!("injected failure must stop the actor before acknowledgement");
     }
@@ -210,7 +217,7 @@ fn injected_io_failures_are_fatal_and_recovery_republishes_the_anchor() {
             .await;
             let readers = set.readers();
             for index in 0..4 {
-                let restored = failed_reader(&readers, index).read().await;
+                let restored = failed_reader(&readers, index).read().await.unwrap();
                 assert_eq!(
                     restored
                         .get_many(&[&vec![1u8; 8], &vec![2u8; 8], &vec![2u8; 9]])
@@ -221,13 +228,17 @@ fn injected_io_failures_are_fatal_and_recovery_republishes_the_anchor() {
                 );
             }
 
-            let batch = super::prepare(set.new_batches().await, changes(module, 2))
-                .await
-                .unwrap();
-            set.apply(batch).await;
-            assert!(set.finalize().await.durable().await);
+            let batch = super::prepare(
+                FaultySet::new_batches(&set.readers()).await.unwrap(),
+                changes(module, 2),
+            )
+            .await
+            .unwrap();
+            let set = set.apply(batch).await;
+            let (set, _, barrier) = set.finalize().await;
+            assert!(barrier.durable().await);
             let readers = set.readers();
-            let republished = failed_reader(&readers, module).read().await;
+            let republished = failed_reader(&readers, module).read().await.unwrap();
             assert_eq!(
                 republished
                     .get_many(&[&vec![2u8; 8], &vec![2u8; 9]])

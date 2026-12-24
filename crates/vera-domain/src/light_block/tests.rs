@@ -458,8 +458,8 @@ fn receipt_evidence_binds_results_to_finality_and_submission() {
 }
 
 fn epoch_end(block: &mut Block) {
+    use crate::epoch::{EpochInfo, EpochOutcome};
     use commonware_cryptography::bls12381::primitives::sharing::Mode;
-    use commonware_glue::dkg::types::{EpochInfo, EpochOutcome};
     let players = fixture(42).2.participants;
     let (output, _) =
         deal::<MinSig, _, N3f1>(TestRng::new(42), Mode::NonZeroCounter, players.clone()).unwrap();

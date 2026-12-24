@@ -101,7 +101,10 @@ async fn failed_finalized_write_preserves_head_and_recovers_visible_batch() {
             let expected = if visible { &second } else { &first };
             let head = borsh::to_vec(&(expected.height, expected.id().0.0)).unwrap();
             assert_eq!(history.db.get(HEAD).unwrap().unwrap(), head);
-            assert_eq!(history.db.get(QUERY_HEAD).unwrap().unwrap(), head);
+            assert_eq!(
+                history.db.get(QUERY_HEAD).unwrap().unwrap(),
+                query::marker(&head)
+            );
             if visible {
                 assert!(history.append_finalized(&second, &[], 100, None).is_err());
             }
@@ -683,9 +686,9 @@ fn history_proofs_reject_gaps_corruption_and_excessive_work() {
 async fn pruned_roster_selection_survives_history_and_module_reopen() {
     use commonware_consensus::types::Epoch;
     use commonware_cryptography::{Signer as _, ed25519};
-    use commonware_glue::dkg::ParticipantsProvider as _;
     use commonware_utils::ordered::Set;
     use std::{num::NonZeroU64, sync::RwLock};
+    use vera_epoch::dkg::ParticipantsProvider as _;
     use vera_modules::{ModuleState, kv_store::InMemoryKvStore, vera::VeraModule};
 
     let genesis_key = ed25519::PrivateKey::from_seed(7).public_key();

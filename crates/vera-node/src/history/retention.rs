@@ -164,7 +164,7 @@ impl FinalizedHistory {
             }
             Ok(())
         };
-        unindex(BLOCK_HASH, &id.0)?;
+        unindex(BLOCK_DIGEST, &BlockId(id).digest().0)?;
         for receipt in &record.receipts {
             unindex(SUBMISSION_HASH, &receipt.hash)?;
         }

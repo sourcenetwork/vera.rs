@@ -20,7 +20,9 @@ pub(super) async fn genesis(state: &OrderedState) -> Block {
     let native = [committed.0, committed.1, committed.2, committed.3];
     let partitions = state.native_databases();
     let [a, b, h, n] =
-        native::read_partitions([&partitions.0, &partitions.1, &partitions.2, &partitions.3]).await;
+        native::read_partitions([&partitions.0, &partitions.1, &partitions.2, &partitions.3])
+            .await
+            .unwrap();
     let module_root = combine_module_roots(&[a.root().0, b.root().0, h.root().0, n.root().0]);
     vera_app::genesis_block(
         module_root,

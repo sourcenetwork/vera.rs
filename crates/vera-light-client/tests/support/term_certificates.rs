@@ -80,14 +80,24 @@ fn administered_state(operator: &SigningKey, devices: Vec<(Vec<u8>, Vec<u8>)>) -
                 let mut identity = vec![(STATE_KEY.to_vec(), Some(record))];
                 identity.extend(devices.into_iter().map(|(key, value)| (key, Some(value))));
                 identity.sort();
-                set.apply(
-                    native::prepare(set.new_batches().await, [vec![], vec![], identity, vec![]])
+                let readers = set.readers();
+                let _set = set
+                    .apply(
+                        native::prepare(
+                            native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                            [vec![], vec![], identity, vec![]],
+                        )
                         .await
                         .unwrap(),
+                    )
+                    .await;
+                let (a, b, h, n) = futures::try_join!(
+                    readers.0.read(),
+                    readers.1.read(),
+                    readers.2.read(),
+                    readers.3.read()
                 )
-                .await;
-                let (a, b, h, n) =
-                    futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                .unwrap();
                 let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
                 let root = vera_modules::module_state::combine_module_roots(&roots);
                 let administration =

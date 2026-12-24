@@ -31,10 +31,10 @@ async fn open(context: &tokio::Context) -> NativeStateSet {
 
 async fn root(set: &NativeStateSet) -> alloy_primitives::B256 {
     combine_module_roots(&[
-        set.0.read().await.root().0,
-        set.1.read().await.root().0,
-        set.2.read().await.root().0,
-        set.3.read().await.root().0,
+        set.0.reader().read().await.unwrap().root().0,
+        set.1.reader().read().await.unwrap().root().0,
+        set.2.reader().read().await.unwrap().root().0,
+        set.3.reader().read().await.unwrap().root().0,
     ])
 }
 
@@ -56,7 +56,7 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
     let runtime = tokio::Config::new().with_storage_directory(directory.path());
     let (records, target) = tokio::Runner::new(runtime.clone()).start(|context| async move {
         let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-        let set = NativeStateSet::init(
+        let mut set = NativeStateSet::init(
             context.child("native"),
             native::state_config("hydrate", cache),
             None,
@@ -64,7 +64,10 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
         .await;
         let mut records: [BTreeMap<Vec<u8>, Vec<u8>>; 4] = std::array::from_fn(|_| BTreeMap::new());
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             expected(&records)
         );
         for revision in 0..8 {
@@ -85,14 +88,18 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
                     })
                     .collect()
             });
-            let batch = native::prepare(set.new_batches().await, changes)
-                .await
-                .unwrap();
-            set.apply(batch).await;
-            assert!(set.finalize().await.durable().await);
+            let batch = native::prepare(
+                NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+                changes,
+            )
+            .await
+            .unwrap();
+            let (next, _, barrier) = set.apply(batch).await.finalize().await;
+            assert!(barrier.durable().await);
+            set = next;
         }
         let target = set.committed_targets().await;
-        set.prune(&target).await;
+        let set = set.prune(&target).await;
         for (db, target) in [
             (&set.0, &target.0),
             (&set.1, &target.1),
@@ -101,29 +108,43 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
         ] {
             assert!(*target.range.start() > 0);
             assert!(
-                db.serve(Request::Operations {
-                    size: target.range.end(),
-                    start: Location::new(0),
-                    max_ops: NZU64!(1)
-                })
-                .await
-                .is_err()
+                db.reader()
+                    .read()
+                    .await
+                    .unwrap()
+                    .serve(Request::Operations {
+                        size: target.range.end(),
+                        start: Location::new(0),
+                        max_ops: NZU64!(1)
+                    })
+                    .await
+                    .is_err()
             );
         }
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             expected(&records)
         );
 
         let deletions =
             std::array::from_fn(|i| records[i].keys().cloned().map(|key| (key, None)).collect());
-        let batch = native::prepare(set.new_batches().await, deletions)
-            .await
-            .unwrap();
-        set.apply(batch).await;
-        assert!(set.finalize().await.durable().await);
+        let batch = native::prepare(
+            NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+            deletions,
+        )
+        .await
+        .unwrap();
+        let (next, _, barrier) = set.apply(batch).await.finalize().await;
+        assert!(barrier.durable().await);
+        let set = next;
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             ModuleState::default().serialize_stores()
         );
         drop(set);
@@ -135,7 +156,10 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
         )
         .await;
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             expected(&records)
         );
         (records, target)
@@ -150,7 +174,10 @@ fn hydration_ignores_inactive_records_after_prune_delete_and_rewind() {
         .await;
         assert_eq!(set.committed_targets().await, target);
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             expected(&records)
         );
     });
@@ -169,11 +196,12 @@ fn hydration_rejects_orphaned_token_indexes() {
         let key = vera_modules::vera::keys::jws_token_by_did_key("did:key:issuer", "missing");
         let mut changes: ModuleChanges = std::array::from_fn(|_| Vec::new());
         changes[2].push((key, Some(vec![1])));
-        let batch = native::prepare(set.new_batches().await, changes).await.unwrap();
-        set.apply(batch).await;
-        assert!(set.finalize().await.durable().await);
+        let batch = native::prepare(NativeStateSet::new_batches(&set.readers()).await.unwrap(), changes).await.unwrap();
+        let (next, _, barrier) = set.apply(batch).await.finalize().await;
+        assert!(barrier.durable().await);
+        let set = next;
         assert!(matches!(
-            native::load_modules(&set).await,
+            native::load_modules(&set.readers()).await,
             Err(vera_backend::BackendError::Storage(message)) if message.contains("token index has no record")
         ));
     });
@@ -204,7 +232,7 @@ resources:
     let config = tokio::Config::new().with_storage_directory(directory.path());
     let (corrupt_target, corrupt_root) =
         tokio::Runner::new(config.clone()).start(|context| async move {
-            let set = open(&context).await;
+            let mut set = open(&context).await;
             let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
                 .parse()
                 .unwrap();
@@ -233,12 +261,16 @@ resources:
                 .1
                 .clone()
                 .unwrap();
-            let sealed = native::prepare(set.new_batches().await, changes)
-                .await
-                .unwrap();
-            set.apply(sealed).await;
-            assert!(set.finalize().await.durable().await);
-            let loaded = native::load_modules(&set).await.unwrap();
+            let sealed = native::prepare(
+                NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+                changes,
+            )
+            .await
+            .unwrap();
+            let (next, _, barrier) = set.apply(sealed).await.finalize().await;
+            assert!(barrier.durable().await);
+            set = next;
+            let loaded = native::load_modules(&set.readers()).await.unwrap();
             assert_eq!(
                 loaded.acp.query_policy_ids().unwrap(),
                 vec![policy_id.clone()]
@@ -261,14 +293,18 @@ resources:
             ] {
                 let mut changes: ModuleChanges = Default::default();
                 changes[0].push((policy_key.clone(), Some(value)));
-                let sealed = native::prepare(set.new_batches().await, changes)
-                    .await
-                    .unwrap();
-                set.apply(sealed).await;
-                assert!(set.finalize().await.durable().await);
+                let sealed = native::prepare(
+                    NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+                    changes,
+                )
+                .await
+                .unwrap();
+                let (next, _, barrier) = set.apply(sealed).await.finalize().await;
+                assert!(barrier.durable().await);
+                set = next;
                 let before = set.committed_targets().await;
                 let before_root = root(&set).await;
-                let error = native::load_modules(&set).await.unwrap_err();
+                let error = native::load_modules(&set.readers()).await.unwrap_err();
                 assert!(
                     matches!(&error, BackendError::Storage(message) if message.contains(expected)),
                     "{error}"
@@ -280,7 +316,7 @@ resources:
         });
     tokio::Runner::new(config).start(|context| async move {
         let set = open(&context).await;
-        let error = native::load_modules(&set).await.unwrap_err();
+        let error = native::load_modules(&set.readers()).await.unwrap_err();
         assert!(
             matches!(error, BackendError::Storage(message) if message.contains("restored policy differs from its definition"))
         );

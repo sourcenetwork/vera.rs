@@ -148,12 +148,10 @@ impl MldsaTestDeployment {
             CommitteeScheme::MlDsa65 => {
                 let proposal = proposal(block);
                 let message = self.message(&proposal);
-                let quorum = N3f1::quorum(self.members.len()) as usize;
-                let signers = Signers::new(
-                    self.members.len() as u32,
-                    (0..quorum).map(Participant::from_usize),
-                )
-                .expect("signers in range");
+                let count = u32::try_from(self.members.len()).unwrap();
+                let quorum = N3f1::quorum(std::num::NonZeroU32::new(count).unwrap()) as usize;
+                let signers = Signers::new(count, (0..quorum).map(Participant::from_usize))
+                    .expect("signers in range");
                 let mut rng = StdRng::seed_from_u64(block.height);
                 let signatures: Vec<_> = self.members[..quorum]
                     .iter()

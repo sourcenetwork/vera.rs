@@ -5,7 +5,7 @@ use commonware_consensus::{
 };
 use commonware_cryptography::{
     Signer as _,
-    certificate::{Scheme as _, Verifier as _},
+    certificate::{Attester as _, Signer as _, Verifier as _},
     sha256::Digest,
 };
 use commonware_parallel::Sequential;
@@ -37,23 +37,23 @@ fn consensus_entry_retires_old_schemes_without_losing_future_material() {
     for epoch in 0..3 {
         provider.register(Epoch::new(epoch), signer.clone());
     }
-    let old = Arc::downgrade(&provider.scheme(Epoch::zero()).unwrap());
-    assert!(provider.scheme(Epoch::new(2)).is_some());
-    assert!(provider.scheme(Epoch::zero()).is_some());
-    assert!(consensus.scheme(Epoch::new(3)).is_none());
-    assert!(provider.scheme(Epoch::zero()).is_some());
+    let old = Arc::downgrade(&provider.verifier(Epoch::zero()).unwrap());
+    assert!(provider.verifier(Epoch::new(2)).is_some());
+    assert!(provider.verifier(Epoch::zero()).is_some());
+    assert!(consensus.verifier(Epoch::new(3)).is_none());
+    assert!(provider.verifier(Epoch::zero()).is_some());
 
-    let current = consensus.scheme(Epoch::new(1)).unwrap();
+    let current = consensus.verifier(Epoch::new(1)).unwrap();
     assert!(current.share().is_some());
     assert!(old.upgrade().is_none());
-    assert!(provider.scheme(Epoch::zero()).is_none());
-    assert!(provider.scheme(Epoch::new(1)).is_some());
-    assert!(provider.scheme(Epoch::new(2)).is_some());
+    assert!(provider.verifier(Epoch::zero()).is_none());
+    assert!(provider.verifier(Epoch::new(1)).is_some());
+    assert!(provider.verifier(Epoch::new(2)).is_some());
     assert!(
         provider
             .scoped(Epoch::zero())
             .unwrap()
-            .into_scheme()
+            .into_full()
             .is_none()
     );
     let mut previous = Arc::downgrade(&current);
@@ -61,9 +61,9 @@ fn consensus_entry_retires_old_schemes_without_losing_future_material() {
 
     for epoch in 2..66 {
         provider.register(Epoch::new(epoch + 1), signer.clone());
-        let current = consensus.scheme(Epoch::new(epoch)).unwrap();
+        let current = consensus.verifier(Epoch::new(epoch)).unwrap();
         assert!(previous.upgrade().is_none());
-        assert!(provider.scheme(Epoch::new(epoch + 1)).is_some());
+        assert!(provider.verifier(Epoch::new(epoch + 1)).is_some());
         assert_eq!(provider.state.lock().schemes.len(), 2);
         previous = Arc::downgrade(&current);
     }
@@ -95,9 +95,9 @@ fn retired_epochs_still_authenticate_certificates_and_reject_wrong_subjects() {
     let certificate = signers[0]
         .assemble(non_empty![@votes], &Sequential)
         .unwrap();
-    provider.for_consensus().scheme(Epoch::new(1)).unwrap();
-    assert!(provider.scheme(Epoch::zero()).is_none());
-    assert!(scope.clone().into_scheme().is_none());
+    provider.for_consensus().verifier(Epoch::new(1)).unwrap();
+    assert!(provider.verifier(Epoch::zero()).is_none());
+    assert!(scope.clone().into_full().is_none());
     let mut rng = TestRng::new(9034);
     assert!(scope.verify_certificate::<_, Digest>(
         &mut rng,
@@ -158,9 +158,9 @@ fn registration_rejects_a_changed_group_identity_without_publication() {
         provider.register(Epoch::new(1), different_group);
     }));
     assert!(rejected.is_err());
-    assert!(provider.scheme(Epoch::new(1)).is_none());
+    assert!(provider.verifier(Epoch::new(1)).is_none());
     assert_eq!(
-        *provider.scheme(Epoch::zero()).unwrap().identity(),
+        *provider.verifier(Epoch::zero()).unwrap().identity(),
         *signer.identity()
     );
 }

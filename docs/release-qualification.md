@@ -20,7 +20,7 @@ write and scheduled rotation. Report wake-up latency separately from
 subsequent writes with all validators online and with one offline.
 Measure retained disk over 24 hours separately from runtime I/O.
 
-The release record must identify the exact Commonware fork revision,
+The release record must identify the exact Commonware release,
 the Vera, DefraDB, and Gents revisions, and the signed ACP and encrypted
 bulletin results. Acceptance requires a fresh two-device home, a certified
 stopped promotion using only the replacement's local keys, and verified
@@ -31,13 +31,14 @@ Its current publication, replica and readback checks remain in qualification.
 See [the operator procedure](post-quantum.md#stopped-promotion-and-restart)
 and [candidate measurements](post-quantum-measurements.md).
 
-Use one qualified Commonware fork revision across the Vera, DefraDB, and
-Gents lockfiles for the 0.3.0 daemon and consumer builds. Refresh candidates
-are tested separately before changing those pins.
-See the [Commonware migration checklist](post-quantum.md#upstream-migration).
-Crates.io publication follows once a compatible registry release is available.
-Dispatch the
-post-quantum measurements workflow on the selected release ref. Record both
+Use Commonware 2026.12.0 from crates.io in the Vera, DefraDB and Gents
+lockfiles. See the [Commonware migration checklist](post-quantum.md#upstream-migration).
+For the pre-release 0.3.0 upgrade, start a quorum on the previous build,
+stop every validator, then restart the release build on the same directories.
+Check finality, historical proofs and bulletin reads. Test rolling key changes
+separately, with all validators running the release build.
+
+Dispatch the post-quantum measurements workflow on the selected release ref. Record both
 successful jobs and verify that their artifact revisions and `Cargo.lock`
 digests match the release checkout. The cluster artifact also records the
 digest of the daemon used for the measurements.
@@ -88,7 +89,7 @@ is outside this result. Align the DefraDB compatibility changes with the
 Vera revision in the same update. The newer Vera term authorization includes
 account recovery. DefraDB must consume the certified change through Vera's
 shared accessor and carry the committee-history verification and hosted
-recovery APIs used by Gents. Qualify the final fork-backed graph using the
+recovery APIs used by Gents. Qualify the final dependency graph using the
 procedure below.
 
 The same acceptance test passed again in 161.39 seconds with DefraDB
@@ -154,29 +155,26 @@ configurations produced the expected counterexamples and reachability traces.
 ### Final integration run
 
 Use the locked dependencies in three clean checkouts, with no local Cargo
-patches, with the selected Commonware fork revision in each lockfile. Record `git rev-parse HEAD` and
+patches, with Commonware 2026.12.0 in each lockfile. Record `git rev-parse HEAD` and
 the `Cargo.lock` SHA-256 in each checkout. Save the resolved `cargo metadata
 --locked --format-version 1` output as `vera.json`, `defra.json`, and
 `gents.json`. Use `--features embedded-vera` for DefraDB and `--features vera`
-for Gents. Verify that all resolved Commonware packages use the selected fork revision,
+for Gents. Verify that all resolved Commonware packages use the published release,
 that each graph has one version per Commonware crate, and that the graphs
 agree on versions for every Commonware crate they share.
 
 ```sh
-jq -es --arg rev "$COMMONWARE_REV" '
-  def expected: "git+https://github.com/sourcenetwork/commonware?rev=" + $rev + "#" + $rev;
+jq -es '
+  def expected: "registry+https://github.com/rust-lang/crates.io-index";
   map([.packages[] | select(.name | startswith("commonware-"))]) as $graphs
-  | ($rev | test("^[0-9a-f]{40}$"))
-    and ($graphs | length == 3)
-    and ($graphs | all(all(.source == expected)))
+  | ($graphs | length == 3)
+    and ($graphs | all(all(.source == expected and .version == "2026.12.0")))
     and ($graphs | all(map(select(.name == "commonware-codec")) | length == 1))
     and ($graphs | all(group_by(.name) | all(length == 1)))
     and ($graphs | flatten | group_by(.name) | all(map(.version) | unique | length == 1))
 ' vera.json defra.json gents.json
 ```
 
-For crates.io qualification, repeat the graph check with the registry source
-`registry+https://github.com/rust-lang/crates.io-index` in place of the fork.
 Run the [bounded handoff and epoch transition models](../proofs/README.md).
 Retain the safety results, the expected counterexamples with guards disabled,
 and the successor-finalization witnesses alongside the runtime evidence.
@@ -284,19 +282,17 @@ repeats them for its own candidate:
 | Gate | Required result |
 | --- | --- |
 | Official Commonware source | Qualify the selected official Commonware registry release, including its archive, synchronization and DKG boundary behavior, against the selected Vera candidate. |
-| Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the closure has no Git dependency apart from the post-quantum line's Commonware pin. |
+| Publishable crates | Version every packaged dependency, complete package metadata and verify the registry dependency graph without workspace patches. The seven-crate client closure has explicit publication boundaries, versioned internal dependencies and package metadata. `orbis-reporting` 0.0.3 and `sourcenetwork-acp` and `sourcenetwork-zanzi` 0.0.1 are published and selected from the registry, so the client dependency graph needs no Git sources. |
 | Release automation | Validate versions and packages and produce tagged daemon assets with checksums and provenance from the same commit. The release workflow builds and compares two clean daemon artifacts and creates a draft GitHub release for an existing matching version tag. Keep crate uploads manual; CI needs no crates.io publishing credentials. |
 | Candidate validation | Run focused native authorization, membership, receipt and recovery checks affected by the dependency change. Verify the packaged client from a clean registry consumer, independent trust configuration, and the chosen daemon artifact. Reuse earlier source-bound evidence for unchanged code. |
 | Publication handoff | Record exact source, versions, dependencies, target and limitations. Provide package checksums and dependency-ordered commands for the maintainer to publish manually, followed by registry installation and download checks. Crate uploads belong to the maintainer, not the automated workflow. |
 
-The post-quantum line pins Commonware by Git revision to a temporary fork
-(see [Commonware pin](post-quantum.md#commonware-pin)), so its client
-closure has a Git dependency and its crates are not publishable; the crates.io publication gate needs published Commonware packages. Its trust boundaries are reviewed in
-[post-quantum trust boundaries](post-quantum-trust-boundaries.md) and its
-sizes and load in [post-quantum measurements](post-quantum-measurements.md).
+The [Commonware release](post-quantum.md#commonware-pin) supplies the
+primitives used by Vera's validator runtime. See the [trust boundaries](post-quantum-trust-boundaries.md)
+and [measurements](post-quantum-measurements.md). The daemon release gate
+also rejects Git sources outside the client dependency graph.
 
-A publishable candidate selects official Commonware registry packages and
-SDK access from a qualified Vera Git commit. The updated dependency set and
+The updated dependency set and
 daemon must be qualified at the selected candidate revision. The upload gates
 below remain requirements for the maintainer's later crates.io publication.
 See [SDK access](manual-release.md#sdk-access).

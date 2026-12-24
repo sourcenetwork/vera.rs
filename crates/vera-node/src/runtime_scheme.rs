@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
-use commonware_consensus::{simplex::scheme::multi::Schedule, types::Epoch};
+use crate::multi::Schedule;
+use commonware_consensus::types::Epoch;
 use commonware_cryptography::certificate::{Provider, Scoped};
 use tokio::sync::watch;
 use vera_domain::{Mldsa65TransitionTrust, PublicKey};
@@ -13,8 +14,11 @@ use crate::{
 
 pub(crate) mod runtime_multi {
     use super::EpochScheme;
+    #[cfg(test)]
+    pub(crate) use crate::multi::Config;
+    pub(crate) use crate::multi::{Certificate, Era, Provider};
     use vera_app::ConsensusScheme;
-    commonware_consensus::impl_simplex_multi!(Left => ConsensusScheme, Right => EpochScheme);
+    pub(crate) type Scheme = crate::multi::Scheme<ConsensusScheme, EpochScheme>;
 }
 pub(crate) use runtime_multi::Scheme as RuntimeScheme;
 pub(crate) type RuntimeCertificateConfig =
@@ -222,28 +226,34 @@ impl RuntimeSchedule {
     }
 }
 
-impl Provider for RuntimeSchedule {
-    type Scope = Epoch;
-    type Scheme = EpochScheme;
-
-    fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
-        let schedule = self.schedule.clone();
-        epoch_codec(move |epoch| schedule.borrow().as_ref()?.is_home(epoch))
-    }
-
-    fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Scheme>> {
+impl crate::multi::History for RuntimeSchedule {
+    fn historical(&self, epoch: Epoch) -> Option<Arc<EpochScheme>> {
         let schedule = self.schedule.borrow().as_ref()?.clone();
         if let Some(held) = self.holder.read().as_ref()
             && held.earlier_through.is_none_or(|earlier| epoch > earlier)
             && let Some(gated) =
                 schedule.holder_verifier(epoch, &held.holder, self.floor.read().clone())
         {
-            return Some(Scoped::verifier(gated));
+            return Some(gated);
         }
-        schedule.scoped(epoch)
+        schedule.historical(epoch)
+    }
+}
+
+impl Provider for RuntimeSchedule {
+    type Scope = Epoch;
+    type Verifier = EpochScheme;
+
+    fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {
+        let schedule = self.schedule.clone();
+        epoch_codec(move |epoch| schedule.borrow().as_ref()?.is_home(epoch))
     }
 
-    fn scheme(&self, epoch: Epoch) -> Option<Arc<Self::Scheme>> {
+    fn scoped(&self, epoch: Epoch) -> Option<Scoped<Self::Verifier>> {
+        crate::multi::History::historical(self, epoch).map(Scoped::verifier)
+    }
+
+    fn verifier(&self, epoch: Epoch) -> Option<Arc<Self::Verifier>> {
         let schedule = self.schedule.borrow().as_ref()?.clone();
         if let Some((identity, directory)) = &self.voter
             && let Some(key_id) = schedule.voter_key_id(epoch, identity)

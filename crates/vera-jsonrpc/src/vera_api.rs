@@ -352,7 +352,7 @@ pub struct VeraApiImpl {
     tx_submit: Option<TxSubmitCallback>,
     index: Option<Arc<BlockIndex>>,
     modules: Option<SharedModuleState>,
-    native_modules: Option<vera_backend::native::NativeStateSet>,
+    native_modules: Option<vera_backend::native::NativeReaders>,
     light_block_index: Option<Arc<LightBlockIndex>>,
     head_lookup: Option<HeadLookup>,
     light_block_lookup: Option<LightBlockLookup>,
@@ -429,7 +429,7 @@ impl VeraApiImpl {
     #[must_use]
     pub fn with_native_modules(
         mut self,
-        databases: vera_backend::native::NativeStateSet,
+        databases: vera_backend::native::NativeReaders,
         modules: SharedModuleState,
     ) -> Self {
         self.native_modules = Some(databases);

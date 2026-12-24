@@ -74,7 +74,7 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
     let signer = BlsSigner::new(101u64.into(), chain_id).unwrap();
     let before = finalize_a_write(&laptop, &signer);
 
-    let predecessor = support::HomeTrust::of(&phone);
+    let predecessor = phone.accepted_home_terms().unwrap();
     let change = hand_over(&laptop, &second.key.public_key());
     for node in [&laptop, &phone] {
         assert_eq!(block_on(node.term_approvals_required(&change)).unwrap(), 2);
@@ -100,6 +100,10 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
         await_certified_receipt(&laptop, written);
     }
     assert_eq!(block(&laptop, change.cut.height + 1).term, 1);
+    // Require a committee certified after the switch, even on fast machines.
+    let minimum = change.cut.height + 2 * short_epochs::BLOCKS_PER_EPOCH;
+    short_epochs::run_until(&phone, |height| height >= minimum);
+    let trust = support::HomeTrust::for_client(&phone, Some(predecessor.clone()));
     let client =
         vera_client::VeraClient::new_direct(format!("http://{}", phone.rpc_addr().unwrap()))
             .unwrap();
@@ -110,11 +114,15 @@ fn the_outgoing_and_the_incoming_device_approve_a_handover_without_the_operators
         .block_on(client.verify_term_certificate_with_trust(
             &certificate,
             &change.genesis_id,
-            change.cut.height + 1,
-            &predecessor,
+            minimum,
+            &trust,
         ))
         .unwrap();
-    assert!(revision > change.cut.height);
+    assert!(revision >= minimum);
+    assert_eq!(
+        vera_domain::FinalityTrust::home_terms(&trust),
+        Some(predecessor)
+    );
     assert_eq!(client.held_term(), Some(change));
     block_on(laptop.stop()).unwrap();
     block_on(phone.stop()).unwrap();

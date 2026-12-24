@@ -1,18 +1,21 @@
 use super::*;
 use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source};
+use commonware_utils::sync::AsyncRwLock;
 use futures::SinkExt as _;
 
+type Published = Arc<AsyncRwLock<Snapshot>>;
+
 struct PausedSource {
-    db: Shared<NativeDb>,
+    db: Published,
     gate: ::tokio::sync::Semaphore,
     requested: ::tokio::sync::Notify,
 }
 
 impl Source for PausedSource {
-    type Family = <Shared<NativeDb> as Source>::Family;
-    type Digest = <Shared<NativeDb> as Source>::Digest;
-    type Op = <Shared<NativeDb> as Source>::Op;
-    type Error = <Shared<NativeDb> as Source>::Error;
+    type Family = <Snapshot as Source>::Family;
+    type Digest = <Snapshot as Source>::Digest;
+    type Op = <Snapshot as Source>::Op;
+    type Error = <Snapshot as Source>::Error;
 
     async fn serve(
         &self,
@@ -56,7 +59,7 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
             let signer = BlsSigner::new(1u64.into(), DEPLOYMENT).unwrap();
             let (first, outcome) = source
                 .execute(
-                    source.new_batches().await,
+                    OrderedState::new_batches(&source.readers()).await.unwrap(),
                     &block(1),
                     &[policy(&signer, "first")],
                 )
@@ -88,8 +91,7 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                 .await
                 .unwrap();
             assert!(second_outcome.receipts[0].success());
-            source.apply(first).await;
-            assert!(source.finalize().await.durable().await);
+            let source = durable(source.apply(first).await).await;
             let initial = source.committed_targets().await;
             assert_eq!(initial, sealed_target);
             let initial_stores = source_executor.modules().read().unwrap().serialize_stores();
@@ -102,13 +104,21 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                 .check_and_increment("stale", 0)
                 .unwrap();
 
-            let db = &source.databases;
+            let (source, db) = sources(source).await;
+            let published =
+                [db.0, db.1, db.2, db.3].map(|snapshot| Arc::new(AsyncRwLock::new(snapshot)));
             let paused = Arc::new(PausedSource {
-                db: db.3.clone(),
+                db: published[3].clone(),
                 gate: ::tokio::sync::Semaphore::new(0),
                 requested: ::tokio::sync::Notify::new(),
             });
-            let sources = (db.0.clone(), db.1.clone(), db.2.clone(), paused.clone(), ());
+            let resolvers = (
+                published[0].clone(),
+                published[1].clone(),
+                published[2].clone(),
+                paused.clone(),
+                (),
+            );
             let (mut tip_tx, tip_rx) = ring::channel(NZUsize!(4));
             let handoff_entered = Arc::new(::tokio::sync::Notify::new());
             let handoff_release = Arc::new(::tokio::sync::Notify::new());
@@ -124,7 +134,7 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                         Ok(())
                     },
                 ),
-                sources,
+                resolvers,
                 anchor(1),
                 initial.clone(),
                 tip_rx,
@@ -156,8 +166,11 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                         .unwrap()
                         .is_empty()
                 );
-                source.apply(second).await;
-                assert!(source.finalize().await.durable().await);
+                let source = durable(source.apply(second).await).await;
+                let (source, next) = sources(source).await;
+                for (slot, snapshot) in published.iter().zip([next.0, next.1, next.2, next.3]) {
+                    *slot.write().await = snapshot;
+                }
                 let (target, module_root, stores) = if follow_tip {
                     let target = source.committed_targets().await;
                     tip_tx
@@ -195,9 +208,9 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                         .is_empty()
                 );
                 handoff_release.notify_one();
-                (target, module_root, stores)
+                (source, target, module_root, stores)
             };
-            let (synced, (target, module_root, synced_stores)) =
+            let (synced, (source, target, module_root, synced_stores)) =
                 ::tokio::time::timeout(Duration::from_secs(30), async {
                     ::tokio::join!(sync, advance)
                 })
@@ -214,20 +227,26 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                     .serialize_stores(),
                 synced_stores
             );
-            let readers = destination.readers();
+            let readers = destination.native_databases();
             assert_eq!(
                 vera_modules::module_state::combine_module_roots(&[
-                    readers.0.read().await.root().0,
-                    readers.1.read().await.root().0,
-                    readers.2.read().await.root().0,
-                    readers.3.read().await.root().0,
+                    readers.0.read().await.unwrap().root().0,
+                    readers.1.read().await.unwrap().root().0,
+                    readers.2.read().await.unwrap().root().0,
+                    readers.3.read().await.unwrap().root().0,
                 ]),
                 module_root
             );
 
-            if !follow_tip {
+            let destination = if !follow_tip {
                 let (replayed, replay_outcome) = destination
-                    .execute(destination.new_batches().await, &block(2), &[second_tx])
+                    .execute(
+                        OrderedState::new_batches(&destination.readers())
+                            .await
+                            .unwrap(),
+                        &block(2),
+                        &[second_tx],
+                    )
                     .await
                     .unwrap();
                 assert!(replay_outcome.receipts[0].success());
@@ -243,9 +262,10 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                         .serialize_stores(),
                     initial_stores
                 );
-                destination.apply(replayed).await;
-                assert!(destination.finalize().await.durable().await);
-            }
+                durable(destination.apply(replayed).await).await
+            } else {
+                destination
+            };
             let target = source.committed_targets().await;
             assert_eq!(destination.committed_targets().await, target);
             let expected = source_executor.modules().read().unwrap().serialize_stores();
@@ -261,7 +281,9 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
             let tx = policy(&signer, "third");
             let wrong_root = destination
                 .execute(
-                    destination.new_batches().await,
+                    OrderedState::new_batches(&destination.readers())
+                        .await
+                        .unwrap(),
                     &block(3)
                         .with_verification()
                         .with_expected_module_state_root(B256::ZERO),
@@ -271,14 +293,20 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
             assert!(matches!(wrong_root, Err(AppError::RootMismatch(_))));
             let (suffix, outcome) = destination
                 .execute(
-                    destination.new_batches().await,
+                    OrderedState::new_batches(&destination.readers())
+                        .await
+                        .unwrap(),
                     &block(3),
                     std::slice::from_ref(&tx),
                 )
                 .await
                 .unwrap();
             let (_, source_outcome) = source
-                .execute(source.new_batches().await, &block(3), &[tx])
+                .execute(
+                    OrderedState::new_batches(&source.readers()).await.unwrap(),
+                    &block(3),
+                    &[tx],
+                )
                 .await
                 .unwrap();
             assert!(outcome.receipts[0].success());
@@ -291,10 +319,10 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                     .serialize_stores(),
                 expected
             );
-            let old_acp_root = readers.0.read().await.root();
-            let held = readers.3.read().await;
+            let old_acp_root = readers.0.read().await.unwrap().root();
+            let held = readers.3.read().await.unwrap();
             let observe = async {
-                while readers.0.read().await.root() == old_acp_root {
+                while readers.0.read().await.unwrap().root() == old_acp_root {
                     ::tokio::task::yield_now().await;
                 }
                 assert_eq!(
@@ -307,12 +335,12 @@ fn sync_modules_before_suffix_execution(follow_tip: bool) {
                 );
                 drop(held);
             };
-            ::tokio::time::timeout(Duration::from_secs(30), async {
+            let (destination, ()) = ::tokio::time::timeout(Duration::from_secs(30), async {
                 ::tokio::join!(destination.apply(suffix), observe)
             })
             .await
             .expect("apply publication deadline");
-            assert!(destination.finalize().await.durable().await);
+            let destination = durable(destination).await;
             assert_eq!(
                 destination_executor
                     .modules()

@@ -71,14 +71,17 @@ completed one.
 
 ### Commonware revision and fresh state
 
-This line pins a temporary Commonware fork revision (Commonware's
-post-quantum stack plus Glue entry points; see
-[post-quantum](post-quantum.md#commonware-pin)). Its QMDB, journal, proof and
+Vera 0.3.0 uses [Commonware 2026.12.0](post-quantum.md#commonware-pin)
+from crates.io. Its QMDB, journal, proof and
 handshake formats differ from Commonware 2026.10. A data directory written by
 a 2026.10 build is not readable by this one, and a 2026.10 peer or consumer cannot exchange
 state ranges, proofs or handshakes with this one. Start deployments on fresh
 state and move the daemon, embedded nodes and every proof-verifying consumer
 to the same revision together.
+
+For the earlier 0.3.0 candidate on `d7c10151`, keep the data directories
+but [restart the entire validator set together](post-quantum.md#upstream-migration).
+The first start rebuilds the block lookup index from retained history.
 
 ### Stage a validator finality key
 

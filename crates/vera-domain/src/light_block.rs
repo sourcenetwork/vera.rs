@@ -554,11 +554,11 @@ fn verify_bls_certificate(
         return Err(LightBlockError::UntrustedConsensusKey);
     }
 
-    let finalization: Finalization<LightConsensusScheme, ConsensusDigest> =
+    let finalization: Finalization<vrf::CertificateVerifier<MinSig>, ConsensusDigest> =
         Finalization::decode(commonware_codec::Copying(artifacts.finalization.as_slice()))?;
     target.bind_proposal(&finalization.proposal)?;
 
-    let verifier = LightConsensusScheme::certificate_verifier(LIGHT_BLOCK_NAMESPACE, *trusted_key);
+    let verifier = vrf::CertificateVerifier::<MinSig>::new(LIGHT_BLOCK_NAMESPACE, *trusted_key);
     // The vote and seed signatures are checked as one random combination, which
     // is sound only when the weights cannot be predicted.
     let mut rng = commonware_utils::sys_rng();

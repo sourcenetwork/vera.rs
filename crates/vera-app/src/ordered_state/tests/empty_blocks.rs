@@ -1,24 +1,30 @@
 use super::*;
 
 pub(super) async fn partition_roots(state: &OrderedState) -> [Digest; 4] {
-    let db = &state.databases;
+    let db = state.native_databases();
     [
-        db.0.read().await.root(),
-        db.1.read().await.root(),
-        db.2.read().await.root(),
-        db.3.read().await.root(),
+        db.0.read().await.unwrap().root(),
+        db.1.read().await.unwrap().root(),
+        db.2.read().await.unwrap().root(),
+        db.3.read().await.unwrap().root(),
     ]
 }
 
-pub(super) async fn apply_empty(state: &OrderedState, height: u64) -> ExecutionOutcome {
+pub(super) async fn apply_empty(
+    state: OrderedState,
+    height: u64,
+) -> (OrderedState, ExecutionOutcome) {
     let (sealed, outcome) = state
-        .execute(state.new_batches().await, &block(height), &[])
+        .execute(
+            OrderedState::new_batches(&state.readers()).await.unwrap(),
+            &block(height),
+            &[],
+        )
         .await
         .unwrap();
     assert!(outcome.receipts.is_empty());
-    state.apply(sealed).await;
-    assert!(state.finalize().await.durable().await);
-    outcome
+    let state = durable(state.apply(sealed).await).await;
+    (state, outcome)
 }
 
 #[test]
@@ -27,7 +33,7 @@ fn consecutive_empty_blocks_and_partial_writes_preserve_unchanged_roots() {
     let runtime = tokio::Config::new().with_storage_directory(directory.path());
     tokio::Runner::new(runtime).start(|context| {
         Box::pin(async move {
-            let state = OrderedState::init(
+            let mut state = OrderedState::init(
                 context.child("empty_blocks"),
                 config(&context, "empty_blocks", VeraExecutor::new(DEPLOYMENT)),
                 None,
@@ -40,7 +46,8 @@ fn consecutive_empty_blocks_and_partial_writes_preserve_unchanged_roots() {
             );
 
             for height in 1..=5 {
-                let outcome = apply_empty(&state, height).await;
+                let outcome;
+                (state, outcome) = apply_empty(state, height).await;
                 assert_eq!(outcome.module_state_root, initial_combined);
                 assert_eq!(partition_roots(&state).await, initial_roots);
                 let committed = state.committed_targets().await;
@@ -54,7 +61,7 @@ fn consecutive_empty_blocks_and_partial_writes_preserve_unchanged_roots() {
             let signer = BlsSigner::new(1u64.into(), DEPLOYMENT).unwrap();
             let (sealed_write, write_outcome) = state
                 .execute(
-                    state.new_batches().await,
+                    OrderedState::new_batches(&state.readers()).await.unwrap(),
                     &block(6),
                     &[policy(&signer, "alpha")],
                 )
@@ -62,8 +69,7 @@ fn consecutive_empty_blocks_and_partial_writes_preserve_unchanged_roots() {
                 .unwrap();
             assert!(write_outcome.receipts[0].success());
             assert_ne!(write_outcome.module_state_root, initial_combined);
-            state.apply(sealed_write).await;
-            assert!(state.finalize().await.durable().await);
+            state = durable(state.apply(sealed_write).await).await;
 
             let after_write_roots = partition_roots(&state).await;
             let after_write_targets = state.committed_targets().await;
@@ -75,13 +81,14 @@ fn consecutive_empty_blocks_and_partial_writes_preserve_unchanged_roots() {
             assert_eq!(after_write_targets.2, initial_targets.2);
 
             for height in 7..=12 {
-                let outcome = apply_empty(&state, height).await;
+                let outcome;
+                (state, outcome) = apply_empty(state, height).await;
                 assert_eq!(outcome.module_state_root, write_outcome.module_state_root);
                 assert_eq!(partition_roots(&state).await, after_write_roots);
                 assert_eq!(state.committed_targets().await, after_write_targets);
             }
 
-            state.prune(&after_write_targets).await;
+            let state = state.prune(&after_write_targets).await;
             assert_eq!(partition_roots(&state).await, after_write_roots);
             assert_eq!(state.committed_targets().await, after_write_targets);
         })
@@ -94,20 +101,24 @@ fn pipelined_mixed_empty_and_mutating_batches_reject_stale_base_on_write_and_emp
     let runtime = tokio::Config::new().with_storage_directory(directory.path());
     tokio::Runner::new(runtime).start(|context| {
         Box::pin(async move {
-            let state = OrderedState::init(
+            let mut state = OrderedState::init(
                 context.child("pipelined"),
                 config(&context, "pipelined", VeraExecutor::new(DEPLOYMENT)),
                 None,
             )
             .await;
             let signer = BlsSigner::new(7u64.into(), DEPLOYMENT).unwrap();
-            let stale_mutating = state.new_batches().await;
-            let stale_empty = state.new_batches().await;
+            let stale_mutating = OrderedState::new_batches(&state.readers()).await.unwrap();
+            let stale_empty = OrderedState::new_batches(&state.readers()).await.unwrap();
 
             // Build a 6-block pipeline BEFORE applying any of them:
             // empty (Base) -> empty (Base) -> write -> empty (Child) -> write -> empty (Child)
             let (b1, o1) = state
-                .execute(state.new_batches().await, &block(1), &[])
+                .execute(
+                    OrderedState::new_batches(&state.readers()).await.unwrap(),
+                    &block(1),
+                    &[],
+                )
                 .await
                 .unwrap();
             let (b2, o2) = state
@@ -166,14 +177,14 @@ fn pipelined_mixed_empty_and_mutating_batches_reject_stale_base_on_write_and_emp
                     &sealed,
                     &expected_targets
                 ));
-                state.apply(sealed).await;
+                state = state.apply(sealed).await;
                 assert_eq!(state.committed_targets().await, expected_targets);
                 let combined = vera_modules::module_state::combine_module_roots(
                     &partition_roots(&state).await.map(|digest| digest.0),
                 );
                 assert_eq!(combined, expected_root);
             }
-            assert!(state.finalize().await.durable().await);
+            let state = durable(state).await;
             assert_eq!(
                 state
                     .executor
@@ -227,7 +238,7 @@ fn child_downgrades_to_unchanged_base_after_parent_apply() {
             let signer = BlsSigner::new(11u64.into(), DEPLOYMENT).unwrap();
             let (parent, parent_outcome) = state
                 .execute(
-                    state.new_batches().await,
+                    OrderedState::new_batches(&state.readers()).await.unwrap(),
                     &block(1),
                     &[policy(&signer, "parent")],
                 )
@@ -249,7 +260,7 @@ fn child_downgrades_to_unchanged_base_after_parent_apply() {
             // all four partitions must downgrade to UnchangedBase and release the ancestor batch.
             let forked_before_apply = OrderedState::fork_batches(&parent);
             let parent_targets = parent.sync_targets();
-            state.apply(parent).await;
+            let state = state.apply(parent).await;
             let (after_apply, after_outcome) = state
                 .execute(forked_before_apply, &block(2), &[])
                 .await
@@ -274,9 +285,8 @@ fn child_downgrades_to_unchanged_base_after_parent_apply() {
                 .await
                 .unwrap();
             assert!(next_outcome.receipts[0].success());
-            state.apply(after_apply).await;
-            state.apply(next).await;
-            assert!(state.finalize().await.durable().await);
+            let state = state.apply(after_apply).await;
+            let state = durable(state.apply(next).await).await;
             assert_eq!(
                 state
                     .executor
@@ -315,14 +325,18 @@ fn competing_mutating_and_empty_forks_at_same_height_stay_isolated() {
 
                 let (mutating, mutating_outcome) = state
                     .execute(
-                        state.new_batches().await,
+                        OrderedState::new_batches(&state.readers()).await.unwrap(),
                         &block(1),
                         &[policy(&signer, "forked")],
                     )
                     .await
                     .unwrap();
                 let (empty, empty_outcome) = state
-                    .execute(state.new_batches().await, &block(1), &[])
+                    .execute(
+                        OrderedState::new_batches(&state.readers()).await.unwrap(),
+                        &block(1),
+                        &[],
+                    )
                     .await
                     .unwrap();
 
@@ -334,9 +348,9 @@ fn competing_mutating_and_empty_forks_at_same_height_stay_isolated() {
 
                 if empty_wins {
                     let expected_targets = empty.sync_targets();
-                    state.apply(empty).await;
+                    let state = state.apply(empty).await;
                     drop(mutating);
-                    assert!(state.finalize().await.durable().await);
+                    let state = durable(state).await;
                     assert_eq!(state.committed_targets().await, expected_targets);
                     assert_eq!(partition_roots(&state).await, initial_roots);
                     assert!(
@@ -352,9 +366,9 @@ fn competing_mutating_and_empty_forks_at_same_height_stay_isolated() {
                     );
                 } else {
                     let expected_targets = mutating.sync_targets();
-                    state.apply(mutating).await;
+                    let state = state.apply(mutating).await;
                     drop(empty);
-                    assert!(state.finalize().await.durable().await);
+                    let state = durable(state).await;
                     assert_eq!(state.committed_targets().await, expected_targets);
                     assert_eq!(
                         state

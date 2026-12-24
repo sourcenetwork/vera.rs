@@ -10,6 +10,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+CRATES_IO = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
 def metadata(root, *arguments):
@@ -19,12 +20,33 @@ def metadata(root, *arguments):
     return json.loads(result.stdout)
 
 
-def commonware_sources(data):
-    sources = defaultdict(set)
-    for package in data['packages']:
+def commonware_sources(data, roots):
+    packages = {package['id']: package for package in data['packages']}
+    nodes = {node['id']: node for node in data['resolve']['nodes']}
+    pending = [key for key in data['workspace_members'] if packages[key]['name'] in roots]
+    seen = set()
+    sources = defaultdict(list)
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        package = packages[key]
         if package['name'].startswith('commonware-'):
-            sources[package['name']].add(package['source'])
-    return {name: sorted(values) for name, values in sorted(sources.items())}
+            sources[package['name']].append((package['version'], package['source']))
+        for dep in nodes[key]['deps']:
+            if any(kind['kind'] != 'dev' for kind in dep['dep_kinds']):
+                pending.append(dep['pkg'])
+    return dict(sources)
+
+
+def compare_sources(expected, actual):
+    mismatches = {}
+    for name in sorted(expected.keys() | actual.keys() | {'commonware-codec'}):
+        versions = actual.get(name, [])
+        if len(versions) != 1 or versions[0][1] != CRATES_IO or versions != expected.get(name):
+            mismatches[name] = dict(expected=expected.get(name), actual=versions)
+    return mismatches
 
 
 def check(root):
@@ -32,7 +54,7 @@ def check(root):
     if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=root):
         raise ValueError('SDK source qualification requires unchanged tracked source')
     config = json.loads((root / '.github/release-packages.json').read_text())
-    expected = commonware_sources(metadata(root, '--offline', '--locked'))
+    expected = commonware_sources(metadata(root, '--offline', '--locked'), config['roots'])
     with tempfile.TemporaryDirectory(prefix='vera-sdk-sources-') as temporary:
         consumer = Path(temporary)
         (consumer / 'src').mkdir()
@@ -45,10 +67,8 @@ def check(root):
             'edition = "2024"\npublish = false\n\n[workspace]\n\n[dependencies]\n' + dependencies + '\n')
         shutil.copyfile(root / 'Cargo.lock', consumer / 'Cargo.lock')
         resolved = metadata(root, '--manifest-path', str(consumer / 'Cargo.toml'))
-        actual = commonware_sources(resolved)
-        mismatches = {name: dict(expected=expected.get(name), actual=actual.get(name))
-                      for name in sorted(expected.keys() | actual.keys())
-                      if expected.get(name) != actual.get(name)}
+        actual = commonware_sources(resolved, ['vera-sdk-source-check'])
+        mismatches = compare_sources(expected, actual)
         return dict(source_commit=source, ready=not mismatches, roots=config['roots'],
                     commonware=actual, mismatches=mismatches,
                     scope='Independent Git dependency resolution without consumer workspace patches; '

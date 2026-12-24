@@ -1,17 +1,17 @@
 use super::*;
 use commonware_glue::stateful::db::ManagedDb as _;
-use commonware_runtime::Metrics as _;
 
-async fn write_revision(source: &Shared<NativeDb>, revision: u8) {
-    let mut batch = source.new_batches().await;
+async fn write_revision(source: Single<NativeDb>, revision: u8) -> Single<NativeDb> {
+    let mut batch = Single::<NativeDb>::new_batches(&source.reader())
+        .await
+        .unwrap();
     for i in 0..128 {
         batch = batch.write(
             format!("key/{i:04}").into_bytes(),
             Some(Bytes::from(vec![revision; 256])),
         );
     }
-    source.apply(batch.merkleize().await.unwrap()).await;
-    assert!(source.finalize().await.durable().await);
+    commit(source, batch).await.0
 }
 
 #[test]
@@ -21,29 +21,29 @@ fn peer_sync_retries_after_pruning_without_a_target_update() {
     tokio::Runner::new(config).start(|context| async move {
         ::tokio::time::timeout(Duration::from_secs(30), async {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let available = Shared::<NativeDb>::init(
+            let available = Single::<NativeDb>::init(
                 context.child("available"),
                 state_config("available", cache.clone()).0,
                 None,
             )
             .await;
-            write_revision(&available, 0).await;
+            let available = write_revision(available, 0).await;
             let target = available.committed_targets().await;
-            let root = available.read().await.root();
-            let pruned = Shared::<NativeDb>::init(
+            let root = available.reader().read().await.unwrap().root();
+            let pruned = Single::<NativeDb>::init(
                 context.child("pruned"),
                 state_config("pruned", cache.clone()).0,
                 None,
             )
             .await;
-            write_revision(&pruned, 0).await;
+            let mut pruned = write_revision(pruned, 0).await;
             assert_eq!(pruned.committed_targets().await, target);
             for revision in 1..11 {
-                write_revision(&pruned, revision).await;
+                pruned = write_revision(pruned, revision).await;
             }
             let floor = pruned.committed_targets().await;
             assert!(floor.range.start() > target.range.start());
-            pruned.prune(&floor).await;
+            let (_pruned, pruned) = pruned.prune(&floor).await.snapshot().await;
             assert!(
                 pruned
                     .serve(Request::Boundary {
@@ -54,13 +54,12 @@ fn peer_sync_retries_after_pruning_without_a_target_update() {
                     .is_err()
             );
 
-            let peers = network::Peers::start(&context);
-            peers.resolvers[0].attach_database(pruned).await;
+            let peers = testing::Peers::start(&context, [WireDatabase::new(pruned)]);
             let (_updates, updates_rx) = ring::channel(NZUsize!(1));
             let sync = NativeDb::sync_db(
                 context.child("replica"),
                 state_config("replica", cache).0,
-                peers.resolvers[1].clone(),
+                peers.resolvers[0].clone(),
                 target.clone(),
                 updates_rx,
                 None,
@@ -71,22 +70,10 @@ fn peer_sync_retries_after_pruning_without_a_target_update() {
                     max_outstanding_requests: NZUsize!(1),
                 },
             );
+            let (_available, snapshot) = available.snapshot().await;
             let restore = async {
-                loop {
-                    if context.encode().lines().any(|line| {
-                        line.starts_with("resolver_source_serve_requests_total{")
-                            && line.contains("status=\"Failure\"")
-                            && line
-                                .split_whitespace()
-                                .last()
-                                .and_then(|value| value.parse::<u64>().ok())
-                                .is_some_and(|count| count > 0)
-                    }) {
-                        break;
-                    }
-                    ::tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                peers.resolvers[0].attach_database(available).await;
+                peers.unavailable().await;
+                peers.publish([WireDatabase::new(snapshot)]);
             };
             let (replica, ()) = ::tokio::join!(sync, restore);
             let replica = replica.unwrap();

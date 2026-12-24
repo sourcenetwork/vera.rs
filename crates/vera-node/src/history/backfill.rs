@@ -200,7 +200,10 @@ impl FinalizedHistory {
                 None => self.record(height)?,
             };
             let id = alloy_primitives::keccak256(&record.block);
-            batch.put(query::hash_key(BLOCK_HASH, &id.0), height.to_be_bytes());
+            batch.put(
+                query::hash_key(BLOCK_DIGEST, &BlockId(id).digest().0),
+                height.to_be_bytes(),
+            );
             for receipt in &record.receipts {
                 let key = query::hash_key(SUBMISSION_HASH, &receipt.hash);
                 if mapped.insert(receipt.hash) && self.db.get(key)?.is_none() {

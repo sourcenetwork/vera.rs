@@ -11,8 +11,7 @@ use commonware_codec::Encode as _;
 use commonware_consensus::{
     Reporters,
     simplex::marshal::{
-        self, Identifier, core::Actor as MarshalActor, resolver::p2p as marshal_resolver,
-        standard::Deferred,
+        self, Identifier, core::Actor as MarshalActor, resolver::handler, standard::Deferred,
     },
     simplex::{
         SkipBudget,
@@ -21,20 +20,11 @@ use commonware_consensus::{
     types::{Epoch, FixedEpocher, Height, ViewDelta},
 };
 use commonware_cryptography::{Digested, Digestible as _, Signer as _, certificate::Provider as _};
-use commonware_glue::{
-    dkg::{
-        SecretStore as _,
-        fence::Fence,
-        orchestrator, probe, reshare,
-        state_sync::{Config as StateSyncConfig, Plan as StateSyncPlan, StateSync},
-        types::Payload,
-    },
-    stateful::{
-        Config as StatefulConfig, Stateful, SyncPlan,
-        db::{Shared, SyncEngineConfig, p2p as state_p2p},
-    },
+use commonware_glue::stateful::{
+    Config as StatefulConfig, Stateful, SyncPlan,
+    db::{Publisher, SyncEngineConfig, p2p as state_p2p},
 };
-use commonware_p2p::{Ingress, Provider as _, authenticated::discovery};
+use commonware_p2p::{Provider as _, Receiver as _, authenticated::discovery};
 use commonware_parallel::{Rayon, Sequential, rayon::ThreadPoolBuilder};
 use commonware_runtime::{Handle, Spawner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_storage::{
@@ -49,10 +39,17 @@ use vera_app::{
 };
 use vera_backend::{
     native::{self, NativeDb},
-    p2p::{MAX_FETCH_OPS, Resolver as StateResolver, WireDatabase},
+    p2p::{MAX_FETCH_OPS, Resolver as StateResolver},
 };
 use vera_consensus::components::InMemoryMempool;
 use vera_domain::EpochMaterial;
+use vera_epoch::dkg::{
+    SecretStore as _,
+    fence::Fence,
+    orchestrator, probe, reshare,
+    state_sync::{Config as StateSyncConfig, Plan as StateSyncPlan, StateSync},
+    types::Payload,
+};
 use vera_executor::{MempoolValidator, VeraExecutor};
 use vera_indexer::{BlockIndex, LightBlockIndex, StoredEpochMaterial};
 use vera_jsonrpc::{IndexedStateProvider, NodeState, RpcServer, TxSubmitCallback};
@@ -495,7 +492,7 @@ pub async fn run_node_with_options(
             }
             if restarting_with_mldsa65 {
                 anyhow::ensure!(
-                    runtime.scheme(Epoch::new(required_epoch)).is_some(),
+                    runtime.verifier(Epoch::new(required_epoch)).is_some(),
                     "cannot start epoch {required_epoch} without its certified ML-DSA signer",
                 );
                 // A home's validator votes only in an epoch whose committee
@@ -679,12 +676,6 @@ pub async fn run_node_with_options(
     let certificate_codec = archive_provider.certificate_codec_config_unbounded();
 
     // Network.
-    let bootstrappers = peers
-        .bootstrappers
-        .iter()
-        .filter(|(pk, _)| *pk != local)
-        .map(|(pk, addr)| (pk.clone(), Ingress::Socket(*addr)))
-        .collect();
     let max_peers_per_set = peer_capacity.tracked();
     // The backups join every tracked set, and Commonware refuses a set
     // larger than the one its queues were sized for.
@@ -704,7 +695,7 @@ pub async fn run_node_with_options(
         upgrader.clone(),
         listen,
         dial,
-        bootstrappers,
+        upgrader.bootstrappers(&peers.bootstrappers),
         max_peers_per_set,
         &config.network.discovery,
     )?;
@@ -768,14 +759,18 @@ pub async fn run_node_with_options(
         sizing.channel_rate_for(crate::COMMITTEE_CHANNEL, has_peers),
     );
     let mut state_resolver_handles = Vec::new();
+    let (snapshot_publisher, snapshots) =
+        Publisher::<vera_app::ordered_state::OrderedSnapshots>::new(
+            &context.child("state_snapshots"),
+        );
+    let members = snapshots.members();
     macro_rules! state_channel {
-        ($id:literal, $db:ty) => {{
+        ($id:tt, $db:ty) => {{
             let (actor, mailbox) = state_p2p::Actor::new(
                 context.child(concat!("state_resolver_", stringify!($id))),
                 state_p2p::Config {
                     peer_provider: oracle.clone(),
                     blocker: oracle.clone(),
-                    database: None::<Shared<WireDatabase<$db>>>,
                     operation_codec_config: (),
                     mailbox_size: NZUsize!(16),
                     me: Some(local.clone()),
@@ -785,6 +780,7 @@ pub async fn run_node_with_options(
                     priority_requests: false,
                     priority_responses: false,
                 },
+                members.$id,
             );
             state_resolver_handles.push(actor.start(p2p.register(
                 crate::QMDB_CHANNELS[$id],
@@ -849,10 +845,19 @@ pub async fn run_node_with_options(
     }
 
     // Marshal, broadcast, archives.
-    let resolver = marshal_resolver::init(
-        context.child("marshal_resolver"),
-        marshal_resolver::Config {
-            name: local.clone(),
+    let backfill = context.child("marshal_resolver");
+    let (receiver, handler) =
+        handler::init(backfill.child("handler"), backfill_network.1.capacity());
+    let (engine, mailbox) = commonware_resolver::p2p::Engine::new(
+        backfill.child("resolver"),
+        commonware_resolver::p2p::Config {
+            me: Some(local.clone()),
+            consumer: handler.clone(),
+            producer: crate::history::BackfillProducer::new(
+                handler,
+                (prune_config.is_some() && !genesis.is_home()).then(|| history.clone()),
+                certificate_codec.clone(),
+            ),
             peer_provider: oracle.clone(),
             blocker: oracle.clone(),
             mailbox_size: MAILBOX_SIZE,
@@ -861,8 +866,9 @@ pub async fn run_node_with_options(
             priority_requests: false,
             priority_responses: false,
         },
-        backfill_network,
     );
+    engine.start(backfill_network);
+    let resolver = (receiver, mailbox);
     let (broadcast_engine, buffer) = buffered::Engine::new(
         context.child("broadcast"),
         buffered::Config {
@@ -1343,22 +1349,10 @@ pub async fn run_node_with_options(
         validator_index as u32,
         peers.participants.len() as u32,
     );
-    let reporting = upgrader.clone();
-    let retained_suites = Arc::new(move || -> crate::transport_cutoff::RetainedSuites {
-        let devices = tracked.devices();
-        tracked
-            .retained()
-            .into_iter()
-            .map(|(epoch, peers)| {
-                let suites = reporting.suites(epoch, &peers, &devices);
-                (epoch, peers, suites)
-            })
-            .collect()
-    });
-    let (status_sets, status_upgrader) = (retained_suites.clone(), upgrader.clone());
+    let (status_sets, status_upgrader) = (tracked.clone(), upgrader.clone());
     node_state.set_transport_source(vera_jsonrpc::TransportSource::new(move || {
         crate::transport_suites::status(
-            &status_sets(),
+            &status_sets.retained_suites(),
             status_upgrader.signs_hybrid(),
             &status_upgrader.open_sessions(),
         )
@@ -1373,7 +1367,7 @@ pub async fn run_node_with_options(
         );
         let sessions = upgrader.clone();
         let read = move || {
-            crate::transport_cutoff::cut_offs(&retained_suites(), &sessions.open_sessions())
+            crate::transport_cutoff::cut_offs(&tracked.retained_suites(), &sessions.open_sessions())
         };
         let report = cut_offs.clone();
         state_resolver_handles.push(
@@ -1585,6 +1579,7 @@ pub async fn run_node_with_options(
     let (stateful_actor, stateful_mailbox) = Stateful::new(
         context.child("stateful"),
         StatefulConfig {
+            snapshot_publisher,
             application,
             strategy: verification_strategy.clone(),
             db_config: ordered_config(
@@ -2098,7 +2093,7 @@ pub async fn run_node_with_options(
         }
     };
     drop(follow);
-    let native_databases = databases.native_databases();
+    let native_databases = databases.0;
     {
         // Hold the module read lock through publication so finalization cannot
         // advance nonces between loading them and enabling admission.
@@ -2291,11 +2286,14 @@ pub async fn run_node_with_options(
             Box::pin(async move {
                 let pending = || vera_jsonrpc::RpcError::FinalityPending(height);
                 let control = control.ok_or_else(pending)?;
-                ::tokio::time::timeout(Duration::from_secs(5), control.witness(height, nonce))
-                    .await
-                    .ok()
-                    .flatten()
-                    .ok_or_else(pending)
+                ::tokio::time::timeout(
+                    crate::term::WakeGate::WITNESS_RELAY,
+                    control.witness(height, nonce),
+                )
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(pending)
             })
         })
     } else {

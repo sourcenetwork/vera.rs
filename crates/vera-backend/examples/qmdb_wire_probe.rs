@@ -62,7 +62,7 @@ fn capture(directory: PathBuf) {
     tokio::Runner::new(tokio::Config::new().with_storage_directory(&storage)).start(
         |context| async move {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let set = NativeStateSet::init(
+            let mut set = NativeStateSet::init(
                 context.child("source"),
                 native::state_config("source", cache),
                 None,
@@ -79,25 +79,26 @@ fn capture(directory: PathBuf) {
                         })
                         .collect()
                 });
-                set.apply(
-                    native::prepare(set.new_batches().await, changes)
-                        .await
-                        .unwrap(),
-                )
-                .await;
-                assert!(set.finalize().await.durable().await);
+                let batches = NativeStateSet::new_batches(&set.readers()).await.unwrap();
+                let batch = native::prepare(batches, changes).await.unwrap();
+                let (next, _, barrier) = set.apply(batch).await.finalize().await;
+                assert!(barrier.durable().await);
+                set = next;
             }
             let target = set.committed_targets().await;
-            set.prune(&target).await;
-            let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+            let set = set.prune(&target).await;
+            let readers = set.readers();
+            let [a, b, h, n] =
+                native::read_partitions([&readers.0, &readers.1, &readers.2, &readers.3])
+                    .await
+                    .unwrap();
             let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
             let root = B256::from(combine_module_roots(&roots));
             let point = native::record_proof_at([&a, &b, &h, &n], root, ModuleId::Acp, KEY)
                 .await
                 .unwrap();
             drop((a, b, h, n));
-            let sync = SyncProof::capture(&set, root).await.unwrap();
+            let sync = SyncProof::capture(&readers, root).await.unwrap();
             assert_eq!(sync.verify(root).unwrap(), target);
             point
                 .verify(root, ModuleId::Acp, KEY, RECORD_PROOF_BYTES)
@@ -126,8 +127,11 @@ fn reopen(directory: PathBuf) {
                 None,
             )
             .await;
-            let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+            let readers = set.readers();
+            let [a, b, h, n] =
+                native::read_partitions([&readers.0, &readers.1, &readers.2, &readers.3])
+                    .await
+                    .unwrap();
             let actual = B256::from(combine_module_roots(&[
                 a.root().0,
                 b.root().0,

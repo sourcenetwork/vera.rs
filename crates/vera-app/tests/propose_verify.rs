@@ -79,7 +79,7 @@ fn competing_proposals_preserve_receipts() {
             .propose(
                 (context.child("propose"), consensus_context.clone()),
                 block_ancestry([genesis.clone()]),
-                set.new_batches().await,
+                OrderedState::new_batches(&set.readers()).await.unwrap(),
                 Input {
                     upstream: ReshareInput {
                         upstream: (),
@@ -89,6 +89,7 @@ fn competing_proposals_preserve_receipts() {
                 },
             )
             .await
+            .unwrap()
             .expect("proposal");
         let block = proposed.block;
         assert_eq!(block.height, 1);
@@ -100,10 +101,11 @@ fn competing_proposals_preserve_receipts() {
             .process(
                 (context.child("verify"), consensus_context),
                 block_ancestry([block.clone(), genesis.clone()]),
-                set.new_batches().await,
+                OrderedState::new_batches(&set.readers()).await.unwrap(),
                 commonware_glue::stateful::Finality::Candidate,
             )
             .await
+            .unwrap()
             .expect("verification");
         assert!(OrderedState::matches_sync_targets(
             &verified,
@@ -117,7 +119,7 @@ fn competing_proposals_preserve_receipts() {
             .propose(
                 (context.child("competing"), Block::genesis_context()),
                 block_ancestry([genesis]),
-                set.new_batches().await,
+                OrderedState::new_batches(&set.readers()).await.unwrap(),
                 Input {
                     upstream: ReshareInput {
                         upstream: (),
@@ -127,6 +129,7 @@ fn competing_proposals_preserve_receipts() {
                 },
             )
             .await
+            .unwrap()
             .expect("competing proposal");
         assert_eq!(competing.block.height, block.height);
         assert_ne!(competing.block.id(), block.id());
@@ -176,8 +179,8 @@ fn competing_proposals_preserve_receipts() {
             assert!(receipts[0].gas_used > 0);
         }
 
-        set.apply(verified).await;
-        assert!(set.finalize().await.durable().await);
+        let (set, _, barrier) = set.apply(verified).await.finalize().await;
+        assert!(barrier.durable().await);
         let committed = set.committed_targets().await;
         let native = [committed.0, committed.1, committed.2, committed.3];
         assert_eq!(

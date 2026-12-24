@@ -22,7 +22,7 @@ pub(crate) fn config(
     signer: PrivateKey,
     listen: SocketAddr,
     dialable: SocketAddr,
-    bootstrappers: Vec<Bootstrapper<PublicKey>>,
+    bootstrappers: Vec<Bootstrapper<PublicKey, crate::transport_suites::PeerSuite>>,
     max_peers_per_set: NonZeroUsize,
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {
@@ -45,7 +45,7 @@ pub(crate) fn with_upgrader(
     upgrader: ValidatorUpgrader,
     listen: SocketAddr,
     dialable: SocketAddr,
-    bootstrappers: Vec<Bootstrapper<PublicKey>>,
+    bootstrappers: Vec<Bootstrapper<PublicKey, crate::transport_suites::PeerSuite>>,
     max_peers_per_set: NonZeroUsize,
     stated: &DiscoveryConfig,
 ) -> Result<PeerDiscovery, DiscoveryConfigError> {

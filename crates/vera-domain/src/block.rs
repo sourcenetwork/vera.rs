@@ -1,5 +1,7 @@
 //! Block types
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::epoch::Payload;
 use alloy_primitives::{B256, keccak256};
 use bytes::{Buf, BufMut};
 use commonware_codec::{Encode, EncodeSize, Error as CodecError, RangeCfg, Read, ReadExt, Write};
@@ -7,8 +9,6 @@ use commonware_consensus::types::{Epoch, Round, View};
 use commonware_cryptography::{
     Committable, Digestible, Hasher as _, Sha256, bls12381::primitives::variant::MinSig, ed25519,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use commonware_glue::dkg::types::Payload;
 use commonware_utils::{NZU32, sequence::Unit};
 use std::fmt;
 use std::num::NonZeroU32;
@@ -268,7 +268,7 @@ impl Read for Block {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl commonware_glue::dkg::ReshareBlock for Block {
+impl crate::epoch::ReshareBlock for Block {
     type Variant = DkgVariant;
     type PublicKey = ed25519::PublicKey;
     type Directory = DkgDirectory;
@@ -298,12 +298,12 @@ impl fmt::Debug for Block {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use crate::epoch::{EpochInfo, EpochOutcome};
     use alloy_primitives::Bytes;
     use commonware_codec::Decode;
     use commonware_cryptography::bls12381::dkg::feldman_desmedt::{Dealer, Info, Reveal, deal};
     use commonware_cryptography::bls12381::primitives::sharing::Mode;
     use commonware_cryptography::{Signer as _, ed25519};
-    use commonware_glue::dkg::types::{EpochInfo, EpochOutcome};
     use commonware_utils::{N3f1, TestRng, ordered::Set, sequence::Unit};
 
     use super::*;
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn reshare_block_payload_accessor() {
-        use commonware_glue::dkg::ReshareBlock as _;
+        use crate::epoch::ReshareBlock as _;
 
         let plain = sample_block();
         assert!(plain.payload().is_none());

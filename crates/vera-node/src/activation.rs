@@ -4,10 +4,7 @@ use std::{collections::BTreeMap, io::Read as _, path::Path, sync::Arc};
 
 use alloy_primitives::B256;
 use commonware_codec::{Copying, DecodeExt as _};
-use commonware_consensus::{
-    simplex::scheme::{ml_dsa as simplex_ml_dsa, multi::Schedule as EraSchedule},
-    types::Epoch,
-};
+use commonware_consensus::{simplex::scheme::ml_dsa as simplex_ml_dsa, types::Epoch};
 use commonware_cryptography::{
     Hasher as _, Sha256, Signer as _,
     certificate::{Provider, Scoped, Verifier},
@@ -19,6 +16,7 @@ use vera_domain::{Mldsa65Checkpoint, Mldsa65TransitionTrust, PublicKey};
 use zeroize::Zeroizing;
 
 use crate::home_scheme::{HomeScheme, HomeSchemeError, RemovedDevices};
+use crate::multi::Schedule as EraSchedule;
 #[cfg(test)]
 use crate::provider::DynamicProvider;
 
@@ -28,7 +26,8 @@ pub(crate) type VotingScheme = simplex_ml_dsa::Scheme<PublicKey, ml_dsa::MlDsa65
 /// The scheme of one post-quantum epoch: a committee's, or a home's.
 pub(crate) mod epoch_multi {
     use super::{HomeScheme, VotingScheme};
-    commonware_consensus::impl_simplex_multi!(Left => VotingScheme, Right => HomeScheme);
+    pub(crate) use crate::multi::{Certificate, Config, Era};
+    pub(crate) type Scheme = crate::multi::Scheme<VotingScheme, HomeScheme>;
 }
 pub(crate) use epoch_multi::Scheme as EpochScheme;
 #[cfg(test)]
@@ -301,16 +300,21 @@ impl Activation {
     }
 }
 
-impl Provider for Activation {
-    type Scope = Epoch;
-    type Scheme = EpochScheme;
-
-    fn scoped(&self, epoch: Epoch) -> Option<Scoped<EpochScheme>> {
+impl crate::multi::History for Activation {
+    fn historical(&self, epoch: Epoch) -> Option<Arc<EpochScheme>> {
         self.0
             .committees
             .read()
             .get(&epoch)
-            .map(|committee| Scoped::verifier(committee.verifier.clone()))
+            .map(|committee| committee.verifier.clone())
+    }
+}
+impl Provider for Activation {
+    type Scope = Epoch;
+    type Verifier = EpochScheme;
+
+    fn scoped(&self, epoch: Epoch) -> Option<Scoped<EpochScheme>> {
+        crate::multi::History::historical(self, epoch).map(Scoped::verifier)
     }
 
     fn certificate_codec_config_unbounded(&self) -> EpochCertificateConfig {

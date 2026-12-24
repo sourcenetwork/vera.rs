@@ -8,7 +8,7 @@ use vera_permission::{
 };
 
 use super::{
-    BackendError, InMemoryKvStore, NativeDb, NativeStateSet, combine_module_roots,
+    BackendError, InMemoryKvStore, NativeDb, NativeReaders, combine_module_roots,
     evidence::{charge, point_evidence, storage},
 };
 
@@ -19,14 +19,14 @@ use super::{
 /// candidate reads only; authenticated replay must succeed before returning them.
 /// Historical roots unavailable in the live databases return an error.
 pub async fn permission_proof(
-    set: &NativeStateSet,
+    set: &NativeReaders,
     expected: B256,
     snapshot: InMemoryKvStore,
     policy: &str,
     request: &AccessRequest,
     limits: PermissionLimits,
 ) -> Result<PermissionProof, BackendError> {
-    let [a, b, h, n] = super::read_partitions([&set.0, &set.1, &set.2, &set.3]).await;
+    let [a, b, h, n] = super::read_partitions([&set.0, &set.1, &set.2, &set.3]).await?;
     permission_proof_at(
         [&a, &b, &h, &n],
         expected,

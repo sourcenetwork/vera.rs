@@ -16,9 +16,7 @@ commits to its content key, so all its recipients read the same body, and a
 reader key is listed only with the device's own Ed25519 proof that it
 accepts the key.
 
-This is a preview line. It runs on a temporary Commonware fork pin (see
-[Commonware pin](#commonware-pin)); publishing the SDK requires compatible
-Commonware registry packages.
+Vera 0.3.0 uses the [Commonware 2026.12.0 release](#commonware-pin).
 
 ## Finality schedule
 
@@ -26,7 +24,7 @@ A deployment finalizes with the BLS threshold certificate until an
 activation epoch, and with ML-DSA-65 attributable certificates (one
 signature per voter, Commonware `simplex::scheme::ml_dsa`) from that epoch
 on. The scheme is chosen per epoch: marshal holds both under
-`simplex::scheme::either`, and each epoch's Simplex engine runs on that
+Vera's `RuntimeScheme`, and each epoch's Simplex engine runs on that
 epoch's scheme (`runtime_scheme.rs`, `runtime_engine.rs`). Nullifications
 and finalizations are lifted into the marshal's certificate type.
 
@@ -298,12 +296,10 @@ for what works in a browser and what does not.
 
 ## Validator transport
 
-The current Vera pin authenticates peers with SAKE V2 through Commonware's
-`sake::Multi`. SAKE (Simple Authenticated Key Exchange) authenticates both ends
+Vera uses Commonware's CUPS V1 with SAKE V2. SAKE authenticates both ends
 of a connection and establishes a shared session secret. V2 binds both peer
-names and the selected scheme to the signed handshake transcript. `sake::Multi`
-lets one node run the configurations needed for a rolling migration. Vera
-selects the permitted configuration from certified peer state.
+names and the selected scheme to the signed handshake transcript. Vera
+selects the permitted suites from certified peer state.
 
 | Suite | Key exchange | Identity | SAKE V2 scheme byte |
 | --- | --- | --- | --- |
@@ -314,8 +310,8 @@ Vera's `peer_kem.rs` supplies X-Wing to Commonware's generic key exchange.
 The hybrid combines X25519 and ML-KEM-768, so the key exchange can retain
 confidentiality if either component withstands attack. The
 transport key is separate from the finality and command keys. Discovery
-records stay signed by the Ed25519 identity, so a peer set can name a peer
-before its transport key is certified.
+records use the key of the registered suite: Ed25519 for classical peers
+and the certified ML-DSA-65 transport key for hybrid peers.
 
 A fresh deployment selects hybrid transport from genesis: each validator runs
 `verad generate-transport-key`, and the public bindings go into genesis
@@ -333,8 +329,8 @@ deployment fails either suite.
 
 ### Suites per peer
 
-Every tracked peer set registers a suite per peer with Commonware's
-`track_suites` (`transport_suites.rs`, `ValidatorUpgrader::suites`). The set
+Vera registers a suite per peer with Commonware's `Manager::track`
+(`transport_suites.rs`, `ValidatorUpgrader::suites`). The set
 of an epoch registers:
 
 | Peer | Suite |
@@ -349,8 +345,10 @@ Discovery dials a peer under the suite of the newest set that names it and
 accepts it under any suite a tracked set still registers; a newer set's
 suite replaces an existing connection. When the suites change, the set of
 the epoch before the change stays tracked for one epoch and is evicted with
-the next epoch's set (`DeviceList::refresh`), and Commonware closes the
-connections made under it. The old suite is accepted for exactly one epoch;
+the next epoch's set. Discovery closes expired connections except to
+bootstrappers, where it waits for a replacement. Vera closes those links
+at eviction too and checks the suite again as each handshake completes.
+The old suite is accepted for exactly one epoch;
 the window is not configurable. So during the activation epoch a validator
 that has not installed its seed or the directory is still reached over the
 classical suite; from the epoch after it, a classical dial is refused and the
@@ -500,80 +498,29 @@ cut its newest block reaches, once the epoch after the cut lists it.
 
 ## Commonware pin
 
-The first December 15 integration used [`f8bbe919`](https://github.com/iverc/commonware-upstream/commit/f8bbe9195547799ce3435f707c90150271ff3f88)
-across Vera, DefraDB and Gents. Its package version alone cannot identify the
-required code. The fork retains the DKG used by this build and the epoch and
-certificate handling needed for synchronization. Compare the patch set with
-upstream at each refresh and test a candidate separately before updating
-all consumers. See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
-
-The next Vera candidate adds [Commonware #5963](https://github.com/commonwarexyz/monorepo/pull/5963)
-at [`d7c10151`](https://github.com/sourcenetwork/commonware/commit/d7c10151c65983d46c7fb1214f21819fcdf20b30).
-Dropping an unapplied ancestor while computing a descendant could change
-the computed root. The MMR and MMB regression tests reproduced this on
-`f8bbe919` and passed with the upstream patch. Verify the same revision
-in every consumer before treating the deployment as qualified.
-
-Upstream [removed the DKG integration](https://github.com/commonwarexyz/monorepo/pull/6221)
-that Vera uses for bootstrap, epoch changes and recovery. A direct switch
-to upstream main requires a replacement for those interfaces. When testing
-a refresh, also repeat the idle journal check and the first write after
-idle. Upstream changed both
-[archive pruning](https://github.com/commonwarexyz/monorepo/commit/2e8d90c011fc734e462b22e78218eb6801d21e24)
-and [proposal preparation](https://github.com/commonwarexyz/monorepo/pull/5727).
-
-### Earlier development pins
-
-The earlier development build pinned every `commonware-*` crate on
-`https://github.com/iverc/commonware-upstream` at revision `d3966e7189`.
-That was Commonware's
-post-quantum stack (`commonwarexyz/monorepo` #6026 to #6041 with #6048 to
-#6050, head `df32e88326`, package version 2026.11.0) plus four Glue commits
-that Vera needed at that revision:
-
-| Upstream stack | Fork commits (Glue only) |
-| --- | --- |
-| SAKE V2, `sake::Multi`, per-peer suites, connection replacement, discovery on `sake::Multi` | each epoch's engine started by an application function |
-| ML-DSA and Falcon certificate schemes, aws-lc with a RustCrypto fallback | probe finalizations verified under their epoch's scheme |
-| `either` marshal across two schemes, scoped certificate decoding | state-sync plans opened with a supplied certificate codec |
-| | a boundary served from marshal while the plan never reached it |
+Vera pins all Commonware packages to [2026.12.0](https://github.com/commonwarexyz/monorepo/releases/tag/v2026.12.0)
+from crates.io. Commonware supplies the cryptographic primitives, Simplex,
+discovery, transport and QMDB. Upstream [removed the DKG integration](https://github.com/commonwarexyz/monorepo/pull/6221).
+Vera now coordinates validator bootstrap, resharing and epoch recovery in
+`vera-epoch`. The public block payloads live in `vera-domain`, so clients can
+verify them without the validator runtime.
 
 ### Upstream migration
 
-Compare the candidate against the exact source revisions in `Cargo.lock`.
-Check SAKE V2, suite selection, DKG and epoch-aware synchronization before
-removing fork changes. The package version does not establish compatibility.
+For a pre-release 0.3.0 cluster built on `d7c10151`, stop the validators
+together and restart them on the release build with their existing data
+directories. The named SAKE handshake now includes both peers' key hashes.
+Old and new validators cannot connect, even with the same keys. The rolling
+transport-key procedure applies only after every validator has upgraded.
 
-1. Keep the last qualified fork revision pinned while testing a refresh.
-2. Track current `main` and the relevant post-quantum stack. Audit each
-   Glue patch against upstream and carry it only while Vera requires it.
-   Preserve X-Wing and certified peer-suite behavior.
-3. Qualify the selected fork commit across Vera, DefraDB and Gents in that
-   order. Repeat handoff, hybrid transport, recovery and measurement checks
-   on the selected revisions. Repeat qualification on a compatible registry
-   release before publishing the crates.
-   See [release qualification](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#vera-030-post-quantum-candidate).
+`vera-node` selects the certificate codec from the certified epoch schedule.
+The wire format carries no extra scheme tag. An unknown epoch cannot select
+a codec. A probe verifies a finalization under its own epoch's scheme, and
+marshal can supply a boundary that state sync never reached.
 
-The December 10 refresh candidate was fork commit
-[`3119000e`](https://github.com/iverc/commonware-upstream/commit/3119000eb5d7ead83ee0ebc0d35e20812314a859).
-It integrates Commonware main `33e0932c`, lookup and connection replacement
-`046f4fdf` from #6050, and discovery and multi-era certificates `0f9b09c3`
-from #6041. Upstream's state-sync API now accepts the certificate codec,
-so the previous Vera codec patch is gone.
-
-| Remaining change | Refresh commit |
-| --- | --- |
-| Start each epoch's engine with an application function | `08d9fbd2`, `d117da45` |
-| Verify probe finalizations under their epoch's scheme | `91a8c77a` |
-| Serve a boundary from marshal when the sync plan never reached it | `24b51f87` |
-| Resolve the multi-era codec from certified application history | `3119000e` |
-
-The last change lets Vera select an era from its existing certified schedule.
-A post-quantum epoch still needs a validated committee entry before the
-multi-era codec can decode it. Neither the former nor the refreshed wrapper
-writes a scheme tag into the certificate. The refreshed Vera regression
-compares the wrapped bytes with the underlying home certificate and
-checks that an unknown epoch is refused.
+Run the [release checks](release-qualification.md#vera-030-post-quantum-candidate)
+on the same registry packages in Vera, DefraDB and Gents. Retest bootstrap,
+transport cutoffs, recovery and the first write after idle on those builds.
 
 The stack's storage formats differ from Commonware 2026.10: QMDB operations
 share one tag table, the authenticated journal no longer stores Merkle

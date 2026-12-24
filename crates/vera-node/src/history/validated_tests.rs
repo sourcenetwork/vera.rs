@@ -178,7 +178,7 @@ async fn a_start_without_a_matching_validated_head_checks_every_record() {
     fixture
         .history
         .db
-        .put(QUERY_HEAD, marker(REVISIONS - 1, below))
+        .put(QUERY_HEAD, query::marker(&marker(REVISIONS - 1, below)))
         .unwrap();
     let error = recover(&fixture).await.err().expect("query head");
     assert!(error.to_string().contains("ancestry mismatch"), "{error}");

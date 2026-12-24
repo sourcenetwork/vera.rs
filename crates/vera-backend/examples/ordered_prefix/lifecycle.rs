@@ -2,13 +2,13 @@ use super::*;
 use commonware_codec::{DecodeExt as _, Encode as _};
 use commonware_cryptography::sha256::Digest;
 use commonware_glue::stateful::db::{
-    DatabaseSet, ManagedDb, Merkleized as _, Shared, Unmerkleized as _,
+    DatabaseSet, ManagedDb, Merkleized as _, Single, Unmerkleized as _,
 };
 
 use commonware_runtime::Supervisor as _;
 use std::{path::Path, process::Command};
 
-type Set = Shared<Store>;
+type Set = Single<Store>;
 type Target = <Store as ManagedDb<tokio::Context>>::SyncTarget;
 const PREFIX: &[u8] = b"blocked/";
 const ALICE: &[u8] = b"blocked/alice";
@@ -18,7 +18,7 @@ const DENY: Bytes = Bytes::from_static(b"deny");
 
 async fn assert_records(set: &Set, root: Digest, keys: &[&[u8]]) {
     let reader = set.readers();
-    let db = reader.read().await;
+    let db = reader.read().await.unwrap();
     assert_eq!(db.root(), root);
     let witness = proof::prove(&db, PREFIX).await.unwrap();
     assert!(witness.verify(PREFIX, &root));
@@ -37,10 +37,11 @@ fn pending_forks_do_not_change_committed_proofs() {
     run(|context| async move {
         let cfg = config(&context);
         let set = Set::init(context.child("initial"), cfg, None).await;
-        let empty_root = set.read().await.root();
-        let parent = set
-            .new_batches()
+        let reader = set.reader();
+        let empty_root = reader.read().await.unwrap().root();
+        let parent = Set::new_batches(&reader)
             .await
+            .unwrap()
             .write(ALICE.to_vec(), Some(DENY))
             .merkleize()
             .await
@@ -58,19 +59,19 @@ fn pending_forks_do_not_change_committed_proofs() {
         assert_ne!(selected.root(), rejected.root());
         assert_records(&set, empty_root, &[]).await;
 
-        set.apply(parent).await;
-        assert!(set.finalize().await.durable().await);
+        let (set, _, barrier) = set.apply(parent).await.finalize().await;
+        assert!(barrier.durable().await);
         let parent_target = set.committed_targets().await;
         assert_records(&set, parent_root, &[ALICE]).await;
         assert_ne!(parent_root, parent_target.root);
         let witness = {
-            let db = set.read().await;
+            let db = reader.read().await.unwrap();
             proof::prove(&db, PREFIX).await.unwrap()
         };
         assert!(!witness.verify(PREFIX, &parent_target.root));
         let selected_root = selected.root();
-        set.apply(selected).await;
-        assert!(set.finalize().await.durable().await);
+        let (set, _, barrier) = set.apply(selected).await.finalize().await;
+        assert!(barrier.durable().await);
         drop(rejected);
         assert_records(&set, selected_root, &[BOB]).await;
 
@@ -97,31 +98,35 @@ fn recover_checkpoint_after_process_exit() {
         runtime(&directory.join("db")).start(|context| async move {
             let cfg = config(&context);
             let set = Set::init(context.child("initial"), cfg, None).await;
-            let first = set
-                .new_batches()
+            let reader = set.reader();
+            let first = Set::new_batches(&reader)
                 .await
+                .unwrap()
                 .write(ALICE.to_vec(), Some(DENY))
                 .merkleize()
                 .await
                 .unwrap();
             let root = first.root();
-            set.apply(first).await;
-            assert!(set.finalize().await.durable().await);
+            let (set, _, barrier) = set.apply(first).await.finalize().await;
+            assert!(barrier.durable().await);
             let target = set.committed_targets().await;
             std::fs::write(directory.join("anchor"), (root, target).encode()).unwrap();
-            let suffix = set
-                .new_batches()
+            let suffix = Set::new_batches(&reader)
                 .await
+                .unwrap()
                 .write(ALICE.to_vec(), None)
                 .write(BOB.to_vec(), Some(DENY))
                 .merkleize()
                 .await
                 .unwrap();
-            if phase != "prepared" {
-                set.apply(suffix).await;
-                if phase == "durable" {
-                    assert!(set.finalize().await.durable().await);
-                }
+            if phase == "prepared" {
+                std::process::exit(0);
+            }
+            let set = set.apply(suffix).await;
+            if phase == "durable" {
+                let (_set, _, barrier) = set.finalize().await;
+                assert!(barrier.durable().await);
+                std::process::exit(0);
             }
             std::process::exit(0);
         });
@@ -153,7 +158,7 @@ fn recover_checkpoint_after_process_exit() {
             let cfg = config(&context);
             let set = Set::init(context.child("initial"), cfg, None).await;
             if phase == "durable" {
-                assert_ne!(set.read().await.root(), root);
+                assert_ne!(set.reader().read().await.unwrap().root(), root);
             }
             drop(set);
             let set = Set::init(context.child("recovered"), config(&context), Some(target)).await;

@@ -4,6 +4,31 @@ import runpy
 import unittest
 
 plan = runpy.run_path(str(Path(__file__).with_name('release-packages.py')))['plan']
+sdk_sources = runpy.run_path(str(Path(__file__).with_name('check-sdk-sources.py')))
+
+
+class SdkSources(unittest.TestCase):
+    def test_only_runtime_and_build_dependencies_of_sdk_roots_are_qualified(self):
+        packages = [package(name) for name in ('sdk', 'daemon', 'commonware-codec', 'commonware-glue')]
+        nodes = [dict(id=p['id'], deps=[]) for p in packages]
+        nodes[0]['deps'] = [dict(pkg='commonware-codec', dep_kinds=[dict(kind='build')]),
+                            dict(pkg='commonware-glue', dep_kinds=[dict(kind='dev')])]
+        nodes[1]['deps'] = [dict(pkg='commonware-glue', dep_kinds=[dict(kind=None)])]
+        data = dict(packages=packages, workspace_members=['sdk', 'daemon'], resolve=dict(nodes=nodes))
+        self.assertEqual(sdk_sources['commonware_sources'](data, ['sdk']),
+                         {'commonware-codec': [('0.1.0', None)]})
+
+    def test_rejects_missing_duplicate_git_and_mismatched_versions(self):
+        compare = sdk_sources['compare_sources']
+        registry = sdk_sources['CRATES_IO']
+        expected = {'commonware-codec': [('1', registry)]}
+        self.assertEqual(compare(expected, expected), {})
+        for values in ([], [('2', registry)], [('1', registry), ('2', registry)], [('1', 'git+https://example.org')]):
+            with self.subTest(values=values):
+                actual = {'commonware-codec': values}
+                self.assertIn('commonware-codec', compare(expected, actual))
+                if values != [('2', registry)]:
+                    self.assertIn('commonware-codec', compare(actual, actual))
 
 
 def package(name, dependencies=()):

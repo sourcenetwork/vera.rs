@@ -16,7 +16,7 @@ fn modules(version: u8) -> ModuleState {
 }
 
 pub(super) async fn revision(set: &OrderedState, version: u8) -> OrderedSealed {
-    let pending = set.new_batches().await;
+    let pending = OrderedState::new_batches(&set.readers()).await.unwrap();
     let modules = modules(version);
     let [acp, bulletin, vera, nonces] = modules.diff_from(&ModuleState::default());
     let (acp, bulletin, vera, nonces) = futures::try_join!(
@@ -75,8 +75,8 @@ fn startup_recovers_each_partial_apply_before_publication() {
                     None,
                 )
                 .await;
-                state.apply(revision(&state, 1).await).await;
-                assert!(state.finalize().await.durable().await);
+                let sealed = revision(&state, 1).await;
+                let state = durable(state.apply(sealed).await).await;
                 let anchor = state.committed_targets().await;
                 let mut file = std::fs::File::create(directory.join("anchor")).unwrap();
                 file.write_all(&anchor.encode()).unwrap();
@@ -85,8 +85,8 @@ fn startup_recovers_each_partial_apply_before_publication() {
                 macro_rules! advance {
                     ($index:tt) => {
                         if durable_mask & (1 << $index) != 0 {
-                            next.databases.$index.apply(&state.databases.$index).await;
-                            assert!(state.databases.$index.finalize().await.durable().await);
+                            let db = next.databases.$index.apply(state.databases.$index).await;
+                            let _ = durable(db).await;
                         }
                     };
                 }
@@ -187,8 +187,8 @@ fn startup_recovers_each_partial_apply_before_publication() {
                 .unwrap();
                 assert_eq!(state.committed_targets().await, anchor);
                 assert_records(&state, 1).await;
-                state.apply(revision(&state, 3).await).await;
-                assert!(state.finalize().await.durable().await);
+                let sealed = revision(&state, 3).await;
+                let state = durable(state.apply(sealed).await).await;
                 assert_records(&state, 3).await;
                 state.committed_targets().await
             })

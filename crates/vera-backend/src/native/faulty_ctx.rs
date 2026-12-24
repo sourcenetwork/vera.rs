@@ -163,16 +163,6 @@ impl Storage for FaultyCtx {
     }
 }
 
-impl governor::clock::Clock for FaultyCtx {
-    type Instant = SystemTime;
-
-    fn now(&self) -> Self::Instant {
-        (*self.inner).now()
-    }
-}
-
-impl governor::clock::ReasonablyRealtime for FaultyCtx {}
-
 impl Clock for FaultyCtx {
     fn current(&self) -> SystemTime {
         (*self.inner).current()

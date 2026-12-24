@@ -59,7 +59,7 @@ where
     A: Application<Context>,
     A::Context: Send,
 {
-    type SigningScheme = A::SigningScheme;
+    type Verifier = A::Verifier;
     type Context = A::Context;
     type Block = A::Block;
     type Input = A::Input;

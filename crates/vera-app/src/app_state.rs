@@ -22,7 +22,7 @@ impl<D: ApplicationState> std::fmt::Debug for StateExecution<D> {
 }
 
 /// Storage-specific execution used by the shared proposal and verification path.
-pub trait ApplicationState: DatabaseSet<Ctx> + Clone + Send + Sync + 'static {
+pub trait ApplicationState: DatabaseSet<Ctx> + Send + Sync + 'static {
     /// Whether the block's targets name ranges this storage can reach.
     fn accepts(block: &Block) -> bool;
     /// Targets a block commits to. Consensus asks for these before the block is
@@ -76,12 +76,11 @@ impl ApplicationState for OrderedState {
         block: &Block,
         requests: Vec<(ModuleId, Vec<u8>)>,
     ) -> Result<Vec<RecordProof>, AppError> {
-        let (acp, bulletin, vera, identities) = futures::join!(
-            readers.0.read(),
-            readers.1.read(),
-            readers.2.read(),
-            readers.3.read(),
-        );
+        let db = readers.0;
+        let [acp, bulletin, vera, identities] =
+            vera_backend::native::read_partitions([&db.0, &db.1, &db.2, &db.3])
+                .await
+                .map_err(vera_backend::BackendError::from)?;
         let mut records = Vec::with_capacity(requests.len());
         for (module, key) in requests {
             records.push(

@@ -159,8 +159,8 @@ fn corrupt_private_material_fails_loading_without_changing_the_file() {
 #[tokio::test]
 async fn valid_material_reopens_and_invalid_dealing_keys_fail() {
     use commonware_cryptography::bls12381::primitives::group::{Private, Scalar};
-    use commonware_glue::dkg::SecretStore as _;
     use commonware_utils::Participant;
+    use vera_epoch::dkg::SecretStore as _;
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("secrets.json");

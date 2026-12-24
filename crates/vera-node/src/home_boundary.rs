@@ -22,15 +22,15 @@ use commonware_consensus::{
     types::{Epoch, Epocher as _, FixedEpocher, Height},
 };
 use commonware_cryptography::{Digested, ed25519::PrivateKey};
-use commonware_glue::dkg::{
-    ParticipantsProvider as _,
-    reshare::{self, EpochInfoResponse},
-    types::{EpochInfo, EpochOutcome, Payload},
-};
 use commonware_runtime::tokio::Context;
 use commonware_utils::ordered::Set;
 use vera_app::ReshareInput;
 use vera_domain::{Block, DkgVariant};
+use vera_epoch::dkg::{
+    ParticipantsProvider as _,
+    reshare::{self, EpochInfoResponse},
+    types::{EpochInfo, EpochOutcome, Payload},
+};
 
 use crate::{FinalizedHistory, RegistryParticipants, bootstrap::GenesisEpochInfo};
 
@@ -138,11 +138,11 @@ where
             Context,
             Block = Block,
             Context = A::Context,
-            SigningScheme = A::SigningScheme,
+            Verifier = A::Verifier,
             Input = ReshareInput,
         >,
 {
-    type SigningScheme = A::SigningScheme;
+    type Verifier = A::Verifier;
     type Context = A::Context;
     type Block = Block;
     type Input = ();

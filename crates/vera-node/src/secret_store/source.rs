@@ -11,7 +11,7 @@ use commonware_cryptography::{
     },
     transcript::Summary,
 };
-use commonware_glue::dkg;
+use vera_epoch::dkg;
 
 use super::{FileSecretStore, observer::ObserverSecretStore};
 
