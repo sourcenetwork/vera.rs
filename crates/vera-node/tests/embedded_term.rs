@@ -164,13 +164,18 @@ fn a_backup_takes_over_on_confirmation_while_the_active_device_is_down() {
     );
     second.backup.rpc_listen = Some(std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
     let laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
-    let mut phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
-    let served = phone.rpc_addr().unwrap();
-    // A backup's directory does not open as the validator without a certificate.
+    let phone = block_on(EmbeddedNode::start(second.backup.clone())).unwrap();
+    assert!(matches!(
+        block_on(EmbeddedNode::start(second.backup.validating())),
+        Err(EmbedError::DirectoryInUse(_))
+    ));
+    block_on(phone.stop()).unwrap();
     assert!(matches!(
         block_on(EmbeddedNode::start(second.backup.validating())),
         Err(EmbedError::Term(TermRefusal::NotCertified))
     ));
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    let served = phone.rpc_addr().unwrap();
     let signer = BlsSigner::new(75u64.into(), chain_id).unwrap();
     let before = finalize_a_write(&laptop, &signer);
     stop_followed(laptop, &phone);
