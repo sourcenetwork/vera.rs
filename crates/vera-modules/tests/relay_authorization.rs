@@ -592,3 +592,79 @@ fn parent_registration_checks_the_relay_actor() {
         }
     }
 }
+
+#[test]
+fn a_later_link_is_decided_for_the_relay_actor() {
+    let (mut vera, mut acp) = modules();
+    let worker = Did::new(&submission().signer).unwrap();
+    let registrant = Did::new(actor()).unwrap();
+    let policy = acp
+        .create_policy(
+            &worker,
+            "name: gates\nresources:\n- name: parent\n- name: child\n  relations: [{name: parent, types: [parent]}]\n  collection: {create: parent->owner}\n",
+            FORMAT,
+            Default::default(),
+        )
+        .unwrap()
+        .policy
+        .id
+        .to_string();
+    let object = |resource: &str, id: &str| Object {
+        resource: resource.into(),
+        id: id.into(),
+    };
+    for (owner, id) in [
+        (&worker, "worker"),
+        (&registrant, "actor"),
+        (&registrant, "next"),
+    ] {
+        acp.direct_policy_cmd(
+            owner,
+            &policy,
+            PolicyCmd::RegisterObject(object("parent", id)),
+        )
+        .unwrap();
+    }
+    acp.direct_policy_cmd(
+        &registrant,
+        &policy,
+        PolicyCmd::RegisterUnderParent {
+            object: object("child", "c"),
+            parent: object("parent", "actor"),
+        },
+    )
+    .unwrap();
+    for (parent, allowed) in [("worker", false), ("next", true)] {
+        let command =
+            PolicyCmd::SetRelationship(vera_modules::acp::relationship_values::relationship(
+                "child",
+                "c",
+                "parent",
+                vera_modules::acp::relationship_values::object_subject("parent", parent),
+            ));
+        let token = sign(&claims(&DelegatedOperation::PolicyCommand(
+            &policy, &command,
+        )));
+        let before = acp.store().serialize();
+        let result = acp.bearer_policy_cmd(
+            &mut vera,
+            &context(),
+            &submission(),
+            &token,
+            &policy,
+            command,
+        );
+        if allowed {
+            result.unwrap();
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(vera_modules::acp::error::AcpError::Unauthorized { .. })
+                ),
+                "{result:?}"
+            );
+            assert_eq!(acp.store().serialize(), before);
+        }
+    }
+}

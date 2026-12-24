@@ -6,6 +6,8 @@
 //! `create: agent->start_session`). It is checked and stored as
 //! [`PolicyCmd::RegisterObjectWithRelationships`] is.
 
+use std::collections::BTreeSet;
+
 use ::acp::domain::{Expression, Object as AcpObject, RelationName, ResourceName, Subject};
 
 use super::*;
@@ -47,9 +49,7 @@ impl AcpModule {
 
 /// The one relation `rule` follows to a parent.
 fn followed_relation(rule: &Expression) -> Result<&RelationName> {
-    let mut followed = std::collections::BTreeSet::new();
-    tuplesets(rule, &mut followed);
-    let reason = match Vec::from_iter(followed).as_slice() {
+    let reason = match Vec::from_iter(followed_relations(rule)).as_slice() {
         [relation] => return Ok(relation),
         [] => "create follows no relation; register the object without a parent",
         _ => "create follows more than one relation; register with its relationships",
@@ -59,11 +59,15 @@ fn followed_relation(rule: &Expression) -> Result<&RelationName> {
     })
 }
 
+/// The relations `rule` follows to other objects, in name order.
+pub(super) fn followed_relations(rule: &Expression) -> BTreeSet<&RelationName> {
+    let mut followed = BTreeSet::new();
+    tuplesets(rule, &mut followed);
+    followed
+}
+
 /// The relations `expression`'s tuple to usersets follow.
-fn tuplesets<'e>(
-    expression: &'e Expression,
-    found: &mut std::collections::BTreeSet<&'e RelationName>,
-) {
+fn tuplesets<'e>(expression: &'e Expression, found: &mut BTreeSet<&'e RelationName>) {
     match expression {
         Expression::TupleToUserset { tupleset, .. } => {
             found.insert(tupleset);

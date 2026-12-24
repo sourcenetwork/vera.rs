@@ -3,7 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use super::evaluation::CreateError;
+use ::acp::policy::Compiled;
+
+use super::evaluation::{CreateError, Evaluation};
+use super::parent_registration::followed_relations;
+use super::read_capture::ReadCapture;
 use super::*;
 
 impl AcpModule {
@@ -107,6 +111,62 @@ impl AcpModule {
         Ok((record, records))
     }
 
+    /// Refuses `link` unless `creator` could create an object carrying it.
+    ///
+    /// A link through a relation the collection `create` follows files the
+    /// object under the one it names, so it is decided as the create of an
+    /// object with that link and the links `link.object` holds in the other
+    /// followed relations. The links it holds in the same relation do not
+    /// count: a create under one parent says nothing about another. A
+    /// resource without `create` (or with `create: "*"`) and any other
+    /// relation pass without a read or a charge.
+    pub(super) fn check_link(
+        &self,
+        creator: &Did,
+        policy: &PolicyRecord,
+        compiled: &Compiled,
+        link: &Relationship,
+        budget: &CommandBudget,
+    ) -> Result<()> {
+        let mut others = compiled
+            .create_rule(&link.object.resource)
+            .map(followed_relations)
+            .unwrap_or_default();
+        if !others.remove(&link.relation) {
+            return Ok(());
+        }
+        let evaluation = self.create_evaluation(policy, budget)?;
+        let mut carried = vec![link.clone()];
+        for relation in others {
+            carried.extend(
+                evaluation
+                    .admitted(&link.object, relation)
+                    .map_err(|error| budget.permissions.evaluation_error(error))?,
+            );
+        }
+        // A create is evaluated on an object nothing is stored on, and the
+        // linked objects may name this one. No stored key holds an id this
+        // long, so it stands for a new object. The carried links share it.
+        let prospective = ::acp::domain::Object::new(
+            link.object.resource.clone(),
+            "0".repeat(crate::kv_store::NATIVE_MAX_KEY_BYTES),
+        );
+        for relationship in &mut carried {
+            relationship.object = prospective.clone();
+        }
+        let prospective = (&prospective).into();
+        if evaluated(&evaluation, creator, &prospective, &carried, budget)? {
+            return Ok(());
+        }
+        Err(AcpError::Unauthorized {
+            reason: format!(
+                "{creator} may not link '{}/{}' through '{}': the create of its collection \
+                 refuses it",
+                link.object.resource, link.object.id, link.relation
+            ),
+        })
+    }
+
     /// Whether `creator` passes `obj`'s collection `create` over the stored
     /// relationships plus `derived`, metered against `budget`.
     fn passes_create(
@@ -117,27 +177,45 @@ impl AcpModule {
         derived: &[Relationship],
         budget: &CommandBudget,
     ) -> Result<bool> {
-        let policy_id = policy.policy.id.as_str();
-        let capture = read_capture::ReadCapture::with_budget(
+        let evaluation = self.create_evaluation(policy, budget)?;
+        evaluated(&evaluation, creator, obj, derived, budget)
+    }
+
+    /// One metered evaluation over the stored grants of `policy`.
+    fn create_evaluation(
+        &self,
+        policy: &PolicyRecord,
+        budget: &CommandBudget,
+    ) -> Result<Evaluation<ReadCapture>> {
+        let capture = ReadCapture::with_budget(
             self.store.clone(),
             read_capture::PERMISSION_READ_LIMITS,
             budget.permissions.clone(),
         );
-        let evaluation = evaluation::evaluation_for_policy(
+        evaluation::evaluation_for_policy(
             capture,
             policy.clone(),
-            self.policies.get(policy_id),
+            self.policies.get(policy.policy.id.as_str()),
             Some(budget.permissions.clone()),
         )
-        .map_err(|error| budget.permissions.evaluation_error(error))?;
-        let result = evaluation
-            .check_create(obj, derived, creator)
-            .map_err(|error| match error {
-                CreateError::Derived(reason) => AcpError::InvalidAccessRequest { reason },
-                CreateError::Record(error) => budget.permissions.evaluation_error(error),
-            });
-        budget.finish(result)
+        .map_err(|error| budget.permissions.evaluation_error(error))
     }
+}
+
+fn evaluated(
+    evaluation: &Evaluation<ReadCapture>,
+    creator: &Did,
+    obj: &Object,
+    derived: &[Relationship],
+    budget: &CommandBudget,
+) -> Result<bool> {
+    let result = evaluation
+        .check_create(obj, derived, creator)
+        .map_err(|error| match error {
+            CreateError::Derived(reason) => AcpError::InvalidAccessRequest { reason },
+            CreateError::Record(error) => budget.permissions.evaluation_error(error),
+        });
+    budget.finish(result)
 }
 
 #[cfg(test)]

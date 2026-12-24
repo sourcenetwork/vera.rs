@@ -401,3 +401,6 @@ fn the_new_command_has_its_own_wire_form_and_the_old_one_is_unchanged() {
             if relationships == vec![authored_by("b1", "mike")]
     ));
 }
+
+#[path = "link_create_tests.rs"]
+mod links;

@@ -79,6 +79,10 @@ impl Fixture {
     }
 
     fn token(&self, commands: &[(String, PolicyCmd)]) -> String {
+        self.token_for(&DelegatedOperation::PolicyCommandList(commands))
+    }
+
+    fn token_for(&self, operation: &DelegatedOperation<'_>) -> String {
         let mut id = [17; 32];
         id[..8].copy_from_slice(&100u64.to_be_bytes());
         let claims = JwtClaims {
@@ -93,9 +97,7 @@ impl Fixture {
             request: Some(OperationClaim {
                 id: OperationId(id),
                 genesis_id: self.block.genesis_id,
-                digest: DelegatedOperation::PolicyCommandList(commands)
-                    .digest()
-                    .unwrap(),
+                digest: operation.digest().unwrap(),
             }),
         };
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256K","typ":"vera-delegation-v1+jwt"}"#);
@@ -255,3 +257,6 @@ fn an_enclosing_batch_revert_leaves_no_list_effect_or_outcome() {
     assert!(reverted.output.status.is_revert());
     assert_eq!(fixture.state(), before);
 }
+
+#[path = "link_command_tests.rs"]
+mod links;
