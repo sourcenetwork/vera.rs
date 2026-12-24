@@ -507,11 +507,14 @@ verify them without the validator runtime.
 
 ### Upstream migration
 
-For a pre-release 0.3.0 cluster built on `d7c10151`, stop the validators
-together and restart them on the release build with their existing data
-directories. The named SAKE handshake now includes both peers' key hashes.
-Old and new validators cannot connect, even with the same keys. The rolling
-transport-key procedure applies only after every validator has upgraded.
+Start the 0.3.0 preview on fresh directories with every validator on the
+same build. An earlier candidate can have the same storage format but
+different authorization rules. Replaying a previously accepted relationship
+change can then fail. Keep the previous directories intact.
+
+The named SAKE handshake now includes both peers' key hashes. Validators on
+`d7c10151` cannot connect to this build, even with the same keys. The rolling
+transport-key procedure applies only within a compatible deployment.
 
 `vera-node` selects the certificate codec from the certified epoch schedule.
 The wire format carries no extra scheme tag. An unknown epoch cannot select

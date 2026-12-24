@@ -33,10 +33,11 @@ and [candidate measurements](post-quantum-measurements.md).
 
 Use Commonware 2026.12.0 from crates.io in the Vera, DefraDB and Gents
 lockfiles. See the [Commonware migration checklist](post-quantum.md#upstream-migration).
-For the pre-release 0.3.0 upgrade, start a quorum on the previous build,
-stop every validator, then restart the release build on the same directories.
-Check finality, historical proofs and bulletin reads. Test rolling key changes
-separately, with all validators running the release build.
+Start a quorum on fresh directories using the release candidate. Finalize
+writes, stop every validator, then restart the same build on those directories.
+Check finality, historical proofs and bulletin reads. Do not replay an earlier
+candidate's history across a change in authorization rules. Test rolling key
+changes separately, with all validators running the release build.
 
 Dispatch the post-quantum measurements workflow on the selected release ref.
 Record all three jobs: component measurements, the four-validator run and

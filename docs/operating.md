@@ -79,9 +79,9 @@ state ranges, proofs or handshakes with this one. Start deployments on fresh
 state and move the daemon, embedded nodes and every proof-verifying consumer
 to the same revision together.
 
-For the earlier 0.3.0 candidate on `d7c10151`, keep the data directories
-but [restart the entire validator set together](post-quantum.md#upstream-migration).
-The first start rebuilds the block lookup index from retained history.
+Use fresh directories for the preview even if you ran an earlier 0.3.0
+candidate. Keep the old directories intact. [Start all validators on the
+same build](post-quantum.md#upstream-migration).
 
 ### Stage a validator finality key
 
