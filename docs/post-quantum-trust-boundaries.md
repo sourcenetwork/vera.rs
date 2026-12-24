@@ -552,7 +552,7 @@ and [the regression commands](https://github.com/sourcenetwork/vera.rs/blob/ce4e
 
 - All Commonware packages resolve to `2026.12.0` from crates.io. Check each
   consumer lockfile using the [release procedure](release-qualification.md#final-integration-run).
-- The node uses Regolith tag `v0.2.6` from `sourcenetwork/regolith`.
+- The node uses Regolith `0.2.6` from crates.io.
 - Requalify [epoch selection and synchronization](post-quantum.md#upstream-migration)
   after updating Commonware or Vera's epoch orchestration.
 

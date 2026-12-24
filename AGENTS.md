@@ -989,7 +989,7 @@ namespace, admission and key digest, refused as `InvalidProof` otherwise
 
 Vera uses Commonware 2026.12.0 from crates.io. `vera-epoch` owns validator
 DKG orchestration. `vera-node` selects the certificate scheme for each epoch.
-Regolith v0.2.6 is the only allowed Git source.
+Regolith 0.2.6 comes from crates.io. Git dependencies are not allowed.
 Commonware's storage, proof and
 handshake formats differ from Commonware 2026.10, so the daemon and every
 consumer move together on fresh state. A release depends only on a published
