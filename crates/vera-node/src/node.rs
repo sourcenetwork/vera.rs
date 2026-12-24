@@ -2339,6 +2339,23 @@ pub async fn run_node_with_options(
                         })
                 }))
         });
+        if is_backup
+            && term_record.cut_evidence.is_none()
+            && let Some(certificate) = term_record
+                .certificate
+                .as_ref()
+                .and_then(|auth| auth.classical())
+            && let Some(api) = &cut_proofs
+            && let Some(head) = block_index.latest_block()
+            && head.number == certificate.change.cut.height
+            && head.hash == certificate.change.cut.block
+        {
+            let evidence = api.capture_term_evidence(certificate.change.cut).await?;
+            term_record.cut_evidence = Some(Box::new(evidence.clone()));
+            term_record.store(&config.data_dir)?;
+            node_state.set_term_evidence(evidence);
+            node_state.set_term_history(term_record.history_window());
+        }
         let parts = crate::term::Parts {
             evidence: term_evidence,
             cut_proofs,

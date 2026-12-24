@@ -408,6 +408,7 @@ fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a
     let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
     let certificate = certify(takeover_change(&phone));
     let cut = certificate.change.cut.height;
+    let predecessor = certificate.change.cut;
     block_on(phone.take_over(certificate.clone())).unwrap();
     let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
     assert_eq!(await_demotion(&laptop, 1), certificate.clone().into());
@@ -420,6 +421,21 @@ fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a
     await_certified_receipt(&laptop, after);
     assert_eq!(block(&laptop, cut).term, 0);
     assert_eq!(block(&laptop, cut + 1).term, 1);
+    let evidence: vera_permission::TermEvidence = block_on(
+        laptop
+            .rpc()
+            .request("vera_getTermEvidence", vec![serde_json::json!(predecessor)]),
+    )
+    .unwrap();
+    assert_eq!(evidence.revision.height, cut);
+    assert_eq!(
+        evidence
+            .revision
+            .block_hash
+            .parse::<alloy_primitives::B256>()
+            .unwrap(),
+        predecessor.block
+    );
     block_on(laptop.stop()).unwrap();
     block_on(phone.stop()).unwrap();
 }
