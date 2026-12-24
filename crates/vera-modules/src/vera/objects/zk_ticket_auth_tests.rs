@@ -160,7 +160,7 @@ fn payload(commitment: &str) -> ZkTicketAuthPayload {
         circuit_version: 1,
         verifying_key: "bb".into(),
         proving_artifacts_digest: Some("cc".into()),
-        require_acp: false,
+        require_ticket_and_acp: false,
     }
 }
 
@@ -184,9 +184,9 @@ fn retire_request(object_id: &str, expected_revision: u64) -> RetireZkTicketAuth
 }
 
 #[test]
-fn require_acp_defaults_to_false_when_absent_from_already_stored_json() {
-    // Simulates a record written before `require_acp` existed: no such key
-    // in the JSON at all, not even `"require_acp":false`. `#[serde(default)]`
+fn require_ticket_and_acp_defaults_to_false_when_absent_from_already_stored_json() {
+    // Simulates a record written before `require_ticket_and_acp` existed: no such key
+    // in the JSON at all, not even `"require_ticket_and_acp":false`. `#[serde(default)]`
     // is what makes this still deserialize, as `false`, rather than fail on
     // a missing-field error.
     let json = r#"{
@@ -197,16 +197,16 @@ fn require_acp_defaults_to_false_when_absent_from_already_stored_json() {
         "proving_artifacts_digest": null
     }"#;
     let decoded: ZkTicketAuthPayload = serde_json::from_str(json).unwrap();
-    assert!(!decoded.require_acp);
+    assert!(!decoded.require_ticket_and_acp);
 }
 
 #[test]
-fn require_acp_true_round_trips_through_json() {
+fn require_ticket_and_acp_true_round_trips_through_json() {
     let mut value = payload("aa");
-    value.require_acp = true;
+    value.require_ticket_and_acp = true;
     let json = serde_json::to_string(&value).unwrap();
     let decoded: ZkTicketAuthPayload = serde_json::from_str(&json).unwrap();
-    assert!(decoded.require_acp);
+    assert!(decoded.require_ticket_and_acp);
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn set_zk_ticket_auth_allows_policy_delegated_updater() {
 
 #[test]
 fn set_zk_ticket_auth_undeclared_permission_has_no_delegation() {
-    // A policy that registers its objects in ACP (as require_acp's own
+    // A policy that registers its objects in ACP (as require_ticket_and_acp's own
     // secondary-identity check already demands) but never declares
     // update_zk_ticket_auth on its resource type at all: the owner is
     // still unaffected (no schema change needed for that baseline case),
