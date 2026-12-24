@@ -81,6 +81,7 @@ def build(root, destination, source, member):
         'source_path': str(root.resolve()),
     }
     package['validate_notices_lockfile'](hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest())
+    package['validate_notice_inventory']()
     subprocess.run(package['BUILD_COMMAND'], cwd=root, check=True)
     metadata = package['provenance'](root)
     package['validate_notices_lockfile'](metadata['cargo_lock_sha256'])
