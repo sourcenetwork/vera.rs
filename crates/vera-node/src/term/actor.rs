@@ -507,6 +507,15 @@ where
                     "ancestry request left unanswered"
                 ),
             },
+            Some(Message::CutQuery { cut }) => {
+                if !self.backup
+                    && self.record.change().is_some_and(|change| change.cut == cut)
+                    && let Some(evidence) = self.record.cut_evidence.clone()
+                {
+                    Message::CutProof { evidence }.send(&mut self.sender, &peer);
+                }
+            }
+            Some(Message::CutProof { .. }) => {}
             Some(Message::Active(announcement)) => self.heed(peer, &announcement),
             Some(Message::HolderHeadQuery { .. } | Message::Blocks { .. }) | None => {}
         }
@@ -906,20 +915,15 @@ where
                         });
                     }
                     self.hold.hold();
-                    let evidence = match (&self.cut_proofs, certificate.classical()) {
-                        (Some(api), Some(_)) if self.head() == change.cut => api
-                            .capture_term_evidence(change.cut)
-                            .await
-                            .ok()
-                            .map(Box::new),
-                        _ => None,
-                    };
-                    self.store(certificate, evidence)?;
-                } else if self.record.cut_evidence.is_none()
-                    && certificate.classical().is_some()
-                    && self.head() == change.cut
-                    && let Some(api) = &self.cut_proofs
-                    && let Ok(evidence) = api.capture_term_evidence(change.cut).await
+                    self.store(certificate, None)?;
+                }
+                if self.record.cut_evidence.is_none()
+                    && self
+                        .record
+                        .certificate
+                        .as_ref()
+                        .is_some_and(|auth| auth.classical().is_some())
+                    && let Some(evidence) = self.follow_evidence(&change).await
                 {
                     // learn() stored the certificate without its cut. Calling
                     // under() again would discard the saved rewind point.
@@ -928,6 +932,7 @@ where
                     record.store(&self.data_dir)?;
                     self.record = record;
                     self.status.set_term_evidence(evidence);
+                    self.status.set_term_history(self.record.history_window());
                 }
                 self.locate(&change).await
             }

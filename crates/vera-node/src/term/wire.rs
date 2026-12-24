@@ -41,6 +41,13 @@ pub(crate) enum Message {
     Query(Status),
     /// Where the sender stands.
     Status(Status),
+    CutQuery {
+        cut: TermCut,
+    },
+    #[serde(skip_deserializing)]
+    CutProof {
+        evidence: Box<vera_permission::TermEvidence>,
+    },
     /// Ask the active device to identify its currently finalized head.
     HolderHeadQuery {
         challenge: B256,
@@ -183,6 +190,7 @@ impl Message {
 
     pub(super) fn frames(&self) -> Option<crate::evidence_frames::Frames> {
         let maximum = match self {
+            Self::CutProof { .. } => MAX_BYTES,
             #[cfg(feature = "post-quantum")]
             Self::Query(status) | Self::Status(status)
                 if matches!(
@@ -202,6 +210,37 @@ impl Message {
             payload.starts_with(br#"{"kind":"query","#)
                 || payload.starts_with(br#"{"kind":"status","#)
         })
+    }
+
+    pub(super) fn accepts_reply(&self, frame: &[u8]) -> bool {
+        if matches!(self, Self::CutQuery { .. }) {
+            return crate::evidence_frames::first_payload(frame)
+                .is_none_or(|payload| payload.starts_with(br#"{"kind":"cut_proof","#));
+        }
+        Self::accepts_fragment(frame)
+    }
+
+    pub(super) fn decode_reply(&self, bytes: &[u8]) -> Option<Self> {
+        if !matches!(self, Self::CutQuery { .. }) {
+            return Self::decode(bytes);
+        }
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            CutProof,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Reply {
+            #[serde(rename = "kind")]
+            _kind: Kind,
+            evidence: Box<vera_permission::TermEvidence>,
+        }
+        let Reply { evidence, .. } = serde_json::from_slice(bytes).ok()?;
+        Some(Self::CutProof { evidence })
     }
 
     pub(super) fn send(

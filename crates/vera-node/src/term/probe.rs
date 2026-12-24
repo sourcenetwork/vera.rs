@@ -263,23 +263,23 @@ impl Session {
         question: &Message,
         expected: impl Fn(Message) -> Option<T>,
     ) -> Option<T> {
-        let question = question.frames()?;
+        let frames = question.frames()?;
         let mut retry = tokio::time::interval(RETRY);
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(self.deadline) => return None,
                 _ = retry.tick() => {
-                    question.send(&mut self.sender, &self.peer, true);
+                    frames.send(&mut self.sender, &self.peer, true);
                 }
                 heard = self.receiver.recv() => {
                     let (peer, bytes) = heard.ok()?;
-                    if peer != self.peer || !Message::accepts_fragment(bytes.as_ref()) {
+                    if peer != self.peer || !question.accepts_reply(bytes.as_ref()) {
                         continue;
                     }
                     // A probe authenticates a device, not its status as the followed holder.
                     if let Some(bytes) = self.evidence.receive(&peer, bytes, false, tokio::time::Instant::now())
-                        && let Some(answer) = Message::decode(bytes.as_ref()).and_then(&expected)
+                        && let Some(answer) = question.decode_reply(bytes.as_ref()).and_then(&expected)
                     {
                         return Some(answer);
                     }

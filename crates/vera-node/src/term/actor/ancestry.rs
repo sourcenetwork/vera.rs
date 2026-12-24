@@ -157,6 +157,68 @@ where
     S: Sender<Name = PublicKey>,
     R: Receiver<Name = PublicKey>,
 {
+    pub(super) async fn follow_evidence(
+        &self,
+        change: &TermChange,
+    ) -> Option<vera_permission::TermEvidence> {
+        let api = self.cut_proofs.as_ref()?;
+        let cut = change.cut;
+        if self.head() == cut {
+            return api.capture_term_evidence(cut).await.ok();
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        return None;
+        #[cfg(feature = "post-quantum")]
+        {
+            use vera_domain::{FinalityTrust, ModuleId};
+            use vera_modules::vera::{administration, devices};
+            use vera_permission::RECORD_PROOF_BYTES;
+
+            let holder = self
+                .switching
+                .as_ref()?
+                .devices
+                .iter()
+                .find(|device| device_id(&device.key) == change.holder)?;
+            let probe = self.probe.as_ref()?.prepare().await.ok()?;
+            let evidence = probe
+                .exchange(
+                    self.context.child("term_cut"),
+                    holder,
+                    &Message::CutQuery { cut },
+                    |message| match message {
+                        Message::CutProof { evidence } => Some(evidence),
+                        _ => None,
+                    },
+                )
+                .await?;
+            let block = self.finality.finalized_block(&evidence.revision).ok()?;
+            if block.height != cut.height || block.id().0 != cut.block || block.term >= change.term
+            {
+                return None;
+            }
+            evidence
+                .policy
+                .verify(
+                    block.module_state_root,
+                    ModuleId::Vera,
+                    administration::STATE_KEY,
+                    RECORD_PROOF_BYTES,
+                )
+                .ok()?;
+            evidence
+                .devices
+                .verify(
+                    block.module_state_root,
+                    ModuleId::Vera,
+                    devices::DEVICE_RECORDS_PREFIX,
+                    RECORD_PROOF_BYTES,
+                )
+                .ok()?;
+            Some(*evidence)
+        }
+    }
+
     /// The identifier of this device's finalized block at `height`, or
     /// `None` when history holds no block there.
     fn held_block(&self, height: u64) -> Result<Option<B256>, UnreadBlock> {

@@ -421,13 +421,19 @@ fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a
     await_certified_receipt(&laptop, after);
     assert_eq!(block(&laptop, cut).term, 0);
     assert_eq!(block(&laptop, cut + 1).term, 1);
+    assert_cut_evidence(&laptop, predecessor);
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
+fn assert_cut_evidence(laptop: &EmbeddedNode, predecessor: vera_domain::TermCut) {
     let evidence: vera_permission::TermEvidence = block_on(
         laptop
             .rpc()
             .request("vera_getTermEvidence", vec![serde_json::json!(predecessor)]),
     )
     .unwrap();
-    assert_eq!(evidence.revision.height, cut);
+    assert_eq!(evidence.revision.height, predecessor.height);
     assert_eq!(
         evidence
             .revision
@@ -436,8 +442,6 @@ fn a_device_replaced_while_it_was_down_follows_before_the_new_holder_finalizes_a
             .unwrap(),
         predecessor.block
     );
-    block_on(laptop.stop()).unwrap();
-    block_on(phone.stop()).unwrap();
 }
 
 #[test]
@@ -472,6 +476,7 @@ fn a_device_replaced_while_it_was_down_rewinds_above_the_cut_and_follows() {
     let certificate = certify(takeover_change(&phone));
     let cut = certificate.change.cut.height;
     assert!(cut < laptop_head);
+    let predecessor = certificate.change.cut;
     block_on(phone.take_over(certificate.clone())).unwrap();
     let other = BlsSigner::new(78u64.into(), chain_id).unwrap();
     let after = finalize_a_write(&phone, &other);
@@ -508,6 +513,7 @@ fn a_device_replaced_while_it_was_down_rewinds_above_the_cut_and_follows() {
     assert_eq!(block(&laptop, cut + 1).term, 1);
     assert_eq!(block(&laptop, cut).term, 0);
     assert!(reached > cut);
+    assert_cut_evidence(&laptop, predecessor);
 
     // The report outlives a restart until the host acknowledges it. The host
     // sends the request again, and the active device finalizes it in the new term.
