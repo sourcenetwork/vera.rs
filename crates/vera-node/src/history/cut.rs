@@ -142,7 +142,7 @@ impl FinalizedHistory {
         ] {
             batch.delete_range(key(prefix, next).as_slice(), &[prefix + 1]);
         }
-        batch.delete_range([BLOCK_HASH], [SUBMISSION_HASH + 1]);
+        batch.delete_range([BLOCK_DIGEST], [SUBMISSION_HASH + 1]);
         batch.delete(QUERY_HEAD);
         // An import interrupted above the cut staged records of the voided
         // blocks; the next start selects a block of the term to import from.

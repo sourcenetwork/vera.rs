@@ -76,7 +76,8 @@ fn term_and_fork_history_is_read_in_pages_past_the_complete_prefix_budget() {
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
             let deployment = B256::repeat_byte(0x42);
-            let set = init(&context).await;
+            let writer = init(&context).await;
+            let set = writer.readers();
             let mut changes: ModuleChanges = Default::default();
             let mut records: Vec<_> = (1..=TERMS)
                 .map(|number| term(deployment, number))
@@ -84,9 +85,9 @@ fn term_and_fork_history_is_read_in_pages_past_the_complete_prefix_budget() {
                 .collect();
             records.sort();
             changes[ModuleId::Vera.index()] = records;
-            let root = apply(&set, changes).await;
+            let (_owner, root) = apply(writer, changes).await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let databases = [&*a, &*b, &*h, &*n];
 
             // One complete-prefix proof cannot hold either history.

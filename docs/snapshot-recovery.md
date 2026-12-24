@@ -180,11 +180,9 @@ verify revision certificates and permission evidence independently.
 
 ## Commonware integration
 
-Commonware packages select a temporary fork revision of Commonware's
-post-quantum stack ([pin](post-quantum.md#commonware-pin)). It includes the
-upstream [epoch-boundary recovery change](https://github.com/commonwarexyz/monorepo/pull/5328)
-and serves an epoch boundary from marshal's archive when the state-sync plan
-never reached it.
+Vera uses [Commonware 2026.12.0](post-quantum.md#commonware-pin) from crates.io.
+`vera-epoch` coordinates recovery and serves a boundary from marshal's
+archive when the state-sync plan never reached it.
 The updated integration still requires Vera's focused DKG and snapshot-recovery
 qualification; inclusion upstream alone does not establish the behavior of this
 Vera release candidate.
@@ -224,7 +222,7 @@ to the DKG probe on restart.
 The upstream CPU baseline requires AVX2, BMI2 and ADX on x86-64, or NEON
 on AArch64. Deployment hosts must meet this baseline.
 
-Peer transport uses Commonware CUPS V1 with SAKE V1 authentication and
+Peer transport uses Commonware CUPS V1 with SAKE V2 authentication and
 ChaCha20-Poly1305. Validator and bootstrap binaries must use the same pinned
 Commonware build; mixed-version operation with the previous transport has not
 been qualified. Coordinate the validator upgrade and retain backups before opening
@@ -321,7 +319,11 @@ at a randomized phase. The example is not a qualified deployment sizing target.
 These settings do not touch execution and certificate history, which the separate
 history store keeps in full unless `history_retention` is set (an embedded node
 sets it by default); see
-[retention and the floor](history-storage.md#retention-and-the-floor). Pruning waits for durable state and completed application callbacks. A node that
+[retention and the floor](history-storage.md#retention-and-the-floor). Pruning waits for durable state and completed application callbacks.
+When marshal no longer holds a requested block, a validator can serve a
+retained parent by digest or a directly certified block by height from published
+history. The receiving marshal verifies both as usual. This does not apply to
+home devices, whose active term can change. A node that
 falls behind the consensus archive window may need authenticated snapshot catch-up;
 size the window for expected downtime and observed revision rate. Increasing a
 limit later does not restore deleted journals. This does not bound total disk or

@@ -97,7 +97,8 @@ impl VeraApiImpl {
                         &databases.2,
                         &databases.3,
                     ])
-                    .await;
+                    .await
+                    .map_err(|_| retryable("state database closed"))?;
                     let Some(selected) = index.latest_block() else {
                         continue;
                     };

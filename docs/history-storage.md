@@ -361,6 +361,11 @@ parent again.
 
 ## Recovery of recent execution indexes
 
+Block-ID queries and validator backfill use one mapping from consensus digest
+to height. A query derives the digest from the requested block ID and checks
+the full ID on read. On the first start with an older block-ID index, recovery
+rebuilds the mappings from retained records before publishing the index head.
+
 Startup rebuilds the resident caches from the most recent 1,024 revisions: it
 constructs their transaction indexes, reads their certificates and restores
 epoch material. A certificate missing from the store is requested from marshal

@@ -982,7 +982,10 @@ async fn recover_mldsa65_snapshot(
     for index in 0..VALIDATORS {
         cluster.restart_node(index).unwrap();
     }
-    cluster.wait_ready(deadline).await.unwrap();
+    cluster
+        .wait_ready(vera_e2e::quorum_restart_deadline())
+        .await
+        .unwrap();
     let successor_roster_frozen_at = boundary - epoch_length;
     cluster
         .observe(Duration::from_millis(50))
@@ -2367,7 +2370,7 @@ async fn cold_validator_uses_certified_hybrid_transport() {
         cluster.restart_node(index).unwrap();
     }
     cluster
-        .wait_ready(deadline + Duration::from_secs(30))
+        .wait_ready(vera_e2e::quorum_restart_deadline())
         .await
         .unwrap();
     let upgraded = VeraClient::new(cluster.node(0).rpc_url());

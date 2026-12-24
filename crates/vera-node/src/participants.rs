@@ -9,9 +9,9 @@ use commonware_consensus::{
     types::{Epoch, Height},
 };
 use commonware_cryptography::ed25519;
-use commonware_glue::dkg::ParticipantsProvider;
 use commonware_utils::{ordered::Set, sequence::Unit};
 use vera_domain::PublicKey;
+use vera_epoch::dkg::ParticipantsProvider;
 use vera_executor::SharedModuleState;
 
 /// Derive a validator's registry address from its ed25519 consensus key.

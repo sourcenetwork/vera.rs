@@ -16,7 +16,7 @@ const SHORT: Duration = Duration::from_millis(200);
 struct CountingApp(Arc<AtomicUsize>);
 
 impl Application<Context> for CountingApp {
-    type SigningScheme = vera_app::ConsensusScheme;
+    type Verifier = vera_app::ConsensusScheme;
     type Context = ConsensusContext;
     type Block = Block;
     type Input = ();

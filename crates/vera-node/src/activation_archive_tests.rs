@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use commonware_codec::{Copying, Decode as _, DecodeExt as _, Encode as _};
 use commonware_consensus::{
-    simplex::types::{Finalization, Finalize, Proposal},
+    simplex::types::{Finalization, Finalize, Proposal, Subject, verify_certificates},
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{
@@ -43,7 +43,7 @@ fn assert_mixed_application<A>()
 where
     A: commonware_glue::stateful::Application<
             vera_backend::Ctx,
-            SigningScheme = Mixed,
+            Verifier = Mixed,
             Block = vera_domain::Block,
         >,
 {
@@ -213,13 +213,24 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
                 Some(borsh::to_vec(&transport_successor).unwrap()),
             ),
         ];
-        set.apply(
-            native::prepare(set.new_batches().await, [vec![], vec![], changes, vec![]])
+        let readers = set.readers();
+        let _set = set
+            .apply(
+                native::prepare(
+                    native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                    [vec![], vec![], changes, vec![]],
+                )
                 .await
                 .unwrap(),
+            )
+            .await;
+        let (a, b, h, n) = futures::try_join!(
+            readers.0.read(),
+            readers.1.read(),
+            readers.2.read(),
+            readers.3.read()
         )
-        .await;
-        let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+        .unwrap();
         let roots = [a.root().0, b.root().0, h.root().0, n.root().0];
         let root = vera_modules::module_state::combine_module_roots(&roots);
         let initial =
@@ -373,6 +384,32 @@ fn activation_checkpoint_selects_certificate_codec_before_archive_reopen() {
         &provider().scoped(successor_epoch).unwrap(),
         &Sequential
     ));
+    let previous_mixed = MixedFinality::decode_cfg(previous_bytes.clone(), &codec).unwrap();
+    let batch = [
+        &current_mixed,
+        &previous_mixed,
+        &successor_mixed,
+        &current_mixed,
+    ]
+    .map(|item| {
+        (
+            Subject::Finalize {
+                proposal: &item.proposal,
+            },
+            &item.certificate,
+        )
+    });
+    for (epoch, expected) in [
+        (activation, [true, false, false, true]),
+        (Epoch::new(3), [false, true, false, false]),
+        (successor_epoch, [false, false, true, false]),
+    ] {
+        let verifier = provider().scoped(epoch).unwrap();
+        assert_eq!(
+            verify_certificates(&mut TestRng::new(44), &verifier, &batch, &Sequential),
+            expected
+        );
+    }
     let home = tempfile::tempdir().unwrap();
     let runtime = || tokio::Runner::new(tokio::Config::new().with_storage_directory(home.path()));
     let cache = || CacheRef::new(NZU16!(4084), NZUsize!(64));

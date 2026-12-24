@@ -13,7 +13,7 @@ use vera_domain::{Block, ConsensusContext};
 struct RecordingApp(Arc<AtomicUsize>);
 
 impl Application<Context> for RecordingApp {
-    type SigningScheme = vera_app::ConsensusScheme;
+    type Verifier = vera_app::ConsensusScheme;
     type Context = ConsensusContext;
     type Block = Block;
     type Input = ();
@@ -124,7 +124,7 @@ const STAGED: u64 = 5;
 struct SlowApp(std::time::Duration);
 
 impl Application<Context> for SlowApp {
-    type SigningScheme = vera_app::ConsensusScheme;
+    type Verifier = vera_app::ConsensusScheme;
     type Context = ConsensusContext;
     type Block = Block;
     type Input = ();

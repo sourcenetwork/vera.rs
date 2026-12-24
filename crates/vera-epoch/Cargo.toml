@@ -1,0 +1,51 @@
+[package]
+publish = false
+name = "vera-epoch"
+description = "Validator bootstrap, resharing and epoch recovery for Vera"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+arbitrary = ["vera-domain/arbitrary", "dep:arbitrary", "commonware-math/arbitrary", "commonware-p2p/arbitrary"]
+
+[dependencies]
+vera-domain.workspace = true
+arbitrary = { version = "1", optional = true, features = ["derive"] }
+bytes.workspace = true
+commonware-actor.workspace = true
+commonware-broadcast.workspace = true
+commonware-codec.workspace = true
+commonware-consensus.workspace = true
+commonware-cryptography.workspace = true
+commonware-macros.workspace = true
+commonware-math.workspace = true
+commonware-p2p.workspace = true
+commonware-parallel.workspace = true
+commonware-runtime.workspace = true
+commonware-storage.workspace = true
+commonware-utils.workspace = true
+derive_more = { version = "2", default-features = false, features = ["debug"] }
+futures.workspace = true
+rand_core = "0.10"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+commonware-coding = "=2026.12.0"
+commonware-glue = { workspace = true, features = ["test-utils"] }
+tracing-subscriber.workspace = true
+commonware-conformance = "=2026.12.0"
+commonware-stream.workspace = true
+commonware-consensus = { workspace = true, features = ["mocks"] }
+commonware-cryptography = { workspace = true, features = ["mocks"] }
+commonware-formatting = "=2026.12.0"
+commonware-p2p = { workspace = true, features = ["mocks"] }
+commonware-runtime = { workspace = true, features = ["test-utils"] }
+rand.workspace = true
+rstest = "0.26"

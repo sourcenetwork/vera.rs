@@ -36,10 +36,11 @@ fn provisioned(
 type Session<T> = TransportSession<T>;
 type DialSender = <Wire as Upgrader>::Sender<mocks::Stream, mocks::Sink>;
 type DialReceiver = <Wire as Upgrader>::Receiver<mocks::Stream, mocks::Sink>;
-type Dialed = Result<(Session<DialSender>, Session<DialReceiver>), HandshakeError>;
+type Dialed = Result<(PeerSuite, Session<DialSender>, Session<DialReceiver>), HandshakeError>;
 type Listened = Result<
     (
         PublicKey,
+        PeerSuite,
         PeerSuite,
         Session<DialSender>,
         Session<DialReceiver>,
@@ -66,6 +67,7 @@ async fn connect(
             64,
             listener.name(),
             suite,
+            None,
             dial_stream,
             dial_sink,
         ),
@@ -74,14 +76,62 @@ async fn connect(
             &namespace,
             64,
             |name| async move {
-                (name == expected)
-                    .then(|| NonEmptyVec::try_from(accepted).ok())
-                    .flatten()
+                Admission::new(if name == expected {
+                    accepted.into_iter().map(|suite| (suite, None)).collect()
+                } else {
+                    Vec::new()
+                })
             },
             listen_stream,
             listen_sink,
         ),
     )
+}
+
+#[test]
+fn genesis_uses_the_certified_suite_before_the_first_peer_set() {
+    let scope = TransportScope::Bootstrap(B256::repeat_byte(7));
+    let local = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(1), scope);
+    let peer = ValidatorUpgrader::new(ed25519::PrivateKey::from_seed(2), scope);
+    let address = ([127, 0, 0, 1], 31001).into();
+    let peers = [(local.name(), address), (peer.name(), address)];
+    let expected = |suite| vec![(peer.name(), Ingress::Socket(address), suite)];
+    assert_eq!(local.bootstrappers(&peers), expected(PeerSuite::Classical));
+    let (home, own) = provisioned(&local, [11; 32]);
+    let (_other, remote) = provisioned(&peer, [12; 32]);
+    let hybrid = PeerSuite::hybrid(remote.1.clone());
+    local
+        .install_directory(home.path(), scope, 0, BTreeMap::from([own, remote]))
+        .unwrap();
+    assert_eq!(local.bootstrappers(&peers), expected(hybrid));
+}
+
+#[test]
+fn the_suites_of_one_peer_differ_by_scheme_and_key() {
+    let ([first, second], _homes, keys) = hybrid_pair();
+    let credentials = first.credentials.read();
+    let wire = |suite| credentials.suite(&second.name(), &suite).unwrap();
+    assert_eq!(wire(PeerSuite::Classical), wire(PeerSuite::Classical));
+    let a = wire(PeerSuite::hybrid(keys[0].clone()));
+    let b = wire(PeerSuite::hybrid(keys[1].clone()));
+    assert_ne!(wire(PeerSuite::Classical), a);
+    assert_ne!(a, b);
+    assert!(
+        credentials
+            .local(
+                &PeerSuite::hybrid(keys[1].clone()),
+                Some(&PeerSuite::Classical)
+            )
+            .is_none()
+    );
+    assert!(
+        credentials
+            .local(
+                &PeerSuite::hybrid(keys[1].clone()),
+                Some(&PeerSuite::hybrid(keys[1].clone()))
+            )
+            .is_none()
+    );
 }
 
 /// Two validators whose directory of epoch 1 names both.
@@ -103,6 +153,56 @@ fn hybrid_pair() -> (
         .install_directory(second_home.path(), SCOPE, 1, directory)
         .unwrap();
     ([first, second], [first_home, second_home], keys)
+}
+
+#[tokio::test]
+async fn bootstrap_cutoff_retires_only_expired_links_and_rejects_late_handshakes() {
+    let ([local, remote], _homes, keys) = hybrid_pair();
+    let peer = remote.name();
+    let hybrid = PeerSuite::hybrid(keys[1].clone());
+    local.bootstrappers(&[(peer.clone(), ([127, 0, 0, 1], 31001).into())]);
+    let peers = TrackedPeers::new(Set::from_iter_dedup([peer.clone()]), Set::default());
+    let grace = [0, 1].map(|epoch| (epoch, peers.clone(), local.suites(epoch, &peers, &[])));
+    local.retain_sessions(&grace);
+
+    let pending = local.lease(&peer, &PeerSuite::Classical).unwrap();
+    let old = pending
+        .clone()
+        .opened(&local.sessions, peer.clone(), PeerSuite::Classical)
+        .unwrap();
+    let mut idle = old.session(PendingRead).unwrap();
+    let receive = idle.recv();
+    tokio::pin!(receive);
+    assert!(futures::poll!(receive.as_mut()).is_pending());
+    let new = local
+        .lease(&peer, &hybrid)
+        .unwrap()
+        .opened(&local.sessions, peer.clone(), hybrid.clone())
+        .unwrap();
+
+    local.retain_sessions(&grace[1..]);
+    assert!(matches!(
+        futures::poll!(receive.as_mut()),
+        std::task::Poll::Ready(Err(SessionError::Retired))
+    ));
+    assert!(matches!(
+        pending.opened(&local.sessions, peer.clone(), PeerSuite::Classical),
+        Err(HandshakeError::Retired)
+    ));
+    assert!(!new.is_retired());
+    assert_eq!(local.open_sessions().get(&peer), Some(&hybrid));
+
+    local.retain_sessions(&grace);
+    local.retain_sessions(&[]);
+    assert!(!new.is_retired());
+    assert!(matches!(
+        local.lease(&peer, &PeerSuite::Classical).unwrap().opened(
+            &local.sessions,
+            peer,
+            PeerSuite::Classical
+        ),
+        Err(HandshakeError::Retired)
+    ));
 }
 
 #[tokio::test]
@@ -223,8 +323,8 @@ fn a_listener_accepts_each_suite_a_tracked_set_registers_and_refuses_a_downgrade
             vec![hybrid.clone(), PeerSuite::Classical],
         )
         .await;
-        let (mut sender, _) = dial.unwrap();
-        let (_, suite, _, mut receiver) = listen.unwrap();
+        let (_, mut sender, _) = dial.unwrap();
+        let (_, suite, _, _, mut receiver) = listen.unwrap();
         assert_eq!(suite, hybrid);
         sender.send(b"hybrid".as_slice()).await.unwrap();
         assert_eq!(receiver.recv().await.unwrap().coalesce(), b"hybrid");
@@ -359,8 +459,8 @@ fn finalized_device_removal_retires_only_its_authenticated_sessions() {
             vec![device_suite.clone()],
         )
         .await;
-        let (mut device_sender, _) = dial.unwrap();
-        let (_, _, _, mut device_receiver) = listen.unwrap();
+        let (_, mut device_sender, _) = dial.unwrap();
+        let (_, _, _, _, mut device_receiver) = listen.unwrap();
         let (dial, listen) = connect(
             &context.child("validator"),
             &peer,
@@ -369,8 +469,8 @@ fn finalized_device_removal_retires_only_its_authenticated_sessions() {
             vec![PeerSuite::hybrid(peer_key)],
         )
         .await;
-        let (mut validator_sender, _) = dial.unwrap();
-        let (_, _, _, mut validator_receiver) = listen.unwrap();
+        let (_, mut validator_sender, _) = dial.unwrap();
+        let (_, _, _, _, mut validator_receiver) = listen.unwrap();
 
         device_sender
             .send(b"before removal".as_slice())
@@ -427,6 +527,7 @@ async fn connect_across(
             64,
             listener.name(),
             suite,
+            None,
             dial_stream,
             dial_sink,
         ),
@@ -435,9 +536,11 @@ async fn connect_across(
             &listen_namespace,
             64,
             |name| async move {
-                (name == expected)
-                    .then(|| NonEmptyVec::try_from(accepted).ok())
-                    .flatten()
+                Admission::new(if name == expected {
+                    accepted.into_iter().map(|suite| (suite, None)).collect()
+                } else {
+                    Vec::new()
+                })
             },
             listen_stream,
             listen_sink,

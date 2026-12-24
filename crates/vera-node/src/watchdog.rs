@@ -34,7 +34,11 @@ pub(crate) fn tripped(
 ///
 /// `validators` is the configured validator count, this node included.
 pub(crate) fn peers_for_quorum(validators: usize) -> u64 {
-    u64::from(N3f1::quorum(validators.max(1))).saturating_sub(1)
+    let count = std::num::NonZeroU32::new(
+        u32::try_from(validators.max(1)).expect("bounded validator count"),
+    )
+    .unwrap();
+    u64::from(N3f1::quorum(count)).saturating_sub(1)
 }
 
 /// Run the watchdog until it trips.

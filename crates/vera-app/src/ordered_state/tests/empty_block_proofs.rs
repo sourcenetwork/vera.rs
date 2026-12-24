@@ -31,8 +31,8 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let reader = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
 
                     // Height 1-2: create policy, register object, grant reader.
-                    apply(
-                        &source,
+                    let source = apply(
+                        source,
                         1,
                         signed(
                             &owner,
@@ -53,8 +53,8 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                         .query_policy_ids()
                         .unwrap()
                         .remove(0);
-                    apply(
-                        &source,
+                    let source = apply(
+                        source,
                         2,
                         signed(
                             &owner,
@@ -84,20 +84,17 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let b2 = checkpoint::block(&source, 2).await;
 
                     // Height 3: empty block preserves height 2's module_state_root and targets.
-                    let o3 = apply_empty(&source, 3).await;
+                    let (source, o3) = apply_empty(source, 3).await;
                     assert_eq!(o3.module_state_root, b2.module_state_root);
                     let b3 = checkpoint::block(&source, 3).await;
                     assert_eq!(b3.module_state_root, b2.module_state_root);
                     assert_eq!(b3.native_targets, b2.native_targets);
 
                     // Checkpoint + SyncProof at height 3 (with bulletin & vera untouched at 0..1).
-                    let db = &source.databases;
-                    let proof = native::SyncProof::capture(
-                        &(db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone()),
-                        b3.module_state_root,
-                    )
-                    .await
-                    .unwrap();
+                    let db = source.native_databases();
+                    let proof = native::SyncProof::capture(&db, b3.module_state_root)
+                        .await
+                        .unwrap();
                     let proof = native::SyncProof::decode(proof.encode()).unwrap();
                     let (light2, trusted) = checkpoint::certify(&b2, 42);
                     let (light3, _) = checkpoint::certify(&b3, 42);
@@ -105,6 +102,7 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
 
                     // Live StateSync following an empty tip update (height 2 -> 3) with identical targets.
                     let h2_target = source.committed_targets().await;
+                    let (source, snapshots) = sources(source).await;
                     let (mut tip_tx, tip_rx) = ring::channel(NZUsize!(4));
                     tip_tx
                         .send(TipUpdate::new(anchor(3), h2_target.clone()))
@@ -114,7 +112,7 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let (synced, reached) = OrderedState::sync(
                         context.child("synced_empty_tip"),
                         config(&context, "synced_empty_tip", VeraExecutor::new(DEPLOYMENT)),
-                        sources(&source),
+                        snapshots.clone(),
                         anchor(2),
                         h2_target.clone(),
                         tip_rx,
@@ -133,7 +131,7 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let (replica, reached) = OrderedState::sync_checkpoint(
                         context.child("replica"),
                         config(&context, "replica", VeraExecutor::new(DEPLOYMENT)),
-                        sources(&source),
+                        snapshots,
                         cp,
                         SyncEngineConfig {
                             fetch_batch_size: NZU64!(64),
@@ -154,17 +152,14 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let index = Arc::new(BlockIndex::new());
                     index_block(&index, &b2);
                     index_block(&index, &b3);
-                    let rdb = &replica.databases;
+                    let rdb = replica.native_databases();
                     let (server, _local) = RpcServer::with_state_provider(
                         NodeState::new(DEPLOYMENT, 0, 4),
                         "127.0.0.1:0".parse().unwrap(),
                         vera_jsonrpc::NoopStateProvider,
                     )
                     .with_vera_index_and_modules(index, replica.executor.modules().clone())
-                    .with_vera_native_modules(
-                        (rdb.0.clone(), rdb.1.clone(), rdb.2.clone(), rdb.3.clone()),
-                        replica.executor.modules().clone(),
-                    )
+                    .with_vera_native_modules(rdb, replica.executor.modules().clone())
                     .with_vera_light_block_lookup(Arc::new(move |height| {
                         lookup
                             .read()
@@ -239,7 +234,7 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                     let h4_tx = policy(&owner, "after-empty");
                     let (s4, o4) = source
                         .execute(
-                            source.new_batches().await,
+                            OrderedState::new_batches(&source.readers()).await.unwrap(),
                             &block(4),
                             std::slice::from_ref(&h4_tx),
                         )
@@ -247,8 +242,7 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
                         .unwrap();
                     assert!(o4.receipts[0].success());
                     assert_ne!(o4.module_state_root, h3_root);
-                    source.apply(s4).await;
-                    assert!(source.finalize().await.durable().await);
+                    drop(durable(source.apply(s4).await).await);
 
                     (h3_target, h3_root, h3_stores, h4_tx, o4.module_state_root)
                 })
@@ -278,13 +272,18 @@ fn certified_proofs_sync_and_recovery_work_across_empty_blocks() {
             assert_eq!(combined, h3_root);
 
             let (replayed, replay_outcome) = recovered
-                .execute(recovered.new_batches().await, &block(4), &[h4_tx])
+                .execute(
+                    OrderedState::new_batches(&recovered.readers())
+                        .await
+                        .unwrap(),
+                    &block(4),
+                    &[h4_tx],
+                )
                 .await
                 .unwrap();
             assert!(replay_outcome.receipts[0].success());
             assert_eq!(replay_outcome.module_state_root, h4_root);
-            recovered.apply(replayed).await;
-            assert!(recovered.finalize().await.durable().await);
+            drop(durable(recovered.apply(replayed).await).await);
         })
     });
 }

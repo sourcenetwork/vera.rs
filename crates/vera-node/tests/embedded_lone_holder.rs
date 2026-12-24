@@ -10,12 +10,12 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use commonware_glue::dkg::types::{EpochInfo, Payload};
 use devices::{block, certify, pair, takeover_change};
 use short_epochs::{BLOCKS_PER_EPOCH, height};
 use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::BlsSigner;
 use vera_domain::{DkgVariant, PublicKey};
+use vera_epoch::dkg::types::{EpochInfo, Payload};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloPacing};
 
 /// Wait until `node` has finalized block `target`. The holder is alone, so

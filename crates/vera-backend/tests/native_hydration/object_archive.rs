@@ -101,12 +101,14 @@ fn clean_once(modules: &mut ModuleState, height: u64) {
         .unwrap();
 }
 
-async fn persist(set: &NativeStateSet, before: &ModuleState, after: &ModuleState) {
-    let sealed = native::prepare(set.new_batches().await, after.diff_from(before))
+async fn persist(set: NativeStateSet, before: &ModuleState, after: &ModuleState) -> NativeStateSet {
+    let batches = NativeStateSet::new_batches(&set.readers()).await.unwrap();
+    let sealed = native::prepare(batches, after.diff_from(before))
         .await
         .unwrap();
-    set.apply(sealed).await;
-    assert!(set.finalize().await.durable().await);
+    let (set, _, barrier) = set.apply(sealed).await.finalize().await;
+    assert!(barrier.durable().await);
+    set
 }
 
 #[test]
@@ -166,7 +168,7 @@ fn object_incarnation_cleanup_survives_native_reopen_without_reviving_grants() {
                     assert!(can_read(&modules, &policy, reader(1)));
                 }
             }
-            persist(&set, &ModuleState::default(), &modules).await;
+            let set = persist(set, &ModuleState::default(), &modules).await;
             let before = modules.clone();
             let archived = modules
                 .acp
@@ -200,7 +202,7 @@ fn object_incarnation_cleanup_survives_native_reopen_without_reviving_grants() {
             else {
                 panic!("expected current grant")
             };
-            persist(&set, &before, &modules).await;
+            let set = persist(set, &before, &modules).await;
             let before = modules.clone();
             clean_once(&mut modules, 1);
             let remaining = old_remaining(&modules, &old_keys);
@@ -233,16 +235,16 @@ fn object_incarnation_cleanup_survives_native_reopen_without_reviving_grants() {
                     .next()
                     .is_some()
             );
-            persist(&set, &before, &modules).await;
+            let set = persist(set, &before, &modules).await;
             (expected, set.committed_targets().await, root(&set).await)
         });
 
     // A fresh runtime reopens the journals and reconstructs the complete module maps.
     tokio::Runner::new(config).start(|context| async move {
-        let set = open(&context).await;
+        let mut set = open(&context).await;
         assert_eq!(set.committed_targets().await, target);
         assert_eq!(root(&set).await, committed_root);
-        let mut modules = native::load_modules(&set).await.unwrap();
+        let mut modules = native::load_modules(&set.readers()).await.unwrap();
         assert_eq!(modules.serialize_stores(), expected.stores);
         assert_current(&modules, &expected);
         assert!(old_remaining(&modules, &expected.old_keys) > CLEANUP_ITEMS_PER_BLOCK);
@@ -254,8 +256,8 @@ fn object_incarnation_cleanup_survives_native_reopen_without_reviving_grants() {
             assert!(after <= remaining);
             assert!(remaining - after <= CLEANUP_ITEMS_PER_BLOCK);
             assert_current(&modules, &expected);
-            persist(&set, &before, &modules).await;
-            let loaded = native::load_modules(&set).await.unwrap();
+            set = persist(set, &before, &modules).await;
+            let loaded = native::load_modules(&set.readers()).await.unwrap();
             assert_eq!(loaded.serialize_stores(), modules.serialize_stores());
             modules = loaded;
         }

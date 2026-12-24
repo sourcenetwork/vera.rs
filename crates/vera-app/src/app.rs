@@ -8,11 +8,12 @@ use std::{
 
 use crate::{ApplicationState, ordered_state::OrderedState};
 use commonware_codec::Read;
-use commonware_consensus::{
-    Handoff, simplex::marshal::ancestry::Ancestry, simplex::scheme::EpochCfg,
+use commonware_consensus::{Handoff, simplex::marshal::ancestry::Ancestry, types::Epoch};
+use commonware_cryptography::{
+    Digestible as _,
+    certificate::{ScopeCfg, Verifier},
 };
-use commonware_cryptography::{Digestible as _, certificate::Scheme};
-use commonware_glue::stateful::{Application, Finality, Input, Proposed};
+use commonware_glue::stateful::{Application, ExecutionError, Finality, Input, Proposed};
 use commonware_runtime::Clock as _;
 use futures::StreamExt as _;
 use std::marker::PhantomData;
@@ -33,7 +34,7 @@ const MAX_PENDING_ANCESTORS: usize = 64;
 pub struct StatefulVeraApp<
     S: FinalizedSink,
     D: ApplicationState = OrderedState,
-    F: Scheme = ConsensusScheme,
+    F: Verifier = ConsensusScheme,
 > {
     types: PhantomData<fn() -> (D, F)>,
     executor: VeraExecutor,
@@ -48,7 +49,7 @@ pub struct StatefulVeraApp<
     term: crate::TermGuard,
 }
 
-impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Clone for StatefulVeraApp<S, D, F> {
+impl<S: FinalizedSink, D: ApplicationState, F: Verifier> Clone for StatefulVeraApp<S, D, F> {
     fn clone(&self) -> Self {
         Self {
             types: PhantomData,
@@ -66,7 +67,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Clone for StatefulVeraApp
     }
 }
 
-impl<S: FinalizedSink, D: ApplicationState, F: Scheme> std::fmt::Debug
+impl<S: FinalizedSink, D: ApplicationState, F: Verifier> std::fmt::Debug
     for StatefulVeraApp<S, D, F>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77,7 +78,7 @@ impl<S: FinalizedSink, D: ApplicationState, F: Scheme> std::fmt::Debug
     }
 }
 
-impl<S: FinalizedSink, D: ApplicationState, F: Scheme> StatefulVeraApp<S, D, F> {
+impl<S: FinalizedSink, D: ApplicationState, F: Verifier> StatefulVeraApp<S, D, F> {
     /// Create the application around an executor and the genesis block.
     pub fn new(
         executor: VeraExecutor,
@@ -213,11 +214,12 @@ fn require_validity_decision(error: &AppError) {
     );
 }
 
-impl<S: FinalizedSink, D: ApplicationState, F: Scheme> Application<Ctx> for StatefulVeraApp<S, D, F>
+impl<S: FinalizedSink, D: ApplicationState, F: Verifier> Application<Ctx>
+    for StatefulVeraApp<S, D, F>
 where
-    F: Scheme<Certificate: Read<Cfg: EpochCfg>>,
+    F: Verifier<Certificate: Read<Cfg: ScopeCfg<Epoch>>>,
 {
-    type SigningScheme = F;
+    type Verifier = F;
     type Context = ConsensusContext;
     type Block = Block;
     type Databases = D;
@@ -239,10 +241,10 @@ where
         ancestry: impl Ancestry<Self::Block>,
         batches: D::Unmerkleized,
         input: Input<Self::Input, Self::Provider>,
-    ) -> Handoff<Proposed<Self, Ctx>> {
+    ) -> Result<Handoff<Proposed<Self, Ctx>>, ExecutionError> {
         self.propose(context, ancestry, batches, input)
             .await
-            .map_or(Handoff::Wait, Handoff::Stage)
+            .map(|proposal| proposal.map_or(Handoff::Wait, Handoff::Stage))
     }
 
     async fn propose(
@@ -251,12 +253,15 @@ where
         mut ancestry: impl Ancestry<Self::Block>,
         batches: D::Unmerkleized,
         input: Input<Self::Input, Self::Provider>,
-    ) -> Option<Proposed<Self, Ctx>> {
+    ) -> Result<Option<Proposed<Self, Ctx>>, ExecutionError> {
         let start = Instant::now();
         let consensus_context = context.1;
-        let parent = ancestry.next().await?.inner_shared();
+        let Some(parent) = ancestry.next().await else {
+            return Ok(None);
+        };
+        let parent = parent.inner_shared();
         if !D::accepts(&parent) {
-            return None;
+            return Ok(None);
         }
         let mut pending = vec![parent.clone()];
         let finalized_height = self.sink.finalized_height();
@@ -292,7 +297,7 @@ where
                 parent_term = parent.term,
                 "propose: the parent belongs to a later term"
             );
-            return None;
+            return Ok(None);
         }
         // Hashing a block encodes it whole, so the parent is hashed once.
         let parent_id = parent.id();
@@ -300,7 +305,7 @@ where
             Ok(ancestry) => ancestry,
             Err(error) => {
                 warn!(height, %error, "propose: the parent's ancestry cannot be extended");
-                return None;
+                return Ok(None);
             }
         };
         let timestamp = now_secs()
@@ -311,9 +316,12 @@ where
         let executed =
             match Box::pin(D::execute(&self.executor, batches, &block_context, &txs)).await {
                 Ok(executed) => executed,
+                Err(AppError::State(vera_backend::BackendError::Closed(_))) => {
+                    return Err(ExecutionError::Closed);
+                }
                 Err(e) => {
                     warn!(height, txs = txs.len(), error = %e, "propose: execution failed");
-                    return None;
+                    return Ok(None);
                 }
             };
         let exec_ms = exec_start.elapsed().as_millis();
@@ -344,7 +352,7 @@ where
             receipt_commitment: receipt_commitment(self.gas_limit, &executed.outcome.receipts),
         };
         if !block.fits_wire_limits() {
-            return None;
+            return Ok(None);
         }
         info!(
             block_digest = ?block.digest(),
@@ -357,10 +365,10 @@ where
             "built block"
         );
         self.sink.proposed(&block);
-        Some(Proposed {
+        Ok(Some(Proposed {
             block,
             merkleized: D::with_receipts(executed.batches, executed.outcome.receipts),
-        })
+        }))
     }
 
     async fn process(
@@ -369,9 +377,11 @@ where
         mut ancestry: impl Ancestry<Self::Block>,
         batches: D::Unmerkleized,
         finality: Finality,
-    ) -> Option<D::Merkleized> {
+    ) -> Result<Option<D::Merkleized>, ExecutionError> {
         let start = Instant::now();
-        let block = ancestry.next().await?;
+        let Some(block) = ancestry.next().await else {
+            return Ok(None);
+        };
         let digest = block.digest();
         let block = block.inner_shared();
         if !block.txs.iter().all(Tx::is_native) {
@@ -379,7 +389,7 @@ where
                 ?digest,
                 "block carries a transaction that is not a native request"
             );
-            return None;
+            return Ok(None);
         }
         if finality == Finality::Finalized {
             if !self.term.admits_finalized(block.height, block.term) {
@@ -390,29 +400,35 @@ where
                     held_term = self.term.term(),
                     "finalized block of a lower term"
                 );
-                return None;
+                return Ok(None);
             }
             return match self.re_execute(&block, batches).await {
                 Ok(merkleized) => {
                     self.term.observe(block.height, block.term);
-                    Some(merkleized)
+                    Ok(Some(merkleized))
+                }
+                Err(AppError::State(vera_backend::BackendError::Closed(_))) => {
+                    return Err(ExecutionError::Closed);
                 }
                 Err(error) => {
                     warn!(?digest, height = block.height, %error, "finalized block replay failed");
-                    None
+                    Ok(None)
                 }
             };
         }
         if !block.fits_wire_limits() {
-            return None;
+            return Ok(None);
         }
-        let parent = ancestry.next().await?.inner_shared();
+        let Some(parent) = ancestry.next().await else {
+            return Ok(None);
+        };
+        let parent = parent.inner_shared();
         if !D::accepts(&parent) {
-            return None;
+            return Ok(None);
         }
         if block.context != context.1 {
             warn!(?digest, "block consensus context mismatch");
-            return None;
+            return Ok(None);
         }
         if !block.extends_ancestry(&parent) {
             warn!(
@@ -420,7 +436,7 @@ where
                 height = block.height,
                 "block ancestry does not extend its parent's"
             );
-            return None;
+            return Ok(None);
         }
         if !self.admits_term(&block, &parent) {
             warn!(
@@ -430,7 +446,7 @@ where
                 held_term = self.term.term(),
                 "block of a lower term"
             );
-            return None;
+            return Ok(None);
         }
         if block.timestamp < parent.timestamp {
             warn!(
@@ -439,7 +455,7 @@ where
                 parent_ts = parent.timestamp,
                 "block timestamp before parent"
             );
-            return None;
+            return Ok(None);
         }
         if block.timestamp > parent.timestamp.saturating_add(self.timestamp_step) {
             warn!(
@@ -448,7 +464,7 @@ where
                 parent_ts = parent.timestamp,
                 "block timestamp advances too far"
             );
-            return None;
+            return Ok(None);
         }
         loop {
             let wait = block
@@ -470,12 +486,15 @@ where
                     total_ms = start.elapsed().as_millis(),
                     "verified block"
                 );
-                Some(merkleized)
+                Ok(Some(merkleized))
+            }
+            Err(AppError::State(vera_backend::BackendError::Closed(_))) => {
+                Err(ExecutionError::Closed)
             }
             Err(e) => {
                 require_validity_decision(&e);
                 warn!(?digest, height = block.height, error = %e, "verification failed");
-                None
+                Ok(None)
             }
         }
     }
@@ -539,6 +558,7 @@ mod processing_failure_tests {
     struct FailingState;
 
     impl DatabaseSet<Ctx> for FailingState {
+        type Snapshots = ();
         type Unmerkleized = ();
         type Merkleized = ();
         type Readers = ();
@@ -549,17 +569,26 @@ mod processing_failure_tests {
             Self
         }
         fn initial_sync_targets() {}
-        async fn new_batches(&self) {}
+        async fn new_batches(_: &()) -> Result<(), commonware_glue::stateful::db::Closed> {
+            Ok(())
+        }
         fn fork_batches(_: &()) {}
         fn matches_sync_targets(_: &(), _: &()) -> bool {
             true
         }
         fn readers(&self) {}
-        async fn apply(&self, _: ()) {}
-        async fn finalize(&self) -> Barrier {
+        async fn apply(self, _: ()) -> Self {
+            self
+        }
+        async fn snapshot(self) -> (Self, ()) {
+            (self, ())
+        }
+        async fn finalize(self) -> (Self, (), Barrier) {
             panic!("not used by this test")
         }
-        async fn prune(&self, _: &()) {}
+        async fn prune(self, _: &()) -> Self {
+            self
+        }
         async fn committed_targets(&self) {}
     }
 
@@ -681,7 +710,7 @@ mod processing_failure_tests {
                 .await;
                 if reject {
                     assert!(
-                        matches!(result, Ok(None)),
+                        matches!(result, Ok(Ok(None))),
                         "block must be rejected before execution"
                     );
                 } else {
@@ -795,7 +824,7 @@ mod processing_failure_tests {
             ))
             .catch_unwind()
             .await;
-            assert!(matches!(result, Ok(None) | Err(_)));
+            assert!(matches!(result, Ok(Ok(None)) | Err(_)));
             result.is_err()
         })
     }
@@ -857,7 +886,7 @@ mod processing_failure_tests {
             ))
             .catch_unwind()
             .await;
-            assert!(matches!(result, Ok(None)));
+            assert!(matches!(result, Ok(Ok(None))));
         });
     }
 }

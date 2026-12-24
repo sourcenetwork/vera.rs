@@ -118,14 +118,24 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                 None,
             )
             .await;
-            set.apply(
-                native::prepare(set.new_batches().await, [vec![], vec![], entries, vec![]])
+            let readers = set.readers();
+            let _set = set
+                .apply(
+                    native::prepare(
+                        native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                        [vec![], vec![], entries, vec![]],
+                    )
                     .await
                     .unwrap(),
+                )
+                .await;
+            let (a, b, v, n) = futures::try_join!(
+                readers.0.read(),
+                readers.1.read(),
+                readers.2.read(),
+                readers.3.read()
             )
-            .await;
-            let (a, b, v, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+            .unwrap();
             let db = [&*a, &*b, &*v, &*n];
             let root = vera_modules::module_state::combine_module_roots(&[
                 a.root().0,
@@ -508,22 +518,24 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     )
                 })
                 .collect();
-            removed_set
+            let removed_readers = removed_set.readers();
+            let _removed_set = removed_set
                 .apply(
                     native::prepare(
-                        removed_set.new_batches().await,
+                        NativeStateSet::new_batches(&removed_readers).await.unwrap(),
                         [vec![], vec![], removed, vec![]],
                     )
                     .await
                     .unwrap(),
                 )
                 .await;
-            let (ra, rb, rv, rn) = futures::join!(
-                removed_set.0.read(),
-                removed_set.1.read(),
-                removed_set.2.read(),
-                removed_set.3.read()
-            );
+            let (ra, rb, rv, rn) = futures::try_join!(
+                removed_readers.0.read(),
+                removed_readers.1.read(),
+                removed_readers.2.read(),
+                removed_readers.3.read()
+            )
+            .unwrap();
             let removed_root = vera_modules::module_state::combine_module_roots(&[
                 ra.root().0,
                 rb.root().0,
@@ -759,10 +771,11 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
             let mut rotated = administration.clone();
             let new_operator = k256::ecdsa::SigningKey::from_slice(&[52; 32]).unwrap();
             rotated.policy.keys = vec![hex::encode(new_operator.verifying_key().to_sec1_bytes())];
-            rotated_set
+            let rotated_readers = rotated_set.readers();
+            let _rotated_set = rotated_set
                 .apply(
                     native::prepare(
-                        rotated_set.new_batches().await,
+                        NativeStateSet::new_batches(&rotated_readers).await.unwrap(),
                         [
                             vec![],
                             vec![],
@@ -777,12 +790,13 @@ fn recover_one_hybrid_handoff_at_a_committee_boundary() {
                     .unwrap(),
                 )
                 .await;
-            let (pa, pb, pv, pn) = futures::join!(
-                rotated_set.0.read(),
-                rotated_set.1.read(),
-                rotated_set.2.read(),
-                rotated_set.3.read()
-            );
+            let (pa, pb, pv, pn) = futures::try_join!(
+                rotated_readers.0.read(),
+                rotated_readers.1.read(),
+                rotated_readers.2.read(),
+                rotated_readers.3.read()
+            )
+            .unwrap();
             let rotated_db = [&*pa, &*pb, &*pv, &*pn];
             let rotated_root = vera_modules::module_state::combine_module_roots(&[
                 pa.root().0,

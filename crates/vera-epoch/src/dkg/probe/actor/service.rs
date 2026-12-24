@@ -1,0 +1,181 @@
+use crate::{
+    dkg::{
+        ReshareBlock,
+        probe::{ActorArtifact, mailbox::Message, wire},
+        state_sync::Plan,
+    },
+    sample,
+};
+use commonware_actor::mailbox::Receiver as ActorReceiver;
+use commonware_codec::Encode as _;
+use commonware_consensus::{
+    simplex::{
+        marshal::core::{Mailbox as MarshalMailbox, Variant},
+        scheme::Scheme,
+        types::Finalization,
+    },
+    types::{Epoch, Epocher as _, FixedEpocher, Height},
+};
+use commonware_cryptography::PublicKey;
+use commonware_macros::select_loop;
+use commonware_p2p::{Blocker, Receiver, Recipients, Sender};
+use commonware_runtime::{Clock, ContextCell, Metrics, Spawner};
+use commonware_utils::channel::fallible::OneshotExt as _;
+use futures::future::{self, Either};
+use rand_core::CryptoRng;
+use tracing::debug;
+
+/// Serving phase of the probe actor. It answers latest-finalization requests from the
+/// attached marshal and boundary requests from the attached plan, or from marshal when the
+/// plan never reached the boundary. It sends no discovery requests.
+pub(super) struct Service<E, S, V, B>
+where
+    E: Spawner + CryptoRng + Clock + Metrics,
+    S: Scheme<V::Commitment, Name: PublicKey>,
+    V: Variant,
+    V::ApplicationBlock: ReshareBlock<PublicKey = S::Name>,
+    B: Blocker<Name = S::Name>,
+{
+    pub(super) context: ContextCell<E>,
+    pub(super) mailbox: ActorReceiver<Message<S, V>>,
+    pub(super) marshal: MarshalMailbox<S, V>,
+    pub(super) plan: Plan<S, V>,
+    pub(super) epocher: FixedEpocher,
+    pub(super) blocker: B,
+    pub(super) artifact: Option<ActorArtifact<S, V>>,
+}
+
+impl<E, S, V, B> Service<E, S, V, B>
+where
+    E: Spawner + CryptoRng + Clock + Metrics,
+    S: Scheme<V::Commitment, Name: PublicKey>,
+    V: Variant,
+    V::ApplicationBlock: ReshareBlock<PublicKey = S::Name>,
+    B: Blocker<Name = S::Name>,
+{
+    /// Runs the serving loop until the actor shuts down.
+    pub(super) async fn run(
+        mut self,
+        mut sender: impl Sender<Name = S::Name>,
+        mut receiver: impl Receiver<Name = S::Name>,
+    ) {
+        let mut mailbox_drained = false;
+        select_loop! {
+            self.context,
+            on_start => {
+                let mailbox_message = if mailbox_drained {
+                    Either::Left(future::pending())
+                } else {
+                    Either::Right(self.mailbox.recv())
+                };
+            },
+            on_stopped => {
+                debug!("shutdown signal received");
+                return;
+            },
+            Some(message) = mailbox_message else {
+                mailbox_drained = true;
+                continue;
+            } => match message {
+                Message::Subscribe { response } => {
+                    if let Some(artifact) = &self.artifact {
+                        response.send_lossy(artifact.clone());
+                    }
+                }
+                Message::Attach { .. } => {}
+            },
+            Ok((peer, message)) = receiver.recv() else {
+                debug!("boundary receiver closed, shutting down");
+                return;
+            } => {
+                let request = match wire::read_request(message) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        commonware_p2p::block!(
+                            self.blocker,
+                            peer,
+                            ?err,
+                            "invalid bootstrap boundary request"
+                        );
+                        continue;
+                    }
+                };
+                match request {
+                    wire::Request::Latest => {
+                        let Some(finalization) = sample::latest_finalization(&self.marshal).await
+                        else {
+                            continue;
+                        };
+                        sender.send(
+                            Recipients::One(peer),
+                            wire::Message::<S, V>::LatestResponse(finalization).encode(),
+                            false,
+                        );
+                    }
+                    wire::Request::Boundary(epoch) => {
+                        let Some(finalization) = self.produce_finalization(epoch).await else {
+                            continue;
+                        };
+                        sender.send(
+                            Recipients::One(peer),
+                            wire::Message::<S, V>::BoundaryResponse(finalization).encode(),
+                            false,
+                        );
+                    }
+                    wire::Request::Block(epoch) => {
+                        let Some(block) = self.produce_block(epoch).await else {
+                            continue;
+                        };
+                        sender.send(
+                            Recipients::One(peer),
+                            wire::Message::<S, V>::BlockResponse { epoch, block }.encode(),
+                            false,
+                        );
+                    }
+                }
+            },
+        }
+    }
+
+    /// Returns the finalization of the boundary block that introduces `epoch`.
+    ///
+    /// A checkpoint answers first. Without one, marshal answers (see
+    /// [`Self::marshal_boundary`]).
+    async fn produce_finalization(
+        &mut self,
+        epoch: Epoch,
+    ) -> Option<Finalization<S, V::Commitment>> {
+        if let Some(checkpoint) = self.plan.checkpoint(epoch).await {
+            return checkpoint.finalization().cloned();
+        }
+        let height = self.marshal_boundary(epoch).await?;
+        self.marshal.get_finalization(height).await
+    }
+
+    /// Returns the boundary block that introduces `epoch` under the same conditions as
+    /// [`Self::produce_finalization`].
+    async fn produce_block(&mut self, epoch: Epoch) -> Option<V::Block> {
+        if let Some(checkpoint) = self.plan.checkpoint(epoch).await {
+            return checkpoint
+                .finalization()
+                .is_some()
+                .then(|| checkpoint.block());
+        }
+        let height = self.marshal_boundary(epoch).await?;
+        self.marshal.get_finalization(height).await?;
+        self.marshal.get_block(height).await
+    }
+
+    /// Returns the height of the boundary block that introduces `epoch` if marshal serves it.
+    ///
+    /// Marshal serves a boundary only while the plan holds no checkpoint for `epoch` or a later
+    /// epoch, so the plan never reached it, as on a node that synchronized past it. A plan that
+    /// moved on evicted the boundary on purpose, so joiners sample a newer one.
+    async fn marshal_boundary(&mut self, epoch: Epoch) -> Option<Height> {
+        if self.plan.has_checkpoint_from(epoch).await {
+            return None;
+        }
+        self.epocher.last(epoch.previous()?)
+    }
+}

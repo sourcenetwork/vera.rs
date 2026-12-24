@@ -11,11 +11,7 @@ use commonware_cryptography::{
         primitives::{group::Share, variant::MinSig},
     },
 };
-use commonware_glue::dkg::{
-    bootstrap,
-    types::{EpochInfo, EpochOutcome},
-};
-use commonware_p2p::{Ingress, authenticated::discovery};
+use commonware_p2p::authenticated::discovery;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Supervisor as _, tokio};
 use commonware_utils::{
@@ -25,6 +21,10 @@ use commonware_utils::{
 };
 use vera_config::NodeConfig;
 use vera_domain::PublicKey;
+use vera_epoch::dkg::{
+    bootstrap,
+    types::{EpochInfo, EpochOutcome},
+};
 use vera_genesis::VeraGenesis;
 
 use crate::{
@@ -89,13 +89,6 @@ pub async fn run_bootstrap(
         .dialable_addr
         .as_deref()
         .map_or(Ok(listen), str::parse)?;
-    let bootstrappers = settings
-        .peers
-        .bootstrappers
-        .iter()
-        .filter(|(key, _)| *key != local)
-        .map(|(key, address)| (key.clone(), Ingress::Socket(*address)))
-        .collect();
     let scope = crate::validator_transport::TransportScope::Bootstrap(
         crate::native_genesis::bootstrap_transport_id(&settings.genesis)?,
     );
@@ -112,7 +105,7 @@ pub async fn run_bootstrap(
         upgrader.clone(),
         listen,
         dial,
-        bootstrappers,
+        upgrader.bootstrappers(&settings.peers.bootstrappers),
         peer_capacity.tracked(),
         &settings.config.network.discovery,
     )?;

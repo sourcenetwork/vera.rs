@@ -45,6 +45,15 @@ fn now() -> u64 {
 }
 
 impl WakeGate {
+    // A stale witness can queue behind one background check. Only its own
+    // probe can clear it. Reserve a second for scheduling and one for relay.
+    const WITNESS_CLEARANCE: Duration = crate::Switching::ANSWER_TIMEOUT
+        .saturating_mul(2)
+        .saturating_add(Duration::from_secs(1));
+    #[cfg(feature = "post-quantum")]
+    pub(crate) const WITNESS_RELAY: Duration =
+        Self::WITNESS_CLEARANCE.saturating_add(Duration::from_secs(1));
+
     pub(crate) fn new(freshness: Duration, commands: mpsc::UnboundedSender<Command>) -> Self {
         Self(Some(Arc::new(Inner {
             freshness,
@@ -107,7 +116,7 @@ impl WakeGate {
             return false;
         }
         matches!(
-            tokio::time::timeout(Duration::from_secs(4), answer).await,
+            tokio::time::timeout(Self::WITNESS_CLEARANCE, answer).await,
             Ok(Ok(Asked::Clear))
         ) && self.fresh()
     }
@@ -164,6 +173,41 @@ mod tests {
         drop(commands);
         let gate = WakeGate::new(Duration::from_secs(30), sender);
         assert!(!gate.allow_witness().await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_witness_queued_behind_a_recheck_waits_for_its_own_clearance() {
+        for answer in [Asked::Clear, Asked::Contested, Asked::Replaced] {
+            let (sender, mut commands) = mpsc::unbounded_channel();
+            let gate = WakeGate::new(Duration::from_secs(3), sender);
+            let mut witness = std::pin::pin!(gate.allow_witness());
+            assert!(futures::poll!(&mut witness).is_pending());
+            tokio::time::advance(crate::Switching::ANSWER_TIMEOUT).await;
+            gate.apply_probe(false, Asked::Clear);
+            assert!(!gate.fresh());
+            let Command::Probe { reply } = commands.try_recv().unwrap() else {
+                panic!("expected a term probe");
+            };
+            tokio::time::advance(crate::Switching::ANSWER_TIMEOUT).await;
+            assert!(futures::poll!(&mut witness).is_pending());
+            gate.apply_probe(true, answer);
+            reply.send(answer).unwrap();
+            assert_eq!(witness.await, answer == Asked::Clear);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_term_actor_cannot_clear_a_witness() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let started = tokio::time::Instant::now();
+        assert!(!gate.allow_witness().await);
+        assert_eq!(started.elapsed(), WakeGate::WITNESS_CLEARANCE);
+        let Command::Probe { reply } = commands.try_recv().unwrap() else {
+            panic!("expected a term probe");
+        };
+        assert!(reply.is_closed());
+        assert!(!gate.fresh());
     }
 
     #[tokio::test]

@@ -18,12 +18,12 @@ use vera_domain::{
 
 pub(super) async fn block(source: &OrderedState, height: u64) -> Block {
     let target = source.committed_targets().await;
-    let db = &source.databases;
+    let db = source.native_databases();
     let module_state_root = vera_modules::module_state::combine_module_roots(&[
-        db.0.read().await.root().0,
-        db.1.read().await.root().0,
-        db.2.read().await.root().0,
-        db.3.read().await.root().0,
+        db.0.read().await.unwrap().root().0,
+        db.1.read().await.unwrap().root().0,
+        db.2.read().await.unwrap().root().0,
+        db.3.read().await.unwrap().root().0,
     ]);
     let mut context = Block::genesis_context();
     context.round = Round::new(Epoch::zero(), View::new(height));
@@ -90,16 +90,13 @@ fn checkpoint_rejects_bad_evidence_and_checks_rebuilt_state_before_publication()
                     None,
                 )
                 .await;
-                source.apply(recovery::revision(&source, 1).await).await;
-                assert!(source.finalize().await.durable().await);
+                let sealed = recovery::revision(&source, 1).await;
+                let source = durable(source.apply(sealed).await).await;
                 let block = block(&source, 1).await;
-                let db = &source.databases;
-                let proof = native::SyncProof::capture(
-                    &(db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone()),
-                    block.module_state_root,
-                )
-                .await
-                .unwrap();
+                let db = source.native_databases();
+                let proof = native::SyncProof::capture(&db, block.module_state_root)
+                    .await
+                    .unwrap();
                 let proof = native::SyncProof::decode(proof.encode()).unwrap();
                 let (light, key) = certify(&block, 42);
                 let checkpoint = OrderedCheckpoint::verify(&light, &key, &proof).unwrap();
@@ -121,7 +118,7 @@ fn checkpoint_rejects_bad_evidence_and_checks_rebuilt_state_before_publication()
                 );
 
                 // A certificate can bind internally inconsistent state; verify the rebuilt bitmap too.
-                let mut witness = db.0.read().await.ops_root_witness().clone();
+                let mut witness = db.0.read().await.unwrap().ops_root_witness().clone();
                 witness.grafted_root.0[0] ^= 1;
                 let mut encoded = proof.encode().to_vec();
                 encoded[Digest::SIZE] ^= 1;
@@ -130,10 +127,12 @@ fn checkpoint_rejects_bad_evidence_and_checks_rebuilt_state_before_publication()
                         .unwrap();
                 let mut block = block;
                 block.module_state_root = vera_modules::module_state::combine_module_roots(&[
-                    witness.root::<Sha256>(&db.0.read().await.ops_root()).0,
-                    db.1.read().await.root().0,
-                    db.2.read().await.root().0,
-                    db.3.read().await.root().0,
+                    witness
+                        .root::<Sha256>(&db.0.read().await.unwrap().ops_root())
+                        .0,
+                    db.1.read().await.unwrap().root().0,
+                    db.2.read().await.unwrap().root().0,
+                    db.3.read().await.unwrap().root().0,
                 ]);
                 let (light, _) = certify(&block, 42);
                 let checkpoint = OrderedCheckpoint::verify(&light, &key, &inconsistent).unwrap();
@@ -148,7 +147,7 @@ fn checkpoint_rejects_bad_evidence_and_checks_rebuilt_state_before_publication()
                 let result = OrderedState::sync_checkpoint(
                     context.child("replica"),
                     config(&context, "replica", executor.clone()),
-                    sources(&source),
+                    sources(source).await.1,
                     checkpoint.clone(),
                     SyncEngineConfig {
                         fetch_batch_size: NZU64!(16),

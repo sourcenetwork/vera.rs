@@ -23,13 +23,15 @@ use vera_jsonrpc::PeerRole;
 
 use crate::transport_suites::{PeerSuite, Suites};
 
-/// The retained sets, oldest first, each with its epoch and the suites it
-/// registers.
-pub(crate) type RetainedSuites = Vec<(
+/// A tracked set, its epoch and the suites it registers.
+pub(crate) type RetainedSet = (
     u64,
     TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
     Suites,
-)>;
+);
+
+/// The retained sets, oldest first.
+pub(crate) type RetainedSuites = Vec<RetainedSet>;
 
 /// How often the node looks for peers it is about to cut off.
 const SAMPLE: Duration = Duration::from_secs(1);
@@ -61,11 +63,7 @@ pub struct TransportCutOff {
 /// The peers of the newest of `sets` that the next epoch cuts off, given the
 /// suite of the session open with each peer.
 pub(crate) fn cut_offs(
-    sets: &[(
-        u64,
-        TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
-        Suites,
-    )],
+    sets: &[RetainedSet],
     open: &BTreeMap<PublicKey, PeerSuite>,
 ) -> Vec<TransportCutOff> {
     let Some(((epoch, peers, newest), older)) = sets.split_last() else {

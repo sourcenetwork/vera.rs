@@ -4,7 +4,7 @@ use bytes::Bytes;
 use commonware_codec::RangeCfg;
 use commonware_cryptography::Sha256;
 use commonware_glue::stateful::db::{
-    DatabaseSet, ManagedDb, Merkleized as _, ReadGuard, Shared, Unmerkleized as _,
+    DatabaseSet, ManagedDb, Merkleized as _, ReadGuard, Reader, Single, Unmerkleized as _,
 };
 use commonware_parallel::Sequential;
 use commonware_runtime::buffer::paged::CacheRef;
@@ -111,18 +111,15 @@ pub(crate) fn operation_config() -> <Operation as commonware_codec::Read>::Cfg {
 }
 /// ACP, bulletin, identity and native sequence partitions over any qualifying context.
 pub type NativeSetFor<E> = (
-    Shared<NativeDbFor<E>>,
-    Shared<NativeDbFor<E>>,
-    Shared<NativeDbFor<E>>,
-    Shared<NativeDbFor<E>>,
+    Single<NativeDbFor<E>>,
+    Single<NativeDbFor<E>>,
+    Single<NativeDbFor<E>>,
+    Single<NativeDbFor<E>>,
 );
 /// ACP, bulletin, identity and native sequence partitions.
-pub type NativeStateSet = (
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-);
+pub type NativeStateSet = NativeSetFor<Ctx>;
+/// Read-only access to the four partitions held by the state processor.
+pub type NativeReaders = <NativeStateSet as DatabaseSet<Ctx>>::Readers;
 /// Operation-log targets for the four native namespaces.
 pub type NativeTargets = <NativeStateSet as DatabaseSet<Ctx>>::SyncTargets;
 /// Sealed native records with authenticated current-state roots.
@@ -136,22 +133,18 @@ mod fault_tests;
 mod faulty_ctx;
 
 /// Acquire partition readers without holding partial guards across a writer wait.
-pub async fn read_partitions<T>(databases: [&Shared<T>; 4]) -> [ReadGuard<'_, T>; 4] {
+pub async fn read_partitions<T>(
+    databases: [&Reader<T>; 4],
+) -> Result<[ReadGuard<'_, T>; 4], commonware_glue::stateful::db::Closed> {
     loop {
-        let attempt = (|| {
-            Ok::<_, usize>([
-                databases[0].read().now_or_never().ok_or(0usize)?,
-                databases[1].read().now_or_never().ok_or(1usize)?,
-                databases[2].read().now_or_never().ok_or(2usize)?,
-                databases[3].read().now_or_never().ok_or(3usize)?,
-            ])
-        })();
-        match attempt {
-            Ok(readers) => return readers,
-            // All partial guards are gone. Wait only on the busy partition,
-            // then retry the complete set because other partitions may have changed.
-            Err(busy) => drop(databases[busy].read().await),
-        }
+        // A closed writer invalidates the whole set, even if another writer is busy.
+        let [a, b, c, d] = databases.map(|db| db.read().now_or_never().transpose());
+        let guards = [a?, b?, c?, d?];
+        let Some(busy) = guards.iter().position(Option::is_none) else {
+            return Ok(guards.map(Option::unwrap));
+        };
+        drop(guards);
+        drop(databases[busy].read().await?);
     }
 }
 
@@ -196,7 +189,6 @@ fn config(prefix: &str, module: &str, cache: CacheRef) -> <NativeDb as ManagedDb
         },
         grafted_metadata_partition: format!("{prefix}-graft"),
         translator: KeyPrefix::default(),
-        init_cache: Some(NZUsize!(1024)),
         init_buffer: NZUsize!(1 << 21),
         init_concurrency: NZUsize!(1),
     }
@@ -273,7 +265,7 @@ pub fn state_root(batches: &NativeMerkleized) -> alloy_primitives::B256 {
 }
 
 /// Rebuild module query state while the caller excludes concurrent apply/rewind operations.
-pub async fn load_modules(set: &NativeStateSet) -> Result<ModuleState, BackendError> {
+pub async fn load_modules(set: &NativeReaders) -> Result<ModuleState, BackendError> {
     let (acp, bulletin, vera, nonces) =
         futures::try_join!(load(&set.0), load(&set.1), load(&set.2), load(&set.3))?;
     let modules = ModuleState::from_stores([acp, bulletin, vera, nonces]);
@@ -304,8 +296,8 @@ pub async fn load_modules(set: &NativeStateSet) -> Result<ModuleState, BackendEr
     Ok(modules)
 }
 
-async fn load(db: &Shared<NativeDb>) -> Result<InMemoryKvStore, BackendError> {
-    let db = db.read().await;
+async fn load(db: &Reader<NativeDb>) -> Result<InMemoryKvStore, BackendError> {
+    let db = db.read().await?;
     let end = db.bounds().end;
     let db = &*db;
     let records = futures::stream::try_unfold(
@@ -371,7 +363,8 @@ mod read_tests {
                     None,
                 )
                 .await;
-                assert!(load_modules(&set).await.is_ok());
+                let readers = set.readers();
+                assert!(load_modules(&readers).await.is_ok());
                 let changes = [
                     vec![],
                     vec![(
@@ -381,10 +374,11 @@ mod read_tests {
                     vec![],
                     vec![],
                 ];
-                set.apply(prepare(set.new_batches().await, changes).await.unwrap())
-                    .await;
-                assert!(set.finalize().await.durable().await);
-                let Err(error) = load_modules(&set).await else {
+                let batch = NativeStateSet::new_batches(&readers).await.unwrap();
+                let set = set.apply(prepare(batch, changes).await.unwrap()).await;
+                let (_owner, _, barrier) = set.finalize().await;
+                assert!(barrier.durable().await);
+                let Err(error) = load_modules(&readers).await else {
                     panic!("native reload accepted a corrupt sealed reader");
                 };
                 assert!(
@@ -396,25 +390,60 @@ mod read_tests {
     }
 
     #[tokio::test]
+    async fn a_closed_partition_fails_the_read_even_when_another_is_busy() {
+        use commonware_glue::stateful::db::Writer;
+        for closed in [0, 3] {
+            let mut owners =
+                std::array::from_fn::<_, 4, _>(|_| Some(Writer::new("query-test", ())));
+            let readers = owners.each_ref().map(|db| db.as_ref().unwrap().reader());
+            let mutation = owners[1]
+                .take()
+                .unwrap()
+                .mutate(|_| std::future::pending::<((), ())>());
+            tokio::pin!(mutation);
+            assert!(futures::poll!(&mut mutation).is_pending());
+            drop(owners[closed].take());
+            assert!(matches!(
+                read_partitions(readers.each_ref()).now_or_never(),
+                Some(Err(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn partial_partition_reads_never_hold_up_other_writers() {
-        let databases = std::array::from_fn::<_, 4, _>(|_| Shared::new("query-test", ()));
+        use commonware_glue::stateful::db::Writer;
         for blocked in 0..4 {
-            let (slot, database) = databases[blocked].write().await;
+            let mut owners =
+                std::array::from_fn::<_, 4, _>(|_| Some(Writer::new("query-test", ())));
+            let databases = owners.each_ref().map(|db| db.as_ref().unwrap().reader());
+            let (release, wait) = futures::channel::oneshot::channel();
+            let mutation = owners[blocked].take().unwrap().mutate(|db| async move {
+                wait.await.unwrap();
+                (db, ())
+            });
+            tokio::pin!(mutation);
+            assert!(futures::poll!(&mut mutation).is_pending());
             let readers = read_partitions(databases.each_ref());
             tokio::pin!(readers);
             assert!(futures::poll!(&mut readers).is_pending());
-            for (index, partition) in databases.iter().enumerate() {
-                if index != blocked {
-                    let (other, value) =
-                        tokio::time::timeout(Duration::from_secs(1), partition.write())
-                            .await
-                            .unwrap();
-                    other.put(value);
-                }
+            for owner in owners.iter_mut().filter(|o| o.is_some()) {
+                let change = owner.take().unwrap().mutate(|db| async move { (db, ()) });
+                *owner = Some(
+                    tokio::time::timeout(Duration::from_secs(1), change)
+                        .await
+                        .unwrap()
+                        .0,
+                );
             }
-            slot.put(database);
-            let guards = futures::poll!(&mut readers);
-            assert!(guards.is_ready(), "reader must resume without publication");
+            release.send(()).unwrap();
+            owners[blocked] = Some(mutation.await.0);
+            assert!(matches!(
+                futures::poll!(&mut readers),
+                std::task::Poll::Ready(Ok(_))
+            ));
+            drop(owners[blocked].take());
+            assert!(read_partitions(databases.each_ref()).await.is_err());
         }
     }
 }

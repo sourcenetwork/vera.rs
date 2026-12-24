@@ -65,7 +65,7 @@ type Preset = fn(
     &[u8],
     SocketAddr,
     Ingress,
-    Vec<Bootstrapper<PublicKey>>,
+    Vec<Bootstrapper<PublicKey, crate::transport_suites::PeerSuite>>,
     NonZeroUsize,
     u32,
     NonZeroUsize,
@@ -292,7 +292,7 @@ fn the_longest_durations_a_node_may_state_run_the_listeners_rate_limiters() {
     deterministic::Runner::default().start(|context| async move {
         for count in [1, 2, u32::MAX] {
             let profile = stated(&longest(count)).unwrap();
-            let handshakes = KeyedRateLimiter::hashmap_with_clock(
+            let mut handshakes = KeyedRateLimiter::new(
                 profile.allowed_handshake_rate_per_ip,
                 context.child("handshakes"),
             );
@@ -302,7 +302,7 @@ fn the_longest_durations_a_node_may_state_run_the_listeners_rate_limiters() {
             if count <= 2 {
                 handshakes.check_key(&0u8).unwrap_err();
             }
-            let gossip = RateLimiter::direct_with_clock(
+            let mut gossip = RateLimiter::new(
                 Quota::with_period(profile.gossip_bit_vec_frequency / 2).unwrap(),
                 context.child("gossip"),
             );

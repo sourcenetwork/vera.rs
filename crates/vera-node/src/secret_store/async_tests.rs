@@ -1,6 +1,6 @@
 use super::*;
-use commonware_glue::dkg::SecretStore as _;
 use futures::FutureExt as _;
+use vera_epoch::dkg::SecretStore as _;
 
 fn seed(value: u8) -> Summary {
     Summary::decode(commonware_codec::Copying(&[value; 32][..])).unwrap()

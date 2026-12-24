@@ -2,8 +2,8 @@
 //!
 //! Commonware's discovery keeps a suite per peer in every tracked set: it
 //! dials a peer under the suite of the newest set that names it, accepts a
-//! peer under the suite of any set it still tracks, and closes a connection
-//! once no tracked set registers the suite it was made under. A set of an
+//! peer under the suite of any set it still tracks, and closes expired
+//! connections except to bootstrappers, which Vera retires. A set of an
 //! epoch registers the hybrid suite for a peer whose transport key the
 //! certified directory of that epoch names, and the classical suite for one
 //! it does not, so the sets of the epochs on both sides of a transport
@@ -14,13 +14,8 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use commonware_actor::Feedback;
 use commonware_cryptography_ml_dsa::{self as ml_dsa, MlDsa65};
 use commonware_p2p::{TrackedPeers, authenticated::discovery};
-use commonware_stream::{
-    cups,
-    sake::{self, multi},
-};
+use commonware_stream::{cups, sake};
 use vera_domain::PublicKey;
-
-use crate::peer_kem::HybridKem;
 
 /// SAKE V2 scheme byte of the classical X25519 and Ed25519 configuration.
 pub(crate) const CLASSICAL_SCHEME: u8 = 0;
@@ -28,7 +23,7 @@ pub(crate) const CLASSICAL_SCHEME: u8 = 0;
 pub(crate) const HYBRID_SCHEME: u8 = 1;
 
 pub(crate) type TransportPublicKey = ml_dsa::PublicKey<MlDsa65>;
-pub(crate) type WireSuite = cups::Suite<multi::Suite>;
+pub(crate) type WireSuite = cups::Suite<sake::Suite>;
 
 /// How this node connects to one peer.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -56,21 +51,6 @@ impl PeerSuite {
     pub(crate) fn hybrid(key: TransportPublicKey) -> Self {
         Self::Hybrid(Arc::new(key))
     }
-
-    /// The handshake suite of the SAKE V2 configuration this suite selects.
-    pub(crate) fn wire(&self) -> WireSuite {
-        let handshake = match self {
-            Self::Classical => multi::Suite::keyed::<PublicKey, _>(
-                sake::X25519,
-                Some(sake::Version::V2(CLASSICAL_SCHEME)),
-            ),
-            Self::Hybrid(key) => multi::Suite::labeled((**key).clone(), HybridKem, HYBRID_SCHEME),
-        };
-        cups::Suite {
-            handshake,
-            version: Some(cups::Version::V1),
-        }
-    }
 }
 
 /// A tracked set with the suite each peer is registered under.
@@ -83,11 +63,7 @@ pub(crate) type Suites = TrackedPeers<commonware_utils::ordered::Map<PublicKey, 
 /// epoch the next eviction cuts it off at; and whether this node signs the
 /// hybrid suite.
 pub(crate) fn status(
-    sets: &[(
-        u64,
-        TrackedPeers<commonware_utils::ordered::Set<PublicKey>>,
-        Suites,
-    )],
+    sets: &[crate::transport_cutoff::RetainedSet],
     hybrid_signer: bool,
     open: &BTreeMap<PublicKey, PeerSuite>,
 ) -> Option<vera_jsonrpc::TransportStatus> {
@@ -140,7 +116,17 @@ impl TrackSuites for discovery::Oracle<PublicKey, PeerSuite> {
         index: u64,
         peers: TrackedPeers<commonware_utils::ordered::Map<PublicKey, PeerSuite>>,
     ) -> Feedback {
-        Self::track_suites(self, index, peers)
+        use commonware_stream::Entry;
+        #[derive(Clone)]
+        struct Certified;
+        impl Entry for Certified {
+            type Key = PeerSuite;
+            type Suite = PeerSuite;
+            fn suite(&self, key: &PeerSuite) -> PeerSuite {
+                key.clone()
+            }
+        }
+        commonware_p2p::Manager::track(self, index, Certified.peers(peers))
     }
 }
 

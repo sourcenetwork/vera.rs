@@ -100,14 +100,18 @@ fn native_genesis_recovers_partial_initialization_and_binds_configuration() {
                         vec![],
                         vec![],
                     ];
-                    modules
+                    let readers = modules.readers();
+                    let modules = modules
                         .apply(
-                            native::prepare(modules.new_batches().await, changes)
-                                .await
-                                .unwrap(),
+                            native::prepare(
+                                native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                                changes,
+                            )
+                            .await
+                            .unwrap(),
                         )
                         .await;
-                    assert!(modules.finalize().await.durable().await);
+                    assert!(modules.finalize().await.2.durable().await);
                 }
             });
         }
@@ -124,14 +128,14 @@ fn native_genesis_recovers_partial_initialization_and_binds_configuration() {
                 None,
             )
             .await;
-            let state = native::load_modules(&modules).await.unwrap();
+            let state = native::load_modules(&modules.readers()).await.unwrap();
             assert_eq!(
                 Some(state.vera.administration().unwrap().unwrap().policy),
                 genesis.operators
             );
             assert!(state.acp.store().is_empty());
             assert!(
-                native::SyncProof::capture(&modules, block.module_state_root)
+                native::SyncProof::capture(&modules.readers(), block.module_state_root)
                     .await
                     .is_ok()
             );
@@ -211,10 +215,11 @@ fn journals_without_initialization_intent_are_preserved() {
             None,
         )
         .await;
-        modules
+        let readers = modules.readers();
+        let modules = modules
             .apply(
                 native::prepare(
-                    modules.new_batches().await,
+                    native::NativeStateSet::new_batches(&readers).await.unwrap(),
                     [
                         vec![(b"existing".to_vec(), Some(vec![1]))],
                         vec![],
@@ -226,7 +231,8 @@ fn journals_without_initialization_intent_are_preserved() {
                 .unwrap(),
             )
             .await;
-        assert!(modules.finalize().await.durable().await);
+        let (modules, _, barrier) = modules.finalize().await;
+        assert!(barrier.durable().await);
         modules.committed_targets().await
     });
     tokio::Runner::new(runtime).start(|context| async move {

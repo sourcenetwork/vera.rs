@@ -25,7 +25,7 @@ commonware-codec.workspace = true
 commonware-consensus.workspace = true
 commonware-cryptography.workspace = true
 commonware-glue.workspace = true
-commonware-stream.workspace = true
+vera-epoch.workspace = true
 commonware-runtime.workspace = true
 commonware-storage.workspace = true
 commonware-utils.workspace = true
@@ -41,9 +41,9 @@ vera-indexer.workspace = true
 serde_json.workspace = true
 vera-jsonrpc.workspace = true
 commonware-parallel.workspace = true
-commonware-p2p.workspace = true
+vera-backend = { workspace = true, features = ["testing"] }
 commonware-codec.workspace = true
-vera-client = { workspace = true, features = ["arkworks"] }
+vera-client = { workspace = true, features = ["arkworks", "post-quantum"] }
 alloy-sol-types.workspace = true
 vera-domain = { workspace = true, features = ["testing"] }
 alloy-primitives.workspace = true

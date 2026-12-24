@@ -7,9 +7,9 @@ use alloy_rlp::Decodable as _;
 use anyhow::{Context as _, Result, ensure};
 use borsh::{BorshDeserialize, BorshSerialize};
 use commonware_codec::{Decode as _, Encode as _};
-use commonware_glue::dkg::types::Payload;
 use parking_lot::Mutex;
 use vera_domain::{Block, BlockId, EpochMaterial, Refusal, RefusalKind, RefusingModule};
+use vera_epoch::dkg::types::Payload;
 use vera_executor::ExecutionReceipt;
 use vera_indexer::{
     BlockIndex, LightBlockIndex, MAX_CACHED_FINALIZATIONS, MAX_CACHED_REVISIONS,
@@ -29,7 +29,7 @@ const RECORD: u8 = 1;
 const CERTIFICATE: u8 = 2;
 const IMPORTED_FINALITY: u8 = 3;
 const PROOF_BLOCK: u8 = 4;
-const BLOCK_HASH: u8 = 5;
+const BLOCK_DIGEST: u8 = 5;
 const SUBMISSION_HASH: u8 = 6;
 /// Identifier of the block at each height, which ancestry proofs read
 /// without the record.
@@ -61,7 +61,9 @@ pub use retention::{
     HISTORY_MAINTENANCE_INTERVAL, RetentionTooShort, check_history_retention,
     minimum_history_retention,
 };
+mod marshal;
 mod membership;
+pub(crate) use marshal::BackfillProducer;
 pub(crate) use membership::roster_from_boundary;
 mod query;
 pub use query::HistoricalExecution;
@@ -242,7 +244,7 @@ impl FinalizedHistory {
                 batch.put(GENESIS, genesis);
                 let head = borsh::to_vec(&(0u64, genesis.0))?;
                 batch.put(HEAD, &head);
-                batch.put(QUERY_HEAD, &head);
+                batch.put(QUERY_HEAD, query::marker(&head));
                 batch.put(VALIDATED, &head);
                 write(&db, batch)?;
             }
@@ -335,7 +337,7 @@ impl FinalizedHistory {
             "history import is pending"
         );
         ensure!(
-            self.db.get(QUERY_HEAD)?.as_deref()
+            query::indexed_head(self.db.get(QUERY_HEAD)?.as_deref())
                 == Some(borsh::to_vec(&(head.0, head.1.0.0))?.as_slice()),
             "history query index requires recovery"
         );
@@ -367,7 +369,7 @@ impl FinalizedHistory {
         batch.delete(key(PROOF_BLOCK, block.height));
         let head_bytes = borsh::to_vec(&(block.height, id.0.0))?;
         batch.put(HEAD, &head_bytes);
-        batch.put(QUERY_HEAD, &head_bytes);
+        batch.put(QUERY_HEAD, query::marker(&head_bytes));
         self.extend_validated(&head, &head_bytes, &mut batch)?;
         let writing = self.metrics.as_ref().map(|_| std::time::Instant::now());
         persist(&self.db, batch)?;
@@ -425,10 +427,11 @@ impl FinalizedHistory {
         let anchor_id = anchor.id();
         let anchor_bytes = borsh::to_vec(&(anchor.height, anchor_id.0.0))?;
         let indexed = self.db.get(QUERY_HEAD)?;
-        let rewind = if indexed.as_deref() == Some(anchor_bytes.as_slice()) {
+        let indexed = query::indexed_head(indexed.as_deref());
+        let rewind = if indexed == Some(anchor_bytes.as_slice()) {
             Some(rewind::SuffixRewind::default())
         } else {
-            self.suffix_rewind(anchor.height, indexed.as_deref())?
+            self.suffix_rewind(anchor.height, indexed)?
         };
         let rebuild_queries = rewind.is_none();
         let rewind::SuffixRewind {
@@ -436,7 +439,7 @@ impl FinalizedHistory {
             displaced,
         } = rewind.unwrap_or_default();
         if rebuild_queries {
-            query_batch.delete_range([BLOCK_HASH], [SUBMISSION_HASH + 1]);
+            query_batch.delete_range([BLOCK_DIGEST], [SUBMISSION_HASH + 1]);
             query_batch.delete(QUERY_HEAD);
             write(&self.db, std::mem::take(&mut query_batch))?;
         }
@@ -539,7 +542,7 @@ impl FinalizedHistory {
             "finalized history is behind application state"
         );
         let mut batch = query_batch;
-        batch.put(QUERY_HEAD, &anchor_bytes);
+        batch.put(QUERY_HEAD, query::marker(&anchor_bytes));
         self.retain_proof_suffix(anchor.height, head.0, &mut batch)?;
         for prefix in [RECORD, CERTIFICATE, BLOCK_ID] {
             if let Some(next) = anchor.height.checked_add(1) {

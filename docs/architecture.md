@@ -292,8 +292,9 @@ votes. Enrolled native signers send hybrid commands, signed with BLS and
 ML-DSA-65 over one genesis-bound message
 ([hybrid native commands](hybrid-native-commands.md)), and bulletin posts
 can be sealed to the reader keys of listed devices
-([sealed bulletin](sealed-bulletin.md)). The line runs on a temporary Commonware fork pin
-whose storage formats differ from Commonware 2026.10. See
+([sealed bulletin](sealed-bulletin.md)). Vera coordinates DKG and epoch
+recovery in `vera-epoch` using Commonware 2026.12.0. Its storage formats
+differ from Commonware 2026.10. See
 [post-quantum](post-quantum.md).
 
 With [on-demand proposals](post-quantum.md#on-demand-proposals), a read can

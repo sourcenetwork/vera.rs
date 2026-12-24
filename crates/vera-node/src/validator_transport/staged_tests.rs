@@ -16,8 +16,7 @@ use std::{
 use commonware_codec::{Copying, DecodeExt as _};
 use commonware_cryptography::{Hasher as _, Signer as _, ed25519, sha256::Sha256};
 use commonware_p2p::{
-    Ingress, Manager as _, Receiver as _, Recipients, Sender as _, TrackedPeers,
-    authenticated::discovery,
+    Manager as _, Receiver as _, Recipients, Sender as _, TrackedPeers, authenticated::discovery,
 };
 use commonware_runtime::{
     Clock as _, Quota, Runner as _, Spawner as _, Supervisor as _, deterministic,
@@ -75,16 +74,16 @@ fn address(index: u8) -> std::net::SocketAddr {
 fn start(context: &deterministic::Context, index: u8, names: &[PublicKey]) -> Node {
     let identity = ed25519::PrivateKey::from_seed(u64::from(index) + 1);
     let upgrader = ValidatorUpgrader::new(identity, SCOPE);
-    let bootstrappers = if index == 0 {
-        Vec::new()
-    } else {
-        vec![(names[0].clone(), Ingress::Socket(address(0)))]
-    };
+    let addresses: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.clone(), address(i as u8)))
+        .collect();
     let config = crate::peer_discovery::with_upgrader(
         upgrader.clone(),
         address(index),
         address(index),
-        bootstrappers,
+        upgrader.bootstrappers(&addresses),
         NZUsize!(8),
         &DiscoveryConfig::local(),
     )

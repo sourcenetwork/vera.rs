@@ -7,8 +7,7 @@ use bytes::Bytes;
 use commonware_codec::{Decode as _, DecodeExt as _, Encode as _, EncodeSize as _};
 use commonware_cryptography::sha256::Digest;
 use commonware_glue::stateful::db::{
-    AttachableResolver, DatabaseSet as _, Shared, StateSyncDb as _, SyncEngineConfig,
-    Unmerkleized as _, p2p,
+    DatabaseSet as _, Single, StateSyncDb as _, SyncEngineConfig, Unmerkleized as _, p2p,
 };
 use commonware_runtime::{Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio};
 use commonware_storage::{
@@ -26,8 +25,20 @@ use std::{num::NonZeroU64, time::Duration};
 
 mod availability;
 mod batching;
-mod network;
 mod recovery;
+
+async fn commit(
+    db: Single<NativeDb>,
+    batch: <Single<NativeDb> as commonware_glue::stateful::db::DatabaseSet<crate::Ctx>>::Unmerkleized,
+) -> (Single<NativeDb>, WireDatabase) {
+    let (db, snapshot, barrier) = db
+        .apply(batch.merkleize().await.unwrap())
+        .await
+        .finalize()
+        .await;
+    assert!(barrier.durable().await);
+    (db, WireDatabase::new(snapshot))
+}
 
 fn update(key: usize, value: usize, next_key: usize) -> Operation {
     Operation::Update(Update {
@@ -115,15 +126,15 @@ fn peer_sync_preserves_roots_and_reports_rejected_responses() {
     tokio::Runner::new(config).start(|context| async move {
         ::tokio::time::timeout(Duration::from_secs(20), async {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let source = Shared::<NativeDb>::init(
+            let source = Single::<NativeDb>::init(
                 context.child("source"),
                 state_config("source", cache.clone()).0,
                 None,
             )
             .await;
-            let batch = source
-                .new_batches()
+            let batch = Single::<NativeDb>::new_batches(&source.reader())
                 .await
+                .unwrap()
                 .write(
                     vec![1; MAX_KEY_BYTES],
                     Some(Bytes::from(vec![4; MAX_VALUE_BYTES])),
@@ -133,21 +144,21 @@ fn peer_sync_preserves_roots_and_reports_rejected_responses() {
                     Some(Bytes::from(vec![5; MAX_VALUE_BYTES])),
                 )
                 .write(b"removed".to_vec(), Some(Bytes::from_static(b"old")));
-            source.apply(batch.merkleize().await.unwrap()).await;
-            assert!(source.finalize().await.durable().await);
-            let batch = source.new_batches().await.write(b"removed".to_vec(), None);
-            source.apply(batch.merkleize().await.unwrap()).await;
-            assert!(source.finalize().await.durable().await);
+            let (source, _) = commit(source, batch).await;
+            let batch = Single::<NativeDb>::new_batches(&source.reader())
+                .await
+                .unwrap()
+                .write(b"removed".to_vec(), None);
+            let (source, snapshot) = commit(source, batch).await;
             let target = source.committed_targets().await;
-            let root = source.read().await.root();
+            let root = source.reader().read().await.unwrap().root();
 
-            let mut peers = network::Peers::start(&context);
-            peers.resolvers[0].attach_database(source.clone()).await;
+            let mut peers = testing::Peers::start(&context, [snapshot]);
             let (_updates, updates_rx) = ring::channel(NZUsize!(1));
             let replica = NativeDb::sync_db(
                 context.child("replica"),
                 state_config("replica", cache).0,
-                peers.resolvers[1].clone(),
+                peers.resolvers[0].clone(),
                 target.clone(),
                 updates_rx,
                 None,
@@ -168,7 +179,7 @@ fn peer_sync_preserves_roots_and_reports_rejected_responses() {
             );
             assert!(replica.get(&b"removed".to_vec()).await.unwrap().is_none());
 
-            let (response, feedback) = peers.resolvers[1]
+            let (response, feedback) = peers.resolvers[0]
                 .serve(Request::Boundary {
                     size: target.range.end(),
                     start: target.range.start(),
@@ -177,15 +188,7 @@ fn peer_sync_preserves_roots_and_reports_rejected_responses() {
                 .unwrap();
             assert!(matches!(response, Response::Boundary { .. }));
             let rejection = feedback.unwrap().reject();
-            let blocked = async {
-                while !peers.blocked[1]
-                    .recv()
-                    .await
-                    .unwrap()
-                    .iter()
-                    .any(|peer| peer == &peers.identities[0])
-                {}
-            };
+            let blocked = peers.blocked();
             ::tokio::pin!(rejection, blocked);
             ::tokio::select! {
                 result = &mut rejection => {

@@ -22,8 +22,8 @@ fn native_record_rpc_keeps_the_captured_revision_across_finalization() {
                     )
                     .await;
                     let owner = BlsSigner::new(1u64.into(), DEPLOYMENT).unwrap();
-                    apply(
-                        &set,
+                    let set = apply(
+                        set,
                         1,
                         signed(
                             &owner,
@@ -54,17 +54,14 @@ fn native_record_rpc_keeps_the_captured_revision_across_finalization() {
                     type Gate = (::tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>);
                     let gate = Arc::new(Mutex::new(None::<Gate>));
                     let lookup_gate = gate.clone();
-                    let db = &set.databases;
+                    let db = set.native_databases();
                     let (server, _local) = RpcServer::with_state_provider(
                         NodeState::new(DEPLOYMENT, 0, 4),
                         "127.0.0.1:0".parse().unwrap(),
                         vera_jsonrpc::NoopStateProvider,
                     )
                     .with_vera_index_and_modules(index.clone(), set.executor.modules().clone())
-                    .with_vera_native_modules(
-                        (db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone()),
-                        set.executor.modules().clone(),
-                    )
+                    .with_vera_native_modules(db, set.executor.modules().clone())
                     .with_vera_light_block_lookup(Arc::new(move |height| {
                         if let Some((entered, release)) = lookup_gate.lock().unwrap().take() {
                             entered.send(()).unwrap();
@@ -157,10 +154,10 @@ fn native_record_rpc_keeps_the_captured_revision_across_finalization() {
                         .await
                         .unwrap()
                         .unwrap();
-                    ::tokio::time::timeout(
+                    let set = ::tokio::time::timeout(
                         Duration::from_secs(1),
                         apply(
-                            &set,
+                            set,
                             2,
                             signed(
                                 &owner,

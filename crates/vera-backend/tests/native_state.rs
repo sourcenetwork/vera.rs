@@ -50,10 +50,10 @@ async fn open(context: &tokio::Context) -> NativeStateSet {
 
 async fn root(set: &NativeStateSet) -> alloy_primitives::B256 {
     combine_module_roots(&[
-        set.0.read().await.root().0,
-        set.1.read().await.root().0,
-        set.2.read().await.root().0,
-        set.3.read().await.root().0,
+        set.0.reader().read().await.unwrap().root().0,
+        set.1.reader().read().await.unwrap().root().0,
+        set.2.reader().read().await.unwrap().root().0,
+        set.3.reader().read().await.unwrap().root().0,
     ])
 }
 
@@ -161,9 +161,12 @@ fn authorization_survives_forks_restart_and_rewind() {
             first_state.nonces.check_and_increment(OWNER, 0).unwrap();
             // The delta is taken across a clone boundary and must still include the policy and namespace.
             let first_state = first_state.clone();
-            let first = native::prepare(set.new_batches().await, first_state.diff_from(&empty))
-                .await
-                .unwrap();
+            let first = native::prepare(
+                NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+                first_state.diff_from(&empty),
+            )
+            .await
+            .unwrap();
             let first_root = native::state_root(&first);
 
             let mut second_state = first_state.clone();
@@ -192,29 +195,35 @@ fn authorization_survives_forks_restart_and_rewind() {
             .unwrap();
             assert_ne!(native::state_root(&rejected), second_root);
             assert_eq!(
-                native::load_modules(&set).await.unwrap().serialize_stores(),
+                native::load_modules(&set.readers())
+                    .await
+                    .unwrap()
+                    .serialize_stores(),
                 empty.serialize_stores()
             );
 
-            set.apply(first).await;
-            assert!(set.finalize().await.durable().await);
+            let (next, _, barrier) = set.apply(first).await.finalize().await;
+            assert!(barrier.durable().await);
+            let set = next;
             let first_target = set.committed_targets().await;
-            let loaded = native::load_modules(&set).await.unwrap();
+            let loaded = native::load_modules(&set.readers()).await.unwrap();
             assert_eq!(loaded.serialize_stores(), first_state.serialize_stores());
             assert!(!can_read(&loaded, &policy));
             assert_eq!(root(&set).await, first_root);
 
-            set.apply(second).await;
-            assert!(set.finalize().await.durable().await);
+            let (next, _, barrier) = set.apply(second).await.finalize().await;
+            assert!(barrier.durable().await);
+            let set = next;
             drop(rejected);
-            let loaded = native::load_modules(&set).await.unwrap();
+            let loaded = native::load_modules(&set.readers()).await.unwrap();
             assert_eq!(loaded.serialize_stores(), second_state.serialize_stores());
             assert!(can_read(&loaded, &policy));
             assert_eq!(loaded.nonces.get_nonce(READER).unwrap(), 0);
             assert_eq!(root(&set).await, second_root);
 
             let target = set.committed_targets().await;
-            let db = set.0.read().await;
+            let reader = set.0.reader();
+            let db = reader.read().await.unwrap();
             let key = keys::policy_key(&policy);
             let value = db.get(&key).await.unwrap().unwrap();
             let (proof, _) = db.key_value_proof(&key).await.unwrap();
@@ -232,7 +241,7 @@ fn authorization_survives_forks_restart_and_rewind() {
 
     tokio::Runner::new(config.clone()).start(|context| async move {
         let set = open(&context).await;
-        let loaded = native::load_modules(&set).await.unwrap();
+        let loaded = native::load_modules(&set.readers()).await.unwrap();
         assert_eq!(loaded.serialize_stores(), second_state.serialize_stores());
         assert!(can_read(&loaded, &policy));
         assert_eq!(root(&set).await, second_root);
@@ -244,7 +253,7 @@ fn authorization_survives_forks_restart_and_rewind() {
             Some(first_target),
         )
         .await;
-        let loaded = native::load_modules(&set).await.unwrap();
+        let loaded = native::load_modules(&set.readers()).await.unwrap();
         assert_eq!(loaded.serialize_stores(), first_state.serialize_stores());
         assert!(!can_read(&loaded, &policy));
         assert_eq!(root(&set).await, first_root);
@@ -272,7 +281,11 @@ fn record_limits_and_colliding_prefixes_survive_reopen() {
                     std::array::from_fn(|_| vec![(b"valid".to_vec(), Some(vec![1]))]);
                 changes[module] = invalid;
                 assert!(matches!(
-                    native::prepare(set.new_batches().await, changes).await,
+                    native::prepare(
+                        NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+                        changes
+                    )
+                    .await,
                     Err(BackendError::InvalidModuleChange(_))
                 ));
                 assert_eq!(set.committed_targets().await, before);
@@ -294,15 +307,19 @@ fn record_limits_and_colliding_prefixes_survive_reopen() {
             store
         }));
         let sealed = native::prepare(
-            set.new_batches().await,
+            NativeStateSet::new_batches(&set.readers()).await.unwrap(),
             modules.diff_from(&ModuleState::default()),
         )
         .await
         .unwrap();
-        set.apply(sealed).await;
-        assert!(set.finalize().await.durable().await);
+        let (next, _, barrier) = set.apply(sealed).await.finalize().await;
+        assert!(barrier.durable().await);
+        let set = next;
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             modules.serialize_stores()
         );
         modules.serialize_stores()
@@ -310,7 +327,10 @@ fn record_limits_and_colliding_prefixes_survive_reopen() {
     tokio::Runner::new(config).start(|context| async move {
         let set = open(&context).await;
         assert_eq!(
-            native::load_modules(&set).await.unwrap().serialize_stores(),
+            native::load_modules(&set.readers())
+                .await
+                .unwrap()
+                .serialize_stores(),
             expected
         );
     });
@@ -363,14 +383,18 @@ fn native_hydration_rejects_invalid_bulletin_keys_without_modifying_state() {
         let mut changes: ModuleChanges = Default::default();
         // A valid record under a mismatched key fails its identity check like a legacy alias.
         changes[1].push((b"post/legacy/id".to_vec(), Some(post_value)));
-        let sealed = native::prepare(set.new_batches().await, changes)
-            .await
-            .unwrap();
-        set.apply(sealed).await;
-        assert!(set.finalize().await.durable().await);
+        let sealed = native::prepare(
+            NativeStateSet::new_batches(&set.readers()).await.unwrap(),
+            changes,
+        )
+        .await
+        .unwrap();
+        let (next, _, barrier) = set.apply(sealed).await.finalize().await;
+        assert!(barrier.durable().await);
+        let set = next;
         let before = set.committed_targets().await;
         let before_root = root(&set).await;
-        let error = native::load_modules(&set).await.unwrap_err();
+        let error = native::load_modules(&set.readers()).await.unwrap_err();
         assert!(
             error
                 .to_string()

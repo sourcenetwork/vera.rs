@@ -8,9 +8,9 @@ fn byte_budget_batches_small_records_and_splits_large_records() {
     let config = tokio::Config::new().with_storage_directory(directory.path());
     tokio::Runner::new(config).start(|context| async move {
         let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-        let db = Shared::<NativeDb>::init(context.child("source"), state_config("source", cache).0, None)
+        let db = Single::<NativeDb>::init(context.child("source"), state_config("source", cache).0, None)
             .await;
-        let mut batch = db.new_batches().await;
+        let mut batch = Single::<NativeDb>::new_batches(&db.reader()).await.unwrap();
         for i in 0..8 {
             batch = batch.write(
                 vec![i; MAX_KEY_BYTES],
@@ -23,9 +23,9 @@ fn byte_budget_batches_small_records_and_splits_large_records() {
                 Some(Bytes::from_static(b"value")),
             );
         }
-        db.apply(batch.merkleize().await.unwrap()).await;
-        assert!(db.finalize().await.durable().await);
-        let target = db.committed_targets().await;
+        let (owner, db, barrier) = db.apply(batch.merkleize().await.unwrap()).await.finalize().await;
+        assert!(barrier.durable().await);
+        let target = owner.committed_targets().await;
         let wire = WireDatabase::new(db.clone());
         let mut start = target.range.start();
         let mut wide = false;

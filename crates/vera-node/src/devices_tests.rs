@@ -37,11 +37,16 @@ impl Provider for Recorded {
 }
 
 impl Manager for Recorded {
+    type Suite = ();
     fn track<R>(&mut self, id: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
+        R: Into<commonware_p2p::PeerSet<PublicKey, ()>> + Send,
     {
-        self.0.lock().unwrap().push((id, peers.into()));
+        let peers = peers.into().into_inner();
+        self.0.lock().unwrap().push((
+            id,
+            TrackedPeers::new(peers.primary.into_keys(), peers.secondary.into_keys()),
+        ));
         Feedback::Ok
     }
 }
@@ -216,6 +221,7 @@ fn registering(suites: impl Fn(u64) -> u64 + Send + 'static) -> Registered {
     let epochs = Arc::new(Mutex::new(Vec::new()));
     let (mut tracking, registered) = (recorded.clone(), epochs.clone());
     let registry = Registry {
+        transport: None,
         register: Box::new(move |number, epoch, peers, _| {
             registered.lock().unwrap().push(epoch);
             tracking.track(number, peers)

@@ -2,13 +2,12 @@
 
 use commonware_cryptography::sha256::Digest;
 use commonware_glue::stateful::db::{
-    Anchor, AttachableResolverSet, Barrier, DatabaseSet, Shared, StateSyncSet, SyncEngineConfig,
-    TipUpdate,
+    Anchor, Barrier, Closed, DatabaseSet, Single, StateSyncSet, SyncEngineConfig, TipUpdate,
 };
 use commonware_utils::channel::ring;
 use vera_backend::{
     Ctx,
-    native::{self, NativeConfig, NativeDb, NativeStateSet},
+    native::{self, NativeConfig, NativeDb, NativeReaders},
 };
 use vera_domain::Tx;
 use vera_executor::{
@@ -23,11 +22,11 @@ type SyncHandoff = Box<
 
 /// The ordered native partitions and their commitment, coordinated by Commonware as one set.
 pub type OrderedDatabases = (
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<commitment::Commitment>,
+    Single<NativeDb>,
+    Single<NativeDb>,
+    Single<NativeDb>,
+    Single<NativeDb>,
+    Single<commitment::Commitment>,
 );
 type Pending = (
     partition::PartitionPending,
@@ -123,7 +122,6 @@ pub struct OrderedSealed {
 ///
 /// Database mutations must not overlap, as required by `DatabaseSet`. Queries over
 /// logical modules keep the previous snapshot until all partition mutations finish.
-#[derive(Clone)]
 pub struct OrderedState {
     databases: OrderedDatabases,
     executor: VeraExecutor,
@@ -183,12 +181,12 @@ pub fn ordered_config(native: NativeConfig, executor: VeraExecutor) -> OrderedCo
 
 impl OrderedState {
     /// Shared ordered module partitions for verified reads and peer serving.
-    pub fn native_databases(&self) -> NativeStateSet {
+    pub fn native_databases(&self) -> NativeReaders {
         (
-            self.databases.0.clone(),
-            self.databases.1.clone(),
-            self.databases.2.clone(),
-            self.databases.3.clone(),
+            self.databases.0.reader(),
+            self.databases.1.reader(),
+            self.databases.2.reader(),
+            self.databases.3.reader(),
         )
     }
 
@@ -252,7 +250,13 @@ impl OrderedState {
     }
 
     async fn check_module_root(databases: &OrderedDatabases) -> Result<(), AppError> {
-        let expected = databases.4.read().await.0;
+        let expected = databases
+            .4
+            .reader()
+            .read()
+            .await
+            .expect("live partition writer")
+            .0;
         match expected {
             Some(root) if Self::module_root(databases).await.0 == root.0 => Ok(()),
             None if databases.committed_targets().await
@@ -266,10 +270,38 @@ impl OrderedState {
 
     async fn module_root(databases: &OrderedDatabases) -> alloy_primitives::B256 {
         vera_modules::module_state::combine_module_roots(&[
-            databases.0.read().await.root().0,
-            databases.1.read().await.root().0,
-            databases.2.read().await.root().0,
-            databases.3.read().await.root().0,
+            databases
+                .0
+                .reader()
+                .read()
+                .await
+                .expect("live partition writer")
+                .root()
+                .0,
+            databases
+                .1
+                .reader()
+                .read()
+                .await
+                .expect("live partition writer")
+                .root()
+                .0,
+            databases
+                .2
+                .reader()
+                .read()
+                .await
+                .expect("live partition writer")
+                .root()
+                .0,
+            databases
+                .3
+                .reader()
+                .read()
+                .await
+                .expect("live partition writer")
+                .root()
+                .0,
         ])
     }
 
@@ -339,10 +371,23 @@ impl OrderedState {
     }
 }
 
+type Wire = vera_backend::p2p::WireDatabase<NativeDb>;
+/// Immutable peer-serving revisions from one complete apply.
+pub type OrderedSnapshots = (Wire, Wire, Wire, Wire);
+fn wire_snapshots(s: <OrderedDatabases as DatabaseSet<Ctx>>::Snapshots) -> OrderedSnapshots {
+    (
+        Wire::new(s.0),
+        Wire::new(s.1),
+        Wire::new(s.2),
+        Wire::new(s.3),
+    )
+}
+
 impl DatabaseSet<Ctx> for OrderedState {
+    type Snapshots = OrderedSnapshots;
     type Unmerkleized = OrderedPending;
     type Merkleized = OrderedSealed;
-    type Readers = <OrderedDatabases as DatabaseSet<Ctx>>::Readers;
+    type Readers = (NativeReaders, VeraExecutor);
     type Config = OrderedConfig;
     type SyncTargets = OrderedTargets;
 
@@ -377,23 +422,18 @@ impl DatabaseSet<Ctx> for OrderedState {
         OrderedDatabases::initial_sync_targets()
     }
 
-    async fn new_batches(&self) -> OrderedPending {
-        let [acp, bulletin, vera, nonces] = native::read_partitions([
-            &self.databases.0,
-            &self.databases.1,
-            &self.databases.2,
-            &self.databases.3,
-        ])
-        .await;
+    async fn new_batches((db, executor): &Self::Readers) -> Result<OrderedPending, Closed> {
+        let [acp, bulletin, vera, nonces] =
+            native::read_partitions([&db.0, &db.1, &db.2, &db.3]).await?;
         let databases = (
-            partition::PartitionPending::from_base(&self.databases.0, &acp),
-            partition::PartitionPending::from_base(&self.databases.1, &bulletin),
-            partition::PartitionPending::from_base(&self.databases.2, &vera),
-            partition::PartitionPending::from_base(&self.databases.3, &nonces),
+            partition::PartitionPending::from_base(&db.0, &acp),
+            partition::PartitionPending::from_base(&db.1, &bulletin),
+            partition::PartitionPending::from_base(&db.2, &vera),
+            partition::PartitionPending::from_base(&db.3, &nonces),
         );
-        let modules = self.executor.snapshot();
+        let modules = executor.snapshot();
         drop((acp, bulletin, vera, nonces));
-        OrderedPending { databases, modules }
+        Ok(OrderedPending { databases, modules })
     }
 
     fn fork_batches(parent: &OrderedSealed) -> OrderedPending {
@@ -417,10 +457,10 @@ impl DatabaseSet<Ctx> for OrderedState {
     }
 
     fn readers(&self) -> Self::Readers {
-        self.databases.readers()
+        (self.native_databases(), self.executor.clone())
     }
 
-    async fn apply(&self, batches: OrderedSealed) {
+    async fn apply(mut self, batches: OrderedSealed) -> Self {
         let started = (tracing::enabled!(target: "vera_diagnostics", tracing::Level::DEBUG)
             || tracing::enabled!(target: "vera_publication_diagnostics", tracing::Level::DEBUG)
             || tracing::enabled!(target: "vera_resource_diagnostics", tracing::Level::DEBUG))
@@ -432,18 +472,23 @@ impl DatabaseSet<Ctx> for OrderedState {
             .iter()
             .any(|changes| !changes.is_empty());
         #[cfg(feature = "fault-injection")]
-        Box::pin(self.apply_with_faults(batches.databases, batches.height, changed)).await;
+        {
+            self =
+                Box::pin(self.apply_with_faults(batches.databases, batches.height, changed)).await;
+        }
         #[cfg(not(feature = "fault-injection"))]
-        Box::pin(async {
-            futures::join!(
-                batches.databases.0.apply(&self.databases.0),
-                batches.databases.1.apply(&self.databases.1),
-                batches.databases.2.apply(&self.databases.2),
-                batches.databases.3.apply(&self.databases.3),
-                self.databases.4.apply(batches.databases.4),
-            );
-        })
-        .await;
+        {
+            self.databases = Box::pin(async {
+                futures::join!(
+                    batches.databases.0.apply(self.databases.0),
+                    batches.databases.1.apply(self.databases.1),
+                    batches.databases.2.apply(self.databases.2),
+                    batches.databases.3.apply(self.databases.3),
+                    self.databases.4.apply(batches.databases.4),
+                )
+            })
+            .await;
+        }
         let applied = started.map(|started| started.elapsed());
         self.executor.publish_snapshot(batches.modules);
         if let Some((started, applied)) = started.zip(applied) {
@@ -459,16 +504,25 @@ impl DatabaseSet<Ctx> for OrderedState {
                 publication_us = publication.as_micros(),
                 "finalized state apply");
         }
+        self
     }
 
-    async fn finalize(&self) -> Barrier {
+    async fn snapshot(mut self) -> (Self, Self::Snapshots) {
+        let (db, snapshots) = self.databases.snapshot().await;
+        self.databases = db;
+        (self, wire_snapshots(snapshots))
+    }
+
+    async fn finalize(mut self) -> (Self, Self::Snapshots, Barrier) {
         let started = (tracing::enabled!(target: "vera_diagnostics", tracing::Level::DEBUG)
             || tracing::enabled!(target: "vera_publication_diagnostics", tracing::Level::DEBUG)
             || tracing::enabled!(target: "vera_resource_diagnostics", tracing::Level::DEBUG))
         .then(std::time::Instant::now);
-        let barrier = Box::pin(self.databases.finalize()).await;
+        let (db, snapshots, barrier) = Box::pin(self.databases.finalize()).await;
+        self.databases = db;
+        let snapshots = wire_snapshots(snapshots);
         let Some(started) = started else {
-            return barrier;
+            return (self, snapshots, barrier);
         };
         let height = *self.diagnostic_height.lock();
         let sync_start_us = started.elapsed().as_micros();
@@ -476,17 +530,19 @@ impl DatabaseSet<Ctx> for OrderedState {
             "finalized state synchronization started");
         tracing::debug!(target: "vera_publication_diagnostics", ?height, sync_start_us,
             "finalized state synchronization started");
-        durability::observe(
+        let barrier = durability::observe(
             barrier,
             height,
             started,
             Some(self.durability_metrics.clone()),
-        )
+        );
+        (self, snapshots, barrier)
     }
 
-    async fn prune(&self, targets: &Self::SyncTargets) {
-        self.databases.prune(targets).await;
+    async fn prune(mut self, targets: &Self::SyncTargets) -> Self {
+        self.databases = self.databases.prune(targets).await;
         tracing::info!(target: "vera_storage", "pruned state journals");
+        self
     }
 
     async fn committed_targets(&self) -> Self::SyncTargets {
@@ -550,15 +606,5 @@ where
         tracing::debug!(target: "vera_diagnostics", height = %anchor.height,
             "snapshot query state hydrated");
         Ok((state, anchor))
-    }
-}
-
-impl<R0, R1, R2, R3> AttachableResolverSet<OrderedState> for (R0, R1, R2, R3, ())
-where
-    Self: AttachableResolverSet<OrderedDatabases>,
-{
-    async fn attach_databases(&self, state: OrderedState) {
-        <Self as AttachableResolverSet<OrderedDatabases>>::attach_databases(self, state.databases)
-            .await;
     }
 }

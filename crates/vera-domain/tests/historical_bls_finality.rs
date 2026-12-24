@@ -12,7 +12,7 @@ use commonware_parallel::Sequential;
 use serde::Deserialize;
 use vera_domain::{
     ConsensusDigest, ConsensusPublicKey, LIGHT_BLOCK_NAMESPACE, LightBlock, LightBlockError,
-    LightConsensusScheme, verify_finalized_artifacts, verify_finalized_block, verify_light_block,
+    verify_finalized_artifacts, verify_finalized_block, verify_light_block,
 };
 
 #[derive(Deserialize)]
@@ -39,7 +39,7 @@ fn historical_bls_proofs_bind_finality_to_the_certified_epoch() {
     indirect.finalization = fixture.next_epoch_finalization;
 
     let decode_certificate = |bytes: &[u8]| {
-        Finalization::<LightConsensusScheme, ConsensusDigest>::decode(Copying(bytes)).unwrap()
+        Finalization::<HistoricalVerifier, ConsensusDigest>::decode(Copying(bytes)).unwrap()
     };
     let historical = verify_finalized_block(&direct, &key).unwrap();
     assert_eq!(historical.context.round.epoch(), Epoch::new(3));
@@ -64,7 +64,7 @@ fn historical_bls_proofs_bind_finality_to_the_certified_epoch() {
     let certificate = decode_certificate(&artifacts.finalization);
     assert_eq!(certificate.proposal.round.epoch(), Epoch::new(3));
     assert_eq!(certificate.proposal.payload, successor.payload);
-    let verifier = LightConsensusScheme::certificate_verifier(LIGHT_BLOCK_NAMESPACE, key);
+    let verifier = HistoricalVerifier::new(LIGHT_BLOCK_NAMESPACE, key);
     assert!(certificate.verify(&mut commonware_utils::sys_rng(), &verifier, &Sequential));
     assert_eq!(
         verify_light_block(&indirect, &key),
@@ -75,3 +75,8 @@ fn historical_bls_proofs_bind_finality_to_the_certified_epoch() {
         Err(LightBlockError::ProposalMismatch)
     );
 }
+
+type HistoricalVerifier =
+    commonware_consensus::simplex::scheme::bls12381_threshold::vrf::CertificateVerifier<
+        commonware_cryptography::bls12381::primitives::variant::MinSig,
+    >;

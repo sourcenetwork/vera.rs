@@ -122,7 +122,7 @@ impl VeraGenesis {
         &self,
     ) -> Result<
         Option<
-            commonware_glue::dkg::types::EpochInfo<
+            vera_domain::epoch::EpochInfo<
                 commonware_cryptography::bls12381::primitives::variant::MinSig,
                 commonware_cryptography::ed25519::PublicKey,
                 commonware_utils::sequence::Unit,
@@ -439,8 +439,8 @@ mod tests {
             players.clone(),
         )
         .expect("trusted deal");
-        let info = commonware_glue::dkg::types::EpochInfo {
-            outcome: commonware_glue::dkg::types::EpochOutcome::Success,
+        let info = vera_domain::epoch::EpochInfo {
+            outcome: vera_domain::epoch::EpochOutcome::Success,
             epoch: commonware_consensus::types::Epoch::new(0),
             output,
             players: players.clone(),

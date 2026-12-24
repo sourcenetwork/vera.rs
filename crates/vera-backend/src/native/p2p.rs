@@ -13,3 +13,7 @@ pub type Resolver = crate::p2p::Resolver<super::NativeDb>;
 
 #[cfg(test)]
 mod tests;
+
+/// Authenticated source and replica for state transfer tests.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

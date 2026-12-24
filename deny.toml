@@ -19,6 +19,3 @@ ignore = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Temporary: Commonware's post-quantum stack plus Vera's Glue entry points, pinned by
-# revision until publication. prepare-daemon-release.py rejects git sources on tags.
-allow-git = ["https://github.com/sourcenetwork/commonware", "https://github.com/sourcenetwork/regolith"]

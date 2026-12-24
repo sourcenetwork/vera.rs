@@ -260,7 +260,7 @@ fn discovery_transfers_large_evidence_with_the_ordinary_frame_limit() {
 
     use crate::{
         NodeSizing,
-        transport_suites::PeerSuite,
+        transport_suites::{PeerSuite, TrackSuites as _},
         validator_transport::{TransportScope, ValidatorUpgrader},
     };
 
@@ -277,7 +277,7 @@ fn discovery_transfers_large_evidence_with_the_ordinary_frame_limit() {
             discovery::Network::new(context.child("evidence_network"), config)
         };
         let (mut sending, mut sending_oracle) = make(1, left_addr, Vec::new());
-        let (mut receiving, mut receiving_oracle) = make(2, right_addr, vec![(left.clone(), Ingress::Socket(left_addr))]);
+        let (mut receiving, mut receiving_oracle) = make(2, right_addr, vec![(left.clone(), Ingress::Socket(left_addr),PeerSuite::Classical)]);
         let peers = TrackedPeers::primary(Map::from_iter_dedup([
             (left.clone(), PeerSuite::Classical),
             (right.clone(), PeerSuite::Classical),

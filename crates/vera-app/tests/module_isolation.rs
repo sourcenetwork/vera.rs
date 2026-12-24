@@ -61,13 +61,18 @@ async fn propose(
         provider,
     };
     if handoff {
-        match app.prepare(context, ancestry, batches, input).await {
+        match app
+            .prepare(context, ancestry, batches, input)
+            .await
+            .unwrap()
+        {
             Handoff::Stage(proposed) => proposed,
             _ => panic!("native handoff must stage without voting on an uncertified parent"),
         }
     } else {
         app.propose(context, ancestry, batches, input)
             .await
+            .unwrap()
             .expect("proposal")
     }
 }
@@ -116,7 +121,7 @@ fn check_pending_branches(handoff: bool) {
             &mut app,
             context.child("a"),
             &genesis,
-            set.new_batches().await,
+            OrderedState::new_batches(&set.readers()).await.unwrap(),
             Some(create_policy(&alice, "alice")),
             handoff,
         )
@@ -125,7 +130,7 @@ fn check_pending_branches(handoff: bool) {
             &mut app,
             context.child("b"),
             &genesis,
-            set.new_batches().await,
+            OrderedState::new_batches(&set.readers()).await.unwrap(),
             Some(create_policy(&bob, "bob")),
             handoff,
         )
@@ -203,6 +208,7 @@ fn check_pending_branches(handoff: bool) {
         }
 
         let first_target = StatefulVeraApp::<NoopSink>::sync_targets(&a.block);
+        let mut set = set;
         for winner in [a, child_a] {
             let captured = app
                 .capture(
@@ -212,7 +218,7 @@ fn check_pending_branches(handoff: bool) {
                     set.readers(),
                 )
                 .await;
-            set.apply(winner.merkleized).await;
+            set = set.apply(winner.merkleized).await;
             assert_eq!(
                 set.committed_targets().await,
                 StatefulVeraApp::<NoopSink>::sync_targets(&winner.block)
@@ -242,7 +248,8 @@ fn check_pending_branches(handoff: bool) {
                 &partitions.2,
                 &partitions.3,
             ])
-            .await;
+            .await
+            .unwrap();
             assert_eq!(
                 vera_modules::module_state::combine_module_roots(&[
                     a.root().0,
@@ -257,7 +264,8 @@ fn check_pending_branches(handoff: bool) {
             assert_eq!(visible.nonces.get_nonce(bob.did()).unwrap(), 0);
             assert_eq!(visible.acp.query_policy_ids().unwrap().len(), 1);
         }
-        assert!(set.finalize().await.durable().await);
+        let (set, _, barrier) = set.finalize().await;
+        assert!(barrier.durable().await);
         drop(b);
         drop(child_b);
         drop(set);

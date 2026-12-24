@@ -17,14 +17,14 @@ use commonware_cryptography::{
     ChaCha20Poly1305, Hasher as _, Signer as _, ed25519, sha256::Sha256,
 };
 use commonware_cryptography_ml_dsa::{self as ml_dsa, MlDsa65};
-use commonware_p2p::{TrackedPeers, authenticated::discovery};
+use commonware_p2p::{Ingress, TrackedPeers, authenticated::discovery};
 use commonware_runtime::{Clock, IoBufs, Sink, Stream};
 use commonware_stream::{
-    Receiver, Sender, Upgrader,
+    Admission, Entry, Receiver, Sender, Upgrader,
     cups::{self, Cups},
-    sake::{self, Multi},
+    sake,
 };
-use commonware_utils::{ordered::Map, vec::NonEmptyVec};
+use commonware_utils::{NonEmptyBytes, ordered::Map};
 use rand_core10::CryptoRng;
 use tokio_util::sync::CancellationToken;
 use vera_client::{
@@ -40,7 +40,7 @@ use crate::{
     transport_suites::{CLASSICAL_SCHEME, HYBRID_SCHEME, PeerSuite, SuitePlan, TransportPublicKey},
 };
 
-type Wire = Cups<Multi<PublicKey>, ChaCha20Poly1305>;
+type Wire = Cups<sake::Sake<PublicKey>, ChaCha20Poly1305>;
 pub(super) type TransportKey = ml_dsa::PrivateKey<MlDsa65>;
 
 /// What a network's handshakes are bound to.
@@ -89,11 +89,21 @@ struct SessionLease {
 impl SessionLease {
     /// The lease of the session opened with `peer` under `suite`, listed in
     /// `sessions` while it is open.
-    fn opened(self, sessions: &OpenSessions, peer: PublicKey, suite: PeerSuite) -> Self {
-        Self {
-            _open: Some(Arc::new(sessions.open(peer, suite))),
+    fn opened(
+        self,
+        sessions: &OpenSessions,
+        peer: PublicKey,
+        suite: PeerSuite,
+    ) -> Result<Self, HandshakeError> {
+        let local = self.local.child_token();
+        let record = sessions
+            .open(peer, suite, local.clone())
+            .ok_or(HandshakeError::Retired)?;
+        Ok(Self {
+            local,
+            _open: Some(Arc::new(record)),
             ..self
-        }
+        })
     }
 
     fn is_retired(&self) -> bool {
@@ -367,14 +377,6 @@ impl ValidatorUpgrader {
         }
     }
 
-    fn handshake(identity: &ed25519::PrivateKey) -> Multi<PublicKey> {
-        Multi::new(
-            identity.public_key(),
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-        )
-    }
-
     pub(crate) fn device_transport_proof_height(&self) -> Option<u64> {
         match &self.local {
             LocalTransport::Backup(Some(credential)) => Some(credential.height),
@@ -577,6 +579,46 @@ impl ValidatorUpgrader {
         Ok(signer)
     }
 
+    /// The first dial can precede registration of the first tracked set.
+    pub(crate) fn bootstrappers(
+        &self,
+        addresses: &[(PublicKey, std::net::SocketAddr)],
+    ) -> Vec<discovery::Bootstrapper<PublicKey, PeerSuite>> {
+        let local = self.name();
+        addresses
+            .iter()
+            .filter(|(peer, _)| *peer != local)
+            .filter_map(|(peer, address)| {
+                let suite = self.suite(u64::MAX, peer, false)?;
+                self.sessions.bootstrapper(peer.clone(), suite.clone());
+                Some((peer.clone(), Ingress::Socket(*address), suite))
+            })
+            .collect()
+    }
+
+    pub(crate) fn retain_sessions(&self, sets: &[crate::transport_cutoff::RetainedSet]) {
+        self.sessions.retain(|peer| {
+            let mut allowed = None;
+            for (_, peers, suites) in sets.iter().rev() {
+                if peers.primary.position(peer).is_none()
+                    && peers.secondary.position(peer).is_none()
+                {
+                    continue;
+                }
+                let allowed = allowed.get_or_insert_with(Vec::new);
+                if let Some(suite) = suites
+                    .primary
+                    .get_value(peer)
+                    .or_else(|| suites.secondary.get_value(peer))
+                    && !allowed.contains(suite)
+                {
+                    allowed.push(suite.clone());
+                }
+            }
+            allowed
+        });
+    }
+
     /// The suite a set of `epoch` registers for `peer`, or `None` for a
     /// device the set does not admit.
     ///
@@ -746,24 +788,59 @@ impl ValidatorUpgrader {
 }
 
 impl Credentials {
-    fn new(identity: &ed25519::PrivateKey, hybrid: Option<TransportKey>) -> Self {
-        let handshake = ValidatorUpgrader::handshake(identity).with(
-            identity.clone(),
-            sake::X25519,
-            sake::Version::V2(CLASSICAL_SCHEME),
-        );
-        let (handshake, hybrid) = match hybrid {
-            Some(signer) => {
-                let key = signer.public_key();
-                (
-                    handshake.with(signer, HybridKem, sake::Version::V2(HYBRID_SCHEME)),
-                    Some(key),
+    fn suite(
+        &self,
+        name: &PublicKey,
+        suite: &PeerSuite,
+    ) -> Option<crate::transport_suites::WireSuite> {
+        use commonware_cryptography::Blake3;
+        let wire = &self.wire;
+        Some(match suite {
+            PeerSuite::Classical => wire
+                .entry(
+                    wire.handshake
+                        .named::<PublicKey, _, Blake3>(sake::X25519, CLASSICAL_SCHEME),
+                    cups::Version::V1,
                 )
+                .suite(name),
+            PeerSuite::Hybrid(key) => {
+                self.hybrid.as_ref()?;
+                wire.entry(
+                    wire.handshake
+                        .named::<TransportPublicKey, _, Blake3>(HybridKem, HYBRID_SCHEME),
+                    cups::Version::V1,
+                )
+                .suite(key)
             }
-            None => (handshake, None),
+        })
+    }
+
+    fn local(&self, peer: &PeerSuite, requested: Option<&PeerSuite>) -> Option<PeerSuite> {
+        let own = match peer {
+            PeerSuite::Classical => PeerSuite::Classical,
+            PeerSuite::Hybrid(_) => PeerSuite::hybrid(self.hybrid.clone()?),
         };
+        requested.is_none_or(|key| key == &own).then_some(own)
+    }
+
+    fn new(identity: &ed25519::PrivateKey, hybrid: Option<TransportKey>) -> Self {
+        let mut keys = sake::Identity::<PublicKey>::new(identity.public_key())
+            .with::<commonware_cryptography::Blake3>(identity.clone(), sake::X25519);
+        let hybrid = hybrid.map(|signer| {
+            let key = signer.public_key();
+            keys = keys
+                .clone()
+                .with::<commonware_cryptography::Blake3>(signer, HybridKem);
+            key
+        });
+        let handshake = sake::Sake::new(
+            keys,
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            commonware_parallel::Sequential,
+        );
         Self {
-            wire: Cups::new(handshake, cups::Version::V1),
+            wire: Cups::new(handshake),
             hybrid,
         }
     }
@@ -837,6 +914,14 @@ impl Upgrader for ValidatorUpgrader {
         self.identity.public_key()
     }
 
+    fn pairs(own: &PeerSuite, peer: &PeerSuite) -> bool {
+        matches!(
+            (own, peer),
+            (PeerSuite::Classical, PeerSuite::Classical)
+                | (PeerSuite::Hybrid(_), PeerSuite::Hybrid(_))
+        )
+    }
+
     async fn dial<C, I, O>(
         self,
         context: C,
@@ -844,29 +929,43 @@ impl Upgrader for ValidatorUpgrader {
         max_message_size: u32,
         peer: PublicKey,
         suite: PeerSuite,
+        own: Option<PeerSuite>,
         stream: I,
         sink: O,
-    ) -> Result<(Self::Sender<I, O>, Self::Receiver<I, O>), HandshakeError>
+    ) -> Result<(PeerSuite, Self::Sender<I, O>, Self::Receiver<I, O>), HandshakeError>
     where
         C: Clock + CryptoRng,
         I: Stream,
         O: Sink,
     {
         let lease = self.lease(&peer, &suite)?;
-        let wire = self.credentials.read().wire.clone();
-        let (sender, receiver) = wire
+        let keys = self.credentials.read().clone();
+        let own = keys
+            .local(&suite, own.as_ref())
+            .ok_or(HandshakeError::UnknownPeer)?;
+        let local = keys
+            .suite(&self.name(), &own)
+            .ok_or(HandshakeError::UnknownPeer)?;
+        let (authenticated, sender, receiver) = keys
+            .wire
+            .clone()
             .dial(
                 context,
                 namespace,
                 max_message_size,
                 peer.clone(),
-                suite.wire(),
+                keys.suite(&peer, &suite)
+                    .ok_or(HandshakeError::UnknownPeer)?,
+                Some(local.clone()),
                 stream,
                 sink,
             )
             .await?;
-        let lease = lease.opened(&self.sessions, peer, suite);
-        Ok((lease.session(sender)?, lease.session(receiver)?))
+        if authenticated != local {
+            return Err(HandshakeError::UnknownPeer);
+        }
+        let lease = lease.opened(&self.sessions, peer, suite)?;
+        Ok((own, lease.session(sender)?, lease.session(receiver)?))
     }
 
     async fn listen<C, I, O, B, F>(
@@ -881,6 +980,7 @@ impl Upgrader for ValidatorUpgrader {
         (
             PublicKey,
             PeerSuite,
+            PeerSuite,
             Self::Sender<I, O>,
             Self::Receiver<I, O>,
         ),
@@ -891,94 +991,104 @@ impl Upgrader for ValidatorUpgrader {
         I: Stream,
         O: Sink,
         B: FnOnce(PublicKey) -> F + Send,
-        F: Future<Output = Option<NonEmptyVec<PeerSuite>>> + Send,
+        F: Future<Output = Admission<PeerSuite>> + Send,
     {
         self.check_credentials()?;
-        let wire = self.credentials.read().wire.clone();
-        let offered = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let bounced = offered.clone();
-        let (peer, authenticated, sender, receiver) = wire
+        let keys = self.credentials.read().clone();
+        let name = self.name();
+        let mut offered = Vec::new();
+        let accepted = &mut offered;
+        let (peer, authenticated, local, sender, receiver) = keys
+            .wire
+            .clone()
             .listen(
                 context,
                 namespace,
                 max_message_size,
                 |peer| async move {
-                    let accepted = bouncer(peer).await?;
-                    let wires = accepted.map(PeerSuite::wire);
-                    *bounced.lock() = accepted.into_vec();
-                    Some(wires)
+                    let pairs = bouncer(peer.clone())
+                        .await
+                        .pairs
+                        .into_iter()
+                        .filter_map(|(suite, requested)| {
+                            let own = keys.local(&suite, requested.as_ref())?;
+                            let remote = keys.suite(&peer, &suite)?;
+                            let local = keys.suite(&name, &own)?;
+                            accepted.push((remote.clone(), local.clone(), suite, own));
+                            Some((remote, Some(local)))
+                        })
+                        .collect();
+                    Admission::new(pairs)
                 },
                 stream,
                 sink,
             )
             .await?;
-        let suite = offered
-            .lock()
-            .iter()
-            .find(|suite| suite.wire() == authenticated)
-            .cloned()
+        let (_, _, suite, own) = offered
+            .into_iter()
+            .find(|(remote, own, _, _)| *remote == authenticated && *own == local)
             .ok_or(HandshakeError::UnknownPeer)?;
-        let lease = self
-            .lease(&peer, &suite)?
-            .opened(&self.sessions, peer.clone(), suite.clone());
+        let lease =
+            self.lease(&peer, &suite)?
+                .opened(&self.sessions, peer.clone(), suite.clone())?;
         Ok((
             peer,
             suite,
+            own,
             lease.session(sender)?,
             lease.session(receiver)?,
         ))
     }
 }
 
-/// Discovery records stay signed by the validator's Ed25519 identity whatever the session's
-/// transport key, so a peer set can name a peer before its transport key is certified.
+impl discovery::HasIdentity for ValidatorUpgrader {
+    type Identity = Self;
+    fn identity(&self) -> &Self {
+        self
+    }
+}
+
 impl discovery::Records<PublicKey, PeerSuite> for ValidatorUpgrader {
-    type Signature = ed25519::Signature;
-
-    fn signature_cfg(&self, _: &PeerSuite) -> Option<()> {
-        Some(())
+    fn signatures(&self) -> discovery::Signatures<PublicKey> {
+        discovery::Signatures::NamedOnly {
+            max_named_size: <ml_dsa::Signature<MlDsa65> as commonware_codec::FixedSize>::SIZE,
+        }
     }
-
-    fn max_signature_size(&self) -> usize {
-        <ed25519::Signature as commonware_codec::FixedSize>::SIZE
+    fn sign(
+        &self,
+        own: &PeerSuite,
+        namespace: NonEmptyBytes<'_>,
+        message: &[u8],
+    ) -> Option<commonware_runtime::IoBuf> {
+        let keys = self.credentials.read().clone();
+        let suite = keys.suite(&self.name(), own)?;
+        discovery::Records::sign(keys.wire.handshake.identity(), &suite, namespace, message)
     }
-
-    fn sign(&self, _: &PeerSuite, namespace: &[u8], message: &[u8]) -> Option<ed25519::Signature> {
-        Some(self.identity.sign(namespace, message))
-    }
-
     fn verify(
         &self,
         name: &PublicKey,
-        _: &PeerSuite,
-        namespace: &[u8],
+        peer: &PeerSuite,
+        namespace: NonEmptyBytes<'_>,
         message: &[u8],
-        signature: &ed25519::Signature,
+        signature: &[u8],
     ) -> bool {
-        commonware_cryptography::Verifier::verify(name, namespace, message, signature)
+        let keys = self.credentials.read().clone();
+        keys.suite(name, peer).is_some_and(|suite| {
+            discovery::Records::verify(
+                keys.wire.handshake.identity(),
+                name,
+                &suite,
+                namespace,
+                message,
+                signature,
+            )
+        })
     }
-
-    fn default_suite(&self, name: &PublicKey) -> Option<PeerSuite> {
-        self.suite(u64::MAX, name, false)
-    }
-
-    fn named_signature_cfg(&self) -> Option<()> {
-        Some(())
-    }
-
-    fn verify_named(
-        &self,
-        name: &PublicKey,
-        namespace: &[u8],
-        message: &[u8],
-        signature: &ed25519::Signature,
-    ) -> bool {
-        commonware_cryptography::Verifier::verify(name, namespace, message, signature)
-    }
-
-    /// Every suite gives a peer the Ed25519 key its name is, as records are signed by it.
-    fn keyed(&self, _: &PublicKey, _: &PeerSuite) -> bool {
-        true
+    fn scheme(&self, suite: &PeerSuite) -> Option<u8> {
+        Some(match suite {
+            PeerSuite::Classical => CLASSICAL_SCHEME,
+            PeerSuite::Hybrid(_) => HYBRID_SCHEME,
+        })
     }
 }
 

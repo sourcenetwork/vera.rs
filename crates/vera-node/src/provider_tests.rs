@@ -69,7 +69,7 @@ async fn registrar_rejects_a_valid_share_for_another_member() {
         .await
         .unwrap_err();
     assert!(rejected.is_panic());
-    assert!(provider.scheme(epoch).is_none());
+    assert!(provider.verifier(epoch).is_none());
 
     Registrar::new(provider.clone(), local)
         .register(
@@ -81,12 +81,12 @@ async fn registrar_rejects_a_valid_share_for_another_member() {
             },
         )
         .await;
-    assert!(provider.scheme(epoch).is_some());
+    assert!(provider.verifier(epoch).is_some());
 }
 
 #[tokio::test]
 async fn registrar_binds_shareless_membership_to_the_local_identity() {
-    use commonware_cryptography::certificate::{Membership, Scheme as _};
+    use commonware_cryptography::certificate::{Membership, Roster as _};
 
     let local = ed25519::PrivateKey::from_seed(0).public_key();
     let other = ed25519::PrivateKey::from_seed(1).public_key();
@@ -106,7 +106,7 @@ async fn registrar_binds_shareless_membership_to_the_local_identity() {
             .unwrap_err()
             .is_panic()
     );
-    assert!(provider.scheme(epoch).is_none());
+    assert!(provider.verifier(epoch).is_none());
 
     let index = info.players.index(&local).unwrap();
     Registrar::new(provider.clone(), local.clone())
@@ -120,7 +120,7 @@ async fn registrar_binds_shareless_membership_to_the_local_identity() {
         )
         .await;
     assert_eq!(
-        provider.scheme(epoch).unwrap().me(),
+        provider.verifier(epoch).unwrap().me(),
         Some(Membership::Member(index))
     );
 }

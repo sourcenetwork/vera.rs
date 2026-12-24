@@ -209,12 +209,14 @@ receipt.
   peer of another deployment or of the ceremony, fails under either suite.
 - Every tracked set registers one suite per peer
   (`upgrader.rs:510`, `vera-node/src/transport_suites.rs:174`).
-  Commonware's `sake::Multi` refuses a scheme that the peer's registered
+  Commonware's `sake::Sake` refuses a scheme that the peer's registered
   suites do not include. Vera maps the authenticated suite back to the
   registered one, and `lease` re-checks the hybrid key (`upgrader.rs:613`).
 - The set before a suite change stays tracked for one epoch and is evicted
   with the next epoch's set (`vera-node/src/devices.rs:246`). A restart in
-  the change epoch registers the set before it as well.
+  the change epoch registers the set before it as well. Vera retires
+  expired bootstrap links and rechecks the suite when a handshake finishes
+  (`validator_transport/open_sessions.rs`).
 - Validator key enrolment:
   - the possession proof binds purpose, genesis, operator sequence, address,
     identity, admission and key;
@@ -544,17 +546,15 @@ revision after takeover prevents a client from relying on the prior
 holder's signature at the cut. See [the protocol](post-quantum.md#on-demand-proposals)
 and [the regression commands](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#december-15-runtime-checks).
 
-## 7. Commonware fork pin and storage format
+## 7. Commonware release and storage format
 
 **Supply chain.**
 
-- On the December 15 integration branch all Commonware packages resolve to
-  `sourcenetwork/commonware` at `d7c10151c65983d46c7fb1214f21819fcdf20b30`.
-  Check each consumer lockfile using the [release procedure](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#final-integration-run).
-- `deny.toml` permits the Commonware fork and `sourcenetwork/regolith`.
-  The node uses Regolith tag `v0.2.6`.
+- All Commonware packages resolve to `2026.12.0` from crates.io. Check each
+  consumer lockfile using the [release procedure](release-qualification.md#final-integration-run).
+- The node uses Regolith `0.2.6` from crates.io.
 - Requalify [epoch selection and synchronization](post-quantum.md#upstream-migration)
-  after a fork refresh. SDK publication requires compatible registry packages.
+  after updating Commonware or Vera's epoch orchestration.
 
 **Storage format.**
 
@@ -834,8 +834,8 @@ its boundary is.
   staging and for genesis transport keys, cleared when the validator is
   removed), and a key bound to the identity that is not its current key is
   refused.
-- **The fork pin.** Source builds use the exact tested revision. The SDK
-  release must resolve its production dependencies from the registry.
+- **SDK dependencies.** Production dependencies outside Vera must resolve
+  from the registry, including in a separate consumer workspace.
 - **Verifiers that hold a term.** `VeraClient` holds the newest term
   certificate it verified (or one the caller gives it with `hold_term`), its
   certified reads refuse a revision of that term signed by another device

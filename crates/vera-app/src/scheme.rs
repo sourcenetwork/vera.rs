@@ -8,4 +8,4 @@ use vera_domain::PublicKey;
 pub type ConsensusScheme = vrf::Scheme<PublicKey, MinSig>;
 
 /// Per-proposal input forwarded by the reshare wrapper: the DKG payload to include.
-pub type ReshareInput = commonware_glue::dkg::reshare::Input<(), MinSig, ed25519::PrivateKey>;
+pub type ReshareInput = vera_epoch::dkg::reshare::Input<(), MinSig, ed25519::PrivateKey>;

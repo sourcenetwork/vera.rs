@@ -6,7 +6,7 @@ use commonware_consensus::{
     simplex::types::{ConflictingFinalize, Finalization, Finalize, Notarize, Nullify, Proposal},
     types::{Epoch, Round, View},
 };
-use commonware_cryptography::{Digestible as _, certificate::Scheme as _, ed25519};
+use commonware_cryptography::{Digestible as _, certificate::Roster as _, ed25519};
 use commonware_parallel::Sequential;
 use commonware_utils::{TestRng, non_empty, ordered::Quorum as _};
 use vera_domain::{

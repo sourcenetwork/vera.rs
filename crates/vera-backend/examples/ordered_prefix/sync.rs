@@ -1,7 +1,7 @@
 use super::*;
 use commonware_codec::EncodeSize;
 use commonware_glue::stateful::db::{
-    DatabaseSet, ManagedDb, Shared, StateSyncDb, SyncEngineConfig, Unmerkleized as _,
+    DatabaseSet, ManagedDb, Single, StateSyncDb, SyncEngineConfig, Unmerkleized as _,
 };
 use commonware_runtime::Supervisor as _;
 use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source, source};
@@ -12,12 +12,21 @@ use std::sync::{
 };
 use std::time::Duration;
 
-type Set = Shared<Store>;
+type Set = Single<Store>;
+type Snapshot = <Store as ManagedDb<tokio::Context>>::Snapshot;
+type Batch = <Set as DatabaseSet<tokio::Context>>::Unmerkleized;
 const RECORDS: usize = 4096;
 const PREFIX: &[u8] = b"blocked/";
 
+async fn commit(source: Set, batch: Batch) -> (Set, Snapshot) {
+    let applied = source.apply(batch.merkleize().await.unwrap()).await;
+    let (source, snapshot, barrier) = applied.finalize().await;
+    assert!(barrier.durable().await);
+    (source, snapshot)
+}
+
 struct MeasuredSource {
-    db: Set,
+    db: ::tokio::sync::watch::Receiver<Snapshot>,
     gate: ::tokio::sync::Semaphore,
     operations: AtomicU64,
     bytes: AtomicU64,
@@ -37,14 +46,15 @@ impl MeasuredSource {
 }
 
 impl Source for MeasuredSource {
-    type Family = <Set as Source>::Family;
-    type Digest = <Set as Source>::Digest;
-    type Op = <Set as Source>::Op;
-    type Error = <Set as Source>::Error;
+    type Family = <Snapshot as Source>::Family;
+    type Digest = <Snapshot as Source>::Digest;
+    type Op = <Snapshot as Source>::Op;
+    type Error = <Snapshot as Source>::Error;
 
     async fn serve(&self, request: Request<Self::Family>) -> source::Result<Self> {
         let _permit = self.gate.acquire().await.unwrap();
-        let (mut response, mut feedback) = self.db.serve(request).await?;
+        let snapshot = self.db.borrow().clone();
+        let (mut response, mut feedback) = snapshot.serve(request).await?;
         if let Response::Operations { proof, operations } = &mut response
             && operations.len() >= 2
             && let Some([bad, good]) = self.tamper.lock().unwrap().take()
@@ -91,7 +101,8 @@ fn check_sync(burst: bool, prune: bool) {
     run(|context| async move {
         let cfg = config(&context);
         let source = Set::init(context.child("source"), cfg, None).await;
-        let mut batch = source.new_batches().await;
+        let reader = source.reader();
+        let mut batch = Set::new_batches(&reader).await.unwrap();
         for i in 0..RECORDS {
             batch = batch.write(
                 format!("unrelated/{i:08}").into_bytes(),
@@ -99,11 +110,10 @@ fn check_sync(burst: bool, prune: bool) {
             );
         }
         batch = batch.write(b"blocked/alice".to_vec(), Some(Bytes::from_static(b"deny")));
-        source.apply(batch.merkleize().await.unwrap()).await;
-        assert!(source.finalize().await.durable().await);
+        let (mut source, _) = commit(source, batch).await;
         if prune {
             for value in [6, 7] {
-                let mut batch = source.new_batches().await;
+                let mut batch = Set::new_batches(&reader).await.unwrap();
                 for i in 0..RECORDS {
                     batch = batch.write(
                         format!("unrelated/{i:08}").into_bytes(),
@@ -111,19 +121,22 @@ fn check_sync(burst: bool, prune: bool) {
                     );
                 }
                 batch = batch.write(b"blocked/alice".to_vec(), Some(Bytes::from(vec![value])));
-                source.apply(batch.merkleize().await.unwrap()).await;
-                assert!(source.finalize().await.durable().await);
+                (source, _) = commit(source, batch).await;
             }
             let target = source.committed_targets().await;
             assert!(
                 *target.range.start() > 0,
                 "fixture did not advance the sync boundary"
             );
-            source.prune(&target).await;
+            source = source.prune(&target).await;
+        }
+        let (mut source, snapshot) = source.snapshot().await;
+        let first = source.committed_targets().await;
+        if prune {
             assert!(
-                source
+                snapshot
                     .serve(Request::Operations {
-                        size: target.range.end(),
+                        size: first.range.end(),
                         start: commonware_storage::merkle::Location::new(0),
                         max_ops: NZU64!(1),
                     })
@@ -132,9 +145,10 @@ fn check_sync(burst: bool, prune: bool) {
                 "source still serves pruned history"
             );
         }
-        let first = source.committed_targets().await;
-        let first_root = source.read().await.root();
-        let first_proof = proof::prove(&*source.read().await, PREFIX).await.unwrap();
+        let first_root = reader.read().await.unwrap().root();
+        let first_proof = proof::prove(&*reader.read().await.unwrap(), PREFIX)
+            .await
+            .unwrap();
         assert!(first_proof.verify(PREFIX, &first_root));
         assert_ne!(
             first.root, first_root,
@@ -143,8 +157,9 @@ fn check_sync(burst: bool, prune: bool) {
 
         let (bad_tx, bad_rx) = oneshot::channel();
         let (good_tx, good_rx) = oneshot::channel();
+        let (published, db) = ::tokio::sync::watch::channel(snapshot);
         let measured = Arc::new(MeasuredSource {
-            db: source.clone(),
+            db,
             gate: ::tokio::sync::Semaphore::new(4),
             operations: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -180,7 +195,7 @@ fn check_sync(burst: bool, prune: bool) {
             };
             let mut last = first.clone();
             for revision in 1..=8 {
-                let mut batch = source.new_batches().await;
+                let mut batch = Set::new_batches(&reader).await.unwrap();
                 batch = batch
                     .write(b"blocked/alice".to_vec(), None)
                     .write(b"blocked/bob".to_vec(), Some(Bytes::from(vec![revision])))
@@ -188,8 +203,9 @@ fn check_sync(burst: bool, prune: bool) {
                         b"unrelated/00000000".to_vec(),
                         Some(Bytes::from(vec![revision; 256])),
                     );
-                source.apply(batch.merkleize().await.unwrap()).await;
-                assert!(source.finalize().await.durable().await);
+                let snapshot;
+                (source, snapshot) = commit(source, batch).await;
+                published.send_replace(snapshot);
                 last = source.committed_targets().await;
                 assert!(updates_tx.send_lossy(last.clone()));
                 if !burst {
@@ -212,16 +228,17 @@ fn check_sync(burst: bool, prune: bool) {
                 "ordered sync: burst={burst} prune={prune} initial_ops={initial_ops} initial_bytes={initial_bytes} delta_ops={delta_ops} delta_bytes={delta_bytes}"
             );
             finish_tx.send(()).await.unwrap();
-            last
+            (last, source)
         };
-        let (restored, final_target) = ::tokio::time::timeout(Duration::from_secs(30), async {
-            ::tokio::join!(sync, advance)
-        })
-        .await
-        .expect("ordered state sync deadline");
+        let (restored, (final_target, _source)) =
+            ::tokio::time::timeout(Duration::from_secs(30), async {
+                ::tokio::join!(sync, advance)
+            })
+            .await
+            .expect("ordered state sync deadline");
         let restored = restored.unwrap();
         assert_eq!(restored.sync_target(), final_target);
-        let root = source.read().await.root();
+        let root = reader.read().await.unwrap().root();
         assert_eq!(restored.root(), root);
         assert!(!first_proof.verify(PREFIX, &root));
         let evidence = proof::prove(&restored, PREFIX).await.unwrap();

@@ -49,11 +49,14 @@ impl Provider for SuiteManager {
 }
 
 impl Manager for SuiteManager {
+    type Suite = ();
     fn track<R>(&mut self, index: u64, peers: R) -> Feedback
     where
-        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
+        R: Into<commonware_p2p::PeerSet<PublicKey, ()>> + Send,
     {
-        let peers = peers.into();
+        use crate::transport_suites::TrackSuites as _;
+        let peers = peers.into().into_inner();
+        let peers = TrackedPeers::new(peers.primary.into_keys(), peers.secondary.into_keys());
         self.oracle
             .track_suites(index, self.upgrader.suites(index, &peers, &[]))
     }

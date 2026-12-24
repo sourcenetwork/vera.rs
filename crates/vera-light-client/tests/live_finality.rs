@@ -101,13 +101,24 @@ fn a_record_read_follows_the_live_schedule_into_a_successor_epoch() {
                 checkpoints,
                 vec![],
             ];
-            set.apply(
-                native::prepare(set.new_batches().await, entries)
+            let readers = set.readers();
+            let _set = set
+                .apply(
+                    native::prepare(
+                        native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                        entries,
+                    )
                     .await
                     .unwrap(),
+                )
+                .await;
+            let states = futures::try_join!(
+                readers.0.read(),
+                readers.1.read(),
+                readers.2.read(),
+                readers.3.read()
             )
-            .await;
-            let states = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+            .unwrap();
             let root = vera_modules::module_state::combine_module_roots(&[
                 states.0.root().0,
                 states.1.root().0,

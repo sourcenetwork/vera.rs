@@ -64,25 +64,21 @@ fn peer_sync_rejects_a_response_against_a_different_target_root() {
     tokio::Runner::new(config).start(|context| async move {
         ::tokio::time::timeout(Duration::from_secs(20), async {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let source = Shared::<NativeDb>::init(
+            let source = Single::<NativeDb>::init(
                 context.child("source"), state_config("source", cache.clone()).0, None,).await;
-            let batch = source.new_batches().await.write(b"key".to_vec(), Some(Bytes::from_static(b"value")));
-            source.apply(batch.merkleize().await.unwrap()).await;
-            assert!(source.finalize().await.durable().await);
+            let batch = Single::<NativeDb>::new_batches(&source.reader()).await.unwrap().write(b"key".to_vec(), Some(Bytes::from_static(b"value")));
+            let (source, snapshot) = commit(source, batch).await;
             let mut target = source.committed_targets().await;
             target.root.0[0] ^= 1;
-            let mut peers = network::Peers::start(&context);
-            peers.resolvers[0].attach_database(source).await;
+            let mut peers = testing::Peers::start(&context, [snapshot]);
             let (_updates, updates_rx) = ring::channel(NZUsize!(1));
             let sync = NativeDb::sync_db(
                 context.child("replica"), state_config("replica", cache).0,
-                peers.resolvers[1].clone(), target, updates_rx, None, None, sync_config(),
+                peers.resolvers[0].clone(), target, updates_rx, None, None, sync_config(),
             );
             ::tokio::select! {
                 result = sync => panic!("mismatched sync returned before rejecting the peer: {:?}", result.err()),
-                () = async {
-                    while !peers.blocked[1].recv().await.unwrap().iter().any(|peer| peer == &peers.identities[0]) {}
-                } => {},
+                () = peers.blocked() => {},
             }
         }).await.expect("target mismatch was not rejected");
     });
@@ -95,26 +91,24 @@ fn pruned_peer_sync_resumes_after_cancellation_and_converges_on_new_target() {
     tokio::Runner::new(config).start(|context| async move {
         ::tokio::time::timeout(Duration::from_secs(30), async {
             let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-            let source = Shared::<NativeDb>::init(
+            let mut source = Single::<NativeDb>::init(
                 context.child("source"), state_config("source", cache.clone()).0, None,).await;
             for revision in 0..11 {
-                let mut batch = source.new_batches().await;
+                let mut batch = Single::<NativeDb>::new_batches(&source.reader()).await.unwrap();
                 for i in 0..128 {
                     batch = batch.write(format!("key/{i:04}").into_bytes(), Some(Bytes::from(vec![revision; 256])));
                 }
-                source.apply(batch.merkleize().await.unwrap()).await;
-                assert!(source.finalize().await.durable().await);
+                source = commit(source,batch).await.0;
             }
             let initial = source.committed_targets().await;
             assert!(*initial.range.start() > 0);
-            source.prune(&initial).await;
-            assert!(source.serve(Request::Operations {
+            let (source,snapshot) = source.prune(&initial).await.snapshot().await;
+            assert!(snapshot.serve(Request::Operations {
                 size: initial.range.end(), start: Location::new(0), max_ops: MAX_FETCH_OPS,
             }).await.is_err());
-            let initial_root = source.read().await.root();
-            let peers = network::Peers::start(&context);
-            peers.resolvers[0].attach_database(source.clone()).await;
-            let interrupted = PausedSource::new(peers.resolvers[1].clone(), 4);
+            let initial_root = source.reader().read().await.unwrap().root();
+            let peers = testing::Peers::start(&context, [WireDatabase::new(snapshot)]);
+            let interrupted = PausedSource::new(peers.resolvers[0].clone(), 4);
             let replica_config = state_config("replica", cache).0;
             {
                 let (_updates, updates_rx) = ring::channel(NZUsize!(1));
@@ -129,7 +123,7 @@ fn pruned_peer_sync_resumes_after_cancellation_and_converges_on_new_target() {
             }
             assert_eq!(interrupted.served.load(Ordering::Relaxed), 4);
 
-            let resumed = PausedSource::new(peers.resolvers[1].clone(), 0);
+            let resumed = PausedSource::new(peers.resolvers[0].clone(), 0);
             let (updates, updates_rx) = ring::channel(NZUsize!(2));
             let (finish, finish_rx) = mpsc::channel(1);
             let (reached, mut reached_rx) = ring::channel(NZUsize!(4));
@@ -139,22 +133,22 @@ fn pruned_peer_sync_resumes_after_cancellation_and_converges_on_new_target() {
             );
             let advance = async {
                 resumed.waiting.notified().await;
-                let batch = source.new_batches().await
+                let batch = Single::<NativeDb>::new_batches(&source.reader()).await.unwrap()
                     .write(b"key/0000".to_vec(), None)
                     .write(b"key/0001".to_vec(), Some(Bytes::from_static(b"changed")))
                     .write(b"key/new".to_vec(), Some(Bytes::from_static(b"added")));
-                source.apply(batch.merkleize().await.unwrap()).await;
-                assert!(source.finalize().await.durable().await);
+                let (source, snapshot) = commit(source,batch).await;
+                peers.publish([snapshot]);
                 let target = source.committed_targets().await;
                 assert!(updates.send_lossy(target.clone()));
                 resumed.permits.add_permits(1024);
                 while reached_rx.recv().await.unwrap() != target {}
                 finish.send(()).await.unwrap();
-                target
+                (source,target)
             };
-            let (replica, target) = ::tokio::join!(sync, advance);
+            let (replica, (source,target)) = ::tokio::join!(sync, advance);
             let replica = replica.unwrap();
-            let root = source.read().await.root();
+            let root = source.reader().read().await.unwrap().root();
             assert_ne!(root, initial_root);
             assert_eq!(replica.root(), root);
             assert_eq!(replica.sync_target(), target);

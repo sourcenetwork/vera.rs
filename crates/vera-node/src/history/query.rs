@@ -3,6 +3,18 @@
 use super::*;
 use vera_indexer::IndexQuery;
 
+// Keep the marker key shared with block-ID indexes. Replacing its value
+// invalidates the other layout even if the chain head has not advanced.
+const DIGEST_INDEX: &[u8] = &[1];
+
+pub(super) fn marker(head: &[u8]) -> Vec<u8> {
+    [DIGEST_INDEX, head].concat()
+}
+
+pub(super) fn indexed_head(marker: Option<&[u8]>) -> Option<&[u8]> {
+    marker?.strip_prefix(DIGEST_INDEX)
+}
+
 /// One retained revision and its execution results.
 /// Finality evidence must be obtained and verified separately.
 #[derive(Debug)]
@@ -21,13 +33,27 @@ pub(super) fn hash_key(prefix: u8, hash: &[u8; 32]) -> [u8; 33] {
     key
 }
 
+impl regolith_store::Snapshot {
+    pub(super) fn indexed_height(&self, key: [u8; 33]) -> Result<Option<u64>> {
+        self.get(key)?
+            .map(|height| {
+                height
+                    .as_slice()
+                    .try_into()
+                    .map(u64::from_be_bytes)
+                    .context("invalid history query height")
+            })
+            .transpose()
+    }
+}
+
 pub(super) fn index_execution(
     batch: &mut WriteBatch,
     height: u64,
     id: &BlockId,
     receipts: &[StoredReceipt],
 ) {
-    batch.put(hash_key(BLOCK_HASH, &id.0.0), height.to_be_bytes());
+    batch.put(hash_key(BLOCK_DIGEST, &id.digest().0), height.to_be_bytes());
     for receipt in receipts {
         index_submission(batch, &receipt.hash, height);
     }
@@ -38,7 +64,7 @@ pub(super) fn index_submission(batch: &mut WriteBatch, hash: &[u8; 32], height: 
 }
 
 pub(super) fn unindex_execution(batch: &mut WriteBatch, block: &Block, receipts: &[StoredReceipt]) {
-    batch.delete(hash_key(BLOCK_HASH, &block.id().0.0));
+    batch.delete(hash_key(BLOCK_DIGEST, &block.id().digest().0));
     for receipt in receipts {
         batch.delete(hash_key(SUBMISSION_HASH, &receipt.hash));
     }
@@ -113,7 +139,7 @@ impl FinalizedHistory {
         );
         let head = snapshot.get(HEAD)?.context("missing history head")?;
         ensure!(
-            snapshot.get(QUERY_HEAD)?.as_deref() == Some(head.as_slice()),
+            indexed_head(snapshot.get(QUERY_HEAD)?.as_deref()) == Some(head.as_slice()),
             "history query index requires recovery"
         );
         let (maximum, _): (u64, [u8; 32]) = borsh::from_slice(&head)?;
@@ -127,22 +153,12 @@ impl FinalizedHistory {
                 height
             }
             IndexQuery::RevisionHash(hash) | IndexQuery::Submission { hash, .. } => {
-                let prefix = if matches!(query, IndexQuery::RevisionHash(_)) {
-                    BLOCK_HASH
+                let key = if matches!(query, IndexQuery::RevisionHash(_)) {
+                    hash_key(BLOCK_DIGEST, &BlockId(hash).digest().0)
                 } else {
-                    SUBMISSION_HASH
+                    hash_key(SUBMISSION_HASH, &hash.0)
                 };
-                let height = snapshot
-                    .get(hash_key(prefix, &hash.0))?
-                    .map(|height| {
-                        height
-                            .as_slice()
-                            .try_into()
-                            .map(u64::from_be_bytes)
-                            .context("invalid history query height")
-                    })
-                    .transpose()?;
-                match height {
+                match snapshot.indexed_height(key)? {
                     Some(height) if height >= floor => height,
                     _ => {
                         if let IndexQuery::Submission {
@@ -330,7 +346,10 @@ mod tests {
         );
         history
             .db
-            .put(hash_key(BLOCK_HASH, &first.id().0.0), 2_u64.to_be_bytes())
+            .put(
+                hash_key(BLOCK_DIGEST, &first.id().digest().0),
+                2_u64.to_be_bytes(),
+            )
             .unwrap();
         assert!(
             history

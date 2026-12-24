@@ -59,7 +59,7 @@ impl HeadChallenge {
     ) -> Result<HeadQuorum<'a>, WitnessError> {
         let checkpoint = epoch.checkpoint();
         let required = match (checkpoint.scheme, holder) {
-            (CommitteeScheme::MlDsa65, None) => N3f1::quorum(checkpoint.validators.len()) as usize,
+            (CommitteeScheme::MlDsa65, None) => N3f1::quorum(epoch.committee_size()) as usize,
             (CommitteeScheme::HomeMlDsa65, Some(_)) => 1,
             _ => return Err(WitnessError::Holder),
         };

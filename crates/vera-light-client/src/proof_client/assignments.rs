@@ -1,8 +1,8 @@
-use vera_domain::FinalityTrust as _;
+use vera_domain::{FinalityTrust as _, LightBlockError};
 use vera_modules::acp::{keys, types::PolicyRecord};
 use vera_permission::{
-    AssignmentSelector, ModuleId, PolicyPrefixResponse, RECORD_PROOF_BYTES, RECORD_RESPONSE_BYTES,
-    RecordResponse,
+    AssignmentSelector, ModuleId, PermissionError, PolicyPrefixResponse, RECORD_PROOF_BYTES,
+    RECORD_RESPONSE_BYTES, RecordResponse,
 };
 
 use super::ProofClient;
@@ -19,7 +19,7 @@ pub enum AssignmentReadError {
     Encoding(#[from] serde_json::Error),
     /// The evidence failed verification or exceeded its budget.
     #[error("assignment proof verification: {0}")]
-    Proof(#[from] vera_permission::PermissionError),
+    Proof(#[source] PermissionError),
     /// The policy is absent or does not contain the requested relation.
     #[error("{0}")]
     Invalid(&'static str),
@@ -29,6 +29,24 @@ pub enum AssignmentReadError {
     /// The light client cannot establish a fresh active revision.
     #[error("assignment revision unavailable: {0}")]
     Revision(String),
+}
+
+impl From<PermissionError> for AssignmentReadError {
+    fn from(error: PermissionError) -> Self {
+        match error {
+            PermissionError::Finalization(LightBlockError::VoidedTerm { .. }) => Self::Overtaken,
+            other => Self::Proof(other),
+        }
+    }
+}
+
+impl From<LightBlockError> for AssignmentReadError {
+    fn from(error: LightBlockError) -> Self {
+        match error {
+            LightBlockError::VoidedTerm { .. } => Self::Overtaken,
+            other => Self::Revision(other.to_string()),
+        }
+    }
 }
 
 impl ProofClient {
@@ -116,8 +134,7 @@ impl ProofClient {
                 finality.finalized_block(&evidence.revision)
             })
             .await
-            .map_err(|error| AssignmentReadError::Revision(format!("{error:#}")))?
-            .map_err(|error| AssignmentReadError::Revision(error.to_string()))?;
+            .map_err(|error| AssignmentReadError::Revision(format!("{error:#}")))??;
         if block.height < minimum {
             return Err(AssignmentReadError::Overtaken);
         }
@@ -164,6 +181,37 @@ impl ProofClient {
 mod tests {
     use super::*;
     use std::error::Error as _;
+
+    #[test]
+    fn only_a_voided_assignment_revision_signals_a_retry() {
+        let voided = || LightBlockError::VoidedTerm {
+            term: 0,
+            height: 21,
+            voided_by: 1,
+            cut: 16,
+        };
+        assert!(matches!(
+            AssignmentReadError::from(voided()),
+            AssignmentReadError::Overtaken
+        ));
+        assert!(matches!(
+            AssignmentReadError::from(PermissionError::Finalization(voided())),
+            AssignmentReadError::Overtaken
+        ));
+        assert!(matches!(
+            AssignmentReadError::from(LightBlockError::ConflictingTermCut {
+                height: 16,
+                term: 1
+            }),
+            AssignmentReadError::Revision(_)
+        ));
+        assert!(matches!(
+            AssignmentReadError::from(PermissionError::Finalization(
+                LightBlockError::InvalidCertificate
+            )),
+            AssignmentReadError::Proof(_)
+        ));
+    }
 
     #[test]
     fn transport_failure_remains_available_as_an_error_source() {

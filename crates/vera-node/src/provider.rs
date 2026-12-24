@@ -8,13 +8,13 @@ use commonware_cryptography::{
     certificate::{Provider, Scoped},
     ed25519,
 };
-use commonware_glue::dkg::{Registrar as RegistrarTrait, types::SchemeInfo};
 use commonware_utils::{
     N3f1,
     ordered::{Quorum as _, Set},
 };
 use parking_lot::Mutex;
 use vera_app::ConsensusScheme;
+use vera_epoch::dkg::{Registrar as RegistrarTrait, types::SchemeInfo};
 
 type Scheme = ConsensusScheme;
 
@@ -82,9 +82,10 @@ impl DynamicProvider {
                 "registered scheme must retain the deployment group identity"
             );
         } else {
-            state.verifier = Some(Arc::new(Scheme::certificate_verifier(
+            state.verifier = Some(Arc::new(Scheme::verifier(
                 crate::NAMESPACE,
-                *scheme.identity(),
+                scheme.participants().clone(),
+                scheme.polynomial().clone(),
             )));
         }
         state.schemes.insert(epoch, Arc::new(scheme));
@@ -95,17 +96,27 @@ impl DynamicProvider {
     }
 }
 
+impl crate::multi::History for DynamicProvider {
+    fn historical(&self, _: Epoch) -> Option<Arc<Scheme>> {
+        self.state.lock().verifier.clone()
+    }
+}
+impl crate::multi::History for ConsensusProvider {
+    fn historical(&self, epoch: Epoch) -> Option<Arc<Scheme>> {
+        self.0.historical(epoch)
+    }
+}
 impl Provider for DynamicProvider {
     type Scope = Epoch;
-    type Scheme = Scheme;
+    type Verifier = Scheme;
 
     fn certificate_codec_config_unbounded(&self) {}
 
-    fn scoped(&self, _: Self::Scope) -> Option<Scoped<Self::Scheme>> {
+    fn scoped(&self, _: Self::Scope) -> Option<Scoped<Self::Verifier>> {
         self.state.lock().verifier.clone().map(Scoped::verifier)
     }
 
-    fn scheme(&self, scope: Self::Scope) -> Option<Arc<Self::Scheme>> {
+    fn verifier(&self, scope: Self::Scope) -> Option<Arc<Self::Verifier>> {
         self.state.lock().schemes.get(&scope).cloned()
     }
 }
@@ -116,15 +127,15 @@ pub(crate) struct ConsensusProvider(DynamicProvider);
 
 impl Provider for ConsensusProvider {
     type Scope = Epoch;
-    type Scheme = Scheme;
+    type Verifier = Scheme;
 
     fn certificate_codec_config_unbounded(&self) {}
 
-    fn scoped(&self, scope: Self::Scope) -> Option<Scoped<Self::Scheme>> {
+    fn scoped(&self, scope: Self::Scope) -> Option<Scoped<Self::Verifier>> {
         self.0.scoped(scope)
     }
 
-    fn scheme(&self, scope: Self::Scope) -> Option<Arc<Self::Scheme>> {
+    fn verifier(&self, scope: Self::Scope) -> Option<Arc<Self::Verifier>> {
         let mut state = self.0.state.lock();
         let scheme = state.schemes.get(&scope).cloned()?;
         // Marshal may look up other epochs while serving retained history.

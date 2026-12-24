@@ -232,13 +232,24 @@ fn identity_state(entries: Vec<(Vec<u8>, Vec<u8>)>) -> (B256, Vec<RecordProof>) 
             .iter()
             .map(|(key, value)| (key.clone(), Some(value.clone())))
             .collect();
-        set.apply(
-            native::prepare(set.new_batches().await, [vec![], vec![], identity, vec![]])
+        let readers = set.readers();
+        let _set = set
+            .apply(
+                native::prepare(
+                    native::NativeStateSet::new_batches(&readers).await.unwrap(),
+                    [vec![], vec![], identity, vec![]],
+                )
                 .await
                 .unwrap(),
+            )
+            .await;
+        let states = futures::try_join!(
+            readers.0.read(),
+            readers.1.read(),
+            readers.2.read(),
+            readers.3.read()
         )
-        .await;
-        let states = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+        .unwrap();
         let root = vera_modules::module_state::combine_module_roots(&[
             states.0.root().0,
             states.1.root().0,

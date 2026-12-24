@@ -291,7 +291,7 @@ impl FinalizedHistory {
         for prefix in [CERTIFICATE, IMPORTED_FINALITY, PROOF_BLOCK] {
             batch.delete_range(key(prefix, 0), key(prefix, floor));
         }
-        batch.delete_range([BLOCK_HASH], [SUBMISSION_HASH + 1]);
+        batch.delete_range([BLOCK_DIGEST], [SUBMISSION_HASH + 1]);
         batch.delete(QUERY_HEAD);
         batch.delete(VALIDATED);
         batch.put(FLOOR, borsh::to_vec(&(floor, id.0))?);

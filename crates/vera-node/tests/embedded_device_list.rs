@@ -20,7 +20,9 @@ use support::{await_certified_receipt, block_on, finalize_a_write};
 use vera_client::{BlsSigner, administration::AdministrativeCommand};
 use vera_domain::TermCertificate;
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{Device, DeviceKey, EmbedError, EmbeddedNode, TermRefusal};
+use vera_node::{
+    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloPacing, TermRefusal,
+};
 
 const WINDOW: Duration = Duration::from_secs(30);
 
@@ -52,7 +54,7 @@ fn listed_first(directories: &[tempfile::TempDir; 2], dealt: &short_epochs::Home
 }
 
 /// The first device's settings with the host naming `backups` and no address.
-fn naming(device: &Paired, backups: &[&DeviceKey]) -> vera_node::EmbeddedConfig {
+fn naming(device: &Paired, backups: &[&DeviceKey]) -> EmbeddedConfig {
     let mut settings = device.active.clone();
     settings.switching.as_mut().unwrap().devices.clear();
     settings.backups = backups.iter().map(|key| key.public_key()).collect();
@@ -163,8 +165,15 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
     let signer = BlsSigner::new(132u64.into(), chain_id).unwrap();
     let phone_key = second.key.public_key();
 
-    // The active device's host names no other device at all.
-    let mut laptop = block_on(EmbeddedNode::start(naming(&first, &[]))).unwrap();
+    // Drive the epoch with writes. At daemon cadence the handover can settle
+    // across the boundary between reading the height and checking the cut.
+    let mut active = naming(&first, &[]);
+    active.pacing = Some(SoloPacing {
+        idle: EmbeddedConfig::HEARTBEAT,
+        batch: SoloPacing::BATCH,
+        settled: SoloPacing::SETTLED,
+    });
+    let mut laptop = block_on(EmbeddedNode::start(active)).unwrap();
     let before = administer(
         &laptop,
         &signer,
@@ -186,15 +195,11 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         Some(false),
     );
     assert_eq!(laptop.successor_voter(&phone_key, u64::MAX).unwrap(), None,);
-    match block_on(laptop.hand_over(&phone_key)) {
-        Err(EmbedError::Term(TermRefusal::NotListed { epoch })) => {
-            assert_eq!(
-                epoch,
-                (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    let assert_unlisted = || match block_on(laptop.hand_over(&phone_key)) {
+        Err(EmbedError::Term(TermRefusal::NotListed { epoch: 0 })) => {}
+        other => panic!("expected an unlisted voter in epoch 0, got {other:?}"),
+    };
+    assert_unlisted();
     assert_eq!(laptop.device_voter(&listed_key(&phone_key)).unwrap(), None);
     assert_eq!(
         laptop.device_voter_status(&listed_key(&phone_key)).unwrap(),
@@ -207,7 +212,8 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         1,
         AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode()),
     );
-    let enrolled_in = finalized_at(&laptop, enrolled) / short_epochs::BLOCKS_PER_EPOCH;
+    await_certified_receipt(&phone, enrolled);
+    assert!(finalized_at(&laptop, enrolled) < short_epochs::BLOCKS_PER_EPOCH);
     assert_eq!(
         laptop.device_voter(&listed_key(&phone_key)).unwrap(),
         Some(enrollment.key)
@@ -217,15 +223,10 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         (2, true)
     );
     // The key counts from the next epoch: a handover within this one is refused.
-    if (height(&laptop) + 1) / short_epochs::BLOCKS_PER_EPOCH == enrolled_in {
-        assert!(matches!(
-            block_on(laptop.hand_over(&phone_key)),
-            Err(EmbedError::Term(TermRefusal::NotListed { epoch })) if epoch == enrolled_in
-        ));
+    assert_unlisted();
+    for _ in height(&laptop)..short_epochs::BLOCKS_PER_EPOCH {
+        finalize_a_write(&laptop, &signer);
     }
-    short_epochs::run_until(&laptop, |reached| {
-        (reached + 1) / short_epochs::BLOCKS_PER_EPOCH > enrolled_in
-    });
     // The two devices switch on their own approvals: each counts the added
     // device by the list in its own state.
     assert_eq!(
@@ -233,6 +234,7 @@ fn a_backup_started_empty_learns_the_list_from_the_state_it_catches_up_to() {
         Some(true),
     );
     let change = hand_over(&laptop, &phone_key);
+    assert_eq!((change.cut.height + 1) / short_epochs::BLOCKS_PER_EPOCH, 1);
     assert!(change.cut.height >= learned.admitted);
     let certificate = TermCertificate::by_devices(
         change,

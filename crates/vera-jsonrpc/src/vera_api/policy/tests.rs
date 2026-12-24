@@ -28,7 +28,10 @@ async fn fixture(context: vera_backend::Ctx) -> (VeraApiImpl, NativeStateSet, B2
     );
     let set = NativeStateSet::init(context, state_config("policy-rpc", cache), None).await;
     let root = {
-        let [a, b, h, n] = read_partitions([&set.0, &set.1, &set.2, &set.3]).await;
+        let readers = set.readers();
+        let [a, b, h, n] = read_partitions([&readers.0, &readers.1, &readers.2, &readers.3])
+            .await
+            .unwrap();
         vera_modules::module_state::combine_module_roots(&[
             a.root().0,
             b.root().0,
@@ -38,7 +41,7 @@ async fn fixture(context: vera_backend::Ctx) -> (VeraApiImpl, NativeStateSet, B2
     };
     let mut api = VeraApiImpl::new(Arc::new(NodeState::new(1, 0, 1)), None);
     api.index = Some(Arc::new(BlockIndex::new()));
-    api.native_modules = Some(set.clone());
+    api.native_modules = Some(set.readers());
     publish(&api, root, 1);
     (api, set, root)
 }
@@ -145,13 +148,12 @@ fn assert_busy(error: jsonrpsee::types::ErrorObjectOwned) {
     assert_eq!(error.data().unwrap().get(), r#"{"retryable":true}"#);
 }
 
-async fn assert_writable(set: &NativeStateSet) {
-    for partition in [&set.0, &set.1, &set.2, &set.3] {
-        let (slot, database) = tokio::time::timeout(Duration::from_secs(1), partition.write())
-            .await
-            .unwrap();
-        slot.put(database);
-    }
+async fn assert_writable(set: NativeStateSet) -> NativeStateSet {
+    let (set, _, barrier) = tokio::time::timeout(Duration::from_secs(1), set.finalize())
+        .await
+        .unwrap();
+    assert!(barrier.durable().await);
+    set
 }
 
 #[test]
@@ -167,7 +169,7 @@ fn future_evidence_waiters_leave_proof_capacity_until_revision_is_eligible() {
                 assert!(poll(future.as_mut()).is_pending());
             }
             assert_capacity(&api.state, 0, 8);
-            assert_writable(&set).await;
+            let _set = assert_writable(set).await;
             for kind in ProofKind::ALL {
                 assert_busy(request(&api, kind, 2).await.unwrap_err());
             }
@@ -192,7 +194,7 @@ fn a_minimum_beyond_the_waiting_lead_is_refused_without_waiting() {
     let directory = tempfile::tempdir().unwrap();
     runtime::Runner::new(runtime::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let (api, set, _) = fixture(context).await;
+            let (api, mut set, _) = fixture(context).await;
             for kind in ProofKind::ALL {
                 for minimum in [MINIMUM_HEIGHT_LEAD + 2, u64::MAX] {
                     let mut refused = Box::pin(request(&api, kind, minimum));
@@ -205,7 +207,7 @@ fn a_minimum_beyond_the_waiting_lead_is_refused_without_waiting() {
                 }
                 let mut waiting = Box::pin(request(&api, kind, MINIMUM_HEIGHT_LEAD + 1));
                 assert!(poll(waiting.as_mut()).is_pending());
-                assert_writable(&set).await;
+                set = assert_writable(set).await;
             }
             let permission = vera_permission::AccessRequest {
                 actor: vera_permission::Actor(
@@ -237,7 +239,7 @@ fn evidence_waiter_cancellation_and_deadline_release_admission() {
     let directory = tempfile::tempdir().unwrap();
     runtime::Runner::new(runtime::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let (api, _, _) = fixture(context).await;
+            let (api, _set, _) = fixture(context).await;
             for kind in ProofKind::ALL {
                 let mut cancelled = Box::pin(request(&api, kind, 2));
                 assert!(poll(cancelled.as_mut()).is_pending());
@@ -272,7 +274,7 @@ fn captured_evidence_holds_capacity_but_releases_storage_during_finality() {
     let directory = tempfile::tempdir().unwrap();
     runtime::Runner::new(runtime::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let (api, set, _) = fixture(context).await;
+            let (api, mut set, _) = fixture(context).await;
             let mut api = Arc::new(api);
             for kind in ProofKind::ALL {
                 let entered = Arc::new(tokio::sync::Notify::new());
@@ -287,7 +289,7 @@ fn captured_evidence_holds_capacity_but_releases_storage_during_finality() {
                     .await
                     .unwrap();
                 assert_capacity(&api.state, 7, 7);
-                assert_writable(&set).await;
+                set = assert_writable(set).await;
                 task.abort();
                 assert!(task.await.unwrap_err().is_cancelled());
                 assert_capacity(&api.state, 8, 8);

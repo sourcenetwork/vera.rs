@@ -3,7 +3,7 @@ use commonware_glue::stateful::db::{DatabaseSet, Unmerkleized as _};
 use commonware_runtime::{
     Metrics as _, Runner as _, Supervisor as _,
     buffer::paged::CacheRef,
-    deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig},
+    deterministic::{self, PartialWriteMode, WriteConfig},
 };
 use commonware_utils::{NZU16, NZUsize, probability};
 
@@ -28,7 +28,8 @@ fn config(_context: &Context) -> <Databases as DatabaseSet<Context>>::Config {
 }
 
 async fn revision(databases: &Databases, version: u8, count: usize) -> Sealed {
-    let (mut acp, mut bulletin, mut vera, mut nonces) = databases.new_batches().await;
+    let (mut acp, mut bulletin, mut vera, mut nonces) =
+        Databases::new_batches(&databases.readers()).await.unwrap();
     for index in 0..count {
         let key = u64::try_from(index).unwrap().to_be_bytes();
         let value = Some(Bytes::from(vec![version; 128]));
@@ -60,7 +61,7 @@ fn written_bytes(context: &Context) -> u64 {
 async fn assert_restored_records(databases: &Databases, version: u8) {
     let readers = databases.readers();
     for reader in [readers.0, readers.1, readers.2, readers.3] {
-        let database = reader.read().await;
+        let database = reader.read().await.unwrap();
         assert_eq!(
             database.get(&vec![0; 8]).await.unwrap().unwrap().as_ref(),
             &[version; 128]
@@ -92,27 +93,27 @@ fn four_journals_recover_the_anchor_after_unsynced_write_loss() {
             runtime.start_and_recover(|context| async move {
                 let databases =
                     Databases::init(context.child("journals"), config(&context), None).await;
-                databases.apply(revision(&databases, 1, 1).await).await;
-                assert!(databases.finalize().await.durable().await);
+                let batch = revision(&databases, 1, 1).await;
+                let (databases, _, barrier) = databases.apply(batch).await.finalize().await;
+                assert!(barrier.durable().await);
                 let anchor = databases.committed_targets().await;
-                *context.storage_fault_config().write() =
-                    FaultConfig::default().write(WriteConfig {
-                        failure_rate: probability!(0.0),
-                        retention_rate: retention,
-                        mode,
-                    });
+                context.storage().set_write_faults(Some(WriteConfig {
+                    failure_rate: probability!(0.0),
+                    retention_rate: retention,
+                    mode,
+                }));
                 let next = revision(&databases, 2, 100).await;
                 macro_rules! apply {
                     ($index:tt) => {
                         let before = written_bytes(&context);
-                        databases.$index.apply(next.$index).await;
+                        let partition = databases.$index.apply(next.$index).await;
                         assert!(
                             written_bytes(&context) > before,
                             "partition {} issued no storage write",
                             $index
                         );
                         if durable_mask & (1 << $index) != 0 {
-                            assert!(databases.$index.finalize().await.durable().await);
+                            assert!(partition.finalize().await.2.durable().await);
                         }
                     };
                 }
@@ -131,7 +132,7 @@ fn four_journals_recover_the_anchor_after_unsynced_write_loss() {
                         "crash did not retain any issued unsynced bytes"
                     );
                 }
-                *context.storage_fault_config().write() = FaultConfig::default();
+                context.storage().set_write_faults(None);
                 let databases = Databases::init(
                     context.child("recover"),
                     config(&context),
@@ -140,8 +141,9 @@ fn four_journals_recover_the_anchor_after_unsynced_write_loss() {
                 .await;
                 assert_eq!(databases.committed_targets().await, anchor);
                 assert_restored_records(&databases, 1).await;
-                databases.apply(revision(&databases, 3, 1).await).await;
-                assert!(databases.finalize().await.durable().await);
+                let batch = revision(&databases, 3, 1).await;
+                let (databases, _, barrier) = databases.apply(batch).await.finalize().await;
+                assert!(barrier.durable().await);
                 databases.committed_targets().await
             });
         deterministic::Runner::from(checkpoint).start(|context| async move {

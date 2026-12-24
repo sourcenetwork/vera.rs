@@ -34,14 +34,17 @@ pub(super) fn signed(signer: &BlsSigner, call: impl SolCall) -> Tx {
     )
 }
 
-pub(super) async fn apply(set: &OrderedState, height: u64, tx: Tx) {
+pub(super) async fn apply(set: OrderedState, height: u64, tx: Tx) -> OrderedState {
     let (sealed, outcome) = set
-        .execute(set.new_batches().await, &block(height), &[tx])
+        .execute(
+            OrderedState::new_batches(&set.readers()).await.unwrap(),
+            &block(height),
+            &[tx],
+        )
         .await
         .unwrap();
     assert!(outcome.receipts[0].success());
-    set.apply(sealed).await;
-    assert!(set.finalize().await.durable().await);
+    durable(set.apply(sealed).await).await
 }
 
 pub(super) fn index_block(index: &BlockIndex, block: &vera_domain::Block) {
@@ -77,8 +80,8 @@ fn synchronized_permission_rpc_verifies_native_evidence_and_subsequent_denial() 
                     .await;
                     let owner = BlsSigner::new(1u64.into(), DEPLOYMENT).unwrap();
                     let actor = ACTOR[0];
-                    apply(
-                        &source,
+                    let source = apply(
+                        source,
                         1,
                         signed(
                             &owner,
@@ -99,8 +102,8 @@ fn synchronized_permission_rpc_verifies_native_evidence_and_subsequent_denial() 
                         .query_policy_ids()
                         .unwrap()
                         .remove(0);
-                    apply(
-                        &source,
+                    let source = apply(
+                        source,
                         2,
                         signed(
                             &owner,
@@ -128,19 +131,16 @@ fn synchronized_permission_rpc_verifies_native_evidence_and_subsequent_denial() 
                     )
                     .await;
                     let block = checkpoint::block(&source, 2).await;
-                    let db = &source.databases;
-                    let proof = native::SyncProof::capture(
-                        &(db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone()),
-                        block.module_state_root,
-                    )
-                    .await
-                    .unwrap();
+                    let db = source.native_databases();
+                    let proof = native::SyncProof::capture(&db, block.module_state_root)
+                        .await
+                        .unwrap();
                     let (light, trusted) = checkpoint::certify(&block, 42);
                     let checkpoint = OrderedCheckpoint::verify(&light, &trusted, &proof).unwrap();
                     let (replica, reached) = OrderedState::sync_checkpoint(
                         context.child("replica"),
                         config(&context, "replica", VeraExecutor::new(DEPLOYMENT)),
-                        sources(&source),
+                        sources(source).await.1,
                         checkpoint.clone(),
                         SyncEngineConfig {
                             fetch_batch_size: NZU64!(64),
@@ -159,17 +159,14 @@ fn synchronized_permission_rpc_verifies_native_evidence_and_subsequent_denial() 
                     type Gate = (::tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>);
                     let gate = Arc::new(Mutex::new(None::<Gate>));
                     let lookup_gate = gate.clone();
-                    let db = &replica.databases;
+                    let db = replica.native_databases();
                     let (server, _local) = RpcServer::with_state_provider(
                         NodeState::new(DEPLOYMENT, 0, 4),
                         "127.0.0.1:0".parse().unwrap(),
                         vera_jsonrpc::NoopStateProvider,
                     )
                     .with_vera_index_and_modules(index.clone(), replica.executor.modules().clone())
-                    .with_vera_native_modules(
-                        (db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone()),
-                        replica.executor.modules().clone(),
-                    )
+                    .with_vera_native_modules(db, replica.executor.modules().clone())
                     .with_vera_light_block_lookup(Arc::new(move |height| {
                         if let Some((entered, release)) = lookup_gate.lock().unwrap().take() {
                             entered.send(()).unwrap();
@@ -315,10 +312,10 @@ fn synchronized_permission_rpc_verifies_native_evidence_and_subsequent_denial() 
                         .unwrap()
                         .unwrap();
 
-                    ::tokio::time::timeout(
+                    let replica = ::tokio::time::timeout(
                         Duration::from_secs(1),
                         apply(
-                            &replica,
+                            replica,
                             3,
                             signed(
                                 &owner,

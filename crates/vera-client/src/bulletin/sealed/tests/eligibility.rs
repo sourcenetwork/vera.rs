@@ -31,22 +31,26 @@ struct Evidence {
 }
 
 async fn evidence(
-    set: &NativeStateSet,
+    set: NativeStateSet,
     state: &ModuleState,
     policy: &str,
     device: &[u8; 32],
     revision: impl FnOnce(B256) -> LightBlock,
 ) -> Evidence {
-    set.apply(
-        native::prepare(
-            set.new_batches().await,
-            state.diff_from(&ModuleState::default()),
+    let readers = set.readers();
+    let _set = set
+        .apply(
+            native::prepare(
+                NativeStateSet::new_batches(&readers).await.unwrap(),
+                state.diff_from(&ModuleState::default()),
+            )
+            .await
+            .unwrap(),
         )
+        .await;
+    let [a, b, h, n] = native::read_partitions([&readers.0, &readers.1, &readers.2, &readers.3])
         .await
-        .unwrap(),
-    )
-    .await;
-    let (a, b, h, n) = futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+        .unwrap();
     let root = combine_module_roots(&[a.root().0, b.root().0, h.root().0, n.root().0]);
     let revision = revision(root);
     let partitions = [&*a, &*b, &*h, &*n];
@@ -207,7 +211,7 @@ async fn sdk_seals_only_when_recipient_evidence_allows_at_one_certified_root() {
                     )
                     .await;
                     output.push(
-                        evidence(&set, &state, &policy, &device, |root| {
+                        evidence(set, &state, &policy, &device, |root| {
                             let block = deployment.block(height, B256::repeat_byte(0x10), 0, root);
                             deployment.light_block(&block)
                         })

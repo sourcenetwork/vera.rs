@@ -1,12 +1,11 @@
 use super::*;
 use crate::native::state_config;
 use bytes::Bytes;
-use commonware_glue::stateful::db::{DatabaseSet as _, Unmerkleized as _};
+use commonware_glue::stateful::db::{DatabaseSet as _, Single, Unmerkleized as _};
 use commonware_runtime::{
     Runner as _, Supervisor as _, buffer::paged::CacheRef, tokio as runtime_tokio,
 };
 use commonware_utils::{NZU16, NZUsize};
-use std::time::Duration;
 
 #[::tokio::test]
 async fn feedback_translation_preserves_verdicts_and_cancels_candidates() {
@@ -76,73 +75,57 @@ async fn cancelling_translated_retry_closes_the_original_request() {
     .expect("cancelling a retry left the source request open");
 }
 
-async fn write_record(db: &Shared<NativeDb>, byte: u8) {
-    let batch = db
-        .new_batches()
+async fn write_record(
+    db: Single<NativeDb>,
+    byte: u8,
+) -> (Single<NativeDb>, WireDatabase<NativeDb>) {
+    let batch = Single::<NativeDb>::new_batches(&db.reader())
         .await
+        .unwrap()
         .write(vec![byte; 32], Some(Bytes::from(vec![byte; 8])))
         .merkleize()
         .await
         .unwrap();
-    db.apply(batch).await;
-    assert!(db.finalize().await.durable().await);
+    let (db, snapshot, barrier) = db.apply(batch).await.finalize().await;
+    assert!(barrier.durable().await);
+    (db, WireDatabase::new(snapshot))
 }
 
 #[test]
-fn a_request_one_block_ahead_is_answered_once_the_block_is_applied() {
+fn a_published_snapshot_never_serves_a_later_revision() {
     let directory = tempfile::tempdir().unwrap();
     runtime_tokio::Runner::new(
         runtime_tokio::Config::new().with_storage_directory(directory.path()),
     )
     .start(|context| async move {
         let cache = CacheRef::new(NZU16!(4084), NZUsize!(64));
-        let db = Shared::<NativeDb>::init(
+        let db = Single::<NativeDb>::init(
             context.child("records"),
-            state_config("records", cache.clone()).0,
+            state_config("records", cache).0,
             None,
         )
         .await;
-        // The same blocks on a second database give the target of the next block.
-        let reference = Shared::<NativeDb>::init(
-            context.child("reference"),
-            state_config("reference", cache).0,
-            None,
-        )
-        .await;
-        for byte in [1, 2] {
-            write_record(&reference, byte).await;
-        }
-        let next = reference.committed_targets().await;
-        write_record(&db, 1).await;
-        let wire = WireDatabase::<NativeDb>::new(db.clone());
-        let writer = {
-            let db = db.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                write_record(&db, 2).await;
-                db.committed_targets().await
-            })
+        let (db, first) = write_record(db, 1).await;
+        let initial = db.committed_targets().await;
+        let (db, second) = write_record(db, 2).await;
+        let next = db.committed_targets().await;
+        assert!(next.range.end() > initial.range.end());
+        let request = Request::Operations {
+            size: next.range.end(),
+            start: next.range.start(),
+            max_ops: MAX_FETCH_OPS,
         };
-        let started = std::time::Instant::now();
-        let served = wire
-            .serve(Request::Operations {
-                size: next.range.end(),
-                start: next.range.start(),
-                max_ops: MAX_FETCH_OPS,
-            })
-            .await;
-        assert_eq!(writer.await.unwrap(), next);
-        assert!(served.is_ok(), "{:?}", served.err());
-        assert!(started.elapsed() >= Duration::from_millis(100));
-
-        let never = wire
-            .serve(Request::Operations {
-                size: next.range.end() + 100,
-                start: next.range.start(),
-                max_ops: MAX_FETCH_OPS,
-            })
-            .await;
-        assert!(never.is_err());
-        assert!(started.elapsed() >= ahead::WAIT);
+        assert!(first.serve(request).await.is_err());
+        assert!(second.serve(request).await.is_ok());
+        assert!(
+            first
+                .serve(Request::Operations {
+                    size: initial.range.end(),
+                    start: initial.range.start(),
+                    max_ops: MAX_FETCH_OPS
+                })
+                .await
+                .is_ok()
+        );
     });
 }

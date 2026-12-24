@@ -9,7 +9,7 @@ use commonware_consensus::{
 };
 use commonware_cryptography::{
     Sha256,
-    certificate::{Scheme, Verifier},
+    certificate::{Attester as Scheme, Verifier},
 };
 use commonware_p2p::{
     Blocker, Sender,
@@ -79,6 +79,7 @@ where
                     mailbox_size: config.mailbox_size,
                     epoch: config.epoch,
                     floor,
+                    views_per_section: config.views_per_section,
                     replay_buffer: config.replay_buffer,
                     write_buffer: config.write_buffer,
                     page_cache: config.page_cache,

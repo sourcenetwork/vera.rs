@@ -27,19 +27,6 @@ fn a_directory_applies_from_its_epoch_until_the_next_one() {
 }
 
 #[test]
-fn the_suites_of_one_peer_differ_by_scheme_and_key() {
-    assert_eq!(PeerSuite::Classical.wire(), PeerSuite::Classical.wire());
-    assert_ne!(
-        PeerSuite::Classical.wire(),
-        PeerSuite::hybrid(key(1)).wire()
-    );
-    assert_ne!(
-        PeerSuite::hybrid(key(1)).wire(),
-        PeerSuite::hybrid(key(2)).wire()
-    );
-}
-
-#[test]
 fn a_set_far_behind_the_newest_directory_takes_it() {
     let peer = ed25519::PrivateKey::from_seed(1).public_key();
     let plan = SuitePlan::default();

@@ -1,7 +1,7 @@
+use crate::epoch::{EpochInfo, EpochOutcome};
 use commonware_cryptography::bls12381::dkg::feldman_desmedt::deal;
 use commonware_cryptography::bls12381::primitives::sharing::Mode;
 use commonware_cryptography::{Signer as _, ed25519};
-use commonware_glue::dkg::types::{EpochInfo, EpochOutcome};
 use commonware_utils::{N3f1, TestRng, sequence::Unit};
 
 use super::*;

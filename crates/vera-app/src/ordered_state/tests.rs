@@ -31,17 +31,22 @@ fn config(
     ordered_config(native::state_config(prefix, cache), executor)
 }
 
-type Sources = (
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    Shared<NativeDb>,
-    (),
-);
+type Snapshot = <Single<NativeDb> as DatabaseSet<Ctx>>::Snapshots;
+type Sources = (Snapshot, Snapshot, Snapshot, Snapshot, ());
 
-fn sources(state: &OrderedState) -> Sources {
-    let db = &state.databases;
-    (db.0.clone(), db.1.clone(), db.2.clone(), db.3.clone(), ())
+async fn sources(mut state: OrderedState) -> (OrderedState, Sources) {
+    let (databases, snapshots) = state.databases.snapshot().await;
+    state.databases = databases;
+    (
+        state,
+        (snapshots.0, snapshots.1, snapshots.2, snapshots.3, ()),
+    )
+}
+
+async fn durable<D: DatabaseSet<Ctx>>(db: D) -> D {
+    let (db, _, barrier) = db.finalize().await;
+    assert!(barrier.durable().await);
+    db
 }
 
 fn block(height: u64) -> BlockContext {

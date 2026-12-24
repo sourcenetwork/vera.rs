@@ -7,6 +7,7 @@ use vera_node::EmbeddedNode;
 /// extended from the node's committee evidence as a revision needs them.
 pub(crate) struct HomeTrust {
     rpc: vera_jsonrpc::LocalRpc,
+    client_terms: vera_domain::HomeTerms,
     anchor: vera_client::administration::Mldsa65ScheduleAnchor,
     store: vera_client::administration::Mldsa65EvidenceStore,
     schedule: std::sync::Mutex<vera_domain::Mldsa65TransitionTrust>,
@@ -15,6 +16,15 @@ pub(crate) struct HomeTrust {
 
 impl HomeTrust {
     pub(crate) fn of(node: &EmbeddedNode) -> Self {
+        Self::for_client(node, None)
+    }
+
+    /// The node authenticates committee evidence with the terms it has accepted.
+    /// A client verifying a handover can still know only the predecessor.
+    pub(crate) fn for_client(
+        node: &EmbeddedNode,
+        client_terms: Option<vera_domain::HomeTerms>,
+    ) -> Self {
         let root = vera_node::home_trust_root(&node.record().unwrap(), node.genesis_id())
             .unwrap()
             .expect("an embedded node runs a home");
@@ -29,6 +39,7 @@ impl HomeTrust {
         let schedule = store.restore(&root.anchor, 0).unwrap();
         Self {
             rpc: node.rpc().clone(),
+            client_terms: client_terms.unwrap_or_else(|| store.home_terms()),
             anchor: root.anchor,
             store,
             schedule: std::sync::Mutex::new(schedule),
@@ -76,7 +87,7 @@ impl HomeTrust {
 
 impl vera_domain::FinalityTrust for HomeTrust {
     fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
-        Some(self.schedule.lock().unwrap().home_terms().clone())
+        Some(self.client_terms.clone())
     }
     fn finalized_block(
         &self,

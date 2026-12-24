@@ -11,7 +11,7 @@ use commonware_cryptography::{
     },
     transcript::Summary,
 };
-use commonware_glue::dkg;
+use vera_epoch::dkg;
 
 /// In-memory [`dkg::SecretStore`] that never holds a share or a dealing.
 ///

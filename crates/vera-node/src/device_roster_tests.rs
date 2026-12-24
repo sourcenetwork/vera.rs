@@ -30,9 +30,10 @@ impl Provider for Registered {
 }
 
 impl Manager for Registered {
+    type Suite = ();
     fn track<R>(&mut self, _: u64, _: R) -> Feedback
     where
-        R: Into<TrackedPeers<commonware_utils::ordered::Set<PublicKey>>> + Send,
+        R: Into<commonware_p2p::PeerSet<PublicKey, ()>> + Send,
     {
         *self.0.lock().unwrap() += 1;
         Feedback::Ok

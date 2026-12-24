@@ -6,9 +6,10 @@ fn pages_bind_selection_successors_and_complete_prefix_semantics() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
-            let root = apply(
-                &set,
+            let writer = init(&context).await;
+            let set = writer.readers();
+            let (_owner, root) = apply(
+                writer,
                 std::array::from_fn(|_| {
                     [b"p/".as_slice(), b"p/a", b"p/b", b"p/c", b"q/z"]
                         .into_iter()
@@ -18,7 +19,7 @@ fn pages_bind_selection_successors_and_complete_prefix_semantics() {
             )
             .await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             for module in [
                 vera_permission::ModuleId::Acp,
                 vera_permission::ModuleId::Bulletin,
@@ -100,9 +101,10 @@ fn page_cursor_handles_deletion_and_empty_ranges_at_a_new_root() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
-            apply(
-                &set,
+            let writer = init(&context).await;
+            let set = writer.readers();
+            let (writer, _) = apply(
+                writer,
                 [
                     vec![
                         (b"p/a".to_vec(), Some(vec![1])),
@@ -114,8 +116,8 @@ fn page_cursor_handles_deletion_and_empty_ranges_at_a_new_root() {
                 ],
             )
             .await;
-            let root = apply(
-                &set,
+            let (_owner, root) = apply(
+                writer,
                 [
                     vec![(b"p/b".to_vec(), None), (b"p/c".to_vec(), Some(vec![3]))],
                     vec![],
@@ -125,7 +127,7 @@ fn page_cursor_handles_deletion_and_empty_ranges_at_a_new_root() {
             )
             .await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let mut request = PrefixPageRequest {
                 module: vera_permission::ModuleId::Acp,
                 prefix: b"p/".to_vec().into(),
@@ -156,9 +158,10 @@ fn page_budget_stops_before_another_large_record() {
     let directory = tempfile::tempdir().unwrap();
     tokio::Runner::new(tokio::Config::new().with_storage_directory(directory.path())).start(
         |context| async move {
-            let set = init(&context).await;
-            let root = apply(
-                &set,
+            let writer = init(&context).await;
+            let set = writer.readers();
+            let (_owner, root) = apply(
+                writer,
                 [
                     vec![
                         (b"o/".to_vec(), Some(vec![0; MAX_VALUE_BYTES])),
@@ -172,7 +175,7 @@ fn page_budget_stops_before_another_large_record() {
             )
             .await;
             let (a, b, h, n) =
-                futures::join!(set.0.read(), set.1.read(), set.2.read(), set.3.read());
+                futures::try_join!(set.0.read(), set.1.read(), set.2.read(), set.3.read()).unwrap();
             let request = PrefixPageRequest {
                 module: vera_permission::ModuleId::Acp,
                 prefix: b"p/".to_vec().into(),

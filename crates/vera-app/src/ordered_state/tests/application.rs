@@ -50,7 +50,7 @@ fn discarded_native_proposals_release_receipts_before_finality_advances() {
                         .propose(
                             (context.child("propose"), round),
                             block_ancestry([genesis.clone()]),
-                            set.new_batches().await,
+                            OrderedState::new_batches(&set.readers()).await.unwrap(),
                             Input {
                                 upstream: ReshareInput {
                                     upstream: (),
@@ -60,6 +60,7 @@ fn discarded_native_proposals_release_receipts_before_finality_advances() {
                             },
                         )
                         .await
+                        .unwrap()
                         .unwrap();
                     let receipts = proposal.merkleized.receipts.as_ref().unwrap();
                     assert_eq!(receipts.len(), 1);
@@ -122,7 +123,7 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                     .propose(
                         (context.child("propose"), proposal_context.clone()),
                         block_ancestry([genesis.clone()]),
-                        set.new_batches().await,
+                        OrderedState::new_batches(&set.readers()).await.unwrap(),
                         Input {
                             upstream: ReshareInput {
                                 upstream: (),
@@ -132,6 +133,7 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                         },
                     )
                     .await
+                    .unwrap()
                     .unwrap();
                 assert!(OrderedState::matches_sync_targets(
                     &proposal.merkleized,
@@ -144,10 +146,11 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                             proposal.block.context.clone(),
                         ),
                         block_ancestry([proposal.block.clone()]),
-                        set.new_batches().await,
+                        OrderedState::new_batches(&set.readers()).await.unwrap(),
                         commonware_glue::stateful::Finality::Finalized,
                     )
                     .await
+                    .unwrap()
                     .expect("finalized block must replay without its parent");
                 assert!(OrderedState::matches_sync_targets(
                     &replayed,
@@ -160,10 +163,11 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                     app.process(
                         (context.child("invalid_finalized"), corrupt.context.clone()),
                         block_ancestry([corrupt]),
-                        set.new_batches().await,
+                        OrderedState::new_batches(&set.readers()).await.unwrap(),
                         commonware_glue::stateful::Finality::Finalized,
                     )
                     .await
+                    .unwrap()
                     .is_none()
                 );
                 assert_eq!(set.committed_targets().await, genesis_targets);
@@ -197,10 +201,11 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                         app.process(
                             (context.child("reject"), changed.context.clone()),
                             block_ancestry([changed, genesis.clone()]),
-                            set.new_batches().await,
+                            OrderedState::new_batches(&set.readers()).await.unwrap(),
                             commonware_glue::stateful::Finality::Candidate,
                         )
                         .await
+                        .unwrap()
                         .is_none()
                     );
                 }
@@ -213,7 +218,7 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                     .propose(
                         (context.child("competing"), proposal_context.clone()),
                         block_ancestry([genesis.clone()]),
-                        set.new_batches().await,
+                        OrderedState::new_batches(&set.readers()).await.unwrap(),
                         Input {
                             upstream: ReshareInput {
                                 upstream: (),
@@ -223,6 +228,7 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                         },
                     )
                     .await
+                    .unwrap()
                     .unwrap();
                 assert_ne!(
                     proposal.block.module_state_root,
@@ -232,10 +238,11 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                     .process(
                         (context.child("verify"), proposal.block.context.clone()),
                         block_ancestry([proposal.block.clone(), genesis]),
-                        set.new_batches().await,
+                        OrderedState::new_batches(&set.readers()).await.unwrap(),
                         commonware_glue::stateful::Finality::Candidate,
                     )
                     .await
+                    .unwrap()
                     .unwrap();
                 let receipts = app
                     .capture(
@@ -247,8 +254,7 @@ fn native_proposals_bind_every_target_and_isolate_competing_execution() {
                     .await;
                 assert_eq!(receipts.len(), 1);
                 assert!(receipts[0].success());
-                set.apply(verified).await;
-                assert!(set.finalize().await.durable().await);
+                let set = durable(set.apply(verified).await).await;
                 app.finalized(
                     (context.child("finalized"), proposal.block.context.clone()),
                     &proposal.block,

@@ -1,7 +1,7 @@
 use bytes::BufMut;
 use commonware_codec::{Codec, EncodeSize, Error, Read, Write};
 use commonware_cryptography::sha256::Digest;
-use commonware_glue::stateful::db::{AttachableResolver, Shared, p2p};
+use commonware_glue::stateful::db::{ManagedDb, p2p};
 use commonware_storage::{
     merkle::mmr,
     qmdb::{
@@ -27,17 +27,21 @@ pub trait Partition:
     /// Decode limits for one operation, including commit metadata.
     fn operation_config() -> <Self::Op as Read>::Cfg;
 
-    /// Servable journal span: items below `start` are pruned.
-    fn bounds(&self) -> std::ops::Range<commonware_storage::merkle::Location<mmr::Family>>;
+    /// Immutable journal revision published by the state processor.
+    type Snapshot: Clone
+        + Source<
+            Family = mmr::Family,
+            Digest = Digest,
+            Op = Self::Op,
+            Error = qmdb::Error<mmr::Family>,
+        >;
 
     /// Reject local records that cannot be decoded by a peer.
     fn accepts(operation: &Self::Op) -> bool;
 }
 
 impl Partition for NativeDb {
-    fn bounds(&self) -> std::ops::Range<commonware_storage::merkle::Location<mmr::Family>> {
-        self.bounds()
-    }
+    type Snapshot = <Self as ManagedDb<crate::Ctx>>::Snapshot;
     fn operation_config() -> <Self::Op as Read>::Cfg {
         crate::native::operation_config()
     }
@@ -58,7 +62,6 @@ impl Partition for NativeDb {
     }
 }
 
-mod ahead;
 mod serve;
 
 /// Maximum operation count requested or served by a partition resolver.
@@ -103,10 +106,13 @@ impl<DB: Partition> Read for WireOperation<DB> {
     }
 }
 
-/// Serving handle for Commonware's peer resolver actor.
-pub struct WireDatabase<DB: Partition> {
-    db: Shared<DB>,
-    ahead: ahead::Ahead,
+/// A published partition snapshot with Vera's bounded peer codec.
+pub struct WireDatabase<DB: Partition>(DB::Snapshot);
+
+impl<DB: Partition> Clone for WireDatabase<DB> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
 impl<DB: Partition> std::fmt::Debug for WireDatabase<DB> {
@@ -116,18 +122,9 @@ impl<DB: Partition> std::fmt::Debug for WireDatabase<DB> {
 }
 
 impl<DB: Partition> WireDatabase<DB> {
-    /// Wrap an existing database; serving retains its read lock through proof generation.
-    ///
-    /// A request for a size the database has not reached yet waits for it,
-    /// without the lock, for up to a second.
-    pub fn new(db: Shared<DB>) -> Shared<Self> {
-        Shared::new(
-            "partition_resolver",
-            Self {
-                db,
-                ahead: ahead::Ahead::default(),
-            },
-        )
+    /// Bind the wire codec to one immutable revision.
+    pub const fn new(snapshot: DB::Snapshot) -> Self {
+        Self(snapshot)
     }
 }
 
@@ -137,43 +134,20 @@ impl<DB: Partition> Source for WireDatabase<DB> {
     type Op = WireOperation<DB>;
     type Error = ServeError<mmr::Family>;
 
+    fn snapshot_size(&self) -> Option<commonware_storage::merkle::Location<mmr::Family>> {
+        self.0.snapshot_size()
+    }
+
     async fn serve(&self, request: Request<Self::Family>) -> source::Result<Self> {
-        let request = bounded(request);
-        let db = self.ahead.reached(&self.db, request.size()).await;
-        let response = match serve::response(&*db, request).await {
-            Ok(response) => response,
-            Err(error) => {
-                let bounds = db.bounds();
-                if matches!(
-                    &error,
-                    commonware_storage::qmdb::Error::Journal(
-                        commonware_storage::journal::Error::ItemPruned(_)
-                    )
-                ) {
-                    tracing::debug!(
-                        ?request,
-                        frontier = *bounds.start,
-                        tip = *bounds.end,
-                        "qmdb serve pruned"
-                    );
-                    return Err(ServeError::Database(error));
-                }
-                tracing::warn!(
-                    ?request,
-                    ?error,
-                    frontier = *bounds.start,
-                    tip = *bounds.end,
-                    "qmdb serve rejected"
-                );
-                return Err(ServeError::Database(error));
-            }
-        };
+        let response = serve::response::<DB>(&self.0, bounded(request))
+            .await
+            .map_err(ServeError::Database)?;
         Ok((map(response, WireOperation), None))
     }
 }
 
 /// Commonware mailbox whose operation codec applies partition record limits.
-pub type WireMailbox<DB> = p2p::Mailbox<WireDatabase<DB>, mmr::Family, WireOperation<DB>, Digest>;
+pub type WireMailbox<DB> = p2p::Mailbox<mmr::Family, WireOperation<DB>, Digest>;
 
 /// Partition sync source retaining Commonware's retries, cancellation and validation feedback.
 pub struct Resolver<DB: Partition>(WireMailbox<DB>);
@@ -252,12 +226,6 @@ fn translate_feedback<DB: Partition>(
         }
     });
     Feedback::new(verdict, receiver)
-}
-
-impl<DB: Partition> AttachableResolver<DB> for Resolver<DB> {
-    async fn attach_database(&self, db: Shared<DB>) {
-        self.0.attach_database(WireDatabase::new(db));
-    }
 }
 
 fn bounded(mut request: Request<mmr::Family>) -> Request<mmr::Family> {

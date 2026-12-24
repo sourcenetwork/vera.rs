@@ -6,7 +6,7 @@ const PROOF_BUDGET: usize = MAX_FETCH_OPS.get() as usize * MAX_PROOF_DIGESTS_PER
 
 /// Inspect bounded chunks; Commonware's public range API also generates their proofs.
 pub(super) async fn response<DB: Partition>(
-    db: &DB,
+    db: &DB::Snapshot,
     request: Request<mmr::Family>,
 ) -> Result<Response<mmr::Family, DB::Op, Digest>, qmdb::Error<mmr::Family>> {
     let Request::Operations {

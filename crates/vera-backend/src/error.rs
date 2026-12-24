@@ -5,6 +5,9 @@ use thiserror::Error;
 /// Error type for backend operations.
 #[derive(Debug, Error)]
 pub enum BackendError {
+    /// The database owner stopped before a read could start.
+    #[error(transparent)]
+    Closed(#[from] commonware_glue::stateful::db::Closed),
     /// Permission evidence is invalid, unavailable or exceeds request limits.
     #[error(transparent)]
     Permission(#[from] vera_permission::PermissionError),
