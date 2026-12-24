@@ -30,6 +30,14 @@ struct Inner {
     commands: mpsc::UnboundedSender<Command>,
 }
 
+impl Inner {
+    fn fresh_at(&self, last: u64, current: u64) -> bool {
+        current
+            .checked_sub(last)
+            .is_some_and(|gap| last != 0 && gap <= self.freshness.as_secs())
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -54,23 +62,24 @@ impl WakeGate {
     }
 
     /// Record a block this device proposed.
-    pub(crate) fn proposed(&self) {
-        if let Some(inner) = &self.0 {
-            inner.last.store(now(), Ordering::Release);
-        }
+    #[must_use]
+    pub(crate) fn try_propose(&self) -> bool {
+        self.0.as_ref().is_none_or(|inner| {
+            inner
+                .last
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+                    let current = now();
+                    inner.fresh_at(last, current).then_some(current)
+                })
+                .is_ok()
+        })
     }
 
-    /// Record that the others were asked and none answered as the validator.
-    pub(crate) fn cleared(&self) {
-        if let Some(inner) = &self.0 {
-            inner.last.store(now(), Ordering::Release);
-        }
-    }
-
-    /// Make the next proposal ask first: another device answered as the validator.
-    pub(crate) fn expire(&self) {
-        if let Some(inner) = &self.0 {
-            inner.last.store(0, Ordering::Release);
+    pub(super) fn apply_probe(&self, held: bool, answer: Asked) {
+        match answer {
+            Asked::Clear if held => self.seed(now()),
+            Asked::Clear => {}
+            Asked::Contested | Asked::Replaced => self.seed(0),
         }
     }
 
@@ -81,10 +90,26 @@ impl WakeGate {
             let last = inner.last.load(Ordering::Acquire);
             // A device with no block of its own, a block dated after the
             // local clock, or a clock set back cannot show it is fresh.
-            now()
-                .checked_sub(last)
-                .is_some_and(|gap| last != 0 && gap <= inner.freshness.as_secs())
+            inner.fresh_at(last, now())
         })
+    }
+
+    /// A stale holder must hear an explicit clearance before signing a read.
+    pub(crate) async fn allow_witness(&self) -> bool {
+        if self.fresh() {
+            return true;
+        }
+        let Some(inner) = &self.0 else {
+            return false;
+        };
+        let (reply, answer) = oneshot::channel();
+        if inner.commands.send(Command::Probe { reply }).is_err() {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(Duration::from_secs(4), answer).await,
+            Ok(Ok(Asked::Clear))
+        ) && self.fresh()
     }
 
     /// Resolves when this device may propose, and never if another device
@@ -97,13 +122,13 @@ impl WakeGate {
             return;
         }
         let (reply, answer) = oneshot::channel();
-        if inner.commands.send(Command::Probe { reply }).is_err() {
-            return;
-        }
-        match answer.await {
-            Ok(Asked::Clear) | Err(_) => self.cleared(),
-            // The next proposal asks again.
-            Ok(Asked::Contested | Asked::Replaced) => std::future::pending().await,
+        // Only the actor clears a probe. Its answer may already have expired
+        // or been superseded by a contest when this proposal resumes.
+        if inner.commands.send(Command::Probe { reply }).is_err()
+            || !matches!(answer.await, Ok(Asked::Clear))
+            || !self.fresh()
+        {
+            std::future::pending().await
         }
     }
 }
@@ -115,10 +140,12 @@ mod tests {
     fn answering(answer: Asked) -> (WakeGate, tokio::task::JoinHandle<usize>) {
         let (sender, mut commands) = mpsc::unbounded_channel();
         let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let inner = Arc::downgrade(gate.0.as_ref().unwrap());
         let asked = tokio::spawn(async move {
             let mut asked = 0;
             while let Some(Command::Probe { reply }) = commands.recv().await {
                 asked += 1;
+                WakeGate(inner.upgrade()).apply_probe(true, answer);
                 let _ = reply.send(answer);
             }
             asked
@@ -127,12 +154,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_witness_needs_clearance_from_the_live_term_actor() {
+        for answer in [Asked::Replaced, Asked::Contested] {
+            let (gate, _) = answering(answer);
+            assert!(!gate.allow_witness().await);
+            assert!(!gate.fresh());
+        }
+        let (sender, commands) = mpsc::unbounded_channel();
+        drop(commands);
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        assert!(!gate.allow_witness().await);
+    }
+
+    #[tokio::test]
     async fn a_device_asks_only_after_a_gap_longer_than_the_window() {
         let (gate, asked) = answering(Asked::Clear);
         gate.seed(now() - 10);
         gate.pass().await;
-        gate.seed(1);
-        gate.proposed();
+        assert!(gate.try_propose());
         gate.pass().await;
         drop(gate);
         assert_eq!(asked.await.unwrap(), 0);
@@ -175,8 +214,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delayed_clear_cannot_undo_a_newer_contest() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let mut proposal = std::pin::pin!(gate.pass());
+        assert!(futures::poll!(&mut proposal).is_pending());
+        let Command::Probe { reply } = commands.try_recv().unwrap() else {
+            panic!("expected a term probe");
+        };
+        gate.apply_probe(true, Asked::Clear);
+        reply.send(Asked::Clear).unwrap();
+        gate.apply_probe(false, Asked::Contested);
+        assert!(futures::poll!(&mut proposal).is_pending());
+        assert!(!gate.fresh());
+    }
+
+    #[tokio::test]
+    async fn a_queued_witness_contest_revokes_the_previous_proposal_clearance() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let mut proposal = std::pin::pin!(gate.pass());
+        let mut witness = std::pin::pin!(gate.allow_witness());
+        assert!(futures::poll!(&mut proposal).is_pending());
+        assert!(futures::poll!(&mut witness).is_pending());
+        for answer in [Asked::Clear, Asked::Contested] {
+            let Command::Probe { reply } = commands.try_recv().unwrap() else {
+                panic!("expected a term probe");
+            };
+            gate.apply_probe(true, answer);
+            reply.send(answer).unwrap();
+            assert_eq!(gate.fresh(), answer == Asked::Clear);
+        }
+        assert!(!witness.await);
+        assert!(futures::poll!(&mut proposal).is_pending());
+        assert!(!gate.try_propose());
+    }
+
+    #[test]
+    fn proposal_completion_cannot_refresh_an_expired_gate() {
+        let (sender, _commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        for held in [true, false] {
+            gate.apply_probe(true, Asked::Clear);
+            assert!(gate.fresh());
+            gate.apply_probe(held, Asked::Contested);
+            assert!(!gate.try_propose());
+            assert!(!gate.fresh());
+        }
+        gate.seed(now() - 31);
+        gate.apply_probe(false, Asked::Clear);
+        assert!(!gate.try_propose());
+        gate.seed(now() + 3600);
+        assert!(!gate.try_propose());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_actor_cannot_clear_a_stale_proposal() {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let gate = WakeGate::new(Duration::from_secs(30), sender);
+        let actor = tokio::spawn(async move { drop(commands.recv().await) });
+        for _ in 0..2 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), gate.pass())
+                    .await
+                    .is_err()
+            );
+            assert!(!gate.fresh());
+        }
+        actor.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_node_without_switching_never_asks() {
         WakeGate::default().pass().await;
         assert!(WakeGate::default().fresh());
+        assert!(WakeGate::default().try_propose());
     }
 }

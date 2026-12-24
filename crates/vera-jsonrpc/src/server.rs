@@ -17,13 +17,16 @@ use vera_indexer::{BlockIndex, LightBlockIndex};
 use vera_domain::GossipHeader;
 
 use crate::header_subscribe::{HeaderSubscriptionApiImpl, HeaderSubscriptionApiServer};
+#[cfg(feature = "post-quantum")]
+use crate::vera_api::{HybridTermApiImpl, HybridTermApiServer, HybridTermQueryCallback};
 
 use crate::{
     state::NodeState,
     state_provider::{NoopStateProvider, StateProvider},
     tx_submit::TxSubmitCallback,
     vera_api::{
-        AncestryProofLookup, LightBlockLookup, ReceiptProofLookup, VeraApiImpl, VeraApiServer,
+        AncestryProofLookup, LightBlockLookup, Mldsa65EvidenceLookup, ReceiptProofLookup,
+        VeraApiImpl, VeraApiServer,
     },
 };
 
@@ -48,16 +51,22 @@ pub struct RpcServer<S: StateProvider = NoopStateProvider> {
     tx_submit: Option<TxSubmitCallback>,
     state_provider: S,
     max_connections: u32,
+    allowed_origins: crate::CorsOrigins,
     subscription_headers: Option<broadcast::Sender<GossipHeader>>,
     extra_modules: Vec<jsonrpsee::RpcModule<()>>,
     vera_index: Option<Arc<BlockIndex>>,
     vera_modules: Option<SharedModuleState>,
     vera_native_modules: Option<(vera_backend::native::NativeStateSet, SharedModuleState)>,
     vera_light_block_index: Option<Arc<LightBlockIndex>>,
+    head_lookup: Option<crate::vera_api::HeadLookup>,
     vera_light_block_lookup: Option<LightBlockLookup>,
+    vera_mldsa65_evidence_lookup: Option<Mldsa65EvidenceLookup>,
+    vera_transport_evidence_lookup: Option<Mldsa65EvidenceLookup>,
     vera_ancestry_proof_lookup: Option<AncestryProofLookup>,
     vera_receipt_proof_lookup: Option<ReceiptProofLookup>,
     vera_archive: Option<crate::ArchiveReader>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term_query: Option<HybridTermQueryCallback>,
 }
 
 impl<S: StateProvider> std::fmt::Debug for RpcServer<S> {
@@ -80,16 +89,22 @@ impl RpcServer<NoopStateProvider> {
             tx_submit: None,
             state_provider: NoopStateProvider,
             max_connections: 100,
+            allowed_origins: crate::CorsOrigins::default(),
             subscription_headers: None,
             extra_modules: Vec::new(),
             vera_index: None,
             vera_modules: None,
             vera_native_modules: None,
             vera_light_block_index: None,
+            head_lookup: None,
             vera_light_block_lookup: None,
+            vera_mldsa65_evidence_lookup: None,
+            vera_transport_evidence_lookup: None,
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
+            #[cfg(feature = "post-quantum")]
+            hybrid_term_query: None,
         }
     }
 }
@@ -103,16 +118,22 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             tx_submit: None,
             state_provider,
             max_connections: 100,
+            allowed_origins: crate::CorsOrigins::default(),
             subscription_headers: None,
             extra_modules: Vec::new(),
             vera_index: None,
             vera_modules: None,
             vera_native_modules: None,
             vera_light_block_index: None,
+            head_lookup: None,
             vera_light_block_lookup: None,
+            vera_mldsa65_evidence_lookup: None,
+            vera_transport_evidence_lookup: None,
             vera_ancestry_proof_lookup: None,
             vera_receipt_proof_lookup: None,
             vera_archive: None,
+            #[cfg(feature = "post-quantum")]
+            hybrid_term_query: None,
         }
     }
 
@@ -127,6 +148,15 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
     #[must_use]
     pub const fn with_max_connections(mut self, max_connections: u32) -> Self {
         self.max_connections = max_connections;
+        self
+    }
+
+    /// Let pages from these browser origins call the network listener.
+    ///
+    /// Without it, cross-origin calls are refused as before.
+    #[must_use]
+    pub fn with_allowed_origins(mut self, origins: crate::CorsOrigins) -> Self {
+        self.allowed_origins = origins;
         self
     }
 
@@ -177,6 +207,28 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
+    /// Serve bounded validator challenges for the local certified head.
+    pub fn with_head_lookup(mut self, lookup: crate::vera_api::HeadLookup) -> Self {
+        self.head_lookup = Some(lookup);
+        self
+    }
+
+    /// Serve archived ML-DSA committee evidence; without it
+    /// `vera_getMldsa65CommitteeEvidence` answers null.
+    #[must_use]
+    pub fn with_vera_mldsa65_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.vera_mldsa65_evidence_lookup = Some(lookup);
+        self
+    }
+
+    /// Serve archived validator transport evidence; without it
+    /// `vera_getMldsa65TransportEvidence` answers null.
+    #[must_use]
+    pub fn with_vera_transport_evidence_lookup(mut self, lookup: Mldsa65EvidenceLookup) -> Self {
+        self.vera_transport_evidence_lookup = Some(lookup);
+        self
+    }
+
     /// Serve ancestry proofs from durable history.
     #[must_use]
     pub fn with_vera_ancestry_proof_lookup(mut self, lookup: AncestryProofLookup) -> Self {
@@ -203,8 +255,33 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         self
     }
 
+    /// Answer signed hybrid term queries on a concrete network listener.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn with_hybrid_term_query(mut self, answer: HybridTermQueryCallback) -> Self {
+        self.hybrid_term_query = Some(answer);
+        self
+    }
+
     /// Build the method table served by this node, without binding a listener.
     pub fn into_module(self) -> Result<jsonrpsee::RpcModule<()>, ServerError> {
+        self.build_module(
+            #[cfg(feature = "post-quantum")]
+            None,
+        )
+    }
+
+    fn build_module(
+        self,
+        #[cfg(feature = "post-quantum")] bound_address: Option<SocketAddr>,
+    ) -> Result<jsonrpsee::RpcModule<()>, ServerError> {
+        #[cfg(feature = "post-quantum")]
+        let hybrid_term_api = HybridTermApiImpl {
+            state: self.state.clone(),
+            query: bound_address
+                .filter(|address| !address.ip().is_unspecified())
+                .zip(self.hybrid_term_query),
+        };
         let node_state = Arc::new(self.state);
         let tx_submit = self.tx_submit;
         let state_provider = self.state_provider;
@@ -213,7 +290,10 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         let vera_modules = self.vera_modules;
         let vera_native_modules = self.vera_native_modules;
         let vera_light_block_index = self.vera_light_block_index;
+        let head_lookup = self.head_lookup;
         let vera_light_block_lookup = self.vera_light_block_lookup;
+        let vera_mldsa65_evidence_lookup = self.vera_mldsa65_evidence_lookup;
+        let vera_transport_evidence_lookup = self.vera_transport_evidence_lookup;
         let vera_ancestry_proof_lookup = self.vera_ancestry_proof_lookup;
         let vera_receipt_proof_lookup = self.vera_receipt_proof_lookup;
         let vera_archive = self.vera_archive;
@@ -234,8 +314,15 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
             if let Some(lookup) = vera_receipt_proof_lookup {
                 api = api.with_receipt_proof_lookup(lookup);
             }
+            api = api.with_head_lookup(head_lookup);
             if let Some(lookup) = vera_light_block_lookup {
                 api = api.with_light_block_lookup(lookup);
+            }
+            if let Some(lookup) = vera_mldsa65_evidence_lookup {
+                api = api.with_mldsa65_evidence_lookup(lookup);
+            }
+            if let Some(lookup) = vera_transport_evidence_lookup {
+                api = api.with_transport_evidence_lookup(lookup);
             }
             if let Some(lookup) = vera_ancestry_proof_lookup {
                 api = api.with_ancestry_proof_lookup(lookup);
@@ -248,6 +335,8 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
 
         let mut module = jsonrpsee::RpcModule::new(());
         module.merge(vera_api.into_rpc())?;
+        #[cfg(feature = "post-quantum")]
+        module.merge(hybrid_term_api.into_rpc())?;
         if let Some(headers) = subscription_headers {
             module.merge(HeaderSubscriptionApiImpl(headers).into_rpc())?;
         }
@@ -286,27 +375,36 @@ impl<S: StateProvider + Clone + 'static> RpcServer<S> {
         };
         listener.set_nonblocking(true).map_err(ServerError::Bind)?;
         let max_connections = self.max_connections;
-        let module = self.into_module()?;
+        let cors = crate::cors::CorsLayer::new(self.allowed_origins.clone());
+        let module = self.build_module(
+            #[cfg(feature = "post-quantum")]
+            Some(listener.local_addr().map_err(ServerError::Bind)?),
+        )?;
         let local = crate::LocalRpc::new(module.clone());
-        Ok((serve(max_connections, module, listener)?, local))
+        Ok((serve(max_connections, cors, module, listener)?, local))
     }
 }
 
 fn serve(
     max_connections: u32,
+    cors: crate::cors::CorsLayer,
     module: jsonrpsee::RpcModule<()>,
     listener: TcpListener,
 ) -> Result<RpcServerHandle, ServerError> {
     let addr = listener.local_addr().map_err(ServerError::Bind)?;
+    let response_bytes = vera_permission::PERMISSION_RESPONSE_BYTES
+        .max(vera_domain::RECEIPT_RESPONSE_BYTES)
+        .max(vera_permission::TERM_EVIDENCE_RESPONSE_BYTES)
+        .max(vera_permission::TERM_HISTORY_RESPONSE_BYTES);
+    #[cfg(feature = "post-quantum")]
+    let response_bytes =
+        response_bytes.max(vera_permission::HYBRID_TERM_AUTHORIZATION_RESPONSE_BYTES);
     let config = ServerConfig::builder()
         // Subscription acknowledgements echo the client's request id;
         // keeping the response budget above the request budget keeps
         // that echo from overflowing the response limit.
         .max_request_body_size(vera_domain::SUBMISSION_REQUEST_BYTES)
-        .max_response_body_size(
-            vera_permission::PERMISSION_RESPONSE_BYTES.max(vera_domain::RECEIPT_RESPONSE_BYTES)
-                as u32,
-        )
+        .max_response_body_size(response_bytes as u32)
         .max_connections(max_connections)
         .set_batch_request_config(BatchRequestConfig::Limit(64))
         .max_subscriptions_per_connection(8)
@@ -320,10 +418,11 @@ fn serve(
     #[cfg(not(feature = "nuclei-rpc"))]
     let server = Server::builder()
         .set_config(config)
+        .set_http_middleware(tower::ServiceBuilder::new().layer(cors))
         .build_from_tcp(listener)
         .map_err(|error| ServerError::Build(error.to_string()))?;
     #[cfg(feature = "nuclei-rpc")]
-    let server = crate::nuclei_transport::Server::bind(addr, Some(listener), config)
+    let server = crate::nuclei_transport::Server::bind(addr, Some(listener), config, cors)
         .map_err(|error| ServerError::Build(error.to_string()))?;
 
     info!(%addr, "JSON-RPC server started");
@@ -369,3 +468,7 @@ impl RpcServerHandle {
 #[cfg(test)]
 #[path = "listener_tests.rs"]
 mod listener_tests;
+
+#[cfg(test)]
+#[path = "cors_listener_tests.rs"]
+mod cors_listener_tests;

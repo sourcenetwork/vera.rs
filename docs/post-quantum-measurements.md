@@ -94,6 +94,234 @@ cd ../vera-measurements
 The signed batch exists only in the benchmark. Nothing in this document
 changes the protocol.
 
+## Scale the committee and offered load
+
+Run the optimized harness from the current 0.3.0 branch. The earlier
+snapshot linked above predates the committee size option. Choose a fresh
+output directory on a host with sufficient memory for all validators.
+
+```sh
+python3 tools/performance/committee_load.py target/committee-load \
+  --nodes 4 7 10 16 --rate 100 --seconds 15 \
+  --burst-rate 2000 --burst-count 2048
+```
+
+The runner starts a fresh cluster per size, sequentially. It measures BLS
+and hybrid policy creations from 1, 8 and 32 signers under each finality
+scheme, followed by a 32-signer hybrid burst per scheme. The example
+targets 22,096 writes per cluster. For comparable DKG windows it uses
+64-block epochs and two-view terms at every size. Between workloads the
+runner stages each voter's pin and key, stops the committee and restarts
+all nodes together. This keeps the old quorum from advancing through
+activation while some nodes have yet to enable checkpoint capture.
+Restart time is outside the measured windows. The benchmark does not
+qualify a rolling upgrade.
+
+To measure delays at epoch boundaries, run the same workload twice
+on one host, keeping the validator count, daemon, timeouts and signer
+counts fixed. Use a fresh cluster for each run.
+
+```sh
+python3 tools/performance/committee_load.py target/ten-64 --nodes 10 --epoch-length 64
+python3 tools/performance/committee_load.py target/ten-128 --nodes 10 --epoch-length 128
+```
+
+Each directory includes `10-intervals.csv`. For each workload, this records
+the time between changes to the finalized height observed by the submitting
+client. The first observation has no preceding interval. Multiple heights
+seen in the same millisecond share one row. The receipt count covers the
+measured requests only. The JSON report retains individual heights.
+
+The timing table separates the time to submit all requests from the
+remaining wait for the last observed finalization (drain). It counts
+requests whose receipt heights the watcher first saw after submission
+ended, even though receipt lookups run later. A poll can lag actual
+finality. These counts include polling delay and cannot measure queue
+depth inside a validator. The workload block count ends at the last
+receipt height and excludes subsequent blocks during receipt lookup.
+
+Compare intervals that include the first revision of an epoch
+(`crosses_epoch=True`) with intervals inside the same epoch. An interval
+includes client polling and scheduling delays. It cannot identify time
+spent on individual consensus or storage operations. A burst may finish
+entirely within one epoch, so check its actual heights before comparing
+throughput between runs. Epoch length also changes the number of revisions
+until a scheduled membership change takes effect.
+
+### Interpreting a ten-validator burst
+
+Two local runs of the same optimized macOS arm64 daemon on December 15
+used 64-revision epochs and 32 hybrid signers. Both finalized all 2,048
+policy creations in nine revisions under ML-DSA-65 finality. The first
+run committed 121.4 commands/s (p95 14.73 s), the second 475.5 commands/s
+(p95 1.76 s). The saved histories place the commands at heights 978–986
+and 1197–1205 respectively. Neither range crosses an epoch boundary.
+The client saw 24 revisions advance during the first run and 10 during
+the second, including revisions without those commands. The first run
+had no per-height timing, so the history alone cannot attribute the delay.
+
+The repeat added client-side height observations. For ten complete
+intervals spanning epoch boundaries under load, the median wait was
+5.17 s under BLS and 4.88 s under ML-DSA-65 (five observations each).
+These are shared-host measurements with all ten validators writing to
+the same disk. The epoch effect warrants separate measurement from
+signature costs. A single burst is not a sustainable capacity estimate.
+
+The paired runs used the same release daemon (Vera `d655e1b1e1`,
+SHA-256 `3010a3ae8bc0be9a7e56825f8256b6586292c25cc5ae0dd0a01d050789a55175`)
+with coordinated restart and per-height diagnostics in the test harness.
+Both runs committed all 22,096 commands each. The regular rate below
+divides 9,000 commands by the sum of the six measured submission-to-finality
+windows at 100 commands/s per finality scheme. Burst rates cover a separate
+2,048 commands offered at 2,000/s. The submitting client reached 754/s
+in the 64-revision ML-DSA-65 burst. One validator was sampled for three
+seconds at the 383–384 transition in the 64-revision run. Other local
+workloads were running during both tests.
+
+| Revisions per epoch | Finality | Regular commands/s | Burst commands/s | Burst p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 64 | BLS | 71.6 | 549.6 | 1.41 s |
+| 64 | ML-DSA-65 | 72.4 | 475.5 | 1.76 s |
+| 128 | BLS | 77.0 | 509.6 | 1.50 s |
+| 128 | ML-DSA-65 | 76.4 | 409.6 | 2.38 s |
+
+Longer epochs reduced the frequency of boundary events but did not remove
+the pauses. The 128-revision run included three complete BLS boundary
+intervals of 4.59–6.24 s and one ML-DSA-65 interval of 3.31 s. These
+samples are too few to choose a production epoch length.
+
+### Isolating the epoch pause
+
+Ten local validators on one macOS host finalized 200 revisions without
+client load in each of two fresh runs. The same instrumented release
+binary wrote DKG snapshots directly in the first run and through a
+buffer in the second. Both flushed the complete JSON before file sync,
+atomic replacement and directory sync. The client polled every 25 ms.
+
+| Measurement | Direct writes | Buffered writes |
+| --- | ---: | ---: |
+| Median JSON write time before sync | 845 ms (511 samples) | 8 ms (520 samples) |
+| Median file sync | 12 ms | 16 ms |
+| Height 63 to 64 | 3,472 ms | 1,333 ms |
+| Height 127 to 128 | 6,946 ms | 1,290 ms |
+| Height 191 to 192 | 5,391 ms | 1,351 ms |
+
+The serializer issued many small writes while the validators shared a
+disk. Buffering reduced time spent writing snapshots and left the
+durability sequence unchanged. Three transitions per run give a local
+diagnostic only. Use the ten-validator command above to measure the
+effect under load on the deployment hardware.
+
+The uninstrumented release build at `63a12f8d7a` (daemon SHA-256
+`92000391bd81ca6cf3d93c453108cf25b5aa1d8504607e179440fb61cbb5f1d5`)
+committed all 22,096 commands in the same ten-validator, 64-revision
+workload. The intervals below cover consecutive heights at epoch changes
+observed during the measured windows.
+
+| Finality | Median boundary interval | Regular commands/s | Burst commands/s | Burst p95 |
+| --- | ---: | ---: | ---: | ---: |
+| BLS | 1.38 s (5 samples) | 94.7 | 418.3 | 2.85 s |
+| ML-DSA-65 | 1.22 s (4 samples) | 94.7 | 388.3 | 2.94 s |
+
+Regular throughput rose in both cases relative to the earlier 64-revision
+run. Both bursts were slower. The BLS burst crossed height 512, while
+the ML-DSA-65 burst stayed within one epoch. The client submitted 884
+and 830 commands/s respectively, below the 2,000/s target. These runs
+do not establish a change in peak capacity.
+
+### Repeated bursts
+
+Run multiple bursts before and after activation in one deployment.
+The default is one burst per scheme. Each repeat uses fresh policy names
+and continues the same 32 signers’ sequences. The CSV `run` column is
+the one-based position in the JSON `runs` array.
+
+```sh
+python3 tools/performance/committee_load.py target/ten-repeat --nodes 10 --seconds 2 --burst-repeats 5
+```
+
+With the same buffered daemon, all 22,880 commands finalized, including
+ten bursts of 2,048 hybrid requests. Each regular window lasted two
+seconds instead of fifteen, so the dataset at the first burst was smaller.
+The table summarizes five observations per scheme on one host.
+
+| Finality | Median committed/s | Range committed/s | Range of burst p95 |
+| --- | ---: | ---: | ---: |
+| BLS | 485.3 | 392.5–532.6 | 1.48–3.09 s |
+| ML-DSA-65 | 500.0 | 474.5–522.5 | 1.47–1.88 s |
+
+The slowest BLS burst first observed height 320, an epoch boundary.
+There was no preceding poll interval in that window. All five ML-DSA-65
+bursts stayed within epochs. Their submission windows lasted 2.56–2.69 s,
+with another 1.29–1.76 s until the last observed finalization. The
+earlier 388.3/s burst took 2.47 s to submit and another 2.81 s to finish.
+The extra time came after submission. These observations do not isolate
+which validator operation caused the delay.
+
+A separate four-validator run with `--nodes 4 --seconds 2 --burst-repeats 3`
+finalized all 14,688 commands. The three ML-DSA-65 bursts took 1.80–1.85 s
+to submit and another 3.28–3.85 s to finish. At the end of submission,
+1,178–1,296 of 2,048 requests had yet to be observed as finalized.
+In the last burst, heights 1358–1361 contained no measured receipts,
+then heights 1364 and 1365 each contained 256. The interval was inside
+one epoch. The observer cannot tell which requests were available or
+eligible at each proposer.
+
+### Peer forwarding under concurrent load
+
+```sh
+python3 tools/performance/committee_load.py target/four-clients --nodes 4 --clients 4 --seconds 2 --burst-repeats 5
+```
+
+Each signer uses one client throughout a window. Clients submit concurrently
+to node zero at a shared target rate. The sender now waits for the next
+quota slot if Commonware has limited **all** recipients. It waits at most
+one replenishment interval (1 ms at 1,000 messages/s) per attempt, rechecks
+whether the request is still pending and retries once. Concurrent callers
+can also wait in the sender queue. Partial delivery and longer outages
+still rely on periodic reannouncement.
+
+Two fresh four-validator clusters on macOS used the same 64-revision epochs,
+32 hybrid signers and five bursts of 2,048 requests per scheme at a target
+of 2,000/s. Both finalized all 22,880 requests including regular windows.
+Throughput and p95 columns are medians of the five bursts. The final column
+counts heights without measured receipts **between** the first and last
+receipt heights, summed across bursts.
+
+| Forwarding | Finality | Submitted/s | Committed/s | Burst p95 | Interior heights without receipts |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Immediate | BLS | 1,997 | 283 | 6.12 s | 67 |
+| Bounded wait | BLS | 956 | 541 | 1.44 s | 3 |
+| Immediate | ML-DSA-65 | 1,996 | 304 | 5.29 s | 69 |
+| Bounded wait | ML-DSA-65 | 992 | 584 | 1.52 s | 3 |
+
+At every such height the recorded proposals selected zero candidates.
+No selected candidate was dropped during execution. This matches gaps
+in peer delivery under quota pressure. The submitting node can retain
+requests that other proposers have yet to admit. Slower submission reduced
+the wait after submission and improved completed throughput.
+
+The paired diagnostic used Commonware `f8bbe919` with `PQ_PROPOSAL_TRACE=1`
+and a three-second idle window in the Rust harness. The command above uses
+the standard 65-second idle window and omits diagnostic logging. The
+release daemon SHA-256 values were
+`d3e50cce02474e9128f9abf712119e846e99f973cae0b7435911b17422e4499f`
+(immediate) and
+`0231f19ffe0766b3b01385546c32e97990be43c52fb46f9712a35a9522702bbb`
+(bounded wait). Other builds shared the host. Recheck on deployment
+hardware before setting capacity limits.
+
+### Reading the results
+
+Compare the target against actual submission attempts per second. By default one
+client sends pre-signed commands sequentially, so slow RPC responses can
+limit the achieved rate. Committed throughput includes drain time. Timing
+ends when the submitting node first reports the receipt height finalized.
+These numbers exclude signing. The runner flags missing counters, refused
+or unfinished operations and fails on a reverted policy creation. Keep
+the Markdown, JSON, logs and provenance together. Results on one host
+include competition for CPU and disk between validators.
+
 ## Comparing the release with Vera 0.2.0
 
 The [preview measurement workflow](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/.github/workflows/pq-measurements.yml)'s manual dispatch also builds
@@ -598,7 +826,7 @@ without starting validators with
 `python3 tools/performance/idle_wakes.py --summarize-only target/idle-wakes`.
 The recorded debug runs above are a reference for the procedure. Keep
 optimized results separate. See [storage measurements](#repeated-wake-ups-and-disk-usage)
-for the independent 24-hour run.
+for the separate journal pruning test.
 
 ## Demand-driven finality after activation
 
@@ -704,24 +932,93 @@ the validators to warning-level logging and disables debug resource snapshots.
 In the 500 ms offline-validator run, these opt-in snapshots accounted for
 over 99.9% of stdout on each live validator. The storage run therefore
 measures file sizes without collecting the runtime counters used above.
-To observe one uninterrupted day at the same height, run the following
-from the repository root with Cargo's default target directory. Keep
-the host awake and run this separately from latency measurements.
+On 15 December, four local debug validators running the pacing change
+in `87affe0c15` reached two maintenance revisions with 16-view terms and
+500/1,000 ms timeouts. The test verified the same empty revision from
+every validator at each height. The table reports the range of Commonware allocations
+across validators at 180 seconds and at the first complete sample where
+all four had reclaimed space.
+
+| Revision | At 180 s | After pruning | Elapsed to sample |
+| --- | ---: | ---: | ---: |
+| 386 | 7.48–7.55 MiB | 5.52–5.85 MiB | 304 s |
+| 387 | 7.04–7.10 MiB | 6.08–6.61 MiB | 337 s |
+
+The client then refreshed its expired head, checked access, submitted
+a write and verified the scheduled rotation. The run used sequential
+startup before activation. Other workloads shared the host. These two
+cycles demonstrate reclamation, but do not establish a long-term bound.
+
+#### 24-hour idle storage qualification, 15–16 December 2026
+
+Four local validators running [`903ef6428c`](https://github.com/sourcenetwork/vera.rs/commit/903ef6428cb5a7fcd32df3630b92fa7d316472dd)
+completed **306 maintenance cycles** with ML-DSA-65 finality. The observation
+lasted 86,542 seconds (24 h 02 min 22 s). The previous cycle ended at
+86,261 seconds. All four validators stayed at the same height during each
+180-second idle check, then verified the same maintenance revision with
+no user commands. The median cycle took 281 seconds.
+
+Commonware allocation fell within the 30-second pruning window in
+**1,224 of 1,224** validator comparisons. These figures measure allocated
+disk space immediately after each successful pruning check.
+
+| Validator | Commonware after first cycle | Median reclaimed per cycle | Commonware after cycle 306 | Finalized history, first → last |
+| --- | --- | --- | --- | --- |
+| 0 | 7.28 MiB | 2.08 MiB | 10.72 MiB | 2.04 → 5.04 MiB |
+| 1 | 7.35 MiB | 2.13 MiB | 10.68 MiB | 2.04 → 5.04 MiB |
+| 2 | 7.23 MiB | 2.17 MiB | 10.59 MiB | 2.04 → 5.04 MiB |
+| 3 | 7.18 MiB | 2.22 MiB | 10.58 MiB | 2.04 → 5.04 MiB |
+
+Retained allocation rose between heights 1538 and 1843. This run establishes
+that maintenance repeatedly reclaimed space, leaving the long-term storage
+ceiling open. The largest valid Commonware sample across all phases was
+13.89 MiB. Files disappeared during 26 Commonware scans. One initial scan
+was excluded and 25 maintenance scans were retried before the cycles passed.
+
+After another 33 seconds idle, two peers alone could not refresh an expired
+client view. A quorum refreshed it and the client verified an absent ACP policy
+and read the administration record without advancing height. All four validators
+returned a successful receipt for the first hybrid write in **539 ms**.
+This is a single observation with all validators online.
+
+The [24-hour samples](idle-storage-20261215-24h.csv) include the
+[12-hour checkpoint](idle-storage-20261215-12h.csv) as their first 612 rows.
+Each row pairs the idle measurement at height `h - 1` with the first successful
+four-node pruning check at height `h`. Subtract `maintenance_commonware_bytes`
+from `idle_commonware_bytes` to reproduce the reclaimed amounts. Phase times
+are relative to cycle start and `total_seconds` is cumulative. Initial scans
+and intermediate retries are outside this paired dataset.
+
+#### Reproduce the storage run
+
+Run two maintenance cycles on four local validators with default terms.
+Keep the host awake and run this separately from latency measurements.
 
 ```sh
 cargo build --locked --release -p verad
 VERAD_BINARY="$PWD/target/release/verad" PQ_QUIET_DEFAULT_TERMS=1 \
-  PQ_QUIET_SECONDS=86400 PQ_QUIET_WRITES=1 PQ_QUIET_STORAGE=1 PQ_QUIET_LEADER_MS=500 \
+  PQ_MAINTENANCE_CYCLES=2 PQ_QUIET_WRITES=1 PQ_QUIET_STORAGE=1 PQ_QUIET_LEADER_MS=500 \
   cargo test --release --locked -p vera-e2e --features post-quantum \
     --test pq_dissemination_load idle_quorum -- --ignored --exact --nocapture \
     >target/idle-storage.log 2>&1
 ```
 
-Each `idle_storage` JSON line identifies a node, height,
-component, phase and elapsed seconds. For runs longer than an hour,
-intermediate samples are taken hourly to show when growth levels off.
-Compare the before and after samples at the same
-height for each live node. Report Commonware and history separately.
+For the 24-hour run replace `PQ_MAINTENANCE_CYCLES=2` with
+`PQ_MAINTENANCE_SECONDS=86400 VERA_E2E_DEADLINE_SCALE=16`. This uses a
+512-revision epoch so the same certified committee covers the observation.
+The clock starts after activation. The test completes the cycle in progress
+at the deadline and prints cumulative elapsed seconds after each cycle.
+
+Each cycle samples the data directories at the start and after 180 seconds
+at the same height. The test checks that all four nodes agree on one
+certified revision with no user transactions, then requires each node's
+Commonware allocation to fall below its idle sample within 30 seconds.
+The client then exercises quorum refresh, a write and voter rotation.
+Keep `PQ_QUIET_SECONDS` shorter than a maintenance cycle for those checks.
+
+Each `idle_storage` JSON line identifies a node, height, component, phase
+and elapsed seconds. Compare the `idle` and `maintenance` samples for each
+node separately. Report Commonware and finalized history separately.
 Logs are diagnostic output. Older whole-directory samples included logs
 and should not be used to estimate retained consensus storage.
 
@@ -730,3 +1027,119 @@ for file lengths. Neither counter measures total bytes written. A scan
 with an error has no usable value. Repeat it before drawing conclusions.
 Leave sampling disabled for latency runs because directory scans can
 affect cache state and wake timing.
+
+## Active ring across validator key rotation
+
+On 17 December 2026, four local Vera validators ran revision
+`376d17d86ac2700b90b0c69cf7f993c56123f897`. Three registered participants
+confirmed the main and PET public keys of a two-of-three ring under BLS
+finality. The validators switched to ML-DSA-65, rotated all four voting
+keys and recovered a validator from a snapshot. The validator identities
+and ring membership stayed fixed.
+
+The Rust regression compares the entire certified ring record against
+its original active state at activation, after voter key rotation and on
+the validator that imported the snapshot. Run it with the matching daemon.
+
+```sh
+cargo build --locked -p verad
+cargo test --locked -p vera-e2e --features sealed-bulletin,post-quantum \
+  --test native_hybrid_commands \
+  finalized_validator_boundary_rotates_and_recovers_mldsa65_snapshot -- --exact
+```
+
+### Managed Orbis gateway verification
+
+These checks cover the optional managed Orbis deployment. Vera 0.3.0
+and embedded Gents homes run independently of Trust API. The ML-DSA
+committees certify Vera history. The Orbis ring uses its own threshold
+scheme, recorded for each run.
+
+A local check ran the native Go client from
+[Trust API 73a1f2f](https://github.com/sourcenetwork/trust-api/commit/73a1f2febd9b29adafade41375dfe452e5092865)
+against a running validator's live RPC endpoint. Each read started
+a new process with the historical public key, deployment anchor, activation
+pin and committee evidence through the indicated epoch.
+
+| Verified by Trust | Epoch | Certified height | Result |
+| --- | ---: | ---: | --- |
+| First ML-DSA-65 committee | 3 | 100 | Original active record |
+| Successor committee | 4 | 130 | Same record and both public keys |
+
+The test participants signed confirmations for fixture keys. The separate
+[managed ring run](https://github.com/sourcenetwork/trust-api/actions/runs/49972908843)
+exercised Orbis key generation and gateway restart with a fixed validator
+committee.
+
+### Managed ring across two ML-DSA committees
+
+A local integration run on December 17 joined the two fixtures above.
+Four Vera validators ran revision `376d17d`, three native Orbis nodes ran
+[4b9dc16](https://github.com/sourcenetwork/orbis-rs/commit/4b9dc166464f674171f804529c9fb928597c7eea)
+with BLS12-381, and Trust API ran `73a1f2f` with Go 1.27.5. DefraDB
+`2e6f673` ran in Docker. The local test harness connected the services
+to the same deployment and waited for both rings to become active before
+enrolling the validator keys.
+
+The gateway exercised direct and relayed creation, denied a different
+actor and recovered the original outcomes after restart. The fixture
+checked both generated rings on all four validators. It then retained
+one complete record for comparison against fresh certified reads.
+
+| Trust client read | Epoch | Height | Result |
+| --- | ---: | ---: | --- |
+| ML-DSA-65 activation | 5 | 161 | Same active ring and both public keys |
+| All four voter keys rotated | 6 | 193 | Identical record after recovery |
+
+The gateway process exited before activation. The reads used new Trust
+client processes with the deployment anchor and epoch evidence. This
+checks continuity of the existing ring. Creating a new ring after rotation
+and keeping a gateway connected throughout the transition remain untested.
+
+Two follow-up checks identified operational limits.
+
+* A second ring matched at heights 162 and 193. Orbis nodes started
+  with only the historical key could no longer decode protocol-state
+  proofs during resharing. One node exceeded the ten-second shutdown
+  deadline. A successful Trust read alone does not qualify resharing.
+* Stopping Orbis before activation passed the three store checks with
+  production key derivation. The Trust client verified height 643 in
+  epoch 20. While the nodes restarted, the committee evidence staged
+  through epoch 21 fell behind. The next Trust read refused epoch 24.
+  The restart check ended during initialization, before readiness.
+
+For continuous operation, test authenticated evidence refresh while
+services are running and when startup spans multiple epochs. Require
+fresh protocol-state reads, successful resharing and clean shutdown.
+Keep rejecting reads beyond the last verified committee.
+
+### Refreshing a running verifier (December 18)
+
+A follow-up local run used the same validator and service revisions with
+the updated Vera client linked into the Trust verifier and the restarted
+Orbis nodes. The service trust directory pointed at a surviving validator's
+continuously updated committee evidence. The operator supplied the genesis,
+historical key and activation pin separately.
+
+The gateway completed both ring creations and its restart checks. Orbis
+stopped before activation. The first Trust read verified the retained
+record at height 225 (epoch 7). After the voter rotation and removal of
+one validator from the test network, the three Orbis processes reopened
+their existing stores using a surviving endpoint. All three reached
+readiness and exited cleanly. A single Go client verified the same ring
+at heights 258 and 345 (epochs 8 and 10) without reloading its configuration.
+
+This run covers a planned restart and subsequent committee refresh. It
+does not establish that a new resharing ceremony completed or that a
+gateway stayed online across initial activation. A service with only a
+historical key still needs a provisioned transition configuration. Remote
+deployments must arrange delivery of successor proofs.
+
+The repository's four-validator regression above now keeps a service
+verifier open across the voter rotation. It stages the successor proof
+separately from activation. The client regression also tests a missing
+proof, a proof for the wrong epoch and concurrent reads across two epochs.
+
+```sh
+cargo test --locked -p vera-client --features post-quantum --test mldsa65_successor
+```

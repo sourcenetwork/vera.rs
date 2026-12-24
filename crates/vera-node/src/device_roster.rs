@@ -14,13 +14,19 @@ use std::{
 use commonware_codec::DecodeExt as _;
 use vera_domain::{PublicKey, TermChange};
 use vera_executor::SharedModuleState;
-use vera_modules::vera::devices::DeviceSet;
+use vera_modules::vera::devices::{DeviceSet, DeviceVoterKey};
 
 use crate::{Device, DeviceList, DeviceRefusal, term::device_id};
 
 /// The devices a node admits, asks, hands over to and follows.
 #[derive(Clone, Debug, Default)]
 pub struct DeviceRoster(Arc<Mutex<Roster>>);
+
+#[derive(Debug, Default)]
+struct Voters {
+    sequence: Option<u64>,
+    keys: std::collections::BTreeMap<[u8; 32], DeviceVoterKey>,
+}
 
 #[derive(Debug, Default)]
 struct Roster {
@@ -32,12 +38,16 @@ struct Roster {
     book: Vec<Device>,
     /// The list in finalized state. `None` until the node has read it.
     state: Option<DeviceSet>,
+    /// Enrollment can change while the list of admitted devices stays the same.
+    voters: Option<Voters>,
     /// Where an active device admits peers. A backup admits none.
     peers: Option<DeviceList>,
     /// Devices this node found holding another history than its own. It
     /// admits none of them, whatever state and the host say: its blocks
     /// would not extend theirs.
     turned_away: HashSet<PublicKey>,
+    /// Where the devices state holds as removed are refused as home voters.
+    removals: Option<crate::home_scheme::RemovedDevices>,
 }
 
 impl Roster {
@@ -108,6 +118,19 @@ impl Roster {
         if self.state.as_ref() == Some(&state) {
             return;
         }
+        if let Some(removals) = &self.removals {
+            for entry in state
+                .entries()
+                .iter()
+                .filter(|entry| entry.removed.is_some())
+            {
+                if let Ok(device) =
+                    PublicKey::decode(commonware_codec::Copying(entry.device.as_slice()))
+                {
+                    removals.remove(device);
+                }
+            }
+        }
         self.state = Some(state);
         match self.apply() {
             Ok(()) => {}
@@ -137,9 +160,17 @@ impl DeviceRoster {
             backups,
             book,
             state: None,
+            voters: None,
             peers,
             turned_away: HashSet::new(),
+            removals: None,
         })))
+    }
+
+    /// Refuse, as home voters, the devices state holds as removed, from the
+    /// next read of state on.
+    pub(crate) fn track_removals(&self, removals: crate::home_scheme::RemovedDevices) {
+        self.lock().removals = Some(removals);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Roster> {
@@ -200,14 +231,55 @@ impl DeviceRoster {
     /// that saw the newer state is also the one whose list stays.
     pub(crate) fn read(&self, modules: &SharedModuleState) {
         let mut roster = self.lock();
+        roster.voters = None;
         let state = match modules.read() {
-            Ok(modules) => modules.vera.devices(),
+            Ok(modules) => modules.vera.devices().inspect(|devices| {
+                let mut voters = std::collections::BTreeMap::new();
+                for device in devices.listed() {
+                    match modules.vera.device_voter(&device) {
+                        Ok(Some(key)) => {
+                            voters.insert(device, key);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::error!(%error, "device voter could not be read from state");
+                            return;
+                        }
+                    }
+                }
+                // The live module state can advance while this snapshot waits
+                // for history persistence. Never pair its keys with a later sequence.
+                let sequence = match modules.vera.administration() {
+                    Ok(state) => state.map(|state| state.sequence),
+                    Err(error) => {
+                        tracing::error!(%error, "device administration could not be read");
+                        return;
+                    }
+                };
+                roster.voters = Some(Voters {
+                    sequence,
+                    keys: voters,
+                });
+            }),
             Err(_) => return,
         };
         match state {
             Ok(state) => roster.observe(state),
             Err(error) => tracing::error!(%error, "device list could not be read from state"),
         }
+    }
+
+    pub(crate) fn voter(&self, device: &[u8; 32]) -> Option<Option<DeviceVoterKey>> {
+        self.lock()
+            .voters
+            .as_ref()
+            .map(|voters| voters.keys.get(device).cloned())
+    }
+
+    pub(crate) fn voter_status(&self, device: &[u8; 32]) -> Option<(u64, bool)> {
+        let roster = self.lock();
+        let voters = roster.voters.as_ref()?;
+        Some((voters.sequence?, voters.keys.contains_key(device)))
     }
 
     /// The device list last read from finalized state.

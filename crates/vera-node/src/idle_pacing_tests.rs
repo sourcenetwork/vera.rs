@@ -1,7 +1,7 @@
 //! When a lone validator's proposal request waits for a first request.
 
 use super::*;
-use commonware_consensus::marshal::ancestry;
+use commonware_consensus::simplex::marshal::ancestry;
 use commonware_cryptography::Digestible as _;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -189,5 +189,99 @@ fn no_idle_limit_hands_every_request_on() {
             propose(&mut app, &context, vec![block(height, Vec::new())]).await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    });
+}
+
+#[test]
+fn demand_waits_even_on_restart_and_releases_for_protocol_work() {
+    tokio::Runner::default().start(|context| async move {
+        let Pacer {
+            app,
+            calls,
+            finalized,
+            mempool,
+        } = pacer(Duration::ZERO);
+        finalized.store(7, Ordering::SeqCst);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|height| height == 8));
+        {
+            let mut first = Box::pin(propose(&mut app, &context, vec![block(7, vec![])]));
+            assert!(::tokio::time::timeout(SHORT, &mut first).await.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert!(mempool.insert(request(3)));
+            ::tokio::time::timeout(Duration::from_secs(3), first)
+                .await
+                .unwrap();
+        }
+        finalized.store(8, Ordering::SeqCst);
+        mempool.prune(&[request(3).id()]);
+        ::tokio::time::timeout(SHORT, propose(&mut app, &context, vec![block(8, vec![])]))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
+fn maintenance_waits_for_the_view_gap_and_resets_after_a_new_parent() {
+    use commonware_consensus::types::{Epoch, Round, View};
+
+    tokio::Runner::default().start(|context| async move {
+        let Pacer {
+            app,
+            calls,
+            finalized,
+            ..
+        } = pacer(Duration::ZERO);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|_| false));
+        let parent = 41;
+        let due = parent + MAINTENANCE_VIEW_GAP;
+        for (height, prior, view, ready) in [
+            (7, parent, due - 1, false),
+            (7, parent, due, true),
+            (7, parent, due + 16, true),
+            (8, due, due + 1, false),
+        ] {
+            finalized.store(height, Ordering::SeqCst);
+            let mut proposal = Block::genesis_context();
+            proposal.round = Round::new(Epoch::zero(), View::new(view));
+            proposal.parent.0 = View::new(prior);
+            let result = ::tokio::time::timeout(
+                SHORT,
+                app.propose(
+                    (context.child("maintenance"), proposal),
+                    ancestry::from_iter(vec![block(height, vec![])]),
+                    (),
+                ),
+            )
+            .await;
+            assert_eq!(result.is_ok(), ready, "view {view}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
+fn a_notarized_parent_can_get_a_finalizing_child_after_a_missed_view() {
+    use commonware_consensus::types::{Epoch, Round, View};
+
+    tokio::Runner::default().start(|context| async move {
+        let Pacer { app, finalized, .. } = pacer(Duration::ZERO);
+        let mut app = app.on_demand_from(Some(7), Arc::new(|_| false));
+        finalized.store(7, Ordering::SeqCst);
+        for (view, ready) in [(42, false), (43, true)] {
+            let mut proposal = Block::genesis_context();
+            proposal.round = Round::new(Epoch::zero(), View::new(view));
+            proposal.parent.0 = View::new(41);
+            let result = ::tokio::time::timeout(
+                SHORT,
+                app.propose(
+                    (context.child("recovery"), proposal),
+                    ancestry::from_iter(vec![block(8, vec![])]),
+                    (),
+                ),
+            )
+            .await;
+            assert_eq!(result.is_ok(), ready, "view {view}");
+        }
     });
 }

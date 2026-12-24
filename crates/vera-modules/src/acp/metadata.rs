@@ -71,6 +71,11 @@ impl AcpModule {
         budget: &CommandBudget,
     ) -> Result<PolicyCmdResult> {
         budget.metadata(&request.metadata)?;
+        if request.metadata.grant_operation().is_some() {
+            return Err(AcpError::InvalidAccessRequest {
+                reason: "reserved grant metadata".into(),
+            });
+        }
         if !request.metadata.is_empty()
             && !matches!(
                 request.command,

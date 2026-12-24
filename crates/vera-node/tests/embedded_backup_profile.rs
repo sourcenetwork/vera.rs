@@ -15,7 +15,7 @@ use std::{
 use serde_json::json;
 use vera_jsonrpc::NodeStatus;
 use vera_modules::vera::administration::OperatorPolicy;
-use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis};
+use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode, SoloGenesis};
 
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
@@ -84,6 +84,7 @@ async fn profile_backup_catch_up_and_idle_cost() {
     }
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: 9_451,
@@ -97,10 +98,8 @@ async fn profile_backup_catch_up_and_idle_cost() {
             .as_secs(),
     };
     let active_listen = listen();
-    let deployment = SoloDeployment::create(&genesis, active_listen).unwrap();
     let key = DeviceKey::generate().unwrap();
-    let mut idle_active =
-        EmbeddedConfig::adopt(first.path(), deployment.clone(), active_listen).unwrap();
+    let mut idle_active = EmbeddedConfig::new(first.path(), genesis, active_listen);
     idle_active.backups = vec![key.public_key()];
     // The daemon cadence builds the blocks to catch up on; `PROFILE_BLOCKS` sets how many.
     let blocks: u64 = std::env::var("PROFILE_BLOCKS")
@@ -110,13 +109,13 @@ async fn profile_backup_catch_up_and_idle_cost() {
     busy_active.pacing = None;
     let active = EmbeddedNode::start(busy_active).await.unwrap();
     await_height(&active, blocks).await;
+    let record = active.record().unwrap();
     active.stop().await.unwrap();
     let active = EmbeddedNode::start(idle_active).await.unwrap();
     let resident_before = resident_bytes();
 
     let mut settings =
-        EmbeddedConfig::backup(second.path(), deployment.record(), listen(), active_listen)
-            .unwrap();
+        EmbeddedConfig::backup(second.path(), record, listen(), active_listen).unwrap();
     let vera_node::DeviceRole::Backup(role) = &mut settings.role else {
         unreachable!("a backup configuration has the backup role");
     };

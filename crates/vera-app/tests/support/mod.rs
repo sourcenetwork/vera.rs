@@ -1,4 +1,4 @@
-use commonware_consensus::marshal::ancestry;
+use commonware_consensus::simplex::marshal::ancestry;
 use commonware_cryptography::{Digested, Digestible as _};
 use commonware_glue::stateful::db::DatabaseSet as _;
 use commonware_runtime::buffer::paged::CacheRef;

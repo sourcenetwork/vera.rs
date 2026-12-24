@@ -142,7 +142,7 @@ async fn certified_write(node: &EmbeddedNode, signer: &BlsSigner, index: usize) 
         if let Some(proof) = proof {
             assert!(
                 proof
-                    .verify(submission, node.consensus_key())
+                    .verify_with_finality(submission, &support::HomeTrust::of(node))
                     .unwrap()
                     .success()
             );
@@ -158,6 +158,7 @@ async fn profile_solo_writes_and_idle_cost() {
     let directory = tempfile::tempdir().unwrap();
     let chain_id = 9411;
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,

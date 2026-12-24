@@ -21,7 +21,9 @@ edit batches and crash-aware WAL recovery. Compaction scans bypass the
 foreground cache.
 
 Keep backups paired with their node build and do not downgrade a written
-history directory. Vera releases start with fresh state.
+history directory. Preserve existing 0.2.x directories when evaluating
+0.3.0. The [upgrade checks](post-quantum.md#upgrading-a-persistent-02x-home)
+cover QMDB journals and proofs as well as the history store.
 
 History writes explicitly request synchronous WAL persistence; they do not use
 Regolith's default eventual durability. Execution, certificate and query-index
@@ -61,9 +63,8 @@ Archived receipt polling returns pending while the receipt's revision is ahead
 of the live published index. This prevents a receipt from becoming available in
 the interval between its durable history write and publication of query state.
 
-Startup rejects foreign history layouts before creating storage files. Vera
-releases start with fresh state; development data from incompatible builds is
-unsupported. Existing members recover through the documented backup and
+Startup rejects foreign history layouts before creating storage files. Development
+data from incompatible builds is unsupported. Existing members recover through the documented backup and
 authenticated synchronization paths.
 
 Backend selection does not establish throughput, memory bounds, or power-loss

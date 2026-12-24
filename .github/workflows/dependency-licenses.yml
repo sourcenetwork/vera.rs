@@ -18,7 +18,17 @@ permissions:
   contents: read
 
 jobs:
-  licenses:
+  dependencies:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - manifest: bin/verad/Cargo.toml
+            arguments: ''
+          - manifest: crates/vera-light-client/Cargo.toml
+            arguments: '--features post-quantum'
+          - manifest: crates/vera-client/Cargo.toml
+            arguments: '--features sealed-bulletin,post-quantum'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -26,20 +36,7 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
-          manifest-path: bin/verad/Cargo.toml
+          manifest-path: ${{ matrix.manifest }}
           rust-version: '1.100.0'
-          arguments: ''
-          command: check licenses
-
-  advisories:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
-        with:
-          manifest-path: bin/verad/Cargo.toml
-          rust-version: '1.100.0'
-          arguments: ''
-          command: check advisories
+          arguments: ${{ matrix.arguments }}
+          command: check licenses advisories sources

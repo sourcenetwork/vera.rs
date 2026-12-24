@@ -11,7 +11,7 @@ pub const RECORD_PROOF_BYTES: usize = 4 << 20;
 pub const RECORD_RESPONSE_BYTES: usize = LIGHT_BLOCK_RESPONSE_BYTES + RECORD_PROOF_BYTES + 1024;
 
 /// Membership or absence of one record in native current storage.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordProof {
     /// Namespace whose partition authenticates this record.
     pub module: ModuleId,
@@ -79,5 +79,89 @@ impl RecordResponse {
             ));
         }
         self.record.verify(root, module, key, maximum_bytes)
+    }
+}
+
+/// One shared finalization artifact, two bounded proofs and the RPC envelope.
+pub const TERM_EVIDENCE_RESPONSE_BYTES: usize = RECORD_RESPONSE_BYTES + RECORD_PROOF_BYTES;
+
+/// Proofs of the authorizing policy and roster at one predecessor cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermEvidence {
+    /// Finalized predecessor revision shared by both proofs.
+    pub revision: vera_domain::LightBlock,
+    /// Operator policy at the cut.
+    pub policy: crate::RecordProof,
+    /// Complete device records at the cut.
+    pub devices: crate::PrefixProof,
+}
+
+impl TermEvidence {
+    /// Split the shared revision for the existing record and prefix verifiers.
+    #[must_use]
+    pub fn into_responses(self) -> (RecordResponse, crate::PrefixResponse) {
+        (
+            RecordResponse {
+                revision: self.revision.clone(),
+                record: self.policy,
+            },
+            crate::PrefixResponse {
+                revision: self.revision,
+                prefix: self.devices,
+            },
+        )
+    }
+}
+
+/// Maximum response for a single handover, including the RPC envelope.
+pub const TERM_HISTORY_RESPONSE_BYTES: usize = {
+    let classical = TERM_EVIDENCE_RESPONSE_BYTES + (32 << 10) + 1024;
+    #[cfg(feature = "post-quantum")]
+    let hybrid = crate::HYBRID_TERM_CERTIFICATE_RESPONSE_BYTES + 1024;
+    #[cfg(not(feature = "post-quantum"))]
+    let hybrid = 0;
+    if hybrid > classical {
+        hybrid
+    } else {
+        classical
+    }
+};
+
+/// One handover and its predecessor proofs. Consumers verify every link from
+/// their trusted holder before accepting any successor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum TermHistoryEntry {
+    /// A policy or classical device authorization.
+    Classical {
+        /// Approval of the change.
+        certificate: Box<vera_domain::TermCertificate>,
+        /// Policy and roster at the certified cut.
+        evidence: Box<TermEvidence>,
+    },
+    /// Device approval with transport credentials at the cut.
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<crate::CertifiedHybridTerm>),
+}
+
+impl TermHistoryEntry {
+    /// Change named by this certificate.
+    #[must_use]
+    pub fn change(&self) -> vera_domain::TermChange {
+        match self {
+            Self::Classical { certificate, .. } => certificate.change,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(term) => term.certificate.change,
+        }
+    }
+
+    /// Finalized predecessor revision against which to verify this entry.
+    #[must_use]
+    pub fn revision(&self) -> &vera_domain::LightBlock {
+        match self {
+            Self::Classical { evidence, .. } => &evidence.revision,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(term) => &term.evidence.revision,
+        }
     }
 }

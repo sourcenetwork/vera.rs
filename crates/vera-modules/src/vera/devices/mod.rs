@@ -2,20 +2,30 @@
 //! module's store.
 //!
 //! The operator policy admits and removes devices with administrative
-//! commands. Two listed devices approve a switch of the active device; a
-//! device key carries no other weight. A removed record stays, so a term
+//! commands. A majority of the listed devices approves a switch of the
+//! active device; a device key carries no other weight. A removed record stays, so a term
 //! certificate can be judged against the list at its cut.
 
 mod commands;
 mod error;
 mod record;
+mod records;
 mod set;
 #[cfg(test)]
 mod tests;
+mod transport;
+mod voter;
+pub use voter::{
+    DEVICE_VOTER_PREFIX, DeviceVoter, DeviceVoterEnrollment, DeviceVoterKey, device_voter_key,
+};
 
 pub use error::DeviceError;
 pub use record::{DEVICE_PREFIX, DeviceRecord, device_key};
+pub use records::{DEVICE_RECORDS_PREFIX, DeviceRecords};
 pub use set::{DeviceEntry, DeviceSet};
+pub use transport::{
+    DEVICE_TRANSPORT_PREFIX, DeviceTransportEnrollment, DeviceTransportKey, device_transport_key,
+};
 
 /// Most devices listed at once.
 pub const MAX_DEVICES: usize = 16;

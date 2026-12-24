@@ -8,9 +8,12 @@ identities.
 
 ## Installation
 
+The example below targets the 0.3.0 registry release. Until publication,
+use the same source revision as the deployment for all Vera dependencies.
+
 ```toml
 [dependencies]
-vera-crypto = "0.2.1"
+vera-crypto = "0.3.0"
 ```
 
 See the [API documentation](https://docs.rs/vera-crypto) and

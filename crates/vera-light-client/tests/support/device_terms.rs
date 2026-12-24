@@ -1,7 +1,9 @@
 //! Terms approved by the deployment's devices against the device list in certified state.
 
 use vera_domain::DeviceApproval;
-use vera_modules::vera::devices::{DeviceRecord, device_key};
+use vera_modules::vera::devices::{
+    DeviceRecord, DeviceTransportKey, device_key, device_transport_key,
+};
 
 use super::*;
 
@@ -44,6 +46,19 @@ fn record(device: u8, removed: Option<u64>) -> (Vec<u8>, Vec<u8>) {
         removed,
     };
     (device_key(&key(device).0), borsh::to_vec(&record).unwrap())
+}
+
+/// The transport key `device` enrolled for the admission [`record`] gives it.
+fn transport(device: u8) -> (Vec<u8>, Vec<u8>) {
+    let binding = DeviceTransportKey {
+        genesis_id: GENESIS.0,
+        admission: u64::from(device),
+        public_key: [device; vera_crypto::mldsa65::PUBLIC_KEY_BYTES],
+    };
+    (
+        device_transport_key(&key(device).0),
+        borsh::to_vec(&binding).unwrap(),
+    )
 }
 
 /// A certificate of term 1 that hands the role to device 1 at `cut`,
@@ -128,4 +143,26 @@ async fn a_removal_above_the_cut_binds_until_the_state_read_is_in_the_term() {
 
     let next = deployment.finalize(CUT + 2, 1, 4);
     reaches(&client, &next, 1).await;
+}
+
+#[tokio::test]
+async fn devices_that_all_hold_transport_keys_approve_no_classical_term() {
+    let deployment = Deployment::with_devices(vec![
+        record(1, None),
+        record(2, None),
+        transport(1),
+        transport(2),
+    ]);
+    let client = deployment.client();
+    let cut = deployment.finalize(CUT, 0, 3);
+    reaches(&client, &cut, 0).await;
+
+    deployment.device.write().certificate = Some(by_devices(&cut, &[1, 2]));
+    deployment.finalize(CUT + 1, 1, 4);
+    stays(&client, &cut).await;
+    assert!(client.header_chain().term_certificate().is_none());
+
+    deployment.device.write().certificate = Some(certificate(1, &cut, &deployment.operator));
+    let followed = deployment.finalize(CUT + 2, 1, 4);
+    reaches(&client, &followed, 1).await;
 }

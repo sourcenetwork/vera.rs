@@ -13,6 +13,47 @@ use super::{
 };
 
 impl VeraApiImpl {
+    /// Capture both authorization proofs before the new holder starts writing.
+    pub async fn capture_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+    ) -> RpcResult<vera_permission::TermEvidence> {
+        use vera_modules::vera::{administration, devices};
+        let (revision, (policy, devices), _permit) = self
+            .capture_revision(
+                cut.height,
+                Some(cut),
+                "term evidence deadline exceeded",
+                |databases, root| {
+                    Box::pin(async move {
+                        let policy = vera_backend::native::record_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            administration::STATE_KEY,
+                        )
+                        .await?;
+                        let devices = vera_backend::native::prefix_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            devices::DEVICE_RECORDS_PREFIX,
+                        )
+                        .await?;
+                        Ok((policy, devices))
+                    })
+                },
+            )
+            .await?;
+        encoded_size(&policy, vera_permission::RECORD_PROOF_BYTES).map_err(request_error)?;
+        encoded_size(&devices, vera_permission::RECORD_PROOF_BYTES).map_err(request_error)?;
+        Ok(vera_permission::TermEvidence {
+            revision,
+            policy,
+            devices,
+        })
+    }
+
     pub(super) async fn current_record_proof(
         &self,
         module: ModuleId,
@@ -74,6 +115,74 @@ impl VeraApiImpl {
 // Custom index/history publishers may not emit progress notifications.
 pub(super) async fn wait_for_proof_progress(updates: &mut tokio::sync::watch::Receiver<()>) {
     let _ = tokio::time::timeout(Duration::from_millis(50), updates.changed()).await;
+}
+
+impl VeraApiImpl {
+    pub(super) async fn current_hybrid_term_evidence(
+        &self,
+        cut: vera_domain::TermCut,
+        devices: Vec<B256>,
+    ) -> RpcResult<vera_permission::HybridTermEvidence> {
+        use vera_domain::MAX_HYBRID_APPROVALS;
+        use vera_modules::vera::devices::{DEVICE_PREFIX, device_transport_key};
+        use vera_permission::{
+            HYBRID_TERM_EVIDENCE_RESPONSE_BYTES, HybridTermEvidence, RECORD_PROOF_BYTES,
+        };
+
+        if devices.is_empty() || devices.len() > MAX_HYBRID_APPROVALS + 1 {
+            return Err(request_error(PermissionError::Limit));
+        }
+        if devices.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(request_error(PermissionError::Invalid(
+                "term devices must be in ascending order",
+            )));
+        }
+        let keys: Vec<_> = devices
+            .iter()
+            .map(|device| device_transport_key(&device.0))
+            .collect();
+        let (revision, (credentials, listed), _permit) = self
+            .capture_revision(
+                cut.height,
+                Some(cut),
+                "term evidence deadline exceeded",
+                move |databases, root| {
+                    let keys = keys.clone();
+                    Box::pin(async move {
+                        let mut proofs = Vec::with_capacity(keys.len());
+                        for key in keys {
+                            proofs.push(
+                                vera_backend::native::record_proof_at(
+                                    databases,
+                                    root,
+                                    ModuleId::Vera,
+                                    &key,
+                                )
+                                .await?,
+                            );
+                        }
+                        let listed = vera_backend::native::prefix_proof_at(
+                            databases,
+                            root,
+                            ModuleId::Vera,
+                            DEVICE_PREFIX,
+                        )
+                        .await?;
+                        Ok((proofs, listed))
+                    })
+                },
+            )
+            .await?;
+        encoded_size(&credentials, RECORD_PROOF_BYTES).map_err(request_error)?;
+        encoded_size(&listed, RECORD_PROOF_BYTES).map_err(request_error)?;
+        let result = HybridTermEvidence {
+            revision,
+            credentials,
+            devices: listed,
+        };
+        encoded_size(&result, HYBRID_TERM_EVIDENCE_RESPONSE_BYTES - 1024).map_err(request_error)?;
+        Ok(result)
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! Keep speculative DKG work behind recovered execution state.
 
-use commonware_consensus::{Application, Handoff, Heightable as _, marshal::ancestry::Ancestry};
+use commonware_consensus::{
+    Application, Handoff, Heightable as _, simplex::marshal::ancestry::Ancestry,
+};
 use commonware_cryptography::Digested;
 use commonware_runtime::tokio::Context;
 use tokio::sync::watch;
@@ -33,6 +35,14 @@ impl<A> ReadyApplication<A> {
             },
             sender,
         )
+    }
+
+    fn record_if_fresh(&self, height: u64) -> bool {
+        if !self.gate.try_propose() {
+            return false;
+        }
+        self.hold.record(height);
+        true
     }
 
     /// Lets a test hold a staged block back, see `term::fault::stall_staged`,
@@ -87,11 +97,9 @@ where
         };
         // The build can outlast the freshness window; the request that
         // follows asks the other devices first.
-        if !self.gate.fresh() {
+        if !self.record_if_fresh(height) {
             return Handoff::Wait;
         }
-        self.hold.record(height);
-        self.gate.proposed();
         drop(building);
         handoff
     }
@@ -130,8 +138,9 @@ where
             } => proposal,
         };
         if let Some(block) = &proposal {
-            self.hold.record(block.height().get());
-            self.gate.proposed();
+            if !self.record_if_fresh(block.height().get()) {
+                return None;
+            }
             #[cfg(feature = "fault-injection")]
             if let Some(directory) = &self.stall {
                 crate::crash::point(directory, "proposed");

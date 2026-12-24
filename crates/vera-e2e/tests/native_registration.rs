@@ -99,7 +99,7 @@ async fn registration_workflow(pruning: bool) {
     assert!(empty.continuation.is_none());
     let first = BlsSigner::new(7u64.into(), deployment).unwrap();
     let second = BlsSigner::new(8u64.into(), deployment).unwrap();
-    let created = client.native_create_policy(&first, br#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#, 2, Default::default()).await.unwrap();
+    let created = client.native_create_policy(&first, r#"{"name":"registrations","resources":[{"name":"file","permissions":[{"name":"read"}]}]}"#, vera_client::PolicyMarshalingType::ShortJson, Default::default()).await.unwrap().receipt;
     let page = client
         .read_policy_page(None, 1, created.block_number, &trusted)
         .await
@@ -135,15 +135,16 @@ async fn registration_workflow(pruning: bool) {
     let extra = client
         .native_create_policy(
             &first,
-            b"name: another
+            "name: another
 resources:
   - name: file
 ",
-            1,
+            vera_client::PolicyMarshalingType::ShortYaml,
             Default::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .receipt;
     let first_page = client
         .read_policy_page(None, 1, extra.block_number, &trusted)
         .await

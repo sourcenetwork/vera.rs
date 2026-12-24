@@ -89,6 +89,30 @@ pub(crate) fn reset_sync_bookkeeping(data_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How long the committees a home's backup certifies may stay unchanged
+/// before it takes them as complete, and how long it waits at most.
+const COMMITTEES_SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+const COMMITTEES_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait while `capture` certifies further committees from the evidence its
+/// peers send, until none arrives for a while or the wait ends.
+///
+/// The probe that follows verifies its answer with the committees certified
+/// by then. A floor of an epoch they do not cover is refused rather than
+/// verified under the committee of an earlier epoch.
+pub(crate) async fn await_committees(capture: &crate::checkpoint_capture::CheckpointCapture) {
+    let deadline = tokio::time::Instant::now() + COMMITTEES_WAIT;
+    let mut certified = capture.next_committee_epoch();
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(COMMITTEES_SETTLED).await;
+        let now = capture.next_committee_epoch();
+        if now == certified {
+            return;
+        }
+        certified = now;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

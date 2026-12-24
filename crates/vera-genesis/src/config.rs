@@ -45,10 +45,23 @@ pub struct VeraGenesis {
     #[serde(default)]
     pub validators: Vec<ValidatorConfig>,
     /// Transport keys of the account's first devices: Ed25519 keys in 64
-    /// lowercase hexadecimal characters, distinct, at most 16. Two listed
-    /// devices approve a switch of the active device.
+    /// lowercase hexadecimal characters, distinct, at most 16. A majority of
+    /// the listed devices approves a switch of the active device.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
+    /// Enable the sealed bulletin pilot at genesis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_bulletin: bool,
+    /// Initial BLS signers that must co-sign every request with ML-DSA-65.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hybrid_command_keys: Vec<crate::HybridCommandKey>,
+    /// An optional hybrid transport directory for genesis and bootstrap DKG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validator_transport: Option<Vec<crate::GenesisTransportKey>>,
+    /// A home's genesis devices and their ML-DSA-65 voter keys: the
+    /// committee of epoch 0. Empty for a deployment of validators.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_voters: Vec<crate::HomeVoter>,
     /// Hex-encoded `EpochInfo<MinSig, ed25519::PublicKey, Unit>` for epoch 0
     /// (commonware codec `Encode`d bytes), produced by the bootstrap DKG.
     #[serde(default)]
@@ -67,7 +80,7 @@ pub struct VeraGenesis {
 }
 
 const fn default_blocks_per_epoch() -> u64 {
-    192
+    vera_domain::DEFAULT_BLOCKS_PER_EPOCH
 }
 
 const fn default_timestamp() -> u64 {
@@ -145,16 +158,17 @@ impl VeraGenesis {
         device_keys(&self.devices)
     }
 
-    /// Check the operator policy, the validator registry's genesis members
-    /// and the genesis devices.
+    /// Check the operator policy, registry members, and genesis device and transport keys.
     pub fn validate(&self) -> Result<(), VeraGenesisError> {
         if let Some(policy) = &self.operators {
             policy
                 .validate()
                 .map_err(|error| VeraGenesisError::Parse(error.to_string()))?;
         }
-        self.registry_members()?;
-        self.device_keys().map(drop)
+        if self.validator_transport_keys()?.is_none() {
+            self.registry_members()?;
+        }
+        self.home_voter_keys().map(drop)
     }
 
     /// Create a default devnet genesis (chain_id=9001).
@@ -169,6 +183,10 @@ impl VeraGenesis {
             timestamp: 0,
             validators: Vec::new(),
             devices: Vec::new(),
+            sealed_bulletin: false,
+            hybrid_command_keys: Vec::new(),
+            validator_transport: None,
+            home_voters: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: default_blocks_per_epoch(),
             simplex: vera_domain::SimplexParameters::default(),
@@ -237,6 +255,10 @@ mod tests {
             timestamp: 0,
             validators,
             devices: Vec::new(),
+            sealed_bulletin: false,
+            hybrid_command_keys: Vec::new(),
+            validator_transport: None,
+            home_voters: Vec::new(),
             epoch_info: None,
             blocks_per_epoch: 20,
             simplex: vera_domain::SimplexParameters::default(),
@@ -429,6 +451,13 @@ mod tests {
         genesis.epoch_info = Some(hex::encode(info.encode()));
         let decoded = genesis.decode_epoch_info().unwrap().expect("epoch info");
         assert_eq!(decoded, info);
+
+        genesis.blocks_per_epoch = 25;
+        let trust =
+            vera_domain::GenesisTrust::from_json(&serde_json::to_vec(&genesis).unwrap()).unwrap();
+        assert_eq!(trust.consensus_key, *info.output.public().public());
+        assert_eq!(trust.chain_id, genesis.chain_id);
+        assert_eq!(trust.epoch_length.get(), 25);
     }
 
     #[test]

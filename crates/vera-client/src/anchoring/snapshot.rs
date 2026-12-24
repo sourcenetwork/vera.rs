@@ -2,9 +2,9 @@
 
 use alloy_primitives::{B256, keccak256};
 use serde::{Deserialize, Serialize};
-use vera_domain::{ConsensusPublicKey, LightBlock, ModuleId, verify_finalized_block};
+use vera_domain::{FinalityTrust, LightBlock, ModuleId, verify_finalized_block};
 use vera_modules::vera::anchors::{
-    AnchorRecord, MAX_ANCHOR_ARTIFACT_BYTES, TermRecord, anchor_key,
+    AnchorRecord, CertifiedBy, MAX_ANCHOR_ARTIFACT_BYTES, TermRecord, anchor_key,
 };
 use vera_permission::{
     AccessRequest, POLICY_SNAPSHOT_RESPONSE_BYTES, PolicySnapshotProof, PolicyState,
@@ -17,7 +17,7 @@ use super::AnchoringError;
 pub const ANCHORED_SNAPSHOT_BYTES: usize = POLICY_SNAPSHOT_RESPONSE_BYTES + RECORD_RESPONSE_BYTES;
 
 /// One policy of a deployment at an anchored revision, with everything needed
-/// to verify it against the anchoring deployment's consensus key alone.
+/// to verify it under the anchoring deployment's finality alone.
 ///
 /// Anyone may hold and relay it; it carries no secret.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,20 +64,25 @@ impl AnchoredSnapshot {
         serde_json::to_vec(self).expect("snapshots serialize")
     }
 
-    /// Verify the snapshot of `policy` of `deployment` with trust in the anchoring
-    /// deployment's consensus key only.
+    /// Verify the snapshot of `policy` of `deployment` with trust in the
+    /// anchoring deployment's finality only: its consensus key, or its
+    /// ML-DSA-65 committees.
     ///
-    /// The anchor evidence must verify against `anchoring` at a revision of at
+    /// The anchor evidence must verify under `anchoring` at a revision of at
     /// least `minimum_anchor_revision`, the anchor must name the snapshot's
-    /// revision, the revision must be finalized under the key the anchor
-    /// records, and the policy's records must match the anchored module root.
+    /// revision, and the policy's records must match the anchored module root.
+    /// A revision the anchor records as threshold-certified must verify
+    /// against the key the anchor records. A revision certified by an
+    /// ML-DSA-65 committee or a home's device was verified by the anchoring
+    /// deployment under the committee of its epoch, which the anchor names by
+    /// commitment; the snapshot's revision must be that block.
     /// The result says which anchor it is; [`VerifiedSnapshot::ensure_current`]
     /// compares it with a later one.
     pub fn verify(
         &self,
         deployment: &B256,
         policy: &str,
-        anchoring: &ConsensusPublicKey,
+        anchoring: &impl FinalityTrust,
         minimum_anchor_revision: u64,
     ) -> Result<VerifiedSnapshot, AnchoringError> {
         encoded_size(self, ANCHORED_SNAPSHOT_BYTES)?;
@@ -106,7 +111,14 @@ impl AnchoredSnapshot {
         if artifacts.encoded_len() > MAX_ANCHOR_ARTIFACT_BYTES {
             return Err(AnchoringError::TooLarge);
         }
-        let block = verify_finalized_block(&self.revision, &super::anchored_key(&anchor)?)?;
+        let block = match anchor.certified_by {
+            CertifiedBy::Threshold => {
+                verify_finalized_block(&self.revision, &super::anchored_key(&anchor)?)?
+            }
+            CertifiedBy::Committee { .. } | CertifiedBy::Home { .. } => {
+                vera_domain::decode_light_block_unverified(&self.revision)?
+            }
+        };
         if block.height != anchor.height
             || keccak256(&artifacts.block) != anchor.block_hash
             || block.module_state_root != anchor.module_state_root

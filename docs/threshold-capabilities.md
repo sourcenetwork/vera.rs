@@ -1,6 +1,8 @@
 # Consensus keys and application threshold services
 
-Vera uses Commonware for consensus DKG and resharing. Application threshold
+Vera uses Commonware for BLS consensus DKG and resharing. The
+[ML-DSA-65 finality scheme](post-quantum.md#finality-schedule) uses
+individual voter keys. It does not provide threshold decryption. Application threshold
 services remain in Orbis: replacing a DKG implementation would not replace
 Orbis's authorization, encryption, signing, persistence, or service protocols.
 The current integration keeps these key domains and memberships separate.

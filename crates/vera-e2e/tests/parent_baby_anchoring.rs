@@ -2,8 +2,9 @@
 //! deployments, each one embedded validator. A reader that trusts only the
 //! parent's key verifies relayed policy snapshots and learns when they are
 //! stale; a baby's anchors are one chain, each proven to descend from the one
-//! before; one count orders the anchors of both babies; a second device's
-//! history under the same key is refused and recorded as a fork.
+//! before; one count orders the anchors of both babies; a copy of a baby's
+//! device, which signs with the same voter key, finalizes another history,
+//! which is refused and recorded as a fork.
 //!
 //! Requires `cargo build -p verad` before running.
 
@@ -19,7 +20,7 @@ use anchor::Parent;
 use baby::{Baby, block_hash};
 use vera_client::{
     AccessRequest, Actor, BlsSigner, Object, Operation, RefusalKind, VeraClient,
-    anchoring::{AnchorEntry, AnchoredSnapshot, AnchoringError, deployment_id},
+    anchoring::{AnchorEntry, AnchoredSnapshot, AnchoringError},
 };
 use vera_domain::{TermChange, TermCut};
 use vera_e2e::cluster::{ConsensusPreset, GenesisBuilder, KeySet, TestCluster};
@@ -81,6 +82,11 @@ async fn a_parent_orders_and_attests_the_policies_of_two_babies() {
     let directories = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let laptop_deployment = baby::deal(LAPTOP_CHAIN);
     let laptop = Baby::open(directories[0].path(), laptop_deployment.clone(), false).await;
+    // The laptop's directory is copied while it is stopped: the copy is the
+    // same device, and later finalizes a history of its own.
+    laptop.node.stop().await.unwrap();
+    baby::copy_device(directories[0].path(), directories[2].path());
+    let laptop = Baby::open(directories[0].path(), laptop_deployment.clone(), false).await;
     let phone = Baby::open(directories[1].path(), baby::deal(PHONE_CHAIN), false).await;
     let laptop_author = BlsSigner::random(laptop.chain_id).unwrap();
     let phone_author = BlsSigner::random(phone.chain_id).unwrap();
@@ -111,7 +117,7 @@ async fn a_parent_orders_and_attests_the_policies_of_two_babies() {
     );
     let registered = parent
         .client
-        .read_registered_deployment(&deployment_id(&laptop.key), 0, &parent.key)
+        .read_registered_deployment(&laptop.id(), 0, &parent.key)
         .await
         .unwrap()
         .expect("a third party reads the registration");
@@ -124,8 +130,8 @@ async fn a_parent_orders_and_attests_the_policies_of_two_babies() {
         .await;
 
     // A third party holds only the parent's key and the relayed bytes.
-    let laptop_id = deployment_id(&laptop.key);
-    let phone_id = deployment_id(&phone.key);
+    let laptop_id = laptop.id();
+    let phone_id = phone.id();
     let relayed = AnchoredSnapshot::decode(&first.snapshot.encode()).unwrap();
     let verified = relayed
         .verify(&laptop_id, &laptop_policy, &parent.key, 0)
@@ -227,10 +233,10 @@ async fn a_parent_orders_and_attests_the_policies_of_two_babies() {
         .unwrap();
     phone_verified.ensure_current(&phone_latest).unwrap();
 
-    // A second device opens the laptop's deployment from its export and
-    // finalizes a different history under the same key.
+    // The copy of the laptop's device starts and finalizes a different
+    // history under the same voter key.
     let fork = Baby::open(directories[2].path(), laptop_deployment, true).await;
-    assert_eq!(fork.key, laptop.key);
+    assert_eq!(fork.id(), laptop.id());
     let fork_author = BlsSigner::random(fork.chain_id).unwrap();
     fork.share_notes(&fork_author, OTHER).await;
     let anchored = third.record.height;
@@ -379,7 +385,7 @@ async fn a_parent_orders_and_attests_the_policies_of_two_babies() {
     // The laptop's owner moves the active role to a device that held the
     // chain up to the second anchor. Only the laptop's operators certify that.
     let change = TermChange {
-        genesis_id: administration::genesis_id(&laptop.client).await,
+        genesis_id: laptop.node.genesis_id(),
         term: 1,
         holder: B256::repeat_byte(0xd1),
         cut: TermCut {

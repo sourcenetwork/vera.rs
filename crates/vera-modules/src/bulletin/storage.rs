@@ -2,6 +2,7 @@ use super::{
     BulletinModule, Result,
     error::BulletinError,
     keys,
+    sealed::RegisteredKey,
     types::{Collaborator, Namespace, Post},
 };
 
@@ -51,6 +52,19 @@ impl BulletinModule {
                         "bulletin key does not match its record".into(),
                     ));
                 }
+            }
+        }
+        for (key, value) in self.store.prefix_iter(keys::SEALED_READER_PREFIX) {
+            let reader: RegisteredKey = borsh::from_slice(value)
+                .map_err(|error| BulletinError::CorruptSealedReaderState(error.to_string()))?;
+            let namespace = key
+                .strip_prefix(keys::SEALED_READER_PREFIX)
+                .and_then(|key| key.strip_suffix(reader.recipient.device.as_slice()))
+                .and_then(|key| key.strip_suffix(b"/"));
+            if !namespace.is_some_and(|key| !key.is_empty() && !key.contains(&b'/')) {
+                return Err(BulletinError::CorruptSealedReaderState(
+                    "sealed reader key does not match its record".into(),
+                ));
             }
         }
         self.get_policy_id()?;

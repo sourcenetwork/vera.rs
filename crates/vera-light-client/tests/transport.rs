@@ -1,5 +1,7 @@
 //! Response limits and error reporting of the HTTP JSON-RPC calls.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{convert::Infallible, time::Duration};
 
 use axum::{

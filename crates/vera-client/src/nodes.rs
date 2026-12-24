@@ -78,10 +78,27 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<NodeRead, ClientError> {
+        self.read_threshold_node_with_trust(node_key, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify a node registration under the deployment's finality policy.
+    pub async fn read_threshold_node_with_trust(
+        &self,
+        node_key: &str,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<NodeRead, ClientError> {
         let key = vera_modules::vera::nodes::node_key(node_key)
             .map_err(|e| ClientError::Signing(e.to_string()))?;
         let response = self
-            .read_current_record(ModuleId::Vera, &key, minimum, trusted, RECORD_PROOF_BYTES)
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
             .await?;
         let record = response
             .record

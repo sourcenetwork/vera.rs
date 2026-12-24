@@ -54,7 +54,14 @@ pub(super) async fn approve(
     command: AdministrativeCommand,
     sequence: u64,
 ) -> SignedAdministrativeRequest {
-    let genesis = genesis_id(client).await;
+    approve_for_genesis(genesis_id(client).await, command, sequence)
+}
+
+pub(super) fn approve_for_genesis(
+    genesis: alloy_primitives::B256,
+    command: AdministrativeCommand,
+    sequence: u64,
+) -> SignedAdministrativeRequest {
     let request = AdministrativeRequest {
         genesis_id: genesis.0,
         sequence,

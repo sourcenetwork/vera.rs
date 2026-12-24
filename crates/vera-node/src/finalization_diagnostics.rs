@@ -1,5 +1,5 @@
 use commonware_actor::Feedback;
-use commonware_consensus::{Reporter as ConsensusReporter, marshal::Update};
+use commonware_consensus::{Reporter as ConsensusReporter, simplex::marshal::Update};
 use vera_domain::Block;
 
 #[derive(Clone)]

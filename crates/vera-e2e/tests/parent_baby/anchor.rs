@@ -7,14 +7,10 @@ use std::{
 
 use alloy_primitives::B256;
 use alloy_sol_types::SolEvent as _;
-use commonware_codec::Encode as _;
 use vera_client::{
     BlsSigner, ClientError, ReceiptResponse, RefusalKind, VeraClient,
     administration::AdministrativeCommand,
-    anchoring::{
-        AnchorRecord, AnchorSubmitterGrant, AnchoredSnapshot, AnchoringError,
-        DeploymentRegistration, deployment_id,
-    },
+    anchoring::{AnchorRecord, AnchorSubmitterGrant, AnchoredSnapshot, AnchoringError},
 };
 use vera_domain::{ConsensusPublicKey, LightBlock, TermCertificate, verify_finalized_block};
 use vera_modules::vera::anchors::abi::IAnchor;
@@ -57,22 +53,18 @@ impl Parent {
         assert!(receipt.success, "the parent's operators approve the change");
     }
 
-    /// Register `baby` with its key, genesis block and operator policy.
+    /// Register `baby` by its genesis block, first committee and operator policy.
     pub(crate) async fn register(&self, baby: &Baby) {
-        let registration = DeploymentRegistration {
-            consensus_key: hex::encode(baby.key.encode()),
-            genesis_id: administration::genesis_id(&baby.client).await.0,
-            devices: Vec::new(),
-            operators: super::baby::operators(),
-        };
-        self.administer(AdministrativeCommand::RegisterDeployment(registration))
-            .await;
+        self.administer(AdministrativeCommand::RegisterDeployment(
+            baby.registration.clone(),
+        ))
+        .await;
     }
 
     /// Grant `relay` the right to submit for `baby`, `quota` times a day.
     pub(crate) async fn grant(&self, baby: &Baby, relay: &BlsSigner, quota: u32) {
         let grant = AnchorSubmitterGrant {
-            deployment: deployment_id(&baby.key).0,
+            deployment: baby.id().0,
             submitter: relay.did().to_owned(),
             quota,
         };
@@ -87,9 +79,11 @@ impl Parent {
         relay: &BlsSigner,
         policy: &str,
     ) -> Anchored {
+        let height = baby.client.node_status().await.unwrap().finalized_height;
+        baby.trust_through(height.unwrap_or(0) + 1).await;
         let captured = baby
             .client
-            .capture_policy_snapshot(policy, 0, &baby.key)
+            .capture_policy_snapshot(policy, 0, &baby.home)
             .await
             .unwrap();
         let submission = self.submit(relay, baby, &captured.revision).await;
@@ -98,7 +92,7 @@ impl Parent {
             .await_anchor(submission, &self.key, DEADLINE)
             .await
             .unwrap();
-        let deployment = deployment_id(&baby.key);
+        let deployment = baby.id();
         let latest = self
             .client
             .read_latest_anchor(&deployment, parent_height, &self.key)
@@ -169,7 +163,7 @@ impl Parent {
     ) -> Result<B256, ClientError> {
         let lineage = self
             .client
-            .read_anchor_lineage(&deployment_id(&baby.key), 0, &self.key)
+            .read_anchor_lineage(&baby.id(), 0, &self.key)
             .await
             .unwrap();
         let proof = baby
@@ -178,7 +172,7 @@ impl Parent {
             .await
             .unwrap();
         self.client
-            .submit_anchor(relay, revision, &baby.key, proof.as_ref())
+            .submit_anchor(relay, revision, &baby.id(), proof.as_ref())
             .await
     }
 
@@ -207,7 +201,7 @@ impl Parent {
                 &self.client,
                 relay,
                 height,
-                &baby.key,
+                &baby.home,
                 (latest.height, latest.block_hash),
             )
             .await
@@ -224,7 +218,7 @@ impl Parent {
     ) -> Result<B256, RefusalKind> {
         let submission = self
             .client
-            .submit_term_change(relay, &baby.key, certificate)
+            .submit_term_change(relay, &baby.id(), certificate)
             .await
             .unwrap();
         self.outcome(submission).await

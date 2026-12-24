@@ -7,11 +7,11 @@ use commonware_storage::{
     mmr,
     qmdb::{
         Error,
-        any::value::VariableEncoding,
         current::ordered::{
             proof::constant::{ExclusionProof, KeyValueProof},
             variable::Db,
         },
+        value::VariableEncoding,
     },
 };
 
@@ -104,7 +104,7 @@ pub(super) async fn prove(db: &Store, prefix: &[u8]) -> Result<PrefixProof, Erro
             "prefix exceeds experiment limit"
         );
         let value = db.get(&key).await?.ok_or(Error::KeyNotFound)?;
-        let proof = db.key_value_proof(key.clone()).await?;
+        let (proof, _) = db.key_value_proof(&key).await?;
         next = successor(&key, &proof.next_key, prefix).map(<[u8]>::to_vec);
         entries.push(Entry { key, value, proof });
     }

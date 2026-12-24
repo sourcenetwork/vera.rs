@@ -47,7 +47,9 @@ impl Peers {
             let mut cfg = lookup::Config::local(
                 Cups::<_, ChaCha20Poly1305>::new(
                     Sake {
+                        name: key.public_key(),
                         signer: key,
+                        kem: sake::X25519,
                         synchrony_bound: std::time::Duration::from_secs(5),
                         max_handshake_age: std::time::Duration::from_secs(10),
                         version: sake::Version::V1,
@@ -60,7 +62,7 @@ impl Peers {
                 MAX_MESSAGE_BYTES,
                 NZUsize!(1000),
             );
-            cfg.dial_frequency = Duration::from_millis(10);
+            cfg.dial_frequency = commonware_utils::NZDuration!(Duration::from_millis(10));
             cfg.peer_connection_cooldown = Duration::from_millis(10);
             let (mut network, mut oracle) =
                 lookup::Network::new(context.child(["network_source", "network_replica"][i]), cfg);
@@ -76,6 +78,7 @@ impl Peers {
                     me: Some(peers[i].clone()),
                     fetch_timeout: commonware_utils::NZDuration!(Duration::from_secs(2)),
                     fetch_retry_delay: Duration::from_millis(10),
+                    operation_codec_config: (),
                     max_serve_ops: MAX_FETCH_OPS,
                     priority_requests: false,
                     priority_responses: false,

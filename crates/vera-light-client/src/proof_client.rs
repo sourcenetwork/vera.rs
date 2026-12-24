@@ -1,70 +1,254 @@
-//! Fetch state proofs against finality authenticated by a configured consensus key.
+//! Fetch state proofs against independently configured finality.
 
 mod assignments;
 pub use assignments::AssignmentReadError;
+#[cfg(feature = "post-quantum")]
+mod followed;
+#[cfg(feature = "post-quantum")]
+pub use followed::{FollowError, FollowedSchedule};
 mod term;
 
 use std::sync::Arc;
 
 use alloy_primitives::B256;
-use commonware_codec::DecodeExt as _;
 use eyre::{WrapErr, ensure};
+use vera_domain::{Block, ExecutionReceipt, FinalityTrust, LightBlockError, ReceiptResponse};
 use vera_permission::ObjectRegistration;
 
 use crate::header_sync::SyncState;
 use crate::rpc;
-use crate::transport::{AcpTransport, HttpWsTransport};
+use crate::transport::{AcpTransport, DefaultTransport};
 use crate::types::{ConsensusPublicKey, LightBlock, ModuleId, VerifiedReceipt, VerifiedRecord};
 use crate::verify;
+
+/// How long a read waits for its finality schedule to reach a later epoch.
+#[cfg(feature = "post-quantum")]
+const SCHEDULE_REFRESH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// JSON-RPC client with an independently configured consensus trust anchor.
 #[derive(Clone)]
 pub struct ProofClient {
     transport: Arc<dyn AcpTransport>,
-    trusted_key: ConsensusPublicKey,
+    finality: ConfiguredFinality,
     genesis: Option<B256>,
+    #[cfg(feature = "post-quantum")]
+    certified: Arc<parking_lot::RwLock<crate::term::Tracked>>,
+    #[cfg(feature = "post-quantum")]
+    devices: Arc<parking_lot::RwLock<Option<term::Listed>>>,
 }
 
 impl std::fmt::Debug for ProofClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProofClient")
-            .field("genesis", &self.genesis)
+            .field("genesis", &self.genesis())
             .finish_non_exhaustive()
     }
 }
 
 impl ProofClient {
-    /// `trusted_key_hex` must come from operator configuration, not the RPC endpoint.
-    pub fn new(rpc_url: &str, trusted_key_hex: &str) -> eyre::Result<Self> {
-        let trusted_key = decode_trusted_key(trusted_key_hex)?;
-        Ok(Self {
-            transport: Arc::new(HttpWsTransport::calls_only(rpc_url)?),
-            trusted_key,
-            genesis: None,
-        })
+    /// Verify under `trusted`, the deployment's consensus key or the
+    /// [`GenesisTrust`](vera_domain::GenesisTrust) it is read from. It must come
+    /// from operator configuration, not the RPC endpoint.
+    pub fn new(rpc_url: &str, trusted: impl Into<ConsensusPublicKey>) -> eyre::Result<Self> {
+        Ok(Self::with_transport(
+            Arc::new(DefaultTransport::calls_only(rpc_url)?),
+            trusted,
+        ))
+    }
+
+    /// Verify under a consensus key written in hexadecimal, as configuration
+    /// files carry it.
+    pub fn from_hex(rpc_url: &str, trusted_key_hex: &str) -> eyre::Result<Self> {
+        Self::new(rpc_url, decode_trusted_key(trusted_key_hex)?)
     }
 
     /// Fetch through `transport`. The trust anchor is still configured here, not by the node.
     pub fn with_transport(
         transport: Arc<dyn AcpTransport>,
-        trusted_key_hex: &str,
-    ) -> eyre::Result<Self> {
-        Ok(Self {
+        trusted: impl Into<ConsensusPublicKey>,
+    ) -> Self {
+        Self {
             transport,
-            trusted_key: decode_trusted_key(trusted_key_hex)?,
+            finality: ConfiguredFinality::Legacy(Arc::new(trusted.into())),
             genesis: None,
-        })
+            #[cfg(feature = "post-quantum")]
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
+        }
     }
 
-    /// Name the deployment whose term certificates this client accepts.
+    /// Connect using a historical key and an independently pinned ML-DSA-65 transition.
+    ///
+    /// The transition also supplies the deployment identifier for term proofs.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_transition(
+        transport: Arc<dyn AcpTransport>,
+        trust: vera_domain::Mldsa65TransitionTrust,
+    ) -> Self {
+        Self {
+            transport,
+            genesis: Some(trust.genesis().0),
+            finality: ConfiguredFinality::Transition(Arc::new(parking_lot::RwLock::new(trust))),
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
+        }
+    }
+
+    /// Verify through a shared schedule that can follow certified successor epochs.
+    ///
+    /// Not available in WebAssembly: the schedule keeps its evidence in files.
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    pub fn with_live_finality(
+        transport: Arc<dyn AcpTransport>,
+        trust: Arc<vera_client::administration::Mldsa65LiveFinality>,
+    ) -> Self {
+        Self {
+            transport,
+            genesis: Some(trust.genesis().0),
+            finality: ConfiguredFinality::Live(trust),
+            certified: Arc::default(),
+            #[cfg(feature = "post-quantum")]
+            devices: Arc::default(),
+        }
+    }
+
+    /// Verify through a schedule that follows committee rotations through the
+    /// node and keeps them in memory; it builds for WebAssembly.
+    #[cfg(feature = "post-quantum")]
+    pub fn with_followed_schedule(
+        transport: Arc<dyn AcpTransport>,
+        schedule: Arc<FollowedSchedule>,
+    ) -> Self {
+        Self {
+            transport,
+            genesis: Some(schedule.genesis().0),
+            devices: schedule.devices.clone(),
+            finality: ConfiguredFinality::Followed(schedule),
+            certified: Arc::default(),
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn observe_devices(&self, listed: &term::Listed) {
+        let mut devices = self.devices.write();
+        if devices
+            .as_ref()
+            .is_none_or(|held| (listed.term, listed.height) >= (held.term, held.height))
+        {
+            *devices = Some(listed.clone());
+        }
+    }
+
+    pub(crate) fn hold_certified(
+        &self,
+        certificate: crate::term::CertifiedTerm,
+        listed: Option<term::Listed>,
+    ) -> eyre::Result<()> {
+        #[cfg(feature = "post-quantum")]
+        {
+            use crate::term::CertifiedTerm;
+            let mut tracked = self.certified.write();
+            tracked.check_change(&certificate)?;
+            // Keep the observation stable through installation. The followed
+            // schedule takes the same lock before updating its term.
+            let mut devices = self.devices.write();
+            if let Some(held) = devices
+                .as_ref()
+                .filter(|held| held.height >= certificate.change().cut.height)
+            {
+                match &certificate {
+                    crate::term::CertifiedTerm::Classical(cert) => held.check_classical(cert)?,
+                    crate::term::CertifiedTerm::Hybrid(cert) => {
+                        vera_permission::judge_hybrid_term_devices(
+                            cert,
+                            &held.records.devices,
+                            held.term,
+                        )?
+                    }
+                }
+            }
+            match (&self.finality, &certificate) {
+                (ConfiguredFinality::Followed(schedule), CertifiedTerm::Classical(cert)) => {
+                    schedule.hold_classical(cert)?
+                }
+                (ConfiguredFinality::Followed(schedule), CertifiedTerm::Hybrid(proof)) => {
+                    schedule.hold_hybrid_term(proof.change)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                (ConfiguredFinality::Live(schedule), CertifiedTerm::Classical(cert)) => {
+                    schedule.hold_classical(cert)?
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                (ConfiguredFinality::Live(schedule), CertifiedTerm::Hybrid(proof)) => {
+                    schedule.hold_hybrid_term(proof.change)?
+                }
+                _ => self.hold_term(certificate.change())?,
+            }
+            tracked.record(certificate);
+            if let Some(listed) = listed
+                && devices
+                    .as_ref()
+                    .is_none_or(|held| (listed.term, listed.height) >= (held.term, held.height))
+            {
+                *devices = Some(listed);
+            }
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = (certificate, listed);
+        Ok(())
+    }
+
+    /// Give the followed schedule the change of a certificate this client
+    /// verified, so a home's committees certified in its term are admitted.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hold_term(&self, change: vera_domain::TermChange) -> eyre::Result<()> {
+        match &self.finality {
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+            ConfiguredFinality::Live(trust) => trust.hold_term(change)?,
+            ConfiguredFinality::Transition(trust) => trust.write().hold_term(change),
+            #[cfg(feature = "post-quantum")]
+            ConfiguredFinality::Followed(schedule) => schedule.hold_term(change),
+            _ => {
+                let _ = change;
+            }
+        }
+        Ok(())
+    }
+
+    /// Name the deployment whose term certificates a legacy client accepts.
     ///
     /// `genesis_id` is the identifier of the deployment's genesis block and,
     /// like the consensus key, must not come from the node. Without it a
     /// revision of any term above 0 is refused.
     #[must_use]
     pub const fn for_deployment(mut self, genesis_id: B256) -> Self {
-        self.genesis = Some(genesis_id);
+        if matches!(&self.finality, ConfiguredFinality::Legacy(_)) {
+            self.genesis = Some(genesis_id);
+        }
         self
+    }
+
+    const fn genesis(&self) -> Option<B256> {
+        self.genesis
+    }
+
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    pub(crate) fn local_witness(&self) -> Option<(&FollowedSchedule, &Arc<dyn AcpTransport>)> {
+        match &self.finality {
+            ConfiguredFinality::Followed(schedule) => Some((schedule, &self.transport)),
+            _ => None,
+        }
+    }
+
+    /// Recheck a previously verified revision against any terms learned since.
+    pub(crate) fn admit_revision(&self, revision: &SyncState) -> Result<(), LightBlockError> {
+        if let Some(terms) = self.finality.home_terms() {
+            terms.place(revision.term, revision.height)?;
+            terms.check_cut_block(revision.term, revision.height, revision.block_hash)?;
+        }
+        Ok(())
     }
 
     /// Fetch a light block without verifying it.
@@ -72,8 +256,42 @@ impl ProofClient {
         rpc::light_block(self.transport.as_ref(), height).await
     }
 
+    /// Verify a supplied revision, extending live trust if its committee is missing.
+    pub async fn verify_finalized_block(&self, light: &LightBlock) -> eyre::Result<Block> {
+        Ok(self
+            .following(light, |finality| finality.finalized_block(light))
+            .await??)
+    }
+
+    /// Verify a supplied receipt under the configured finality and receipt commitment.
+    ///
+    /// A live verifier can authenticate the receipt's committee before the
+    /// header stream has observed that epoch.
+    pub async fn verify_receipt_response<'a>(
+        &self,
+        submission: B256,
+        response: &'a ReceiptResponse,
+    ) -> eyre::Result<&'a ExecutionReceipt> {
+        Ok(self
+            .following(&response.revision, |finality| {
+                response.verify_with_finality(submission, finality)
+            })
+            .await??)
+    }
+
     /// Authenticate the requested revision using the configured consensus key.
     pub async fn verified_state(&self, height: u64) -> eyre::Result<SyncState> {
+        self.verified_state_signed(height)
+            .await
+            .map(|(state, _)| state)
+    }
+
+    /// As [`Self::verified_state`], naming the home device that signed the
+    /// revision when its epoch is a home's.
+    pub(crate) async fn verified_state_signed(
+        &self,
+        height: u64,
+    ) -> eyre::Result<(SyncState, Option<HomeSigner>)> {
         let light = self
             .get_light_block(height)
             .await
@@ -82,14 +300,111 @@ impl ProofClient {
             light.height == height,
             "light block height differs from request"
         );
-        let block = verify::verify_finalized_block(&light, &self.trusted_key)?;
-        Ok(SyncState {
+        self.verify_state_signed(&light).await
+    }
+
+    pub(crate) async fn verify_state_signed(
+        &self,
+        light: &LightBlock,
+    ) -> eyre::Result<(SyncState, Option<HomeSigner>)> {
+        let height = light.height;
+        #[cfg(feature = "post-quantum")]
+        let (block, signer) = self
+            .following(light, |finality| finality.finalized_block_signed(light))
+            .await??;
+        #[cfg(not(feature = "post-quantum"))]
+        let (block, signer) = (self.verify_finalized_block(light).await?, None);
+        let state = SyncState {
             height,
             timestamp: block.timestamp,
             term: block.term,
             module_state_root: block.module_state_root,
             block_hash: light.block_hash.parse()?,
-        })
+        };
+        Ok((state, signer))
+    }
+
+    /// Verify `light` with `verify`, again after following a live schedule into
+    /// an epoch it does not trust yet.
+    ///
+    /// The outer error is a failed schedule refresh, the inner one the verification's.
+    async fn following<T, E>(
+        &self,
+        light: &LightBlock,
+        verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
+    ) -> eyre::Result<Result<T, E>> {
+        let mut result = verify(&self.finality);
+        if result.is_err() && self.follow_schedule(light).await? {
+            result = verify(&self.finality);
+        }
+        #[cfg(feature = "post-quantum")]
+        if let Some(terms) = self.finality.home_terms() {
+            let known = self.certified.read().certified_term();
+            let scheduled = terms.newest().map_or(0, |change| change.term);
+            if result.is_err()
+                && let Ok((block, Some(signer))) = self.finality.raw_signed(light)
+                && signer.term > known
+                && signer.term >= scheduled
+            {
+                let (certificate, listed) = self.verify_term(signer.term, signer.height).await?;
+                let change = certificate.change();
+                self.finality
+                    .home_terms()
+                    .unwrap_or(terms)
+                    .holding(change)
+                    .verify_revision(&block, &signer, light)?;
+                self.hold_certified(certificate, listed)?;
+                result = verify(&self.finality);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn following_schedule<T, E>(
+        &self,
+        light: &LightBlock,
+        verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
+    ) -> eyre::Result<Result<T, E>> {
+        let result = verify(&self.finality);
+        if result.is_ok() || !self.follow_schedule(light).await? {
+            return Ok(result);
+        }
+        Ok(verify(&self.finality))
+    }
+
+    /// Fetch the committees a live schedule lacks for `light`'s epoch, with
+    /// a deadline for each bounded refresh. Returns whether it fetched any.
+    #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
+    async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
+        #[cfg(feature = "post-quantum")]
+        if let ConfiguredFinality::Followed(schedule) = &self.finality
+            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
+                schedule.finalized_block(light)
+        {
+            while !crate::clock::before(
+                crate::platform::sleep(SCHEDULE_REFRESH_DEADLINE),
+                schedule.refresh_through_at(epoch, light.height),
+            )
+            .await
+            .ok_or_else(|| eyre::eyre!("recovering the finality schedule timed out"))??
+            {
+            }
+            return Ok(true);
+        }
+        #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+        if let ConfiguredFinality::Live(trust) = &self.finality
+            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
+                trust.finalized_block(light)
+        {
+            while !tokio::time::timeout(SCHEDULE_REFRESH_DEADLINE, trust.refresh_through(epoch))
+                .await
+                .wrap_err("recovering the finality schedule timed out")??
+            {}
+            return Ok(true);
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        let _ = light;
+        Ok(false)
     }
 
     /// Verify a current permission response against independently configured trust.
@@ -102,13 +417,17 @@ impl ProofClient {
         vera_permission::validate_request(policy, request, vera_permission::PERMISSION_LIMITS)?;
         let response =
             rpc::permission_proof(self.transport.as_ref(), policy, request, minimum_height).await?;
-        let allowed = response.verify(
-            policy,
-            request,
-            minimum_height,
-            &self.trusted_key,
-            vera_permission::PERMISSION_LIMITS,
-        )?;
+        let allowed = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    request,
+                    minimum_height,
+                    finality,
+                    vera_permission::PERMISSION_LIMITS,
+                )
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, allowed))
     }
 
@@ -145,12 +464,11 @@ impl ProofClient {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, &prefix, minimum_height)
                 .await?;
-        let registration = response.verify_object_registration(
-            policy,
-            object,
-            minimum_height,
-            &self.trusted_key,
-        )?;
+        let registration = self
+            .following(&response.revision, |finality| {
+                response.verify_object_registration(policy, object, minimum_height, finality)
+            })
+            .await??;
         Ok((revision_state(&response.revision)?, registration))
     }
 
@@ -164,13 +482,17 @@ impl ProofClient {
     ) -> eyre::Result<(SyncState, VerifiedRecord)> {
         let response =
             rpc::policy_prefix_proof(self.transport.as_ref(), policy, key, minimum_height).await?;
-        let evidence = response.verify(
-            policy,
-            key,
-            minimum_height,
-            &self.trusted_key,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        let evidence = self
+            .following(&response.revision, |finality| {
+                response.verify(
+                    policy,
+                    key,
+                    minimum_height,
+                    finality,
+                    vera_permission::RECORD_PROOF_BYTES,
+                )
+            })
+            .await??;
         let value = match evidence {
             None => None,
             Some(evidence) => {
@@ -212,7 +534,10 @@ impl ProofClient {
         let Some(response) = rpc::receipt_proof(self.transport.as_ref(), submission).await? else {
             return Ok(None);
         };
-        let receipt = response.verify(submission, &self.trusted_key)?.clone();
+        let receipt = self
+            .verify_receipt_response(submission, &response)
+            .await?
+            .clone();
         Ok(Some(VerifiedReceipt {
             receipt,
             revision: revision_state(&response.revision)?,
@@ -232,14 +557,93 @@ impl ProofClient {
         );
         let response =
             rpc::record_proof(self.transport.as_ref(), module, key, minimum_height).await?;
-        response.verify(
-            module,
-            key,
-            minimum_height,
-            &self.trusted_key,
-            vera_permission::RECORD_PROOF_BYTES,
-        )?;
+        self.following(&response.revision, |finality| {
+            response.verify(
+                module,
+                key,
+                minimum_height,
+                finality,
+                vera_permission::RECORD_PROOF_BYTES,
+            )
+        })
+        .await??;
         Ok(response)
+    }
+}
+
+impl FinalityTrust for ProofClient {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finality.finalized_block(light)
+    }
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        self.finality.finalized_block_signed(light)
+    }
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        self.finality.home_terms()
+    }
+}
+
+/// The home device that signed a revision; nothing outside a home's epoch.
+pub(crate) type HomeSigner = vera_domain::HomeSigner;
+
+#[derive(Clone)]
+enum ConfiguredFinality {
+    Legacy(Arc<ConsensusPublicKey>),
+    #[cfg(feature = "post-quantum")]
+    Transition(Arc<parking_lot::RwLock<vera_domain::Mldsa65TransitionTrust>>),
+    #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+    Live(Arc<vera_client::administration::Mldsa65LiveFinality>),
+    #[cfg(feature = "post-quantum")]
+    Followed(Arc<FollowedSchedule>),
+}
+
+impl ConfiguredFinality {
+    fn raw_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        match self {
+            Self::Legacy(key) => key.finalized_block_signed(light),
+            #[cfg(feature = "post-quantum")]
+            Self::Transition(trust) => trust.read().finalized_block_signed(light),
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+            Self::Live(trust) => trust.finalized_block_signed(light),
+            #[cfg(feature = "post-quantum")]
+            Self::Followed(schedule) => schedule.finalized_block_signed(light),
+        }
+    }
+}
+
+impl FinalityTrust for ConfiguredFinality {
+    fn finalized_block(&self, light: &LightBlock) -> Result<Block, LightBlockError> {
+        self.finalized_block_signed(light).map(|(block, _)| block)
+    }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<HomeSigner>), LightBlockError> {
+        let (block, signer) = self.raw_signed(light)?;
+        if let Some(signer) = &signer {
+            let terms = self.home_terms().unwrap_or_default();
+            terms.verify_revision(&block, signer, light)?;
+        }
+        Ok((block, signer))
+    }
+
+    fn home_terms(&self) -> Option<vera_domain::HomeTerms> {
+        match self {
+            Self::Legacy(_) => None,
+            #[cfg(feature = "post-quantum")]
+            Self::Transition(trust) => FinalityTrust::home_terms(&*trust.read()),
+            #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+            Self::Live(trust) => trust.home_terms(),
+            #[cfg(feature = "post-quantum")]
+            Self::Followed(schedule) => schedule.home_terms(),
+        }
     }
 }
 
@@ -255,11 +659,84 @@ pub(crate) fn revision_state(light: &LightBlock) -> eyre::Result<SyncState> {
     })
 }
 
-fn decode_trusted_key(trusted_key_hex: &str) -> eyre::Result<ConsensusPublicKey> {
-    let bytes = decode_hex(trusted_key_hex).wrap_err("invalid trusted consensus key hex")?;
-    ConsensusPublicKey::decode(bytes).wrap_err("invalid trusted consensus key")
+pub(crate) fn decode_trusted_key(trusted_key_hex: &str) -> eyre::Result<ConsensusPublicKey> {
+    vera_domain::decode_consensus_key(trusted_key_hex).wrap_err("invalid trusted consensus key")
 }
 
-fn decode_hex(value: &str) -> Result<Vec<u8>, hex::FromHexError> {
-    hex::decode(value.strip_prefix("0x").unwrap_or(value))
+#[cfg(all(test, feature = "post-quantum", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::term::CertifiedTerm;
+    use vera_domain::{TermCertificate, TermChange, TermCut, TermError, testing::TestDeployment};
+    use vera_modules::vera::devices::{DeviceEntry, DeviceRecords};
+
+    #[test]
+    fn successor_device_observation_vetoes_a_later_handoff() {
+        let deployment = TestDeployment::new(63);
+        for hybrid in [false, true] {
+            let client = ProofClient::new("http://127.0.0.1:1", deployment.key()).unwrap();
+            let mut first = TermChange {
+                genesis_id: B256::repeat_byte(3),
+                term: 1,
+                holder: B256::ZERO,
+                cut: TermCut {
+                    height: 4,
+                    block: B256::repeat_byte(4),
+                },
+            };
+            let device = vera_domain::DeviceApproval::sign(&[1; 32], &first).device;
+            first.holder = device;
+            let mut records = DeviceRecords::default();
+            records.devices = vec![DeviceEntry {
+                device,
+                admission: 1,
+                admitted: 0,
+                removed: Some(6),
+            }]
+            .try_into()
+            .unwrap();
+            let listed = term::Listed {
+                records,
+                term: 1,
+                height: 6,
+            };
+            let first_certificate = if hybrid {
+                CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                    change: first,
+                    devices: vec![],
+                }))
+            } else {
+                CertifiedTerm::from(TermCertificate::by_operators(first, vec![]))
+            };
+            client
+                .hold_certified(first_certificate, Some(listed))
+                .unwrap();
+            let second = TermChange {
+                term: 2,
+                cut: TermCut {
+                    height: 5,
+                    block: B256::repeat_byte(5),
+                },
+                ..first
+            };
+            let second_certificate = if hybrid {
+                CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                    change: second,
+                    devices: vec![],
+                }))
+            } else {
+                TermCertificate::by_devices(
+                    second,
+                    vec![vera_domain::DeviceApproval::sign(&[1; 32], &second)],
+                )
+                .into()
+            };
+            let error = client.hold_certified(second_certificate, None).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<TermError>(),
+                Some(&TermError::Holder(device))
+            );
+            assert_eq!(client.certified.read().certified_term(), 1);
+        }
+    }
 }

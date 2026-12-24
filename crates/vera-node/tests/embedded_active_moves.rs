@@ -1,10 +1,10 @@
 //! An active device that starts on another address makes itself known to
 //! its backups, which dial the address their hosts configured.
 
-#[expect(dead_code, reason = "these tests switch no device")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/devices.rs"]
 mod devices;
-#[expect(dead_code, reason = "these tests keep keys in memory")]
+#[allow(dead_code, reason = "each test uses part of the shared fixture")]
 #[path = "support/short_epochs.rs"]
 mod short_epochs;
 mod support;
@@ -33,13 +33,21 @@ fn free_address() -> SocketAddr {
 }
 
 /// The address the active device announces to `backup`, once it is not `known`.
-fn moved(backup: &EmbeddedNode, known: SocketAddr) -> SocketAddr {
+fn announced(backup: &EmbeddedNode, known: Option<SocketAddr>) -> SocketAddr {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     runtime
-        .block_on(async { tokio::time::timeout(HEARD, backup.active_moved(known)).await })
+        .block_on(async {
+            tokio::time::timeout(HEARD, async {
+                match known {
+                    Some(address) => backup.active_moved(address).await,
+                    None => backup.wait_for_active_address().await,
+                }
+            })
+            .await
+        })
         .expect("the backup did not hear where the active device moved")
 }
 
@@ -92,8 +100,9 @@ fn a_backup_finds_an_active_device_that_restarted_on_another_port() {
     let before = laptop.p2p_addr();
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     // A connected backup hears the address it already dials.
-    assert_eq!(moved(&phone, free_address()), before);
+    assert_eq!(announced(&phone, None), before);
     assert_eq!(phone.active_address(), Some(before));
+    assert_eq!(announced(&phone, None), before);
     assert_eq!(laptop.active_address(), None);
     // The laptop remembers a backup once the backup has answered it, and
     // dials only the backups it remembers.
@@ -108,7 +117,7 @@ fn a_backup_finds_an_active_device_that_restarted_on_another_port() {
     let laptop = block_on(EmbeddedNode::start(restarted)).unwrap();
     let after = laptop.p2p_addr();
     let written = finalize_a_write(&laptop, &signer);
-    assert_eq!(moved(&phone, before), after);
+    assert_eq!(announced(&phone, Some(before)), after);
     assert_eq!(phone.active_address(), Some(after));
     await_certified_receipt(&phone, written);
 
@@ -117,7 +126,7 @@ fn a_backup_finds_an_active_device_that_restarted_on_another_port() {
     // can take longer than the first time.
     block_on(phone.stop()).unwrap();
     let phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
-    assert_eq!(moved(&phone, before), after);
+    assert_eq!(announced(&phone, Some(before)), after);
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     block_on(phone.stop()).unwrap();
     block_on(laptop.stop()).unwrap();

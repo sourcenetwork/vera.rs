@@ -3,14 +3,14 @@
 use alloy_primitives::B256;
 use serde::{Deserialize, Serialize};
 
-use super::{AnchorError, VerifiedRevision};
+use super::{AnchorError, CertifiedBy, VerifiedRevision};
 use crate::kv_store::ModuleKvStore as _;
 use crate::types::BlockExecCtx;
 use crate::vera::VeraModule;
 
 const KEY_PREFIX: &[u8] = b"anchor-fork/v1/";
 /// Longest stored fork record, in bytes.
-pub const MAX_FORK_RECORD_BYTES: usize = 1024;
+pub const MAX_FORK_RECORD_BYTES: usize = 1536;
 
 /// Prefix of every fork record of `deployment` in the identity partition.
 #[must_use]
@@ -66,6 +66,8 @@ pub struct ForkRecord {
     pub ancestor: B256,
     /// Height of the revision of this deployment that recorded the fork.
     pub reported_at: u64,
+    /// What finalized the conflicting block; for a home, the device whose key signed it.
+    pub certified_by: CertifiedBy,
 }
 
 impl ForkRecord {
@@ -153,6 +155,7 @@ impl VeraModule {
             term: revision.term,
             ancestor,
             reported_at: block_ctx.timestamp.block_height,
+            certified_by: revision.certified_by,
         };
         self.store.put(&key, record.encode());
         Ok(record)

@@ -81,6 +81,7 @@ async fn main() {
 
 async fn serve(directory: &str) {
     let genesis = vera_node::SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: CHAIN_ID,

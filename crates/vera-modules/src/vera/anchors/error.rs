@@ -86,6 +86,32 @@ pub enum AnchorError {
         /// Submissions the grant allows in one day.
         quota: u32,
     },
+    /// The deployment is not registered with ML-DSA-65 finality.
+    #[error("the deployment has no ML-DSA-65 committee")]
+    NoCommittee,
+    /// This deployment does not hold the deployment's committee of the epoch.
+    #[error("no committee of epoch {epoch} is held; the latest held is of epoch {known}")]
+    CommitteeUnknown {
+        /// The epoch asked for.
+        epoch: u64,
+        /// The latest epoch whose committee is held.
+        known: u64,
+    },
+    /// A committee is not of the epoch after the latest one held.
+    #[error("committee of epoch {epoch} does not follow the latest held, of epoch {known}")]
+    CommitteeGap {
+        /// The latest epoch whose committee is held.
+        known: u64,
+        /// The committee's epoch.
+        epoch: u64,
+    },
+    /// A home's block of a recorded term was finalized by a device that does
+    /// not hold the term.
+    #[error("block of term {term} was finalized by a device that does not hold the term")]
+    NotTermHolder {
+        /// The block's term.
+        term: u64,
+    },
     /// A stored anchor record does not decode or names another deployment.
     #[error("anchor record is malformed")]
     MalformedRecord,

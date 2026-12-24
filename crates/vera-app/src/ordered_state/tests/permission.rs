@@ -47,6 +47,7 @@ pub(super) async fn apply(set: &OrderedState, height: u64, tx: Tx) {
 pub(super) fn index_block(index: &BlockIndex, block: &vera_domain::Block) {
     index.insert_block(
         IndexedBlock {
+            term: 0,
             hash: block.id().0,
             number: block.height,
             parent_hash: block.parent.0,

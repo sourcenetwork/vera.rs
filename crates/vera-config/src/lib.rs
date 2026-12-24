@@ -20,5 +20,8 @@ pub use network::{DEFAULT_LISTEN_ADDR, NetworkConfig};
 mod node;
 pub use node::{DEFAULT_CHAIN_ID, DEFAULT_DATA_DIR, NodeConfig, PruningConfig, SnapshotConfig};
 
+mod origins;
+pub use origins::{ANY_ORIGIN, AllowedOrigins, OriginError};
+
 mod rpc;
 pub use rpc::{DEFAULT_HTTP_ADDR, DEFAULT_WS_ADDR, RpcConfig};

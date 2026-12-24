@@ -1,4 +1,5 @@
-//! Term changes of a registered deployment approved by its registered devices.
+//! Term changes of a registered deployment approved by a majority of its
+//! registered devices.
 
 use vera_domain::{DeviceApproval, TermCertificate, TermChange, TermCut};
 
@@ -70,7 +71,7 @@ fn execute_with_devices(
 }
 
 #[test]
-fn two_registered_devices_change_the_term_and_the_operators_still_do() {
+fn two_of_three_registered_devices_change_the_term_and_the_operators_still_do() {
     let deployment = TestDeployment::new(28);
     let chain = deployment.chain(12, 1);
     let receipts = execute_with_devices(
@@ -120,6 +121,48 @@ fn a_deployment_registered_without_devices_takes_only_operator_approvals() {
             anchor_call(&deployment, &chain, 5, 5),
             device_term_call(&deployment, 1, 1, &chain[10], &[2, 3]),
             term_call(&deployment, 9, 1, 1, &chain[10]),
+        ],
+    );
+    assert_eq!(refusals(&receipts[1..2]), [RefusalKind::InvalidProof]);
+    assert!(receipts[2].success(), "{:?}", receipts[2].refusal);
+}
+
+#[test]
+fn a_minority_of_the_registered_devices_is_refused_and_charged_in_full() {
+    let deployment = TestDeployment::new(30);
+    let chain = deployment.chain(12, 1);
+    let receipts = execute_with_devices(
+        &deployment,
+        &[1, 2, 3, 4, 5],
+        vec![
+            anchor_call(&deployment, &chain, 5, 5),
+            device_term_call(&deployment, 1, 1, &chain[10], &[1, 2]),
+            device_term_call(&deployment, 1, 4, &chain[10], &[4, 5]),
+            device_term_call(&deployment, 1, 1, &chain[10], &[1, 2, 5]),
+        ],
+    );
+    assert!(receipts[0].success(), "{:?}", receipts[0].refusal);
+    assert_eq!(refusals(&receipts[1..3]), [RefusalKind::InvalidProof; 2]);
+    for receipt in &receipts[1..3] {
+        let reason = receipt.refusal.as_ref().unwrap().message();
+        assert!(reason.contains("needs 3 device approvals"), "{reason}");
+    }
+    assert!(receipts[3].success(), "{:?}", receipts[3].refusal);
+    let event = IAnchor::TermChanged::decode_log_data(&receipts[3].logs()[0].data).unwrap();
+    assert_eq!((event.term, event.cutHeight), (1, 10));
+}
+
+#[test]
+fn two_registered_devices_both_approve() {
+    let deployment = TestDeployment::new(31);
+    let chain = deployment.chain(12, 1);
+    let receipts = execute_with_devices(
+        &deployment,
+        &[1, 2],
+        vec![
+            anchor_call(&deployment, &chain, 5, 5),
+            device_term_call(&deployment, 1, 1, &chain[10], &[1]),
+            device_term_call(&deployment, 1, 1, &chain[10], &[1, 2]),
         ],
     );
     assert_eq!(refusals(&receipts[1..2]), [RefusalKind::InvalidProof]);

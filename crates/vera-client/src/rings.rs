@@ -174,10 +174,33 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<NodeDemeritsRead, ClientError> {
+        self.read_threshold_node_demerits_with_trust(
+            ring_id,
+            node_key,
+            minimum,
+            &self.established(trusted),
+        )
+        .await
+    }
+
+    /// Verify this record under the caller's deployment finality policy.
+    pub async fn read_threshold_node_demerits_with_trust(
+        &self,
+        ring_id: &str,
+        node_key: &str,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<NodeDemeritsRead, ClientError> {
         let key = vera_modules::vera::rings::reports::demerits_key(ring_id, node_key)
             .map_err(|e| ClientError::Signing(e.to_string()))?;
         let response = self
-            .read_current_record(ModuleId::Vera, &key, minimum, trusted, RECORD_PROOF_BYTES)
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
             .await?;
         let record = response
             .record
@@ -213,10 +236,27 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<RingRead, ClientError> {
+        self.read_threshold_ring_with_trust(id, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify this record under the caller's deployment finality policy.
+    pub async fn read_threshold_ring_with_trust(
+        &self,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<RingRead, ClientError> {
         let key = vera_modules::vera::rings::ring_key(id)
             .map_err(|e| ClientError::Signing(e.to_string()))?;
         let response = self
-            .read_current_record(ModuleId::Vera, &key, minimum, trusted, RECORD_PROOF_BYTES)
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
             .await?;
         let record = response
             .record

@@ -17,8 +17,13 @@ impl IndexedStateProvider {
         let head = self
             .index
             .get_block_by_number(self.index.head_block_number());
-        let (number, timestamp) = head.map_or((0, 0), |block| (block.number, block.timestamp));
-        SimulationContext::at_block(&self.config, self.block_gas_limit, number, timestamp)
+        let (number, timestamp) = head
+            .as_ref()
+            .map_or((0, 0), |block| (block.number, block.timestamp));
+        let mut context =
+            SimulationContext::at_block(&self.config, self.block_gas_limit, number, timestamp);
+        context.holder_term = head.map(|block| block.term);
+        context
     }
 }
 

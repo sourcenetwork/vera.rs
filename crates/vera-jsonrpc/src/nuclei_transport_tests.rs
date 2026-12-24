@@ -9,11 +9,15 @@ use tokio::{
 
 use super::Server;
 
+fn closed() -> crate::cors::CorsLayer {
+    crate::cors::CorsLayer::new(crate::CorsOrigins::default())
+}
+
 #[tokio::test]
 async fn serves_a_request_and_stops_with_a_prebound_listener() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = Server::bind(address, Some(listener), ServerConfig::default()).unwrap();
+    let server = Server::bind(address, Some(listener), ServerConfig::default(), closed()).unwrap();
     let mut methods = RpcModule::new(());
     methods.register_method("probe", |_, _, _| 42u32).unwrap();
     let handle = server.start(methods);
@@ -44,7 +48,7 @@ async fn serves_a_request_and_stops_with_a_prebound_listener() {
 async fn stopping_drains_an_inflight_request() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = Server::bind(address, Some(listener), ServerConfig::default()).unwrap();
+    let server = Server::bind(address, Some(listener), ServerConfig::default(), closed()).unwrap();
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let mut methods = RpcModule::new(());
@@ -93,7 +97,7 @@ async fn stopping_drains_an_inflight_request() {
 async fn websocket_upgrade_dispatches_a_request() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = Server::bind(address, Some(listener), ServerConfig::default()).unwrap();
+    let server = Server::bind(address, Some(listener), ServerConfig::default(), closed()).unwrap();
     let mut methods = RpcModule::new(());
     methods.register_method("probe", |_, _, _| 42u32).unwrap();
     let handle = server.start(methods);
@@ -149,7 +153,7 @@ async fn websocket_non_reader_does_not_prevent_shutdown() {
         .max_response_body_size(5 << 20)
         .set_message_buffer_capacity(8)
         .build();
-    let server = Server::bind(address, Some(listener), config).unwrap();
+    let server = Server::bind(address, Some(listener), config, closed()).unwrap();
     let (entered, mut entries) = tokio::sync::mpsc::unbounded_channel();
     let mut methods = RpcModule::new(());
     methods
@@ -207,7 +211,7 @@ async fn rejects_an_oversized_request_before_dispatch() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let config = ServerConfig::builder().max_request_body_size(64).build();
-    let server = Server::bind(address, Some(listener), config).unwrap();
+    let server = Server::bind(address, Some(listener), config, closed()).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
     let mut methods = RpcModule::new(());
@@ -251,7 +255,7 @@ async fn websocket_connections_share_the_configured_limit() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let config = ServerConfig::builder().max_connections(1).build();
-    let server = Server::bind(address, Some(listener), config).unwrap();
+    let server = Server::bind(address, Some(listener), config, closed()).unwrap();
     let handle = server.start(RpcModule::new(()));
     let request = format!(
         "GET / HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"

@@ -67,9 +67,26 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<ZkTicketAuthRead, ClientError> {
+        self.read_zk_ticket_auth_with_trust(object_id, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify this record under the caller's deployment finality policy.
+    pub async fn read_zk_ticket_auth_with_trust(
+        &self,
+        object_id: &str,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<ZkTicketAuthRead, ClientError> {
         let key = vera_modules::vera::objects::zk_ticket_auth_key(object_id);
         let response = self
-            .read_current_record(ModuleId::Vera, &key, minimum, trusted, RECORD_PROOF_BYTES)
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
             .await?;
         let record = response
             .record

@@ -191,6 +191,6 @@ fn reply_lost(error: &ClientError) -> bool {
             && error.status().is_none_or(|status| status.is_server_error()))
 }
 
-fn is_outage(error: &ClientError) -> bool {
+pub(super) fn is_outage(error: &ClientError) -> bool {
     matches!(error, ClientError::Transport(error) if error.status().is_none_or(|status| status.is_server_error()))
 }

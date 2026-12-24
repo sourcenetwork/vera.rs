@@ -1,8 +1,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
-use commonware_codec::DecodeExt as _;
-use vera_domain::{ConsensusPublicKey, LightBlock, verify_finalized_block};
+use vera_domain::{ConsensusPublicKey, LightBlock};
 
 pub(super) const IMPORT: &[u8] = b"import";
 /// The error of an import whose oldest block does not follow the records the store kept.
@@ -89,15 +88,12 @@ impl FinalizedHistory {
     /// Keep admission and query publication stopped until state reaches this anchor
     /// and recover() completes. The destination may already have a committed prefix.
     pub fn begin_import(&self, revision: &LightBlock, trusted: &ConsensusPublicKey) -> Result<()> {
-        let anchor = verify_finalized_block(revision, trusted)?;
+        let trust_id = self.history_trust_id(trusted);
+        let anchor = self.verify_history_finality(revision, &trust_id)?;
         let head = self.head.lock();
         let mut runs = Vec::new();
-        let base = if let Some(bytes) = self.db.get(IMPORT)? {
-            let import: Import = borsh::from_slice(&bytes)?;
-            ensure!(
-                import.trusted == trusted.encode().as_ref(),
-                "history import trust changed"
-            );
+        let base = if let Some(import) = self.load_import()? {
+            ensure!(import.trusted == trust_id, "history import trust changed");
             if import.anchor == anchor.encode().as_ref() {
                 return Ok(());
             }
@@ -131,7 +127,7 @@ impl FinalizedHistory {
             anchor: anchor.encode().to_vec(),
             base,
             next: (anchor.height, anchor.id().0.0),
-            trusted: trusted.encode().to_vec(),
+            trusted: trust_id,
             runs,
         };
         let mut batch = WriteBatch::default();
@@ -141,13 +137,21 @@ impl FinalizedHistory {
         write(&self.db, batch)
     }
 
-    /// Recover the locally persisted selection, including after all records are staged.
-    /// Its finalization was verified by begin_import; history may still be incomplete.
-    pub fn import_anchor(&self) -> Result<Option<Block>> {
+    fn load_import(&self) -> Result<Option<Import>> {
         let Some(bytes) = self.db.get(IMPORT)? else {
             return Ok(None);
         };
         let import: Import = borsh::from_slice(&bytes)?;
+        self.check_history_trust_id(&import.trusted)?;
+        Ok(Some(import))
+    }
+
+    /// Recover the locally persisted selection, including after all records are staged.
+    /// Its finalization was verified by begin_import; history may still be incomplete.
+    pub fn import_anchor(&self) -> Result<Option<Block>> {
+        let Some(import) = self.load_import()? else {
+            return Ok(None);
+        };
         Ok(Some(Block::decode_cfg(
             commonware_codec::Copying(import.anchor.as_slice()),
             &crate::node::block_cfg(),
@@ -156,10 +160,9 @@ impl FinalizedHistory {
 
     /// The next required ancestor, or None when all records are staged (or no import exists).
     pub fn import_next(&self) -> Result<Option<(u64, BlockId)>> {
-        let Some(bytes) = self.db.get(IMPORT)? else {
+        let Some(import) = self.load_import()? else {
             return Ok(None);
         };
-        let import: Import = borsh::from_slice(&bytes)?;
         Ok((import.next.0 > import.base.0)
             .then_some((import.next.0, BlockId(import.next.1.into()))))
     }
@@ -173,8 +176,7 @@ impl FinalizedHistory {
         proof: &LightBlock,
     ) -> Result<()> {
         let mut head = self.head.lock();
-        let mut import: Import =
-            borsh::from_slice(&self.db.get(IMPORT)?.context("no history import")?)?;
+        let mut import = self.load_import()?.context("no history import")?;
         ensure!(
             import.next.0 > import.base.0,
             "history import already staged"
@@ -185,10 +187,8 @@ impl FinalizedHistory {
             (block.height, id) == import.next,
             "history import ancestry mismatch"
         );
-        let trusted =
-            ConsensusPublicKey::decode(commonware_codec::Copying(import.trusted.as_slice()))?;
         ensure!(
-            verify_finalized_block(proof, &trusted)? == block,
+            self.verify_history_finality(proof, &import.trusted)? == block,
             "history finality does not match record"
         );
         import.next = (block.height - 1, block.parent.0.0);
@@ -254,8 +254,7 @@ impl FinalizedHistory {
 
     fn import_to_floor(&self, epoch_length: NonZeroU64, backfill: bool) -> Result<u64> {
         let mut head = self.head.lock();
-        let mut import: Import =
-            borsh::from_slice(&self.db.get(IMPORT)?.context("no history import")?)?;
+        let mut import = self.load_import()?.context("no history import")?;
         let missing = import.next.0;
         ensure!(missing > import.base.0, "history import already staged");
         let anchor = Block::decode_cfg(
@@ -311,8 +310,7 @@ impl FinalizedHistory {
     }
 
     pub(super) fn check_import_recovery(&self, anchor: &Block) -> Result<()> {
-        if let Some(bytes) = self.db.get(IMPORT)? {
-            let import: Import = borsh::from_slice(&bytes)?;
+        if let Some(import) = self.load_import()? {
             ensure!(import.next == import.base, "history import incomplete");
             ensure!(
                 import.anchor == anchor.encode().as_ref(),

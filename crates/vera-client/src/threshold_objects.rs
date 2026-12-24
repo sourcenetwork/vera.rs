@@ -58,9 +58,27 @@ impl VeraClient {
         minimum: u64,
         trusted: &ConsensusPublicKey,
     ) -> Result<ObjectRead, ClientError> {
+        self.read_threshold_object_with_trust(kind, id, minimum, &self.established(trusted))
+            .await
+    }
+
+    /// Verify this record under the caller's deployment finality policy.
+    pub async fn read_threshold_object_with_trust(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        minimum: u64,
+        trusted: &(impl vera_domain::FinalityTrust + Sync),
+    ) -> Result<ObjectRead, ClientError> {
         let key = object_key(kind, id).map_err(|e| ClientError::Signing(e.to_string()))?;
         let response = self
-            .read_current_record(ModuleId::Vera, &key, minimum, trusted, RECORD_PROOF_BYTES)
+            .read_current_record_with_trust(
+                ModuleId::Vera,
+                &key,
+                minimum,
+                trusted,
+                RECORD_PROOF_BYTES,
+            )
             .await?;
         let record = response
             .record

@@ -45,3 +45,31 @@ async fn readiness_timeout_reports_member_positions_without_endpoints() {
     assert!(!text.contains("127.0.0.1"));
     assert!(!text.contains("http://"));
 }
+
+#[tokio::test]
+async fn deadline_during_poll_delay_preserves_the_last_health_sample() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 2048];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"chainId":1}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+    let config = HealthCheckConfig {
+        timeout: Duration::from_secs(1),
+        poll_interval: Duration::from_secs(2),
+    };
+    let error = wait_all_healthy(&[url, "invalid".into()], &config)
+        .await
+        .unwrap_err();
+    assert_eq!(error.unavailable_nodes(), Some([1].as_slice()));
+    server.await.unwrap();
+}

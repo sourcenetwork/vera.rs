@@ -44,6 +44,18 @@ impl VeraModule {
         }
     }
 
+    /// Membership stays as it is while a solo successor waits for its boundary,
+    /// which replaces the only member itself.
+    fn refuse_during_solo_replacement(&self) -> Result<()> {
+        match self.pending_solo_successor() {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(ValidatorRegistryError::State(
+                "membership is fixed while a solo successor is pending".into(),
+            )),
+            Err(error) => Err(ValidatorRegistryError::Corrupt(error.to_string())),
+        }
+    }
+
     fn active_members(&self) -> Result<usize> {
         Ok(self
             .registry_members()?
@@ -62,6 +74,7 @@ impl VeraModule {
         consensus_key: [u8; 32],
         p2p_address: &str,
     ) -> Result<()> {
+        self.refuse_during_solo_replacement()?;
         self.check_manage_access(acp, caller)?;
         if address == Address::ZERO {
             return Err(ValidatorRegistryError::InvalidAddress(
@@ -111,6 +124,7 @@ impl VeraModule {
         caller: &Did,
         address: Address,
     ) -> Result<()> {
+        self.refuse_during_solo_replacement()?;
         self.check_manage_access(acp, caller)?;
         let member = self
             .registry_member(address)?
@@ -131,6 +145,7 @@ impl VeraModule {
         address: Address,
         active: bool,
     ) -> Result<()> {
+        self.refuse_during_solo_replacement()?;
         self.check_manage_access(acp, caller)?;
         let mut member = self
             .registry_member(address)?

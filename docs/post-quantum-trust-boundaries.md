@@ -549,7 +549,7 @@ and [the regression commands](https://github.com/sourcenetwork/vera.rs/blob/ce4e
 **Supply chain.**
 
 - On the December 15 integration branch all Commonware packages resolve to
-  `iverc/commonware-upstream` at `f8bbe9195547799ce3435f707c90150271ff3f88`.
+  `sourcenetwork/commonware` at `d7c10151c65983d46c7fb1214f21819fcdf20b30`.
   Check each consumer lockfile using the [release procedure](https://github.com/sourcenetwork/vera.rs/blob/ce4e990bf736bedb96006e44033fb3ec3eb1b9b0/docs/release-qualification.md#final-integration-run).
 - `deny.toml` permits the Commonware fork and `sourcenetwork/regolith`.
   The node uses Regolith tag `v0.2.6`.
@@ -776,6 +776,23 @@ files.
 The rules below settle the findings of this review; each is described where
 its boundary is.
 
+- **Reconnecting after a home changes holders.** An embedded client starts
+  with the genesis trust root and the terms its local node has already
+  verified (`EmbeddedNode::accepted_home_terms`, `with_home_terms`).
+  A committee signed by a later holder requires evidence that the signer
+  held that term. An RPC endpoint's claim about the current holder cannot
+  substitute for that evidence. For one missed hybrid handoff,
+  `FollowedSchedule` can fetch the latest certificate and verify its cut
+  under the previous holder, authenticate device approvals at that cut,
+  then retry the original committee proof. Both changes are installed
+  together. The node serves only its latest certificate. Missing earlier
+  terms, classical handoffs and unavailable proofs still require verified
+  history from another source. The native regression
+  `recover_one_hybrid_handoff_at_a_committee_boundary` uses QMDB proofs
+  and an in-memory RPC transport.
+  The [DefraDB regression](https://github.com/sourcenetwork/defradb.rs/commit/de4e99d4dfff9a33d52620f051b6c425ed6251ae)
+  waits for the first new epoch after takeover before opening the local RPC
+  client. It checks the pending registration is applied exactly once.
 - **The account key after a hybrid term.** An operator-approved
   `TermCertificate` follows a hybrid term, on the node and in the light
   client; a device-approved classical one is refused with
@@ -835,6 +852,13 @@ its boundary is.
   committee is also admitted from a listed key of a term whose holder the
   verifier does not know. A verifier therefore holds the home's creator and
   the certificates of the terms it crosses.
+- **Committee refresh during a handoff.** The in-memory and file-backed
+  clients verify and install a successor under one schedule lock. A handoff
+  that arrives during a fetch can still change the schedule before verification.
+  Learning a new cut, individually or in a set of verified terms, drops
+  committees certified above it. A boundary at the cut stays valid.
+  Replaying an already held term preserves committees verified since the
+  handoff. The regression is `a_new_home_term_rechecks_committees_after_its_cut`.
 - **Committee evidence between devices.** A backup verifies evidence only
   from the device it follows, one message per ask after a failure, and
   keeps no file a peer sent that its own finalized block contradicts.

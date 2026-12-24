@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
     PublicKey,
-    bls12381::{dkg::feldman_desmedt::DealerPrivMsg, primitives::group::Share},
+    bls12381::{
+        dkg::feldman_desmedt::{DealerPrivMsg, DealerPubMsg},
+        primitives::{group::Share, variant::Variant},
+    },
     transcript::Summary,
 };
 use commonware_glue::dkg;
@@ -40,9 +43,21 @@ impl dkg::SecretStore for ObserverSecretStore {
         self.seeds.get(&epoch).copied()
     }
 
-    async fn put_dealing<P: PublicKey>(&mut self, _: Epoch, _: P, _: DealerPrivMsg) {}
+    async fn put_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        _: Epoch,
+        _: P,
+        _: &DealerPubMsg<V>,
+        _: DealerPrivMsg,
+    ) {
+    }
 
-    async fn get_dealing<P: PublicKey>(&mut self, _: Epoch, _: &P) -> Option<DealerPrivMsg> {
+    async fn get_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        _: Epoch,
+        _: &P,
+        _: &DealerPubMsg<V>,
+    ) -> Option<DealerPrivMsg> {
         None
     }
 

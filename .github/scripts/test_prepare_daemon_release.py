@@ -22,6 +22,20 @@ RECORD = '## Changes since 0.0.9\n\n- First change.\n\n## Client crates\n\nPubli
 ELF = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(44)
 
 
+class ReleaseDependencies(unittest.TestCase):
+    def test_git_sources_are_refused_even_for_transitive_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / 'Cargo.lock'
+            published = ('[[package]]\nname = "verad"\n\n[[package]]\nname = "published"\n'
+                         'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+            lock.write_text(published)
+            release.validate_release_dependencies(root)
+            lock.write_text(published + '[[package]]\nname = "transitive"\nsource = "git+https://example.org/lib#abc"\n')
+            with self.assertRaisesRegex(ValueError, 'git sources: transitive'):
+                release.validate_release_dependencies(root)
+
+
 class TaggedDaemonRelease(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -29,7 +43,7 @@ class TaggedDaemonRelease(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / '.github').mkdir()
         (self.root / '.github/release-packages.json').write_text(json.dumps({'packages': ['vera-client']}))
-        (self.root / 'Cargo.lock').write_text('fixture lockfile\n')
+        (self.root / 'Cargo.lock').write_text('[[package]]\nname = "verad"\n')
         (self.root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.98.0"\n')
         (self.root / 'docs/releases').mkdir(parents=True)
         (self.root / 'docs/releases/0.1.0.md').write_text(RECORD)
@@ -101,6 +115,12 @@ class TaggedDaemonRelease(unittest.TestCase):
         source = '966394b4ff600722df6c001427aa9af7d9d196c3'
         expected = (REPOSITORY / '.github/scripts/testdata/v0.2.0-release-notes.md').read_text()
         self.assertEqual(release.release_notes('v0.2.0', source, record), expected)
+
+    def test_v0_3_0_notes_link_to_source_qualification(self):
+        record = release.release_record(REPOSITORY, '0.3.0')
+        notes = release.release_notes('v0.3.0', self.source, record)
+        self.assertIn(f'/blob/{self.source}/docs/release-qualification.md', notes)
+        self.assertNotIn('against this exact binary', notes)
 
     def test_missing_release_record_fails_validation_naming_the_file(self):
         self.git('rm', '--quiet', 'docs/releases/0.1.0.md')

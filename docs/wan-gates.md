@@ -5,9 +5,10 @@ that publication. Its thresholds and evidence requirements remain unchanged.
 
 Multi-region validation of a deployed validator set: sustained throughput,
 certified-receipt latency, verified-read latency and cross-region consistency
-under real network distance. The local baselines (same binary, one host) are
-recorded in the release notes; these gates measure the same workload across
-regions.
+under real network distance. Reproduce the local baseline with the selected
+binary and the same workload before comparing regions. Keep
+[local idle and outage measurements](post-quantum-measurements.md#does-the-first-write-delay-recur)
+separate from WAN qualification.
 
 This recipe requires an isolated test deployment with no existing policies. The
 workload uses deterministic signing keys and changes its state. No multi-host

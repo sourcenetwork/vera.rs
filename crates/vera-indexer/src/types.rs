@@ -23,6 +23,8 @@ pub enum IndexQuery {
 /// An indexed revision header with the identifiers of its requests.
 #[derive(Debug, Clone)]
 pub struct IndexedBlock {
+    /// Holder term certified by the block.
+    pub term: u64,
     /// Block hash.
     pub hash: B256,
     /// Block number.

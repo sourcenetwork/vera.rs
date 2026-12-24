@@ -41,7 +41,7 @@ struct Kept<P> {
 /// a backup's certificate channel.
 pub(crate) struct EpochReplay<R: Receiver> {
     inner: R,
-    kept: Option<Kept<R::PublicKey>>,
+    kept: Option<Kept<R::Name>>,
 }
 
 impl<R: Receiver> std::fmt::Debug for EpochReplay<R> {
@@ -141,9 +141,9 @@ impl<P> Kept<P> {
 
 impl<R: Receiver> Receiver for EpochReplay<R> {
     type Error = R::Error;
-    type PublicKey = R::PublicKey;
+    type Name = R::Name;
 
-    async fn recv(&mut self) -> Result<Message<Self::PublicKey>, Self::Error> {
+    async fn recv(&mut self) -> Result<Message<Self::Name>, Self::Error> {
         let Some(kept) = self.kept.as_mut() else {
             return self.inner.recv().await;
         };
@@ -184,7 +184,7 @@ mod tests {
 
     impl Receiver for Queue {
         type Error = std::io::Error;
-        type PublicKey = PublicKey;
+        type Name = PublicKey;
 
         async fn recv(&mut self) -> Result<Message<PublicKey>, Self::Error> {
             self.0

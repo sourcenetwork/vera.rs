@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use commonware_actor::Feedback;
-use commonware_consensus::{Block as _, Reporter as ConsensusReporter, marshal::Update};
+use commonware_consensus::{Block as _, Reporter as ConsensusReporter, simplex::marshal::Update};
 use commonware_cryptography::Digestible as _;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{NoopSink, ReshareInput, StatefulVeraApp};
 use commonware_consensus::{
-    marshal::ancestry,
+    simplex::marshal::ancestry,
     types::{Epoch, Round, View},
 };
 use commonware_cryptography::{Digested, Digestible as _};

@@ -9,20 +9,20 @@
 
 use std::num::NonZeroU64;
 
+use crate::runtime_scheme::{RuntimeCertificateConfig, RuntimeScheme};
 use commonware_codec::Decode as _;
 use commonware_consensus::Epochable as _;
 use commonware_cryptography::Digestible as _;
 use commonware_glue::dkg::{state_sync::StateSync, types::Payload};
 use commonware_storage::archive::{Archive, Identifier};
 use commonware_utils::sequence::Unit;
-use vera_app::ConsensusScheme;
 use vera_domain::{ConsensusDigest, DkgVariant};
 
 use super::seating::{Certificate, Finalizations};
 use crate::{FinalizedHistory, bootstrap::GenesisEpochInfo};
 
 /// What the orchestrator starts an epoch's consensus from.
-pub(crate) type Seat = StateSync<ConsensusScheme, ConsensusDigest, DkgVariant, Unit>;
+pub(crate) type Seat = StateSync<RuntimeScheme, ConsensusDigest, DkgVariant, Unit>;
 
 /// The floor for consensus on a node whose finalized history ends at its
 /// newest executed block, or the block marshal is about to deliver again.
@@ -37,6 +37,7 @@ pub(crate) async fn seat(
     blocks: &impl Archive,
     genesis: &GenesisEpochInfo,
     blocks_per_epoch: NonZeroU64,
+    certificate_codec: &RuntimeCertificateConfig,
 ) -> anyhow::Result<Option<Seat>> {
     let mut height = history.head_height();
     if height == 0 {
@@ -53,7 +54,12 @@ pub(crate) async fn seat(
         Some(certificate) => Some(certificate),
         None => history
             .finalization(height)?
-            .map(|bytes| Certificate::decode_cfg(commonware_codec::Copying(bytes.as_slice()), &()))
+            .map(|bytes| {
+                Certificate::decode_cfg(
+                    commonware_codec::Copying(bytes.as_slice()),
+                    certificate_codec,
+                )
+            })
             .transpose()?,
     };
     let Some(floor) = certificate else {

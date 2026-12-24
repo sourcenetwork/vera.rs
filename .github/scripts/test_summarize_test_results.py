@@ -23,6 +23,56 @@ class SafeTestEvidence(unittest.TestCase):
             (root / 'test-output.log').write_text(content)
             return summary.summarize(root, {'crates/vera-e2e/tests/case.rs': 100}, function_names)
 
+    def test_snapshot_timeout_exports_only_member_and_flags(self):
+        message = 'snapshot readiness timeout member=2 running=false joining_evidence=true'
+        evidence = self.collect('\n'.join([message, message + ' private', message.replace('2', '1234')]))
+        self.assertEqual(evidence['snapshot_timeouts'], [
+            {'member': 2, 'running': False, 'joining_evidence': True}])
+        self.assertNotIn('private', json.dumps(evidence))
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
+            self.assertTrue(self.collect(message + '\n' + message)['snapshot_timeout_limit_reached'])
+
+    def test_snapshot_rejoin_exports_only_bounded_numeric_heights(self):
+        message = ('snapshot_rejoin_floor paused_height=12 observed_height=13 '
+                   'target_height=192 snapshot_height=47')
+        evidence = self.collect('\n'.join(['test stale_validator ... ' + message, message + ' private',
+                                         message.replace('=47', '=18446744073709551616')]))
+        self.assertEqual(evidence['snapshot_rejoins'], [{
+            'paused_height': 12, 'observed_height': 13,
+            'target_height': 192, 'snapshot_height': 47}])
+        self.assertNotIn('private', json.dumps(evidence))
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
+            self.assertTrue(self.collect(message + '\n' + message)['snapshot_rejoin_limit_reached'])
+
+    def test_snapshot_progress_counts_only_joining_node_markers_on_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for case, member in [('failed', 0), ('failed', 1), ('passed', 0)]:
+                logs = root / case / f'node{member}' / 'logs'
+                logs.mkdir(parents=True)
+                if case == 'failed':
+                    (logs / 'snapshot-timeout').touch()
+                (logs / 'stdout.log').write_text(
+                    'snapshot floor refresh observation private\n'
+                    'history transfer failed private\nstaged snapshot history\n')
+            output = root / 'test-output.log'
+            output.write_text('no timeout')
+            self.assertNotIn('joining_log_tail', summary.summarize(root, {}, frozenset()))
+            output.write_text('snapshot readiness timeout member=0 running=true joining_evidence=true')
+            evidence = summary.summarize(root, {}, frozenset())
+            self.assertEqual(evidence['joining_log_tail'], {
+                'observations': 1, 'refreshes': 0, 'selection_errors': 0,
+                'transfer_errors': 1, 'staged': 1, 'recovered': 0})
+            self.assertNotIn('private', json.dumps(evidence))
+
+    def test_height_timeout_accepts_current_harness_without_index_height(self):
+        message = 'timeout waiting for height 8 (node states: [(0, 6, Some(6), 2, true)])'
+        sample, = self.collect(message + '\n')['height_timeouts']
+        self.assertEqual(sample['nodes'], [{
+            'node': 0, 'effective_height': 6, 'finalized_height': 6,
+            'finalized_count': 2, 'latest_block_height': None, 'healthy': True,
+        }])
+
     def test_height_timeout_exports_only_bounded_numeric_state(self):
         message = ('timeout waiting for height 3 (node states: '
                    '[(0, 1, Some(1), 2, 1, true), (1, 0, None, 0, 0, false)])')
@@ -35,7 +85,7 @@ class SafeTestEvidence(unittest.TestCase):
                  'finalized_count': 0, 'latest_block_height': 0, 'healthy': False},
             ]}])
         self.assertNotIn('private-secret', json.dumps(evidence))
-        with patch.object(summary, 'MAX_HEIGHT_TIMEOUTS', 1):
+        with patch.object(summary, 'MAX_TIMEOUT_SAMPLES', 1):
             self.assertTrue(self.collect(message + '\n' + message + '\n')['height_timeout_limit_reached'])
         self.assertEqual(self.collect('timeout waiting for height 18446744073709551616 '
                                       '(node states: [(0, 1, None, 0, 1, true)])\n')['height_timeouts'], [])
@@ -319,6 +369,14 @@ class SafeTestEvidence(unittest.TestCase):
                                     'recovery_rpc_failure phase=restored kind=rpc-internal replica=3\n')
             self.assertEqual(len(evidence['recovery_rpc_failures']), 1)
             self.assertTrue(evidence['recovery_rpc_failure_limit_reached'])
+
+    def test_ring_read_phases_exclude_untrusted_messages(self):
+        for phase in ('ring-activation', 'ring-rotation', 'ring-snapshot'):
+            evidence = self.collect(
+                f'recovery_rpc_failure phase={phase} kind=untrusted-epoch replica=0\n'
+                f'recovery_rpc_failure phase={phase} kind=private replica=0\n')
+            self.assertEqual(evidence['recovery_rpc_failures'], [
+                {'phase': phase, 'kind': 'untrusted-epoch', 'replica': 0}])
 
     def test_admission_page_failures_keep_only_static_classes(self):
         evidence = self.collect(

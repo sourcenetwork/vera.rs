@@ -9,6 +9,7 @@ repository.workspace = true
 description = "RPC server for vera nodes"
 
 [features]
+post-quantum = ["vera-permission/post-quantum"]
 nuclei-rpc = ["dep:nuclei", "dep:tokio-util"]
 
 [lints]
@@ -20,6 +21,8 @@ workspace = true
 # JSON-RPC
 jsonrpsee.workspace = true
 jsonrpsee-server = { path = "../../vendor/jsonrpsee-server" }
+http.workspace = true
+tower.workspace = true
 
 # Alloy types
 alloy-primitives = { workspace = true, features = ["serde"] }
@@ -27,7 +30,7 @@ alloy-primitives = { workspace = true, features = ["serde"] }
 # Async
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 async-trait.workspace = true
-nuclei = { version = "=0.5.0", default-features = false, features = ["iouring", "epoll"], optional = true }
+nuclei = { version = "0.5.10", default-features = false, features = ["iouring", "epoll"], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 
 # Serialization

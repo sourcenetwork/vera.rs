@@ -89,7 +89,16 @@ pub(super) fn is_canonical(relationship: &Relationship) -> bool {
 /// Rewrite every actor a command names before it reads or changes state.
 pub(super) fn command(command: &mut PolicyCmd) {
     match command {
-        PolicyCmd::SetRelationship(named) | PolicyCmd::DeleteRelationship(named) => {
+        PolicyCmd::SetRelationship(named)
+        | PolicyCmd::DeleteRelationship(named)
+        | PolicyCmd::SetRelationshipWithOperation {
+            relationship: named,
+            ..
+        }
+        | PolicyCmd::DeleteRelationshipIfOwned {
+            relationship: named,
+            ..
+        } => {
             self::relationship(named);
         }
         PolicyCmd::TransferObject {

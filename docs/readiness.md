@@ -1,5 +1,15 @@
 # Certified read readiness
 
+Use this probe for an advancing deployment with BLS finality. Its progress
+check can time out on a healthy quiet deployment. Do not use that timeout
+alone to restart a demand-driven node. The BLS probe also cannot verify
+ML-DSA finality after activation.
+
+For [on-demand proposals](post-quantum.md#on-demand-proposals), verify
+the current certified revision and request a fresh witness from the
+committee or home holder. A successful response establishes fresh read
+evidence. Exercise write progress separately with a controlled request.
+
 `verad probe` exits successfully only after observing two fresh, advancing,
 cryptographically verified finalized revisions from one endpoint:
 

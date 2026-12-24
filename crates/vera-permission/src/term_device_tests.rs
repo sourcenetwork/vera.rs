@@ -72,6 +72,7 @@ fn two_devices_listed_at_the_cut_approve_a_term() {
     let term = TermDevices::Listed {
         devices: &devices,
         term: 0,
+        hybrid_only: false,
     };
     let certificate = by_devices(&[2, 3]);
     assert_eq!(verify(&certificate, term), Ok(()));
@@ -97,6 +98,7 @@ fn the_list_at_the_cut_judges_approvers_and_the_holder() {
             TermDevices::Listed {
                 devices: &listed(records),
                 term,
+                hybrid_only: false,
             },
         )
     };
@@ -184,4 +186,104 @@ fn one_key_listed_as_operator_and_as_device_signs_each_approval_apart() {
     let mut mixed = by_devices(&[2, 9]);
     mixed.approvals = by_operator(as_operator.into()).approvals;
     assert_eq!(verify(&mixed, devices), Err(TermError::Mixed));
+}
+
+#[test]
+fn a_majority_of_the_devices_listed_at_the_cut_approves() {
+    let records = [(1, 0, None), (2, 0, None), (3, 0, None), (4, 0, None)];
+    let devices = listed(&records);
+    let term = TermDevices::Listed {
+        devices: &devices,
+        term: 0,
+        hybrid_only: false,
+    };
+    assert_eq!(term.required(&by_devices(&[2, 3])), 3);
+    assert_eq!(
+        verify(&by_devices(&[2, 3]), term),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(
+        verify(&by_devices(&[1, 4]), term),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(verify(&by_devices(&[2, 3, 4]), term), Ok(()));
+}
+
+#[test]
+fn a_device_removed_at_or_below_the_cut_neither_approves_nor_counts() {
+    for removed in [60, 70] {
+        let records = [
+            (1, 0, None),
+            (2, 0, None),
+            (3, 0, None),
+            (4, 0, Some(removed)),
+        ];
+        let devices = listed(&records);
+        let term = TermDevices::Listed {
+            devices: &devices,
+            term: 3,
+            hybrid_only: false,
+        };
+        assert_eq!(term.counting(&by_devices(&[2])), 3);
+        assert_eq!(
+            verify(&by_devices(&[2, 4]), term),
+            Err(TermError::Device(key(4)))
+        );
+        assert_eq!(
+            verify(&by_devices(&[1, 2, 4]), term),
+            Err(TermError::Device(key(4)))
+        );
+        assert_eq!(verify(&by_devices(&[1, 2]), term), Ok(()));
+    }
+}
+
+#[test]
+fn a_majority_of_the_registered_devices_approves() {
+    let registered = [key(1), key(2), key(3), key(4), key(5)];
+    let devices = TermDevices::Registered(&registered);
+    assert_eq!(
+        verify(&by_devices(&[2, 3]), devices),
+        Err(TermError::Devices { required: 3 })
+    );
+    assert_eq!(verify(&by_devices(&[2, 3, 5]), devices), Ok(()));
+    assert_eq!(
+        verify(&by_devices(&[1]), TermDevices::Registered(&registered[..1])),
+        Err(TermError::Devices { required: 2 })
+    );
+}
+
+#[test]
+fn devices_that_all_hold_transport_keys_approve_only_hybrid_certificates() {
+    let devices = listed(&[(1, 0, None), (2, 0, None), (3, 0, Some(10))]);
+    let term = TermDevices::Listed {
+        devices: &devices,
+        term: 0,
+        hybrid_only: true,
+    };
+    assert_eq!(
+        verify(&by_devices(&[1, 2]), term),
+        Err(TermError::HybridDevices { listed: 2 })
+    );
+    let (_, signature) =
+        vera_crypto::actor::ed25519_sign_digest(&seed(9), &handover().signing_digest());
+    let by_operator = TermCertificate::by_operators(
+        handover(),
+        vec![TermApproval {
+            signer: 0,
+            signature: signature.into(),
+            webauthn: None,
+        }],
+    );
+    assert_eq!(verify(&by_operator, term), Ok(()));
+    assert_eq!(
+        verify(
+            &by_devices(&[1, 2]),
+            TermDevices::Listed {
+                devices: &devices,
+                term: 0,
+                hybrid_only: false,
+            }
+        ),
+        Ok(())
+    );
 }

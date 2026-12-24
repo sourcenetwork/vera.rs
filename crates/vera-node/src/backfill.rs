@@ -29,7 +29,7 @@ pub(crate) struct Backfill<P> {
     pub crash_directory: std::path::PathBuf,
 }
 
-impl<P: Provider<PublicKey = PublicKey>> Backfill<P> {
+impl<P: Provider<Name = PublicKey>> Backfill<P> {
     /// Stage records below the floor from the connected peers until the
     /// backfill ends. A failed fetch or store write is retried, also from
     /// other peers; only a refusal from every peer ends the backfill early.

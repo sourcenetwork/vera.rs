@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::client::stub::Stub;
-use crate::devices::fixture::{Certified, key, minimum, operator, record, seed};
+use crate::devices::fixture::{Certified, key, minimum, operator, record, seed, transport};
 
 const GENESIS: B256 = B256::repeat_byte(7);
 const CUT: u64 = 10;
@@ -49,7 +49,11 @@ fn verify(certificate: &TermCertificate, devices: &DeviceSet) -> Result<(), Term
         &GENESIS,
         &TermPolicy {
             operators: &operators,
-            devices: TermDevices::Listed { devices, term: 0 },
+            devices: TermDevices::Listed {
+                devices,
+                term: 0,
+                hybrid_only: false,
+            },
         },
     )
 }
@@ -179,5 +183,29 @@ async fn a_device_admitted_above_the_cut_is_refused() {
     let (outcome, _) = certified(&state, &by_devices(&[1, 2]), 1).await;
     assert!(
         matches!(outcome, Err(ClientError::Term(TermError::Device(device))) if device == key(2))
+    );
+}
+
+#[tokio::test]
+async fn devices_that_all_hold_transport_keys_approve_only_hybrid_certificates() {
+    let state = Certified::new(vec![
+        record(1, 0, None),
+        record(2, 0, None),
+        transport(1),
+        transport(2),
+    ]);
+    let (outcome, _) = certified(&state, &by_devices(&[1, 2]), 1).await;
+    assert!(matches!(
+        outcome,
+        Err(ClientError::Term(TermError::HybridDevices { listed: 2 }))
+    ));
+    let approval = approve_term(&change(), 0, &operator()).unwrap();
+    let certificate = TermCertificate::by_operators(change(), vec![approval]);
+    assert_eq!(certified(&state, &certificate, 1).await.0.unwrap(), 12);
+
+    let partly = Certified::new(vec![record(1, 0, None), record(2, 0, None), transport(1)]);
+    assert_eq!(
+        certified(&partly, &by_devices(&[1, 2]), 1).await.0.unwrap(),
+        12
     );
 }

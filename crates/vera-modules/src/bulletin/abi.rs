@@ -16,6 +16,17 @@ sol! {
 
         function registerNamespace(string namespace) external returns (bytes);
 
+        function enableSealedNamespace(string namespace) external returns (string policyId);
+
+        function setSealedReader(
+            string namespace,
+            bytes32 device,
+            bytes publicKey,
+            bytes possession
+        ) external returns (uint64 keyEpoch);
+
+        function publishSealedPost(string namespace, bytes payload) external returns (bytes32 postId);
+
         function createPost(
             string namespace,
             bytes payload,

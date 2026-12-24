@@ -1,7 +1,7 @@
 //! Proposals held back by recovery, a hold and the wake check.
 
 use super::*;
-use commonware_consensus::marshal::ancestry;
+use commonware_consensus::simplex::marshal::ancestry;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use std::sync::{
     Arc,
@@ -167,7 +167,12 @@ fn a_gap_inside_the_build_is_checked_before_the_block_reaches_consensus() {
     tokio::Runner::default().start(|context| async move {
         let (sender, mut commands) = ::tokio::sync::mpsc::unbounded_channel();
         let gate = crate::term::WakeGate::new(std::time::Duration::from_secs(1), sender);
-        gate.proposed();
+        gate.seed(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
         let asked = Arc::new(AtomicUsize::new(0));
         let counted = asked.clone();
         ::tokio::spawn(async move {
@@ -207,6 +212,19 @@ fn stage(
         ancestry::from_iter(std::iter::empty::<Digested<Block>>()),
         (),
     )
+}
+
+#[test]
+fn a_rejected_proposal_does_not_raise_the_hold_height() {
+    tokio::Runner::default().start(|_| async move {
+        let hold = crate::ProposalHold::default();
+        finalized_at(&hold, STAGED - 1);
+        let (sender, _commands) = ::tokio::sync::mpsc::unbounded_channel();
+        let gate = crate::term::WakeGate::new(std::time::Duration::from_secs(30), sender);
+        let (app, _ready) = ReadyApplication::new(RecordingApp::default(), hold.clone(), gate);
+        assert!(!app.record_if_fresh(STAGED));
+        assert!(hold.settle(std::time::Duration::from_secs(1)).await);
+    });
 }
 
 #[test]

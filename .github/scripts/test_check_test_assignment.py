@@ -105,6 +105,18 @@ class TestAssignment(unittest.TestCase):
         self.assertEqual(self.problems(), [
             'gated::crash_case needs feature fault-injection; no CI suite runs gated with it'])
 
+    def test_default_feature_runs_wherever_its_target_runs(self):
+        gated = '#[cfg(feature = "post-quantum")]\n#[test]\nfn hybrid_case() {}\n'
+        self.write('crates/vera-node/tests', 'embedded', gated)
+        workflow = WORKFLOW + '          for file in crates/vera-node/tests/embedded_*.rs; do\n'
+        self.write('crates/vera-node/tests', 'embedded_hybrid', gated)
+        self.assertEqual(self.problems(workflow), [
+            'embedded::hybrid_case needs feature post-quantum; no CI suite runs embedded with it',
+            'embedded_hybrid::hybrid_case needs feature post-quantum; no CI suite runs embedded_hybrid with it'])
+        (self.root / 'crates/vera-node/Cargo.toml').write_text(
+            '[package]\nname = "vera-node"\n\n[features]\ndefault = ["post-quantum"]\npost-quantum = []\n')
+        self.assertEqual(self.problems(workflow), [])
+
     def test_feature_gated_helper_is_not_a_case(self):
         self.write('crates/vera-e2e/tests', 'gated', '#[cfg(feature = "fault-injection")]\nfn helper() {}\n')
         self.assertEqual(self.problems(), [])

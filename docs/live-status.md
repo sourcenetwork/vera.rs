@@ -6,6 +6,11 @@ workloads, discovers trust, or changes network configuration. Deployment, access
 control, TLS and approved public member labels are separate operator actions.
 Do not expose the local listener directly to a public network.
 
+This collector verifies BLS evidence. It cannot authenticate post-activation
+ML-DSA certificates. The progress age may increase when a healthy deployment
+pauses proposals. See [read readiness](readiness.md) before using the
+display for alerts.
+
 ## Run against an operator-selected network
 
 Build the finality verifier from the same checkout:

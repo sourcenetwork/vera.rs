@@ -9,7 +9,7 @@ use std::{
 };
 
 use commonware_cryptography::Signer as _;
-use commonware_p2p::{Receiver, Recipients, Sender};
+use commonware_p2p::{Receiver, Sender};
 use commonware_runtime::{Spawner as _, Supervisor as _};
 use tokio::sync::oneshot;
 use vera_domain::{PublicKey, TermCut};
@@ -63,8 +63,8 @@ pub(super) struct Reached {
 
 impl<S, R> Actor<S, R>
 where
-    S: Sender<PublicKey = PublicKey>,
-    R: Receiver<PublicKey = PublicKey>,
+    S: Sender<Name = PublicKey>,
+    R: Receiver<Name = PublicKey>,
 {
     /// Tell every device of the address book where this active device is
     /// reached.
@@ -117,11 +117,7 @@ where
             if !self.caught_up(&device.key) {
                 continue;
             }
-            let _ = self.sender.send(
-                Recipients::One(device.key.clone()),
-                announcement.encode(),
-                true,
-            );
+            announcement.send(&mut self.sender, &device.key);
             if self.connected.contains_key(&device.key) {
                 self.unreached.remove(&device.key);
                 continue;
@@ -257,11 +253,7 @@ where
             // A backup whose blocks a later term voids learns the term
             // from this device's status before it is turned away.
             History::Other => {
-                let _ = self.sender.send(
-                    Recipients::One(device.clone()),
-                    Message::Status(self.standing()).encode(),
-                    true,
-                );
+                Message::Status(self.standing()).send(&mut self.sender, device);
                 self.turn_away(device, None);
             }
             History::Extended => self.note_follower(device, status),
@@ -275,7 +267,11 @@ where
     /// above its cut.
     fn note_follower(&mut self, device: &PublicKey, status: &Status) {
         let follows = self.record.certificate.as_ref().is_none_or(|mine| {
-            status.certificate.as_ref() == Some(mine) || status.height > mine.change.cut.height
+            status
+                .certificate
+                .as_ref()
+                .is_some_and(|received| *received == mine.for_peer())
+                || status.height > mine.change().cut.height
         });
         if !follows || self.view.demoted.borrow().is_some() {
             return;
@@ -304,11 +300,11 @@ where
     /// this device from proposing.
     fn history_of(&mut self, status: &Status) -> History {
         let this = self.this_device().ok();
-        if let Some(certificate) = &status.certificate
-            && certificate.change.term > self.seen()
-            && Some(certificate.change.holder) != this
+        if let Some(authorization) = &status.certificate
+            && authorization.change().term > self.seen()
+            && Some(authorization.change().holder) != this
         {
-            let _ = self.learn(certificate.clone());
+            let _ = self.learn(authorization.clone());
             return History::Other;
         }
         if status.height > self.head().height {
@@ -358,10 +354,6 @@ where
                 tracing::info!(address = %announcement.address, "the active device announced where it is reached");
             }
         }
-        let _ = self.sender.send(
-            Recipients::One(peer),
-            Message::Status(self.standing()).encode(),
-            true,
-        );
+        Message::Status(self.standing()).send(&mut self.sender, &peer);
     }
 }

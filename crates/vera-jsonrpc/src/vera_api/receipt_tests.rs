@@ -7,6 +7,7 @@ fn refused_revision(submission: B256, refusal: &Refusal) -> Arc<BlockIndex> {
     let hash = B256::repeat_byte(2);
     index.insert_block(
         IndexedBlock {
+            term: 0,
             hash,
             number: 1,
             parent_hash: B256::ZERO,

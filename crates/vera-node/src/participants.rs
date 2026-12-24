@@ -5,7 +5,7 @@ use std::{num::NonZeroU64, sync::Arc};
 use alloy_primitives::{Address, keccak256};
 use commonware_codec::ReadExt as _;
 use commonware_consensus::{
-    marshal::Identifier,
+    simplex::marshal::Identifier,
     types::{Epoch, Height},
 };
 use commonware_cryptography::ed25519;

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use vera_client::{ACP_ADDRESS, BlsSigner};
 use vera_domain::TermCertificate;
 use vera_modules::acp::abi::IAcp;
-use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloKeys};
+use vera_node::{DeviceKey, EmbeddedConfig, EmbeddedNode};
 
 use super::{
     devices::{self, Paired},
@@ -40,9 +40,8 @@ pub(crate) struct Spec {
     pub(crate) timestamp: u64,
     pub(crate) listens: Vec<SocketAddr>,
     pub(crate) record: Vec<u8>,
-    pub(crate) validator: Vec<u8>,
-    pub(crate) share: Vec<u8>,
-    pub(crate) devices: Vec<Vec<u8>>,
+    pub(crate) seed: u64,
+    pub(crate) listed: usize,
     pub(crate) witness: PathBuf,
 }
 
@@ -56,9 +55,11 @@ pub(crate) struct Seen {
 }
 
 impl Spec {
-    /// A scenario of `count` devices of a deployment of short epochs.
+    /// A scenario of `count` devices of a home of short epochs, each listed
+    /// with its own voter key.
     pub(crate) fn new(scratch: &Path, count: usize, chain_id: u64, seed: u64) -> Self {
-        let dealt = short_epochs::deployment(chain_id, seed);
+        let listed = count.max(short_epochs::LISTED);
+        let dealt = short_epochs::deployment_listing(chain_id, seed, listed);
         let directories: Vec<PathBuf> = (0..count)
             .map(|index| {
                 let directory = scratch.join(format!("device-{index}"));
@@ -78,48 +79,41 @@ impl Spec {
                 .as_secs(),
             listens,
             record: dealt.record().to_vec(),
-            validator: dealt.keys().validator_key().to_vec(),
-            share: dealt.keys().share().to_vec(),
-            devices: (0..count)
-                .map(|_| DeviceKey::generate().unwrap().encode().to_vec())
-                .collect(),
+            seed,
+            listed,
             witness: scratch.join("witness"),
         }
     }
 
-    pub(crate) fn deployment(&self) -> SoloDeployment {
-        SoloDeployment::new(
-            self.record.clone(),
-            SoloKeys::decode(&self.validator, &self.share).unwrap(),
-        )
+    pub(crate) fn deployment(&self) -> short_epochs::Home {
+        short_epochs::Home::restore(self.record.clone(), self.seed, self.listed)
     }
 
     pub(crate) fn device_key(&self, index: usize) -> DeviceKey {
-        DeviceKey::decode(&self.devices[index]).unwrap()
+        self.deployment().device(index).clone()
     }
 
-    /// The first device as a deployment that keeps its keys in files.
-    pub(crate) fn in_files(&self) -> EmbeddedConfig {
+    /// The first device creating a home of its own in its directory.
+    pub(crate) fn created(&self) -> EmbeddedConfig {
         let mut config = support::config(&self.directories[0], self.chain_id);
         config.genesis.timestamp = self.timestamp;
         config.p2p_listen = self.listens[0];
         config
     }
 
-    /// The first device as the validator of the dealt deployment, which the host holds.
-    pub(crate) fn adopted(&self) -> EmbeddedConfig {
-        let mut config = short_epochs::settings(&self.directories[0], &self.deployment(), true);
+    /// The first device as the validator of the fixture's home, which it created.
+    pub(crate) fn creator(&self) -> EmbeddedConfig {
+        let mut config = short_epochs::settings(&self.directories[0], &self.deployment());
         config.p2p_listen = self.listens[0];
         config
     }
 
     /// Two devices that switch, as `devices::pair` lays them out.
     pub(crate) fn pair(&self) -> [Paired; 2] {
-        devices::devices_with(
+        devices::devices_at(
             [&self.directories[0], &self.directories[1]].map(PathBuf::as_path),
             &self.deployment(),
             FRESHNESS,
-            [self.device_key(0), self.device_key(1)],
             [self.listens[0], self.listens[1]],
         )
     }

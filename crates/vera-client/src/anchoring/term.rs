@@ -3,23 +3,23 @@
 
 use alloy_primitives::{B256, Bytes};
 use alloy_sol_types::SolCall as _;
-use vera_domain::{ConsensusPublicKey, ModuleId, TermCertificate};
+use vera_domain::{FinalityTrust, ModuleId, TermCertificate};
 use vera_modules::vera::anchors::{
     AnchorError, DeploymentRecord, Lineage, TermRecord, abi::IAnchor, deployment_key, term_key,
     term_of_key, term_prefix,
 };
 use vera_permission::{MAX_PAGE_RECORDS, PAGE_PROOF_BYTES, PrefixPageRequest, RECORD_PROOF_BYTES};
 
-use super::{AnchoringError, deployment_id};
+use super::{AnchoringError, DeploymentIdentity};
 use crate::{BlsSigner, ClientError, VeraClient, client::ANCHOR_ADDRESS};
 
-/// Encode the term change of the deployment whose consensus key is `key`.
+/// Encode the term change of `deployment`: its consensus key or identifier.
 pub fn encode_term_change(
-    key: &ConsensusPublicKey,
+    deployment: &impl DeploymentIdentity,
     certificate: &TermCertificate,
 ) -> Result<Bytes, ClientError> {
     Ok(IAnchor::changeTermCall {
-        deployment: deployment_id(key),
+        deployment: deployment.anchored_id(),
         certificate: serde_json::to_vec(certificate)?.into(),
     }
     .abi_encode()
@@ -27,8 +27,8 @@ pub fn encode_term_change(
 }
 
 impl VeraClient {
-    /// Submit `certificate`, a term of the deployment with consensus key
-    /// `key`, to this deployment. Returns the submission identifier;
+    /// Submit `certificate`, a term of `deployment` (its consensus key or
+    /// identifier), to this deployment. Returns the submission identifier;
     /// [`Self::await_anchor`] waits for its receipt.
     ///
     /// Once recorded, the deployment's anchors continue from the
@@ -37,13 +37,13 @@ impl VeraClient {
     pub async fn submit_term_change(
         &self,
         submitter: &BlsSigner,
-        key: &ConsensusPublicKey,
+        deployment: &impl DeploymentIdentity,
         certificate: &TermCertificate,
     ) -> Result<B256, ClientError> {
         self.submit_native(
             submitter,
             ANCHOR_ADDRESS,
-            encode_term_change(key, certificate)?,
+            encode_term_change(deployment, certificate)?,
         )
         .await
     }
@@ -62,7 +62,7 @@ impl VeraClient {
         from: u64,
         limit: u16,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<TermPage, ClientError> {
         let prefix = term_prefix(deployment);
         let request = PrefixPageRequest {
@@ -105,7 +105,7 @@ impl VeraClient {
         deployment: &B256,
         term: u64,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Vec<TermRecord>, ClientError> {
         let mut terms = Vec::new();
         let Some(mut from) = term.checked_add(1) else {
@@ -137,10 +137,10 @@ impl VeraClient {
         &self,
         deployment: &B256,
         minimum_height: u64,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> Result<Lineage, ClientError> {
         let registration = self
-            .read_current_record(
+            .read_current_record_with_trust(
                 ModuleId::Vera,
                 &deployment_key(deployment),
                 minimum_height,
@@ -162,7 +162,7 @@ impl VeraClient {
             certified => {
                 let key = term_key(deployment, certified);
                 let evidence = self
-                    .read_current_record(
+                    .read_current_record_with_trust(
                         ModuleId::Vera,
                         &key,
                         revision,

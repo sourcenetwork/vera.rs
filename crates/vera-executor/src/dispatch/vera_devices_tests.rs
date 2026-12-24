@@ -22,6 +22,7 @@ fn view(module: &mut VeraModule) -> DispatchReturn {
         },
         &IVera::getDevicesCall {}.abi_encode(),
         READ_GAS,
+        None,
     )
 }
 
@@ -90,6 +91,7 @@ fn an_unreadable_device_record_is_a_fault_of_the_node() {
         },
         &call.abi_encode(),
         500_000,
+        None,
     );
     assert!(matches!(result, Err(ModuleError::Fault(_))));
 }

@@ -17,6 +17,8 @@ pub struct NodeState {
     inner: Arc<NodeStateInner>,
 }
 
+use vera_permission::{TermEvidence, TermHistoryEntry};
+
 #[derive(Debug)]
 struct NodeStateInner {
     chain_id: u64,
@@ -34,7 +36,17 @@ struct NodeStateInner {
     permission_reads: Arc<tokio::sync::Semaphore>,
     light_lookups: Arc<tokio::sync::Semaphore>,
     proof_progress: tokio::sync::watch::Sender<()>,
-    term_certificate: RwLock<Option<vera_domain::TermCertificate>>,
+    term_certificate: RwLock<Option<PublishedTermCertificate>>,
+    history: RwLock<Vec<Arc<TermHistoryEntry>>>,
+    term_evidence: RwLock<Option<Arc<TermEvidence>>>,
+    transport: RwLock<Option<crate::TransportSource>>,
+}
+
+#[derive(Debug)]
+enum PublishedTermCertificate {
+    Classical(vera_domain::TermCertificate),
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<vera_permission::CertifiedHybridTerm>),
 }
 
 const PEERS_UNKNOWN: u64 = u64::MAX;
@@ -59,6 +71,30 @@ fn acquire(
 }
 
 impl NodeState {
+    /// Publish the evidence persisted with the accepted handoff.
+    pub fn set_term_evidence(&self, evidence: TermEvidence) {
+        *self.inner.term_evidence.write() = Some(Arc::new(evidence));
+    }
+
+    /// Replace the complete window at once so readers never see a partially installed chain.
+    pub fn set_term_history(&self, history: Vec<Arc<TermHistoryEntry>>) {
+        *self.inner.history.write() = history;
+    }
+
+    pub(crate) fn previous_term(&self, before: u64) -> Option<Arc<TermHistoryEntry>> {
+        self.inner
+            .history
+            .read()
+            .iter()
+            .rev()
+            .find(|entry| entry.change().term < before)
+            .cloned()
+    }
+
+    pub(crate) fn term_evidence(&self) -> Option<Arc<TermEvidence>> {
+        self.inner.term_evidence.read().clone()
+    }
+
     /// Create node state with the startup configuration, not a live membership roster.
     #[must_use]
     pub fn new(chain_id: u64, validator_index: u32, validator_count: u32) -> Self {
@@ -80,6 +116,9 @@ impl NodeState {
                 light_lookups: Arc::new(tokio::sync::Semaphore::new(8)),
                 proof_progress: tokio::sync::watch::channel(()).0,
                 term_certificate: RwLock::new(None),
+                term_evidence: RwLock::new(None),
+                history: RwLock::default(),
+                transport: RwLock::new(None),
             }),
         }
     }
@@ -188,16 +227,49 @@ impl NodeState {
         (count != PEERS_UNKNOWN).then_some(count)
     }
 
-    /// Publish the certificate of the newest term this node holds.
-    pub fn set_term_certificate(&self, certificate: vera_domain::TermCertificate) {
-        *self.inner.term_certificate.write() = Some(certificate);
+    /// Report the transport suites of the node's peers from `source`.
+    pub fn set_transport_source(&self, source: crate::TransportSource) {
+        *self.inner.transport.write() = Some(source);
     }
 
-    /// The certificate of the newest term this node holds, or `None` in a
-    /// deployment whose active device never changed.
+    /// Publish an accepted classical certificate in the shared term view.
+    pub fn set_term_certificate(&self, certificate: vera_domain::TermCertificate) {
+        self.replace_term_certificate(Some(certificate));
+    }
+
+    /// Replace the shared accepted term with a classical certificate or clear it.
+    pub fn replace_term_certificate(&self, certificate: Option<vera_domain::TermCertificate>) {
+        *self.inner.term_certificate.write() = certificate.map(PublishedTermCertificate::Classical);
+    }
+
+    /// The classical certificate when the newest accepted term is classical.
     #[must_use]
     pub fn term_certificate(&self) -> Option<vera_domain::TermCertificate> {
-        self.inner.term_certificate.read().clone()
+        match self.inner.term_certificate.read().as_ref()? {
+            PublishedTermCertificate::Classical(certificate) => Some(certificate.clone()),
+            #[cfg(feature = "post-quantum")]
+            PublishedTermCertificate::Hybrid(_) => None,
+        }
+    }
+
+    /// Publish an accepted hybrid certificate and its cut evidence together.
+    #[cfg(feature = "post-quantum")]
+    pub fn replace_hybrid_term_certificate(
+        &self,
+        certificate: vera_permission::CertifiedHybridTerm,
+    ) {
+        *self.inner.term_certificate.write() =
+            Some(PublishedTermCertificate::Hybrid(Box::new(certificate)));
+    }
+
+    /// The hybrid certificate and evidence when the newest accepted term is hybrid.
+    #[cfg(feature = "post-quantum")]
+    #[must_use]
+    pub fn hybrid_term_certificate(&self) -> Option<vera_permission::CertifiedHybridTerm> {
+        match self.inner.term_certificate.read().as_ref()? {
+            PublishedTermCertificate::Classical(_) => None,
+            PublishedTermCertificate::Hybrid(certificate) => Some(certificate.as_ref().clone()),
+        }
     }
 
     /// Get current node status.
@@ -223,6 +295,12 @@ impl NodeState {
             backfilling: self.inner.backfilling.load(Ordering::Relaxed),
             snapshot_revision: (snapshot_revision > 0).then_some(snapshot_revision),
             history_floor: (history_floor > 0).then_some(history_floor),
+            transport: self
+                .inner
+                .transport
+                .read()
+                .as_ref()
+                .and_then(crate::TransportSource::read),
         }
     }
 }
@@ -269,6 +347,10 @@ pub struct NodeStatus {
     /// serves, or null before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_floor: Option<u64>,
+    /// The suite each peer of the newest tracked set is registered under,
+    /// or absent before the node tracks a set with peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<crate::TransportStatus>,
 }
 
 #[cfg(test)]
@@ -284,6 +366,43 @@ mod tests {
             assert_eq!(state.peer_count(), Some(observed));
             assert_eq!(state.status().peer_count, Some(observed));
         }
+    }
+
+    #[test]
+    fn the_transport_status_is_read_when_the_status_is_served() {
+        use crate::{PeerRole, PeerTransport, TransportSource, TransportStatus, TransportSuite};
+        let state = NodeState::new(1, 0, 4);
+        assert!(state.status().transport.is_none());
+        let reported = TransportStatus {
+            epoch: 3,
+            hybrid_signer: false,
+            peers: vec![
+                PeerTransport {
+                    peer: "ab".into(),
+                    role: PeerRole::Validator,
+                    suite: Some(TransportSuite::Classical),
+                    connected: None,
+                    cut_off_at: None,
+                },
+                PeerTransport {
+                    peer: "cd".into(),
+                    role: PeerRole::Device,
+                    suite: None,
+                    connected: Some(TransportSuite::Classical),
+                    cut_off_at: Some(4),
+                },
+            ],
+        };
+        let source = reported.clone();
+        state.set_transport_source(TransportSource::new(move || Some(source.clone())));
+        let json = serde_json::to_value(state.status()).unwrap();
+        assert_eq!(json["transport"]["peers"][0]["suite"], "classical");
+        assert!(json["transport"]["peers"][0].get("connected").is_none());
+        assert!(json["transport"]["peers"][0].get("cutOffAt").is_none());
+        assert_eq!(json["transport"]["peers"][1]["cutOffAt"], 4);
+        let cut: Vec<_> = reported.cut_off().map(|peer| peer.peer.as_str()).collect();
+        assert_eq!(cut, ["cd"]);
+        assert_eq!(state.status().transport, Some(reported));
     }
 
     #[test]

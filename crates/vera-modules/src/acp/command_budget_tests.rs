@@ -305,3 +305,87 @@ fn a_command_without_supplied_metadata_writes_its_record_once() {
         plain.consumed() + input.consumed()
     );
 }
+
+#[test]
+fn cleanup_only_removes_the_callers_original_grant() {
+    let (mut module, policy) = fixture();
+    let actor = did("manager");
+    let PolicyCmd::SetRelationship(relationship) = grant() else {
+        unreachable!()
+    };
+    let add = |module: &mut AcpModule, id: u8| {
+        module
+            .direct_policy_cmd(
+                &actor,
+                &policy,
+                PolicyCmd::SetRelationshipWithOperation {
+                    relationship: relationship.clone(),
+                    operation: [id; 32],
+                },
+            )
+            .unwrap()
+    };
+    let cleanup = |module: &mut AcpModule, caller: &Did, id: u8| {
+        module.direct_policy_cmd(
+            caller,
+            &policy,
+            PolicyCmd::DeleteRelationshipIfOwned {
+                relationship: relationship.clone(),
+                operation: [id; 32],
+            },
+        )
+    };
+    add(&mut module, 1);
+    assert!(matches!(
+        add(&mut module, 2),
+        PolicyCmdResult::SetRelationship {
+            record_existed: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        cleanup(&mut module, &actor, 0),
+        Err(AcpError::InvalidAccessRequest { .. })
+    ));
+    assert!(matches!(
+        cleanup(&mut module, &did("stranger"), 1),
+        Err(AcpError::Unauthorized { .. })
+    ));
+    assert!(matches!(
+        cleanup(&mut module, &did("backup"), 1).unwrap(),
+        PolicyCmdResult::DeleteRelationship {
+            record_found: false
+        }
+    ));
+    let original = module
+        .get_relationship(&policy, &relationship)
+        .unwrap()
+        .expect("another manager must not remove the original grant");
+    assert_eq!(original.metadata.owner_did, actor.as_str());
+    assert_eq!(original.supplied_metadata.grant_operation(), Some([1; 32]));
+    for (id, expected) in [(2, false), (1, true), (1, false)] {
+        assert!(
+            matches!(cleanup(&mut module, &actor, id).unwrap(), PolicyCmdResult::DeleteRelationship { record_found } if record_found == expected)
+        );
+    }
+    add(&mut module, 3);
+    module.direct_policy_cmd(&actor, &policy, grant()).unwrap();
+    assert!(matches!(
+        cleanup(&mut module, &actor, 3).unwrap(),
+        PolicyCmdResult::DeleteRelationship {
+            record_found: false
+        }
+    ));
+    assert!(matches!(
+        cleanup(&mut module, &actor, 1).unwrap(),
+        PolicyCmdResult::DeleteRelationship {
+            record_found: false
+        }
+    ));
+    assert!(
+        module
+            .get_relationship(&policy, &relationship)
+            .unwrap()
+            .is_some()
+    );
+}

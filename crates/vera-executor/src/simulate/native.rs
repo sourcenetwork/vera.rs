@@ -112,11 +112,19 @@ pub fn simulate_native_call(
         modules.bulletin.clone(),
         modules.vera.clone(),
     );
+    let solo = crate::executor::solo_context(
+        &vera,
+        context.genesis_id,
+        context.epoch_length,
+        context.block_number,
+        context.holder_term,
+    )?;
     let dispatch = dispatch_native_call(
         &NativeCall {
             target: request.target,
             calldata: &request.calldata,
             limits: context.limits,
+            solo: solo.as_ref(),
             gas_limit: NATIVE_TX_GAS_LIMIT,
         },
         &context.block(),

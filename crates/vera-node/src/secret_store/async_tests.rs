@@ -108,7 +108,11 @@ async fn asynchronous_material_updates_and_pruning_survive_reopening() {
     let dealer = ed25519::PrivateKey::from_seed(7).public_key();
     let share = Share::new(Participant::new(1), Private::new(Scalar::from(1u64)));
     let expected_share = share.encode();
-    let expected_dealing = DealerPrivMsg::new(Scalar::from(1u64)).encode();
+    let first_dealing = Scalar::from(1u64);
+    let second_dealing = Scalar::from(2u64);
+    let commitment = test_commitment(&first_dealing);
+    let second_commitment = test_commitment(&second_dealing);
+    let expected_dealing = DealerPrivMsg::new(first_dealing.clone()).encode();
     for epoch in [Epoch::new(1), Epoch::new(2)] {
         store.put_share(epoch, share.clone()).await;
         store.put_seed(epoch, seed(7)).await;
@@ -116,11 +120,32 @@ async fn asynchronous_material_updates_and_pruning_survive_reopening() {
             .put_dealing(
                 epoch,
                 dealer.clone(),
-                DealerPrivMsg::new(Scalar::from(1u64)),
+                &commitment,
+                DealerPrivMsg::new(first_dealing.clone()),
             )
             .await;
     }
+    store
+        .put_dealing(
+            Epoch::new(2),
+            dealer.clone(),
+            &second_commitment,
+            DealerPrivMsg::new(second_dealing.clone()),
+        )
+        .await;
     let mut reopened = FileSecretStore::load(&path).unwrap();
+    assert!(
+        reopened
+            .get_dealing(Epoch::new(1), &dealer, &second_commitment)
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        reopened
+            .get_dealing(Epoch::new(2), &dealer, &second_commitment)
+            .await,
+        Some(DealerPrivMsg::new(second_dealing))
+    );
     for epoch in [Epoch::new(1), Epoch::new(2)] {
         assert_eq!(
             reopened.get_share(epoch).await.unwrap().encode(),
@@ -128,7 +153,11 @@ async fn asynchronous_material_updates_and_pruning_survive_reopening() {
         );
         assert_eq!(reopened.get_seed(epoch).await, Some(seed(7)));
         assert_eq!(
-            reopened.get_dealing(epoch, &dealer).await.unwrap().encode(),
+            reopened
+                .get_dealing(epoch, &dealer, &commitment)
+                .await
+                .unwrap()
+                .encode(),
             expected_dealing
         );
     }
@@ -136,7 +165,12 @@ async fn asynchronous_material_updates_and_pruning_survive_reopening() {
     let mut reopened = FileSecretStore::load(&path).unwrap();
     assert!(reopened.get_share(Epoch::new(1)).await.is_none());
     assert!(reopened.get_seed(Epoch::new(1)).await.is_none());
-    assert!(reopened.get_dealing(Epoch::new(1), &dealer).await.is_none());
+    assert!(
+        reopened
+            .get_dealing(Epoch::new(1), &dealer, &commitment)
+            .await
+            .is_none()
+    );
     assert_eq!(
         reopened.get_share(Epoch::new(2)).await.unwrap().encode(),
         expected_share
@@ -144,7 +178,7 @@ async fn asynchronous_material_updates_and_pruning_survive_reopening() {
     assert_eq!(reopened.get_seed(Epoch::new(2)).await, Some(seed(7)));
     assert_eq!(
         reopened
-            .get_dealing(Epoch::new(2), &dealer)
+            .get_dealing(Epoch::new(2), &dealer, &commitment)
             .await
             .unwrap()
             .encode(),

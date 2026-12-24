@@ -108,7 +108,12 @@ fn oversized_native_registration_rolls_back_and_allows_next_nonce(#[case] batch:
     let mut validator = MempoolValidator::new(ExecutionConfig::new(9001));
     for tx in [&failed, &healthy] {
         assert!(tx.len() < vera_domain::MAX_TX_BYTES);
-        let checked = MempoolValidator::pre_validate_native(9001, tx).unwrap();
+        let checked = MempoolValidator::pre_validate_native(
+            &vera_executor::ExecutionConfig::new(9001),
+            tx,
+            None,
+        )
+        .unwrap();
         validator.admit_native(&checked).unwrap();
     }
 

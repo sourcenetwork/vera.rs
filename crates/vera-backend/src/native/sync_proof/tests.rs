@@ -1,5 +1,5 @@
 use super::*;
-use commonware_codec::{DecodeExt as _, Encode as _};
+use commonware_codec::DecodeExt as _;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use commonware_storage::qmdb::sync::{Request, Source as _};
 use commonware_utils::NZU16;
@@ -90,7 +90,7 @@ fn proofs_bind_all_namespaces_and_commit_ranges_after_pruning() {
                 changed.0[i].proof.leaves = changed.0[i].proof.leaves.saturating_add(1);
                 assert!(changed.verify(expected).is_err());
                 let mut changed = proof.clone();
-                let Operation::CommitFloor(_, floor) = &mut changed.0[i].commit.0 else {
+                let Operation::Commit(_, floor) = &mut changed.0[i].commit.0 else {
                     panic!("missing commit")
                 };
                 *floor = floor.saturating_add(1);
@@ -107,7 +107,7 @@ fn proofs_bind_all_namespaces_and_commit_ranges_after_pruning() {
                 vec![Digest::from([0; 32]); MAX_PROOF_DIGESTS_PER_ELEMENT + 1];
             assert!(SyncProof::decode(changed.encode()).is_err());
             let mut changed = proof;
-            changed.0[0].commit.0 = Operation::CommitFloor(
+            changed.0[0].commit.0 = Operation::Commit(
                 Some(Bytes::from(vec![0; MAX_VALUE_BYTES + 1])),
                 Location::new(0),
             );

@@ -134,6 +134,13 @@ impl FinalityTrust for Established<'_> {
         }
         Ok(block)
     }
+
+    fn finalized_block_signed(
+        &self,
+        light: &LightBlock,
+    ) -> Result<(Block, Option<vera_domain::HomeSigner>), LightBlockError> {
+        self.finalized_block(light).map(|block| (block, None))
+    }
 }
 
 #[cfg(test)]

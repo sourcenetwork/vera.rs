@@ -3,7 +3,7 @@
 //! Every device of a deployment holds its consensus key, so the blocks of a
 //! device that was replaced verify like those of the device that replaced it.
 //! A term certificate, approved under the deployment's operator policy or by
-//! two of its listed devices, says
+//! a majority of its listed devices, says
 //! which device proposes from a term on and names the last block of the term
 //! before as its cut. A client accepts a revision of a term above 0 only under
 //! that certificate, and drops a revision it accepted that the term voided.
@@ -11,8 +11,9 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
-use vera_domain::TermCertificate;
+use vera_domain::{TermCertificate, TermChange};
 
+use crate::clock::Clock;
 use crate::freshness::{FreshnessPolicy, ObservedState};
 use crate::{ProofClient, SyncState};
 
@@ -29,38 +30,98 @@ pub struct Voided {
     pub term: u64,
 }
 
+/// A term established under independently anchored finality.
+#[derive(Clone)]
+pub(crate) enum CertifiedTerm {
+    Classical(Arc<TermCertificate>),
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Arc<vera_domain::HybridTermCertificate>),
+}
+
+impl CertifiedTerm {
+    pub(crate) fn change(&self) -> TermChange {
+        match self {
+            Self::Classical(certificate) => certificate.change,
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(certificate) => certificate.change,
+        }
+    }
+
+    pub(crate) fn classical(&self) -> Option<Arc<TermCertificate>> {
+        match self {
+            Self::Classical(certificate) => Some(certificate.clone()),
+            #[cfg(feature = "post-quantum")]
+            Self::Hybrid(_) => None,
+        }
+    }
+}
+
+impl From<TermCertificate> for CertifiedTerm {
+    fn from(certificate: TermCertificate) -> Self {
+        Self::Classical(Arc::new(certificate))
+    }
+}
+
 /// What header sync and verified responses have established so far.
 #[derive(Default)]
 pub(crate) struct Tracked {
     pub head: Option<ObservedState>,
     /// Certificate of the newest term this client verified.
-    pub certificate: Option<Arc<TermCertificate>>,
+    pub certificate: Option<CertifiedTerm>,
     pub voided: Option<Voided>,
+    #[cfg(feature = "post-quantum")]
+    hybrid_term: Option<u64>,
 }
 
 impl Tracked {
     pub(crate) fn certified_term(&self) -> u64 {
         self.certificate
             .as_ref()
-            .map_or(0, |certificate| certificate.change.term)
+            .map_or(0, |certificate| certificate.change().term)
+    }
+
+    pub(crate) fn check_change(&self, certificate: &CertifiedTerm) -> eyre::Result<()> {
+        let change = certificate.change();
+        if let Some(held) = &self.certificate {
+            eyre::ensure!(
+                change.term >= held.change().term
+                    && change.cut.is_at_or_after(&held.change().cut)
+                    && (change.term != held.change().term || change == held.change()),
+                "term cut regresses the held term"
+            );
+        }
+        #[cfg(feature = "post-quantum")]
+        if let (Some(held), CertifiedTerm::Classical(classical)) = (self.hybrid_term, certificate) {
+            classical.check_after_hybrid(held)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record(&mut self, certificate: CertifiedTerm) {
+        #[cfg(feature = "post-quantum")]
+        if let CertifiedTerm::Hybrid(proof) = &certificate {
+            self.hybrid_term.get_or_insert(proof.change.term);
+        }
+        if certificate.change().term > self.certified_term() {
+            self.certificate = Some(certificate);
+        }
     }
 
     /// Whether `revision` may become the head under the certificate held.
-    fn admit(&self, revision: &SyncState) -> eyre::Result<()> {
+    pub(crate) fn admit(&self, revision: &SyncState) -> eyre::Result<()> {
         eyre::ensure!(
             revision.term <= self.certified_term(),
             "finalized revision's term has no verified certificate"
         );
-        let Some(certificate) = &self.certificate else {
+        let Some(change) = self.certificate.as_ref().map(CertifiedTerm::change) else {
             return Ok(());
         };
         eyre::ensure!(
-            certificate.admits(revision.height, revision.term),
+            change.admits(revision.height, revision.term),
             "finalized revision above a term's cut carries an earlier term"
         );
         eyre::ensure!(
-            revision.term < certificate.change.term
-                || revision.height > certificate.change.cut.height,
+            revision.term < change.term || revision.height > change.cut.height,
             "finalized revision carries a term at or below that term's cut"
         );
         Ok(())
@@ -72,11 +133,20 @@ pub(crate) fn observe_revision(
     state: &RwLock<Tracked>,
     notify: &tokio::sync::Notify,
     freshness: FreshnessPolicy,
+    clock: &dyn Clock,
     revision: SyncState,
 ) -> eyre::Result<SyncState> {
-    let observed = ObservedState::new(revision)?;
-    observed.check(freshness)?;
+    let observed = ObservedState::new(revision, clock)?;
     let mut tracked = state.write();
+    // A read of the witnessed head can carry its original, old timestamp.
+    // Only the cached observation sets its deadline.
+    if let Some(previous) = &tracked.head
+        && previous.revision == observed.revision
+    {
+        previous.check(freshness, clock)?;
+        return Ok(previous.revision.clone());
+    }
+    observed.check(freshness, clock)?;
     if let Some(previous) = tracked.head.as_ref() {
         if observed.revision.height <= previous.revision.height {
             if observed.revision.height == previous.revision.height {
@@ -86,7 +156,7 @@ pub(crate) fn observe_revision(
                 );
             }
             // Repeated certificates cannot reset the monotonic age of a cached revision.
-            previous.check(freshness)?;
+            previous.check(freshness, clock)?;
             return Ok(previous.revision.clone());
         }
         eyre::ensure!(
@@ -117,49 +187,58 @@ pub(crate) async fn certify(
     if revision.term <= state.read().certified_term() {
         return Ok(());
     }
-    let certificate = client.verified_term(revision.term, revision.height).await?;
+    let (certificate, listed) = client.verify_term(revision.term, revision.height).await?;
+    let change = certificate.change();
     let head = state.read().head.as_ref().map(|head| head.revision.clone());
     let departed = match head {
-        Some(head) if head.height < certificate.change.cut.height => {
+        Some(head) if head.height < change.cut.height => {
             let held = client.verified_state(head.height).await.ok();
             held.is_none_or(|held| held.block_hash != head.block_hash)
                 .then_some(head)
         }
         _ => None,
     };
-    adopt(state, certificate, departed.as_ref());
+    client.hold_certified(certificate.clone(), listed)?;
+    adopt(state, certificate, departed.as_ref())?;
     Ok(())
 }
 
 /// Hold `certificate` unless one of its term or a later one is held.
 /// `departed` is a head the caller found to differ from the node's block at its height.
-fn adopt(state: &RwLock<Tracked>, certificate: TermCertificate, departed: Option<&SyncState>) {
+fn adopt(
+    state: &RwLock<Tracked>,
+    certificate: CertifiedTerm,
+    departed: Option<&SyncState>,
+) -> eyre::Result<()> {
+    let change = certificate.change();
     let mut tracked = state.write();
-    if tracked.certified_term() >= certificate.change.term {
-        return;
+    if tracked.certified_term() >= change.term {
+        return Ok(());
     }
+    tracked.check_change(&certificate)?;
     let void = tracked.head.as_ref().is_some_and(|head| {
-        !certificate.keeps(head.revision.height, &head.revision.block_hash)
+        !change.keeps(head.revision.height, &head.revision.block_hash)
             || departed == Some(&head.revision)
     });
     if void {
         tracked.voided = tracked.head.take().map(|head| Voided {
             revision: head.revision,
-            term: certificate.change.term,
+            term: change.term,
         });
         tracing::warn!(
-            term = certificate.change.term,
-            cut = certificate.change.cut.height,
+            term = change.term,
+            cut = change.cut.height,
             "accepted revision voided by a later term"
         );
     }
-    tracked.certificate = Some(Arc::new(certificate));
+    tracked.record(certificate);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use alloy_primitives::B256;
-    use vera_domain::{TermChange, TermCut};
+    use vera_domain::TermCut;
 
     use super::*;
 
@@ -199,6 +278,7 @@ mod tests {
             state,
             &tokio::sync::Notify::new(),
             FreshnessPolicy::default(),
+            &crate::SystemClock::default(),
             revision,
         )
     }
@@ -214,7 +294,7 @@ mod tests {
         observe(&state, revision(19, 0, 19)).unwrap();
         assert!(observe(&state, revision(21, 1, 21)).is_err());
 
-        adopt(&state, certificate(1), None);
+        adopt(&state, certificate(1).into(), None).unwrap();
         assert!(observe(&state, revision(21, 2, 21)).is_err());
         observe(&state, revision(21, 1, 21)).unwrap();
         assert_eq!(state.read().voided, None);
@@ -226,7 +306,7 @@ mod tests {
         let replaced = revision(23, 0, 23);
         observe(&state, replaced.clone()).unwrap();
 
-        adopt(&state, certificate(1), None);
+        adopt(&state, certificate(1).into(), None).unwrap();
         assert!(state.read().head.is_none());
         assert_eq!(
             state.read().voided,
@@ -250,14 +330,14 @@ mod tests {
         for kept in [revision(CUT, 0, 20), revision(CUT - 1, 0, 19)] {
             let state = RwLock::new(Tracked::default());
             observe(&state, kept.clone()).unwrap();
-            adopt(&state, certificate(1), None);
+            adopt(&state, certificate(1).into(), None).unwrap();
             assert_eq!(state.read().head.as_ref().unwrap().revision, kept);
             assert_eq!(state.read().voided, None);
         }
 
         let state = RwLock::new(Tracked::default());
         observe(&state, revision(CUT, 0, 99)).unwrap();
-        adopt(&state, certificate(1), None);
+        adopt(&state, certificate(1).into(), None).unwrap();
         assert!(state.read().head.is_none(), "another block at the cut");
     }
 
@@ -266,15 +346,75 @@ mod tests {
         let state = RwLock::new(Tracked::default());
         let departed = revision(CUT - 2, 0, 18);
         observe(&state, departed.clone()).unwrap();
-        adopt(&state, certificate(1), Some(&departed));
+        adopt(&state, certificate(1).into(), Some(&departed)).unwrap();
         assert!(state.read().head.is_none());
         assert_eq!(state.read().voided.as_ref().unwrap().revision, departed);
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn a_verified_hybrid_change_voids_the_old_head_and_admits_the_successor() {
+        let state = RwLock::new(Tracked::default());
+        let old = revision(CUT + 1, 0, 21);
+        observe(&state, old.clone()).unwrap();
+
+        let change = certificate(1).change;
+        adopt(
+            &state,
+            CertifiedTerm::Hybrid(Arc::new(vera_domain::HybridTermCertificate {
+                change,
+                devices: Vec::new(),
+            })),
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.read().certified_term(), change.term);
+        assert!(
+            state
+                .read()
+                .certificate
+                .as_ref()
+                .unwrap()
+                .classical()
+                .is_none()
+        );
+        assert_eq!(state.read().voided.as_ref().unwrap().revision, old);
+        assert!(observe(&state, revision(CUT + 1, 0, 21)).is_err());
+        assert!(observe(&state, revision(CUT, 1, 20)).is_err());
+        observe(&state, revision(CUT + 1, 1, 23)).unwrap();
+
+        let mut by_devices = certificate(2);
+        by_devices.devices = vec![vera_domain::DeviceApproval {
+            device: B256::repeat_byte(8),
+            signature: alloy_primitives::FixedBytes::repeat_byte(1),
+        }];
+        let error = adopt(&state, by_devices.into(), None).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<vera_domain::TermError>(),
+            Some(&vera_domain::TermError::AfterHybridTerm { term: 1 })
+        );
+        assert_eq!(state.read().certified_term(), 1);
+        assert_eq!(state.read().head.as_ref().unwrap().revision.term, 1);
+
+        // The operators' certificate settles the role after a hybrid term.
+        adopt(&state, certificate(2).into(), None).unwrap();
+        assert_eq!(state.read().certified_term(), 2);
+        let mut by_devices = certificate(3);
+        by_devices.devices = vec![vera_domain::DeviceApproval {
+            device: B256::repeat_byte(8),
+            signature: alloy_primitives::FixedBytes::repeat_byte(1),
+        }];
+        let error = adopt(&state, by_devices.into(), None).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<vera_domain::TermError>(),
+            Some(&vera_domain::TermError::AfterHybridTerm { term: 1 })
+        );
     }
 
     #[test]
     fn a_block_of_a_term_lies_above_its_cut_and_an_older_certificate_changes_nothing() {
         let state = RwLock::new(Tracked::default());
-        adopt(&state, certificate(2), None);
+        adopt(&state, certificate(2).into(), None).unwrap();
         let error = observe(&state, revision(CUT, 2, 20)).unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -282,7 +422,7 @@ mod tests {
         );
         observe(&state, revision(CUT, 1, 20)).unwrap();
 
-        adopt(&state, certificate(1), None);
+        adopt(&state, certificate(1).into(), None).unwrap();
         assert_eq!(state.read().certified_term(), 2);
         assert!(state.read().head.is_some());
     }

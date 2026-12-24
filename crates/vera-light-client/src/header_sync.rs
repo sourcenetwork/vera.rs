@@ -4,21 +4,26 @@
 //! latest finalized revision after checking its certificate against a configured key.
 
 use alloy_primitives::B256;
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use parking_lot::RwLock;
-use std::sync::Arc;
-use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use std::{sync::Arc, time::Duration};
 use tracing::{debug, warn};
 
 use vera_domain::TermCertificate;
 
 use crate::{
     FreshnessPolicy,
+    clock::{self, Clock, SystemClock},
+    platform::{self, Task},
     proof_client::ProofClient,
     term::{self, Tracked, Voided, observe_revision},
-    transport::{AcpTransport, HeaderStream, HttpWsTransport, TransportError},
+    transport::{AcpTransport, DefaultTransport, TransportError},
     types::GossipHeader,
 };
+
+/// How long header synchronization waits before subscribing again after its
+/// stream ended or failed.
+pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
 /// Maximum frame and assembled-message bytes accepted from the header stream.
 pub const HEADER_MESSAGE_BYTES: usize = 64 << 10;
@@ -42,13 +47,16 @@ pub struct SyncState {
 ///
 /// Spawns a background task that subscribes to `vera_subscribeHeaders`,
 /// authenticates the requested light blocks, and updates the latest finalized
-/// `(height, module_state_root)`.
+/// `(height, module_state_root)`. Natively the task runs on the current Tokio
+/// runtime; in WebAssembly it runs on the JavaScript event loop. Dropping the
+/// chain stops it.
 pub struct HeaderChain {
     state: Arc<RwLock<Tracked>>,
     proof_client: ProofClient,
     freshness: FreshnessPolicy,
+    clock: Arc<dyn Clock>,
     notify: Arc<tokio::sync::Notify>,
-    _handle: tokio::task::JoinHandle<()>,
+    _task: Task,
 }
 
 impl std::fmt::Debug for HeaderChain {
@@ -58,6 +66,21 @@ impl std::fmt::Debug for HeaderChain {
             .finish_non_exhaustive()
     }
 }
+
+/// A header chain could not start with the supplied local settings.
+#[derive(Debug, thiserror::Error)]
+pub enum HeaderStartError {
+    /// Revision freshness requires a positive maximum age.
+    #[error("maximum revision age must be positive")]
+    ZeroMaxAge,
+    /// Header synchronization needs a Tokio runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("header synchronization requires a Tokio runtime")]
+    MissingRuntime(#[from] tokio::runtime::TryCurrentError),
+}
+
+#[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
+mod witness;
 
 impl HeaderChain {
     /// Connect to a Vera node's WebSocket endpoint and start syncing headers.
@@ -72,7 +95,7 @@ impl HeaderChain {
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
         Self::start(
-            Arc::new(HttpWsTransport::headers_only(ws_url)),
+            Arc::new(DefaultTransport::headers_only(ws_url)),
             proof_client,
             freshness,
         )
@@ -84,18 +107,45 @@ impl HeaderChain {
         proof_client: ProofClient,
         freshness: FreshnessPolicy,
     ) -> eyre::Result<Self> {
-        eyre::ensure!(
-            !freshness.max_age.is_zero(),
-            "maximum revision age must be positive"
-        );
+        Ok(Self::start_checked(
+            transport,
+            proof_client,
+            freshness,
+            Arc::new(SystemClock::default()),
+        )?)
+    }
+
+    /// Follow the headers `transport` delivers, reading time from `clock`.
+    ///
+    /// Revision freshness, waits and the delay before resubscribing use `clock`;
+    /// the transport's own deadlines use the platform's timers.
+    pub fn start_with_clock(
+        transport: Arc<dyn AcpTransport>,
+        proof_client: ProofClient,
+        freshness: FreshnessPolicy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, HeaderStartError> {
+        Self::start_checked(transport, proof_client, freshness, clock)
+    }
+
+    pub(crate) fn start_checked(
+        transport: Arc<dyn AcpTransport>,
+        proof_client: ProofClient,
+        freshness: FreshnessPolicy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, HeaderStartError> {
+        if freshness.max_age.is_zero() {
+            return Err(HeaderStartError::ZeroMaxAge);
+        }
         let state = Arc::new(RwLock::new(Tracked::default()));
         let notify = Arc::new(tokio::sync::Notify::new());
 
         let state_clone = state.clone();
         let notify_clone = notify.clone();
         let header_client = proof_client.clone();
+        let header_clock = clock.clone();
 
-        let handle = tokio::spawn(async move {
+        let follow = async move {
             loop {
                 if let Err(e) = run_header_loop(
                     transport.as_ref(),
@@ -103,21 +153,27 @@ impl HeaderChain {
                     &state_clone,
                     &notify_clone,
                     freshness,
+                    header_clock.as_ref(),
                 )
                 .await
                 {
                     warn!("header sync disconnected: {e}");
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                header_clock.sleep(RESUBSCRIBE_DELAY).await;
             }
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = platform::spawn(follow)?;
+        #[cfg(target_arch = "wasm32")]
+        let task = platform::spawn(follow);
 
         Ok(Self {
             state,
             proof_client,
             freshness,
+            clock,
             notify,
-            _handle: handle,
+            _task: task,
         })
     }
 
@@ -126,10 +182,23 @@ impl HeaderChain {
         self.state.read().head.as_ref().map(|s| s.revision.clone())
     }
 
-    /// Certificate of the newest term this client verified, or `None` while
-    /// every accepted revision is in term 0.
+    /// Classical certificate of the newest term, when that term has one.
+    /// Use [Self::certified_term_change] to include hybrid terms.
     pub fn term_certificate(&self) -> Option<Arc<TermCertificate>> {
-        self.state.read().certificate.clone()
+        self.state
+            .read()
+            .certificate
+            .as_ref()
+            .and_then(term::CertifiedTerm::classical)
+    }
+
+    /// The newest verified term change, whether classical or hybrid.
+    pub fn certified_term_change(&self) -> Option<vera_domain::TermChange> {
+        self.state
+            .read()
+            .certificate
+            .as_ref()
+            .map(term::CertifiedTerm::change)
     }
 
     /// The last accepted revision that a later term voided, if any.
@@ -147,7 +216,8 @@ impl HeaderChain {
             .head
             .as_ref()
             .ok_or_else(|| eyre::eyre!("no verified finalized state available"))?;
-        state.check(self.freshness)?;
+        state.check(self.freshness, self.clock.as_ref())?;
+        self.proof_client.admit_revision(&state.revision)?;
         Ok(state.revision.clone())
     }
 
@@ -158,7 +228,14 @@ impl HeaderChain {
     pub(crate) async fn accept_response(&self, revision: SyncState) -> eyre::Result<SyncState> {
         let root = revision.module_state_root;
         term::certify(&self.proof_client, &self.state, &revision).await?;
-        let current = observe_revision(&self.state, &self.notify, self.freshness, revision)?;
+        self.proof_client.admit_revision(&revision)?;
+        let current = observe_revision(
+            &self.state,
+            &self.notify,
+            self.freshness,
+            self.clock.as_ref(),
+            revision,
+        )?;
         eyre::ensure!(
             current.module_state_root == root,
             "ACP state changed during verification; retry the request"
@@ -190,25 +267,14 @@ impl HeaderChain {
         target: u64,
         timeout: std::time::Duration,
     ) -> eyre::Result<SyncState> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Ok(state) = self.fresh_state()
-                && state.height >= target
-            {
-                return Ok(state);
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(eyre::eyre!(
+        self.wait_until(timeout, |state| state.height >= target)
+            .await
+            .ok_or_else(|| {
+                eyre::eyre!(
                     "timeout waiting for height {target} (current: {})",
                     self.latest_height()
-                ));
-            }
-            tokio::time::timeout(remaining, notified).await.ok();
-        }
+                )
+            })
     }
 
     /// Wait until the module state root changes from `previous`.
@@ -217,28 +283,33 @@ impl HeaderChain {
         previous: B256,
         timeout: std::time::Duration,
     ) -> eyre::Result<SyncState> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        self.wait_until(timeout, |state| state.module_state_root != previous)
+            .await
+            .ok_or_else(|| eyre::eyre!("timeout waiting for module_state_root change"))
+    }
+
+    /// The first fresh state that satisfies `done` within `timeout` on this chain's clock.
+    async fn wait_until(
+        &self,
+        timeout: Duration,
+        done: impl Fn(&SyncState) -> bool,
+    ) -> Option<SyncState> {
+        let deadline = self.clock.monotonic().saturating_add(timeout);
         loop {
             let notified = self.notify.notified();
-            tokio::pin!(notified);
+            futures::pin_mut!(notified);
             notified.as_mut().enable();
             if let Ok(state) = self.fresh_state()
-                && state.module_state_root != previous
+                && done(&state)
             {
-                return Ok(state);
+                return Some(state);
             }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let remaining = deadline.saturating_sub(self.clock.monotonic());
             if remaining.is_zero() {
-                return Err(eyre::eyre!("timeout waiting for module_state_root change"));
+                return None;
             }
-            tokio::time::timeout(remaining, notified).await.ok();
+            clock::timeout(self.clock.as_ref(), remaining, notified).await;
         }
-    }
-}
-
-impl Drop for HeaderChain {
-    fn drop(&mut self) {
-        self._handle.abort();
     }
 }
 
@@ -248,6 +319,7 @@ async fn run_header_loop(
     state: &RwLock<Tracked>,
     notify: &tokio::sync::Notify,
     freshness: FreshnessPolicy,
+    clock: &dyn Clock,
 ) -> eyre::Result<()> {
     let mut headers = transport.subscribe_headers().await?;
     while let Some(header) = headers.next().await {
@@ -265,9 +337,10 @@ async fn run_header_loop(
             continue;
         }
         let accepted = async {
-            let verified = authenticate_header(proof_client, &header).await?;
+            let (verified, _) = authenticate_header(proof_client, &header).await?;
             term::certify(proof_client, state, &verified).await?;
-            observe_revision(state, notify, freshness, verified)
+            proof_client.admit_revision(&verified)?;
+            observe_revision(state, notify, freshness, clock, verified)
         };
         match accepted.await {
             Ok(verified) => {
@@ -281,31 +354,66 @@ async fn run_header_loop(
     Err(eyre::eyre!("header stream ended"))
 }
 
+/// The JSON-RPC request that opens a header subscription.
+pub(crate) fn subscribe_request() -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "vera_subscribeHeaders",
+        "params": [],
+        "id": 1,
+    })
+}
+
 /// Subscribe over a WebSocket and yield each `vera_header` notification.
-pub(crate) async fn websocket_headers(ws_url: &str) -> Result<HeaderStream, TransportError> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn websocket_headers(
+    ws_url: &str,
+    roots: Option<std::sync::Arc<rustls::RootCertStore>>,
+) -> Result<crate::transport::HeaderStream, TransportError> {
+    use futures::SinkExt as _;
+    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+    let request = ws_url
+        .into_client_request()
+        .map_err(|error| TransportError::context("connecting to Vera WebSocket", error))?;
+    let connector = if request.uri().scheme_str() == Some("wss") {
+        // Feature unification can enable multiple providers in embedding applications.
+        let builder = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(TransportError::other)?;
+        let tls = match roots {
+            Some(roots) => builder.with_root_certificates(roots),
+            None => builder
+                .with_platform_verifier()
+                .map_err(TransportError::other)?,
+        }
+        .with_no_client_auth();
+        Some(tokio_tungstenite::Connector::Rustls(tls.into()))
+    } else {
+        None
+    };
     let config = WebSocketConfig::default()
         .max_message_size(Some(HEADER_MESSAGE_BYTES))
         .max_frame_size(Some(HEADER_MESSAGE_BYTES))
         .max_write_buffer_size(256 << 10);
     let (mut ws, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio_tungstenite::connect_async_with_config(ws_url, Some(config), false),
+        crate::transport::TRANSPORT_DEADLINE,
+        tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, connector),
     )
     .await
     .map_err(|elapsed| TransportError::context("header WebSocket connection timeout", elapsed))?
     .map_err(|error| TransportError::context("connecting to Vera WebSocket", error))?;
 
-    let subscribe_msg = serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "vera_subscribeHeaders",
-        "params": [],
-        "id": 1,
-    });
-    ws.send(Message::Text(subscribe_msg.to_string().into()))
+    ws.send(Message::Text(subscribe_request().to_string().into()))
         .await
         .map_err(|error| TransportError::context("sending vera_subscribeHeaders", error))?;
 
-    let acknowledgement = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let acknowledgement = tokio::time::timeout(crate::transport::TRANSPORT_DEADLINE, async {
         loop {
             match ws.next().await {
                 Some(Ok(Message::Text(text))) => {
@@ -346,11 +454,14 @@ pub(crate) async fn websocket_headers(ws_url: &str) -> Result<HeaderStream, Tran
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn websocket_error(error: tokio_tungstenite::tungstenite::Error) -> TransportError {
     TransportError::other(format!("websocket error: {error}"))
 }
 
-fn subscription_id(msg: &serde_json::Value) -> Result<serde_json::Value, TransportError> {
+pub(crate) fn subscription_id(
+    msg: &serde_json::Value,
+) -> Result<serde_json::Value, TransportError> {
     if msg["jsonrpc"] != "2.0" || msg["id"] != 1 {
         return Err(TransportError::other(
             "invalid header subscription acknowledgement",
@@ -368,7 +479,7 @@ fn subscription_id(msg: &serde_json::Value) -> Result<serde_json::Value, Transpo
     Ok(id.clone())
 }
 
-fn extract_header(
+pub(crate) fn extract_header(
     msg: &serde_json::Value,
     subscription_id: &serde_json::Value,
 ) -> Option<GossipHeader> {
@@ -385,8 +496,8 @@ fn extract_header(
 async fn authenticate_header(
     client: &ProofClient,
     header: &GossipHeader,
-) -> eyre::Result<SyncState> {
-    let verified = client.verified_state(header.height).await?;
+) -> eyre::Result<(SyncState, Option<crate::proof_client::HomeSigner>)> {
+    let (verified, signer) = client.verified_state_signed(header.height).await?;
     eyre::ensure!(
         verified.block_hash == header.block_hash,
         "header block hash differs from verified block"
@@ -399,10 +510,10 @@ async fn authenticate_header(
         verified.term == header.term,
         "header term differs from verified block"
     );
-    Ok(verified)
+    Ok((verified, signer))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{extract_header, subscription_id};
     use serde_json::json;
@@ -455,7 +566,6 @@ mod tests {
 
     /// A client of a node nothing answers for, under a well-formed consensus key.
     fn proof_client() -> ProofClient {
-        use commonware_codec::Encode as _;
         use commonware_cryptography::{
             Signer as _,
             bls12381::{
@@ -469,8 +579,7 @@ mod tests {
         let players = Set::from_iter_dedup([ed25519::PrivateKey::from_seed(1).public_key()]);
         let (output, _) =
             deal::<MinSig, _, N3f1>(TestRng::new(1), Mode::NonZeroCounter, players).unwrap();
-        let key = hex::encode(output.public().public().encode());
-        ProofClient::new("http://127.0.0.1:1", &key).unwrap()
+        ProofClient::new("http://127.0.0.1:1", *output.public().public()).unwrap()
     }
 
     fn chain() -> HeaderChain {
@@ -478,8 +587,9 @@ mod tests {
             state: Arc::new(RwLock::new(Tracked::default())),
             proof_client: proof_client(),
             freshness: FreshnessPolicy::default(),
+            clock: Arc::new(SystemClock::default()),
             notify: Arc::new(tokio::sync::Notify::new()),
-            _handle: tokio::spawn(std::future::pending()),
+            _task: platform::spawn(std::future::pending()).unwrap(),
         }
     }
 
@@ -496,6 +606,26 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
+    #[tokio::test(start_paused = true)]
+    async fn witnessed_age_includes_transit_and_repeated_reads() {
+        use crate::freshness::ObservedState;
+        let chain = chain();
+        let clock = chain.clock.as_ref();
+        let issued = (clock.monotonic(), clock.unix_now().unwrap());
+        let mut head = revision(90, 0);
+        head.timestamp -= 600;
+        tokio::time::advance(Duration::from_secs(27)).await;
+        let observed =
+            ObservedState::witnessed(head.clone(), issued, chain.freshness, clock).unwrap();
+        chain.state.write().head = Some(observed);
+        assert_eq!(chain.accept_response(head.clone()).await.unwrap(), head);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(chain.fresh_state().is_err());
+        assert!(chain.accept_response(head.clone()).await.is_err());
+        assert!(ObservedState::witnessed(head, issued, chain.freshness, clock).is_err());
+    }
+
     #[tokio::test]
     async fn responses_and_delayed_headers_cannot_regress_or_renew_state() {
         let chain = chain();
@@ -508,8 +638,14 @@ mod tests {
             ..first.clone()
         };
         chain.accept_response(second.clone()).await.unwrap();
-        let delayed =
-            observe_revision(&chain.state, &chain.notify, chain.freshness, first.clone()).unwrap();
+        let delayed = observe_revision(
+            &chain.state,
+            &chain.notify,
+            chain.freshness,
+            chain.clock.as_ref(),
+            first.clone(),
+        )
+        .unwrap();
         assert_eq!(delayed, second);
         assert!(chain.accept_response(first).await.is_err());
         let conflicting = SyncState {

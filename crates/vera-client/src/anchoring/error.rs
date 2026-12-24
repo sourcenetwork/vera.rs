@@ -52,6 +52,9 @@ pub enum AnchoringError {
     /// The anchoring deployment refused the anchor.
     #[error("anchor refused: {0}")]
     Refused(Refusal),
+    /// The deployment's node holds no evidence of the committee of the epoch.
+    #[error("no committee evidence for epoch {0}")]
+    NoCommitteeEvidence(u64),
     /// The anchor's receipt was not certified within the wait.
     #[error("anchor receipt not certified in time")]
     Unconfirmed,

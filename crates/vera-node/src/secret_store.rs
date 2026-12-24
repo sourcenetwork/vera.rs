@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read as _,
+    io::{BufWriter, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -11,20 +11,20 @@ use std::{
 use commonware_codec::{Decode, DecodeExt as _, Encode as _};
 use commonware_consensus::types::Epoch;
 use commonware_cryptography::{
-    PublicKey,
-    bls12381::{dkg::feldman_desmedt::DealerPrivMsg, primitives::group::Share},
+    Hasher as _, PublicKey, Sha256,
+    bls12381::{
+        dkg::feldman_desmedt::{DealerPrivMsg, DealerPubMsg},
+        primitives::{group::Share, variant::Variant},
+    },
     transcript::Summary,
 };
 use commonware_glue::dkg;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-mod held;
 mod observer;
 mod source;
 
-pub(crate) use held::HeldSecretStore;
-pub(crate) use observer::ObserverSecretStore;
 pub(crate) use source::NodeSecretStore;
 
 /// JSON-file-backed [`dkg::SecretStore`] holding shares, dealer seeds, and dealings.
@@ -82,13 +82,22 @@ impl FileSecretStore {
             decode_secret::<Summary>(raw)?;
         }
         for (key, raw) in &inner.dealings {
-            let valid_key = key.split_once(':').is_some_and(|(epoch, dealer)| {
-                epoch
-                    .parse::<u64>()
-                    .is_ok_and(|value| value.to_string() == epoch)
-                    && hex::decode(dealer)
-                        .is_ok_and(|bytes| !bytes.is_empty() && hex::encode(bytes) == dealer)
-            });
+            let valid_key = key
+                .split_once(':')
+                .and_then(|(epoch, rest)| {
+                    let (dealer, commitment) = rest.split_once(':')?;
+                    Some((epoch, dealer, commitment))
+                })
+                .is_some_and(|(epoch, dealer, commitment)| {
+                    epoch
+                        .parse::<u64>()
+                        .is_ok_and(|value| value.to_string() == epoch)
+                        && hex::decode(dealer)
+                            .is_ok_and(|bytes| !bytes.is_empty() && hex::encode(bytes) == dealer)
+                        && hex::decode(commitment).is_ok_and(|bytes| {
+                            bytes.len() == 32 && hex::encode(bytes) == commitment
+                        })
+                });
             anyhow::ensure!(valid_key, "invalid stored DKG dealing key");
             decode_secret::<DealerPrivMsg>(raw)?;
         }
@@ -103,12 +112,6 @@ impl FileSecretStore {
     #[must_use]
     pub fn has_shares(&self) -> bool {
         !self.inner.lock().shares.is_empty()
-    }
-
-    /// The share of the newest epoch stored.
-    pub(crate) fn latest_share(&self) -> Option<Share> {
-        let raw = self.inner.lock().shares.values().next_back().cloned()?;
-        Some(decode_secret(&raw).expect("validated stored DKG share"))
     }
 
     /// Seed the store with a trusted-setup share for `epoch`.
@@ -148,7 +151,11 @@ impl FileSecretStore {
         fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         vera_cli::validate_private_acl(file.as_file())?;
-        serde_json::to_writer_pretty(file.as_file_mut(), &next)?;
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer_pretty(&mut writer, &next)?;
+            writer.flush()?;
+        }
         sync(file.as_file())?;
         file.persist(&self.path)?;
         sync(&fs::File::open(parent)?)?;
@@ -156,8 +163,18 @@ impl FileSecretStore {
         Ok(())
     }
 
-    fn dealing_key<P: PublicKey>(epoch: Epoch, dealer: &P) -> String {
-        format!("{}:{}", epoch.get(), hex::encode(dealer.encode()))
+    fn dealing_key<V: Variant, P: PublicKey>(
+        epoch: Epoch,
+        dealer: &P,
+        public: &DealerPubMsg<V>,
+    ) -> String {
+        let commitment = Sha256::hash(&[&public.encode()]);
+        format!(
+            "{}:{}:{}",
+            epoch.get(),
+            hex::encode(dealer.encode()),
+            hex::encode(commitment.0)
+        )
     }
 }
 
@@ -207,20 +224,29 @@ impl dkg::SecretStore for FileSecretStore {
         Some(decode_secret(&raw).expect("validated stored DKG seed"))
     }
 
-    async fn put_dealing<P: PublicKey>(&mut self, epoch: Epoch, dealer: P, private: DealerPrivMsg) {
-        let key = Self::dealing_key(epoch, &dealer);
+    async fn put_dealing<V: Variant, P: PublicKey>(
+        &mut self,
+        epoch: Epoch,
+        dealer: P,
+        public: &DealerPubMsg<V>,
+        private: DealerPrivMsg,
+    ) {
+        let key = Self::dealing_key(epoch, &dealer, public);
         self.persist(move |data| {
-            data.dealings.insert(key, hex::encode(private.encode()));
+            let encoded = hex::encode(private.encode());
+            let stored = data.dealings.entry(key).or_insert_with(|| encoded.clone());
+            assert!(stored == &encoded, "stored private dealing must not change");
         })
         .await;
     }
 
-    async fn get_dealing<P: PublicKey>(
+    async fn get_dealing<V: Variant, P: PublicKey>(
         &mut self,
         epoch: Epoch,
         dealer: &P,
+        public: &DealerPubMsg<V>,
     ) -> Option<DealerPrivMsg> {
-        let key = Self::dealing_key(epoch, dealer);
+        let key = Self::dealing_key(epoch, dealer, public);
         let raw = self.inner.lock().dealings.get(&key).cloned()?;
         Some(decode_secret(&raw).expect("validated stored DKG dealing"))
     }
@@ -237,6 +263,21 @@ impl dkg::SecretStore for FileSecretStore {
         })
         .await;
     }
+}
+
+#[cfg(test)]
+fn test_commitment(
+    scalar: &commonware_cryptography::bls12381::primitives::group::Scalar,
+) -> DealerPubMsg<commonware_cryptography::bls12381::primitives::variant::MinSig> {
+    use commonware_cryptography::bls12381::primitives::variant::MinSig;
+    use commonware_math::algebra::CryptoGroup;
+    let point = <MinSig as Variant>::Public::generator() * scalar;
+    let encoded = vec![point].encode();
+    DealerPubMsg::decode_cfg(
+        commonware_codec::Copying(&encoded),
+        &commonware_utils::NZU32!(1),
+    )
+    .unwrap()
 }
 
 #[cfg(test)]

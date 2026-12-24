@@ -58,12 +58,34 @@ impl From<PolicySpecification> for ::acp::domain::Specification {
 }
 
 /// Policy serialization format.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "runtime", derive(BorshSerialize, BorshDeserialize))]
 pub enum PolicyMarshalingType {
     Unknown,
     ShortYaml,
     ShortJson,
+}
+
+impl PolicyMarshalingType {
+    /// The `marshalType` byte module calls carry for this format.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::ShortYaml => 1,
+            Self::ShortJson => 2,
+        }
+    }
+
+    /// The format a `marshalType` byte names; an unassigned byte is `Unknown`.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::ShortYaml,
+            2 => Self::ShortJson,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Reference to an object within a policy resource.
@@ -166,6 +188,17 @@ pub enum PolicyCmd {
         object: Object,
         parent: Object,
     },
+    /// Attach a unique operation ID only when this request creates a grant.
+    SetRelationshipWithOperation {
+        relationship: Relationship,
+        operation: [u8; 32],
+    },
+    /// Revoke only a grant stamped by this actor with this operation ID.
+    /// Replays after replacement or independent grants are successful no-ops.
+    DeleteRelationshipIfOwned {
+        relationship: Relationship,
+        operation: [u8; 32],
+    },
 }
 
 /// The result of executing a policy command (matches Go oneof).
@@ -245,6 +278,26 @@ pub struct PolicyCommandRequest {
 }
 
 impl SuppliedMetadata {
+    pub(super) fn for_operation(id: [u8; 32]) -> Self {
+        Self {
+            attributes: [("vera.grant".into(), "operation-v1".into())].into(),
+            blob: id.to_vec(),
+        }
+    }
+
+    pub(super) fn grant_operation(&self) -> Option<[u8; 32]> {
+        if self.attributes.len() == 1
+            && self
+                .attributes
+                .get("vera.grant")
+                .is_some_and(|v| v == "operation-v1")
+        {
+            self.blob.as_slice().try_into().ok()
+        } else {
+            None
+        }
+    }
+
     #[cfg(feature = "runtime")]
     pub(crate) fn validate(&self) -> Result<(), super::AcpError> {
         let encoded =

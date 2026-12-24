@@ -18,6 +18,16 @@ pub enum DeviceError {
     /// The genesis devices are seeded into a list that holds records.
     #[error("device list already holds records")]
     Seeded,
+    /// The device holds the only voter key of a home, which would then have no voter.
+    #[error("the device holds the home's only voter key")]
+    LastVoter,
+    /// The device proposed the block: it holds the term, and the term moves
+    /// to another device before its holder is removed.
+    #[error("the device holds the current term; change the term to another device first")]
+    TermHolder,
+    /// The device is committed to take over as the sole validator.
+    #[error("the device is the pending solo successor")]
+    PendingSoloSuccessor,
     /// Every admission number is taken.
     #[error("device admissions are exhausted")]
     Exhausted,

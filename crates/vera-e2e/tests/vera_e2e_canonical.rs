@@ -175,7 +175,7 @@ async fn canonical_module_test() {
     let owner_policy_id = parse_policy_id(
         &vera_client::predict_policy_id(
             TEST_POLICY_YAML,
-            &PolicyMarshalingType::ShortYaml,
+            PolicyMarshalingType::ShortYaml,
             &owner_nonce,
             &owner_did,
         )

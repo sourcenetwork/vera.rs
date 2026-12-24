@@ -10,6 +10,7 @@ use tracing::{debug, warn};
 pub(crate) struct Server {
     listener: nuclei::net::TcpListener,
     config: ServerConfig,
+    cors: crate::cors::CorsLayer,
 }
 
 impl Server {
@@ -17,6 +18,7 @@ impl Server {
         addr: SocketAddr,
         listener: Option<std::net::TcpListener>,
         config: ServerConfig,
+        cors: crate::cors::CorsLayer,
     ) -> io::Result<Self> {
         let listener = match listener {
             Some(listener) => listener,
@@ -25,6 +27,7 @@ impl Server {
         Ok(Self {
             listener: nuclei::Handle::new(listener)?,
             config,
+            cors,
         })
     }
 
@@ -33,6 +36,7 @@ impl Server {
         let (stop, handle) = stop_channel();
         let service_builder = jsonrpsee_server::Server::builder()
             .set_config(self.config)
+            .set_http_middleware(tower::ServiceBuilder::new().layer(self.cors))
             .to_service_builder();
         tokio::spawn(async move {
             let mut connections = JoinSet::new();

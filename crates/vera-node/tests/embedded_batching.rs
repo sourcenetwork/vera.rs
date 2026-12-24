@@ -27,6 +27,7 @@ const BATCH: Duration = Duration::from_secs(4);
 
 async fn start(directory: &std::path::Path, chain_id: u64, settled: Duration) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id,
@@ -96,7 +97,7 @@ async fn finalized_height(node: &EmbeddedNode, submission: B256) -> u64 {
             if let Some(proof) = proof {
                 assert!(
                     proof
-                        .verify(submission, node.consensus_key())
+                        .verify_with_finality(submission, &support::HomeTrust::of(node))
                         .unwrap()
                         .success()
                 );

@@ -48,6 +48,7 @@ fn publish(api: &VeraApiImpl, root: B256, height: u64) {
     hash[24..].copy_from_slice(&height.to_be_bytes());
     api.index.as_ref().unwrap().insert_block(
         IndexedBlock {
+            term: 0,
             hash: hash.into(),
             number: height,
             parent_hash: B256::ZERO,
