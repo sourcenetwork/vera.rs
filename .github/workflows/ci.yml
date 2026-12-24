@@ -122,9 +122,13 @@ jobs:
 
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Build & Test
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Build & Test, Epoch and backup recovery]
     env:
       CARGO_BUILD_JOBS: "2"
       PROTOC: /usr/bin/protoc
@@ -147,13 +151,22 @@ jobs:
       - name: Fetch locked dependencies
         run: cargo fetch --locked
 
-      - name: Unit tests
+      - name: Epoch transitions and recovery beyond the retention window
+        if: matrix.suite == 'Epoch and backup recovery'
         run: |
-          cargo test --frozen --workspace --exclude vera-e2e
+          cargo test --frozen -p vera-epoch
+          cargo test --frozen -p vera-node --test embedded_backup_pruned
+
+      - name: Unit tests
+        if: matrix.suite == 'Build & Test'
+        run: |
+          cargo test --frozen --workspace --exclude vera-e2e --exclude vera-epoch -- \
+            --skip a_backup_catches_up_from_a_pruned_active_device_and_keeps_its_window
           cargo test --frozen -p vera-domain --example verify_status
           cargo test --frozen -p vera-light-client --features post-quantum
 
       - name: Build verad
+        if: matrix.suite == 'Build & Test'
         run: cargo build --frozen -p verad
 
   macos-embedded:

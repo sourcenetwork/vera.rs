@@ -38,10 +38,11 @@ stop every validator, then restart the release build on the same directories.
 Check finality, historical proofs and bulletin reads. Test rolling key changes
 separately, with all validators running the release build.
 
-Dispatch the post-quantum measurements workflow on the selected release ref. Record both
-successful jobs and verify that their artifact revisions and `Cargo.lock`
-digests match the release checkout. The cluster artifact also records the
-digest of the daemon used for the measurements.
+Dispatch the post-quantum measurements workflow on the selected release ref.
+Record all three jobs: component measurements, the four-validator run and
+the comparison with Vera 0.2.0. Verify that each artifact's candidate revision
+and `Cargo.lock` digest match the release checkout. The cluster artifact also
+records the digest of the daemon used for the measurements.
 
 ### December 15 runtime checks
 
