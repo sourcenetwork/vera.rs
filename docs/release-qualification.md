@@ -221,13 +221,14 @@ reopen. Require the Gents subprocess to pass as well as the Vera test.
 **DefraDB**
 
 ```sh
-cargo test --frozen -p defra-node --features embedded-vera --test embedded_vera offline_recovery_ -- --test-threads=1
+cargo test --frozen -p defra-node --features embedded-vera --test embedded_vera switch_recovery:: -- --test-threads=1
 cargo test --frozen -p vera-embedded --features node --test hosted_node \
   a_cold_host_verifies_committee_history_before_its_first_device_change -- --ignored --exact
 ```
 
-These cases check backup recovery and cold committee verification through the
-first device change. The second test deliberately runs across 65 short epochs.
+Check that `a_stopped_takeover_restarts_with_the_devices_own_voter` passes,
+not just the refusal of a backup without switching. The cold host verifies
+65 short epochs of committee history before its first device change.
 
 **Gents**
 
