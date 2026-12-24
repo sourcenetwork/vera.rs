@@ -170,10 +170,6 @@ where
         return None;
         #[cfg(feature = "post-quantum")]
         {
-            use vera_domain::{FinalityTrust, ModuleId};
-            use vera_modules::vera::{administration, devices};
-            use vera_permission::RECORD_PROOF_BYTES;
-
             let holder = self
                 .switching
                 .as_ref()?
@@ -192,31 +188,79 @@ where
                     },
                 )
                 .await?;
-            let block = self.finality.finalized_block(&evidence.revision).ok()?;
-            if block.height != cut.height || block.id().0 != cut.block || block.term >= change.term
-            {
-                return None;
-            }
-            evidence
-                .policy
-                .verify(
-                    block.module_state_root,
-                    ModuleId::Vera,
-                    administration::STATE_KEY,
-                    RECORD_PROOF_BYTES,
-                )
-                .ok()?;
-            evidence
-                .devices
-                .verify(
-                    block.module_state_root,
-                    ModuleId::Vera,
-                    devices::DEVICE_RECORDS_PREFIX,
-                    RECORD_PROOF_BYTES,
-                )
-                .ok()?;
-            Some(*evidence)
+            self.verified_cut(change, *evidence)
         }
+    }
+
+    pub(super) fn missing_cut(&self) -> Option<&TermChange> {
+        if self.record.cut_evidence.is_some() || self.cut_proofs.is_none() {
+            return None;
+        }
+        Some(&self.record.certificate.as_ref()?.classical()?.change)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn verified_cut(
+        &self,
+        change: &TermChange,
+        evidence: vera_permission::TermEvidence,
+    ) -> Option<vera_permission::TermEvidence> {
+        use vera_domain::{FinalityTrust, ModuleId};
+        use vera_modules::vera::{administration, devices};
+        use vera_permission::RECORD_PROOF_BYTES;
+
+        let block = self.finality.finalized_block(&evidence.revision).ok()?;
+        if block.height != change.cut.height
+            || block.id().0 != change.cut.block
+            || block.term >= change.term
+        {
+            return None;
+        }
+        evidence
+            .policy
+            .verify(
+                block.module_state_root,
+                ModuleId::Vera,
+                administration::STATE_KEY,
+                RECORD_PROOF_BYTES,
+            )
+            .ok()?;
+        evidence
+            .devices
+            .verify(
+                block.module_state_root,
+                ModuleId::Vera,
+                devices::DEVICE_RECORDS_PREFIX,
+                RECORD_PROOF_BYTES,
+            )
+            .ok()?;
+        Some(evidence)
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn receive_cut(&mut self, evidence: vera_permission::TermEvidence) {
+        if let Some(change) = self.requested_cut.take()
+            && self.missing_cut() == Some(&change)
+            && change.term == self.view.guard.term()
+            && let Some(evidence) = self.verified_cut(&change, evidence)
+            && let Err(error) = self.keep_cut(evidence)
+        {
+            tracing::error!(%error, "could not store the term cut evidence");
+        }
+    }
+
+    pub(super) fn keep_cut(
+        &mut self,
+        evidence: vera_permission::TermEvidence,
+    ) -> Result<(), TermRefusal> {
+        // Reinstalling the certificate here would discard the saved rewind point.
+        let mut record = self.record.clone();
+        record.cut_evidence = Some(Box::new(evidence.clone()));
+        record.store(&self.data_dir)?;
+        self.record = record;
+        self.status.set_term_evidence(evidence);
+        self.status.set_term_history(self.record.history_window());
+        Ok(())
     }
 
     /// The identifier of this device's finalized block at `height`, or

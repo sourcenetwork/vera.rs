@@ -353,6 +353,16 @@ where
             if moved {
                 tracing::info!(address = %announcement.address, "the active device announced where it is reached");
             }
+            #[cfg(feature = "post-quantum")]
+            if self.followed_holder.as_ref() == Some(&peer)
+                && let Some(change) = self.missing_cut().copied()
+                && change.term == self.view.guard.term()
+            {
+                let cut = change.cut;
+                if (Message::CutQuery { cut }).send(&mut self.sender, &peer) {
+                    self.requested_cut = Some(change);
+                }
+            }
         }
         Message::Status(self.standing()).send(&mut self.sender, &peer);
     }

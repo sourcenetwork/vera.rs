@@ -444,6 +444,53 @@ fn assert_cut_evidence(laptop: &EmbeddedNode, predecessor: vera_domain::TermCut)
     );
 }
 
+#[cfg(feature = "post-quantum")]
+#[test]
+fn a_restarted_backup_recovers_the_proof_for_an_already_passed_cut() {
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let home = short_epochs::deployment(9_516, 116);
+    let [first, second] = pair([dirs[0].path(), dirs[1].path()], &home, WINDOW);
+    let mut laptop = block_on(EmbeddedNode::start(first.active)).unwrap();
+    let mut phone = block_on(EmbeddedNode::start(second.backup)).unwrap();
+    run_until(&phone, |height| height > 0);
+    let change = hand_over(&laptop, &second.key.public_key());
+    let certificate = certify(change);
+    block_on(phone.take_over(certificate.clone())).unwrap();
+    block_on(laptop.follow(certificate)).unwrap();
+    run_until(&laptop, |height| height > change.cut.height);
+    block_on(laptop.stop()).unwrap();
+
+    // Learning a certificate before shutdown can leave the backup without
+    // its proof. The local state has already moved past the certified cut.
+    let path = dirs[0].path().join("term.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("cut_evidence")
+            .is_some()
+    );
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let laptop = block_on(EmbeddedNode::start(first.backup.clone())).unwrap();
+    run_until(&laptop, |_| {
+        let result: Result<vera_permission::TermEvidence, _> = block_on(
+            laptop
+                .rpc()
+                .request("vera_getTermEvidence", vec![serde_json::json!(change.cut)]),
+        );
+        result.is_ok()
+    });
+    assert_cut_evidence(&laptop, change.cut);
+    block_on(laptop.stop()).unwrap();
+    let laptop = block_on(EmbeddedNode::start(first.backup)).unwrap();
+    assert_cut_evidence(&laptop, change.cut);
+    block_on(laptop.stop()).unwrap();
+    block_on(phone.stop()).unwrap();
+}
+
 #[test]
 fn a_device_replaced_while_it_was_down_rewinds_above_the_cut_and_follows() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];

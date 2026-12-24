@@ -106,6 +106,8 @@ struct Actor<S, R> {
     devices: crate::DeviceRoster,
     backup: bool,
     followed_holder: Option<PublicKey>,
+    #[cfg(feature = "post-quantum")]
+    requested_cut: Option<TermChange>,
     head_query: Option<HeadQuery>,
     witness: vera_jsonrpc::HeadLookup,
     signing: Option<tokio::task::JoinHandle<(PublicKey, Message)>>,
@@ -186,6 +188,8 @@ where
         devices: parts.devices,
         backup: parts.backup,
         followed_holder: parts.followed_holder,
+        #[cfg(feature = "post-quantum")]
+        requested_cut: None,
         head_query: None,
         witness: parts.witness,
         signing: None,
@@ -398,8 +402,19 @@ where
     }
 
     fn hear(&mut self, peer: PublicKey, frame: IoBuf, confirming: bool) -> Option<TermCut> {
+        #[cfg(feature = "post-quantum")]
+        let query = self
+            .requested_cut
+            .as_ref()
+            .filter(|_| self.followed_holder.as_ref() == Some(&peer))
+            .map(|change| Message::CutQuery { cut: change.cut });
+        #[cfg(not(feature = "post-quantum"))]
+        let query: Option<Message> = None;
         if (self.switching.is_none() && is_fragment(frame.as_ref()))
-            || !Message::accepts_fragment(frame.as_ref())
+            || !(Message::accepts_fragment(frame.as_ref())
+                || query
+                    .as_ref()
+                    .is_some_and(|request| request.accepts_reply(frame.as_ref())))
         {
             return None;
         }
@@ -411,7 +426,9 @@ where
             self.connected
                 .insert(peer.clone(), tokio::time::Instant::now());
         }
-        match Message::decode(bytes.as_ref()) {
+        let message =
+            Message::decode(bytes.as_ref()).or_else(|| query?.decode_reply(bytes.as_ref()));
+        match message {
             Some(Message::Query(asking)) => {
                 let answer = self.standing();
                 Message::Status(answer.clone()).send(&mut self.sender, &peer);
@@ -515,6 +532,9 @@ where
                     Message::CutProof { evidence }.send(&mut self.sender, &peer);
                 }
             }
+            #[cfg(feature = "post-quantum")]
+            Some(Message::CutProof { evidence }) => self.receive_cut(*evidence),
+            #[cfg(not(feature = "post-quantum"))]
             Some(Message::CutProof { .. }) => {}
             Some(Message::Active(announcement)) => self.heed(peer, &announcement),
             Some(Message::HolderHeadQuery { .. } | Message::Blocks { .. }) | None => {}
@@ -917,22 +937,10 @@ where
                     self.hold.hold();
                     self.store(certificate, None)?;
                 }
-                if self.record.cut_evidence.is_none()
-                    && self
-                        .record
-                        .certificate
-                        .as_ref()
-                        .is_some_and(|auth| auth.classical().is_some())
+                if self.missing_cut().is_some()
                     && let Some(evidence) = self.follow_evidence(&change).await
                 {
-                    // learn() stored the certificate without its cut. Calling
-                    // under() again would discard the saved rewind point.
-                    let mut record = self.record.clone();
-                    record.cut_evidence = Some(Box::new(evidence.clone()));
-                    record.store(&self.data_dir)?;
-                    self.record = record;
-                    self.status.set_term_evidence(evidence);
-                    self.status.set_term_history(self.record.history_window());
+                    self.keep_cut(evidence)?;
                 }
                 self.locate(&change).await
             }
