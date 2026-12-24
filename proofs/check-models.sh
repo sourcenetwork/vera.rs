@@ -31,6 +31,10 @@ counterexample EpochTransition NoFence SuccessorEpochFenced
 counterexample EpochTransition WrongScheme EveryCertificateUsesItsEpochScheme
 counterexample EpochTransition Reachability NoSuccessorEpochCommit
 check HandoverCutConfirmation HandoverCutConfirmation 0
+check BackupCutEvidence BackupCutEvidence 0
+counterexample BackupCutEvidence NoCheck Verified
+counterexample BackupCutEvidence PublishFirst Durable
+check BackupCutEvidence BackupCutEvidenceNoQuery 13 "Temporal properties were violated."
 counterexample HandoverCutConfirmation RedBurstOne NoRateLimiterDrop
 counterexample HandoverCutConfirmation RedCrossTermHint NoCrossTermHint
 for case in RedCombined RedNoHintFinalized; do
