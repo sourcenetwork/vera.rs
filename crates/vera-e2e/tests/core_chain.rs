@@ -253,10 +253,8 @@ async fn pipelined_finalized_telemetry_survives_restart() {
     for index in 0..3 {
         cluster.restart_node(index).expect("resume quorum");
     }
-    // Retained-history startup can spend 30 seconds probing the network epoch
-    // before opening RPC. Allow that bounded probe plus normal startup time.
     cluster
-        .wait_ready(Duration::from_secs(30) + vera_e2e::readiness_deadline())
+        .wait_ready(vera_e2e::quorum_restart_deadline())
         .await
         .unwrap();
     let advanced = wait_finalized_status(

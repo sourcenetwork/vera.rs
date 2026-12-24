@@ -29,3 +29,10 @@ pub fn readiness_deadline() -> std::time::Duration {
         .max(1);
     std::time::Duration::from_secs(30 * u64::from(scale))
 }
+
+/// On a quorum restart the retained-history epoch probe can spend its full
+/// 30 seconds waiting for peers before RPC startup begins.
+#[must_use]
+pub fn quorum_restart_deadline() -> Duration {
+    Duration::from_secs(30) + readiness_deadline()
+}
