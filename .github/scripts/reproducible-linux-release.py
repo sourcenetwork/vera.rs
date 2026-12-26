@@ -12,9 +12,11 @@ import re
 import runpy
 import subprocess
 import tarfile
+import tempfile
 
 
 ARCHIVE = 'verad-x86_64-unknown-linux-gnu-regolith.tar.gz'
+LIFECYCLE = 'native_ring_lifecycle_preserves_actor_authority_and_terminal_state'
 MAX_BINARY_BYTES = 512 * 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_LICENSE_BYTES = 64 * 1024
@@ -81,6 +83,10 @@ def build(root, destination, source, member):
         'source_path': str(root.resolve()),
     }
     package['validate_notices_lockfile'](hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest())
+    # Older tags predate the inventory check. Apply today's check to the
+    # candidate's manifest and notices while keeping its own packaging code.
+    checks = runpy.run_path(str(Path(__file__).with_name('package-linux-release.py')))
+    checks['validate_notice_inventory'](root)
     subprocess.run(package['BUILD_COMMAND'], cwd=root, check=True)
     metadata = package['provenance'](root)
     package['validate_notices_lockfile'](metadata['cargo_lock_sha256'])
@@ -104,7 +110,7 @@ def read_exact(stream, size):
     return content
 
 
-def release_members(archive):
+def release_members(archive, executable=None):
     # Inspect fixed USTAR headers before reading payloads or extension records.
     consumed = 0
     with gzip.open(archive, 'rb') as stream:
@@ -129,10 +135,14 @@ def release_members(archive):
                         or executable_header[18:20] != b'\x3e\x00'):
                     raise ValueError('release executable is not Linux x86-64')
                 binary = hashlib.sha256(executable_header)
+                if executable is not None:
+                    executable.write(executable_header)
                 remaining = entry.size - len(executable_header)
                 while remaining:
                     chunk = read_exact(stream, min(remaining, 1024 * 1024))
                     binary.update(chunk)
+                    if executable is not None:
+                        executable.write(chunk)
                     remaining -= len(chunk)
                 binary_sha = binary.hexdigest()
             elif name == 'build.json':
@@ -152,7 +162,7 @@ def release_members(archive):
     return metadata, binary_sha
 
 
-def bundle(directory, source):
+def bundle(directory, source, executable=None):
     archive = directory / ARCHIVE
     with archive.open('rb') as stream:
         if os.fstat(stream.fileno()).st_size > MAX_BINARY_BYTES + MAX_MANIFEST_BYTES + MAX_LICENSE_BYTES + MAX_NOTICES_BYTES + 1024 * 1024:
@@ -160,7 +170,7 @@ def bundle(directory, source):
         archive_sha = digest(stream)
     if (directory / 'SHA256SUMS').read_text() != f'{archive_sha}  {ARCHIVE}\n':
         raise ValueError('archive checksum mismatch')
-    metadata, binary_sha = release_members(archive)
+    metadata, binary_sha = release_members(archive, executable)
     if (metadata['source_commit'] != source or metadata['binary_sha256'] != binary_sha
             or metadata['format_version'] != 1 or metadata['history_backend'] != 'regolith'
             or metadata['target'] != 'x86_64-unknown-linux-gnu'
@@ -168,14 +178,40 @@ def bundle(directory, source):
             or metadata['build_command'] != ['cargo', 'build', '--frozen', '--release',
                                              '--no-default-features', '-p', 'verad']):
         raise ValueError('release provenance differs from selected native build')
-    compilation = json.loads((directory / 'compilation.json').read_text())
-    return metadata, compilation, archive_sha
+    return metadata, archive_sha
+
+
+def qualify(root, directory, source):
+    if output(['git', 'rev-parse', 'HEAD'], root) != source:
+        raise ValueError('lifecycle checkout differs from selected source')
+    with tempfile.TemporaryDirectory() as temporary:
+        binary = Path(temporary).resolve() / 'verad'
+        with binary.open('xb') as stream:
+            metadata, _ = bundle(directory, source, stream)
+        binary.chmod(0o500)
+        environment = dict(os.environ, VERAD_BINARY=str(binary), VERA_E2E_DEADLINE_SCALE='8',
+                           VERA_E2E_DIR=str(binary.parent / 'nodes'))
+        # A successful filtered cargo test can mean that no test ran.
+        result = subprocess.run(['cargo', 'test', '--release', '--frozen', '-p', 'vera-e2e',
+                                 '--test', 'native_rings', '--', '--exact', LIFECYCLE,
+                                 '--color', 'never', '--test-threads=1'],
+                                cwd=root, env=environment, stdout=subprocess.PIPE, text=True, check=True)
+        if f'test {LIFECYCLE} ... ok' not in result.stdout.splitlines():
+            raise ValueError('packaged daemon lifecycle did not run')
+        with binary.open('rb') as stream:
+            tested = digest(stream)
+        if tested != metadata['binary_sha256']:
+            raise ValueError('packaged daemon changed during lifecycle test')
+    with (directory / 'lifecycle.json').open('x') as stream:
+        json.dump({'test': LIFECYCLE, 'binary_sha256': tested, 'source_commit': source}, stream)
 
 
 def compare(first, second, source):
     validate_source(source)
-    left, left_build, left_archive = bundle(first, source)
-    right, right_build, right_archive = bundle(second, source)
+    left, left_archive = bundle(first, source)
+    right, right_archive = bundle(second, source)
+    left_build = json.loads((first / 'compilation.json').read_text())
+    right_build = json.loads((second / 'compilation.json').read_text())
     if left_build['builder'] != '1' or right_build['builder'] != '2':
         raise ValueError('comparison requires both independent builders')
     left_environment, right_environment = left_build['environment'], right_build['environment']
@@ -196,8 +232,12 @@ def compare(first, second, source):
         raise ValueError(detail)
     if left != right or left_archive != right_archive:
         raise ValueError('independent release compilations differ')
+    lifecycle = json.loads((first / 'lifecycle.json').read_text())
+    if lifecycle != {'test': LIFECYCLE, 'binary_sha256': left['binary_sha256'], 'source_commit': source}:
+        raise ValueError('lifecycle evidence differs from the reproduced daemon')
     return {'source_commit': source, 'source_tree': left['source_tree'],
             'binary_sha256': left['binary_sha256'], 'archive_sha256': left_archive,
+            'lifecycle': lifecycle,
             'builders': ['1', '2'], 'environment': left_environment,
             'hosts': {'1': left_build.get('host'), '2': right_build.get('host')},
             'scope': 'Two clean hosted builds in the same digest-pinned container and recorded '
@@ -214,6 +254,9 @@ def main():
     compile_command.add_argument('--root', type=Path, required=True)
     compile_command.add_argument('--output', type=Path, required=True)
     compile_command.add_argument('--member', choices=('1', '2'), required=True)
+    lifecycle = commands.add_parser('qualify')
+    lifecycle.add_argument('--root', type=Path, required=True)
+    lifecycle.add_argument('--directory', type=Path, required=True)
     comparison = commands.add_parser('compare')
     comparison.add_argument('--first', type=Path, required=True)
     comparison.add_argument('--second', type=Path, required=True)
@@ -223,6 +266,8 @@ def main():
         return
     if args.command == 'build':
         build(args.root, args.output, args.source, args.member)
+    elif args.command == 'qualify':
+        qualify(args.root, args.directory, args.source)
     else:
         result = compare(args.first, args.second, args.source)
         args.output.write_text(json.dumps(result, sort_keys=True, indent=2) + '\n')

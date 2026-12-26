@@ -185,11 +185,17 @@ async fn run_cluster(demand: bool, outage: bool) {
             BlockId, CommitteeScheme, Mldsa65Checkpoint, Mldsa65EpochTrust, Mldsa65TransitionTrust,
         };
         use vera_light_client::{AcpLightClient, FreshnessPolicy, HttpWsTransport};
-        cluster
-            .observe(Duration::from_millis(100))
-            .wait_for_height(epoch_length, deadline)
-            .await
-            .unwrap();
+        // Default terms double the 64-block warmup, and a storage run needs
+        // 512 blocks. Require progress within each normal warmup window.
+        {
+            let progress = cluster.observe(Duration::from_millis(100));
+            for start in (0..epoch_length).step_by(64) {
+                progress
+                    .wait_for_height((start + 64).min(epoch_length), deadline)
+                    .await
+                    .unwrap();
+            }
+        }
         let boundary = activation::activate(
             &mut cluster,
             &keys,

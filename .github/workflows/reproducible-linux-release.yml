@@ -9,6 +9,10 @@ on:
         description: Immutable Vera commit to compile twice
         required: true
         type: string
+      published_binary_sha256:
+        description: Verify an existing published daemon against this digest instead of building or drafting
+        required: false
+        type: string
       release_tag:
         description: Existing version tag for a draft daemon release (empty builds evidence only)
         required: false
@@ -53,7 +57,46 @@ jobs:
           git -C candidate merge-base --is-ancestor "$SOURCE_REF" origin/main
           python3 .github/scripts/prepare-daemon-release.py --source "$SOURCE_REF" --tag "$RELEASE_TAG" --root candidate validate
 
+  published-consumer:
+    if: inputs.published_binary_sha256 != ''
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@fb72c7dba8678c49f2203198a77b99871dcab9f6 # 1.100.0
+      - name: Verify the selected release executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.published_binary_sha256 }}
+        run: |
+          test -z "$RELEASE_TAG"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          tag=$(git -C candidate describe --tags --exact-match --match 'v[0-9]*' HEAD)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive=verad-x86_64-unknown-linux-gnu-regolith.tar.gz
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          tar -xOzf "$archive" verad > "$RUNNER_TEMP/verad"
+          echo "$EXPECTED  $RUNNER_TEMP/verad" | sha256sum --check
+          chmod 500 "$RUNNER_TEMP/verad"
+      - name: Verify certified reads and writes with crates.io clients
+        run: bash .github/scripts/check-published-consumer.sh candidate "$RUNNER_TEMP/verad" "$RUNNER_TEMP/consumer"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: published-consumer
+          path: ${{ runner.temp }}/consumer
+          retention-days: 30
+
   build-dependencies:
+    if: inputs.published_binary_sha256 == ''
     name: Resolve Linux build dependencies
     needs: validate
     runs-on: ubuntu-24.04
@@ -124,6 +167,11 @@ jobs:
           --output "$RUNNER_TEMP/clean-release"
       - name: Smoke-test the compiled daemon
         run: candidate/target/release/verad --help
+      - name: Check native submission and restart with the packaged daemon
+        if: matrix.member == '1'
+        run: >-
+          python3 .github/scripts/reproducible-linux-release.py --source "$SOURCE_REF" qualify
+          --root "$GITHUB_WORKSPACE/candidate" --directory "$RUNNER_TEMP/clean-release"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: clean-release-${{ matrix.member }}

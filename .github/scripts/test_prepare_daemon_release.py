@@ -83,6 +83,11 @@ class TaggedDaemonRelease(unittest.TestCase):
         binary.write_bytes(ELF)
         destination = self.root / name
         package.package(binary, destination, metadata)
+        if member == '1':
+            (destination / 'lifecycle.json').write_text(json.dumps({
+                'test': release.REPRODUCTION['LIFECYCLE'], 'source_commit': self.source,
+                'binary_sha256': hashlib.sha256(ELF).hexdigest(),
+            }))
         (destination / 'compilation.json').write_text(json.dumps({
             'builder': member, 'environment': {
                 'build_image': 'buildpack-deps:noble-curl@sha256:' + '1' * 64,
@@ -98,6 +103,7 @@ class TaggedDaemonRelease(unittest.TestCase):
         self.assertEqual(evidence['source_commit'], self.source)
         self.assertEqual((evidence['version'], evidence['tag']), ('0.1.0', 'v0.1.0'))
         self.assertEqual(evidence['builders'], ['1', '2'])
+        self.assertEqual(evidence['lifecycle']['binary_sha256'], evidence['binary_sha256'])
         for line in (destination / 'SHA256SUMS').read_text().splitlines():
             digest, filename = line.split('  ')
             self.assertEqual(hashlib.sha256((destination / filename).read_bytes()).hexdigest(), digest)
@@ -109,6 +115,21 @@ class TaggedDaemonRelease(unittest.TestCase):
         headings = [line for line in notes.splitlines() if line.startswith('## ')]
         self.assertEqual(headings, ['## Changes since 0.0.9', '## Client crates', '## Formats',
                                     '## Qualification and limits'])
+
+    def test_draft_requires_lifecycle_evidence_for_this_executable_and_source(self):
+        first, second = self.bundle('first', '1'), self.bundle('second', '2')
+        destination = self.root / 'release'
+        record = first / 'lifecycle.json'
+        original = json.loads(record.read_text())
+        record.unlink()
+        with self.assertRaises(FileNotFoundError):
+            release.prepare(self.root, self.source, 'v0.1.0', first, second, destination)
+        for field in ('test', 'binary_sha256', 'source_commit'):
+            with self.subTest(field=field):
+                record.write_text(json.dumps({**original, field: 'different'}))
+                with self.assertRaisesRegex(ValueError, 'lifecycle evidence'):
+                    release.prepare(self.root, self.source, 'v0.1.0', first, second, destination)
+                self.assertFalse(destination.exists())
 
     def test_published_v0_2_0_notes_match_the_checked_in_record(self):
         record = release.release_record(REPOSITORY, '0.2.0')

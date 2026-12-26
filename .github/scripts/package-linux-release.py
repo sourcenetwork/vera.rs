@@ -11,7 +11,9 @@ import subprocess
 import tarfile
 
 
-BUILD_COMMAND = ['cargo', 'build', '--frozen', '--release', '--no-default-features', '-p', 'verad']
+TARGET = 'x86_64-unknown-linux-gnu'
+DAEMON = ['--no-default-features', '-p', 'verad']
+BUILD_COMMAND = ['cargo', 'build', '--frozen', '--release', *DAEMON]
 ROOT = Path(__file__).resolve().parents[2]
 LICENSE = ROOT / 'LICENSE-MIT'
 THIRD_PARTY_NOTICES = ROOT / 'THIRD-PARTY-NOTICES.txt'
@@ -27,7 +29,7 @@ def provenance(root):
     if checked_output(root, ['git', 'status', '--porcelain', '--untracked-files=no']):
         raise ValueError('release packaging requires unchanged tracked source')
     compiler = checked_output(root, ['rustc', '-vV'])
-    if 'host: x86_64-unknown-linux-gnu' not in compiler.splitlines():
+    if f'host: {TARGET}' not in compiler.splitlines():
         raise ValueError('release packaging supports the qualified Linux x86-64 host only')
     return {
         'format_version': 1,
@@ -36,7 +38,7 @@ def provenance(root):
         'cargo_lock_sha256': hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest(),
         'toolchain_file_sha256': hashlib.sha256((root / 'rust-toolchain.toml').read_bytes()).hexdigest(),
         'rustc': compiler,
-        'target': 'x86_64-unknown-linux-gnu',
+        'target': TARGET,
         'history_backend': 'regolith',
         'features': [],
         'profile': 'release',
@@ -89,9 +91,34 @@ def package(binary, output, metadata):
 
 
 def validate_notices_lockfile(lock_sha):
-    notices = THIRD_PARTY_NOTICES.read_bytes()
-    if f'Cargo.lock SHA-256: {lock_sha}\n'.encode() not in notices:
+    header = THIRD_PARTY_NOTICES.read_text().partition('PACKAGE INDEX\n')[0]
+    if f'Cargo.lock SHA-256: {lock_sha}' not in header.splitlines():
         raise ValueError('third-party notices do not match the release lockfile')
+
+
+def validate_notice_inventory(root):
+    tree = checked_output(root, ['cargo', 'tree', '--frozen', *DAEMON, '--target', TARGET,
+                                '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}',
+                                '--color', 'never'])
+    selected = set()
+    for line in tree.splitlines():
+        entry = re.match(r'^(\S+) v(\S+)', line)
+        if not entry:
+            raise ValueError(f'unexpected cargo tree entry: {line}')
+        selected.add(entry.groups())
+
+    header, _, body = (root / THIRD_PARTY_NOTICES.name).read_text().partition('PACKAGE INDEX\n')
+    index, separator, _ = body.partition('LICENSE AND NOTICE TEXTS\n')
+    entries = re.findall(r'^(\S+) (\S+) \| ', index, re.MULTILINE)
+    listed = set(entries)
+    if not separator or not entries or len(entries) != len(listed):
+        raise ValueError('invalid third-party notice index')
+    if selected != listed:
+        missing = ', '.join(f'{name} {version}' for name, version in sorted(selected - listed))
+        surplus = ', '.join(f'{name} {version}' for name, version in sorted(listed - selected))
+        raise ValueError(f'third-party notices differ: missing: {missing or "none"}; surplus: {surplus or "none"}')
+    if f'Packages: {len(entries)}' not in header.splitlines():
+        raise ValueError('incorrect third-party notice package count')
 
 
 def main():
@@ -101,6 +128,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     metadata = provenance(root)
     validate_notices_lockfile(metadata['cargo_lock_sha256'])
+    validate_notice_inventory(root)
     package(root / 'target/release/verad', args.output, metadata)
 
 
