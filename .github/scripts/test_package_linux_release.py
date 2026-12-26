@@ -110,13 +110,20 @@ class LinuxReleaseBundle(unittest.TestCase):
         lock = (release.ROOT / 'Cargo.lock').read_bytes()
         release.validate_notices_lockfile(hashlib.sha256(lock).hexdigest())
 
+    @staticmethod
+    def shared_notices(lock):
+        digest = hashlib.sha256(b'shared license').hexdigest()
+        reference = f'  {digest}  LICENSE\n'
+        return (f'Cargo.lock SHA-256: {lock}\nPackages: 2\nPACKAGE INDEX\n=============\n\n'
+                f'verad 0.3.0 | MIT\n{reference}\ncodec 1.0.0 | MIT\n{reference}\n'
+                'LICENSE AND NOTICE TEXTS\n========================\n\n'
+                f'--- SHA-256 {digest} ---\nshared license\n\n')
+
     def test_feature_selection_can_change_without_changing_the_lockfile(self):
         lock = 'a' * 64
         with tempfile.TemporaryDirectory() as directory:
             notices = Path(directory) / 'notices'
-            notices.write_text(f'Cargo.lock SHA-256: {lock}\nPackages: 2\nPACKAGE INDEX\n'
-                               'verad 0.3.0 | MIT\ncodec 1.0.0 | MIT\nLICENSE AND NOTICE TEXTS\n'
-                               'codec 2.0.0 | MIT\n')
+            notices.write_text(self.shared_notices(lock))
             with patch.object(release, 'THIRD_PARTY_NOTICES', notices), \
                     patch.object(release, 'checked_output') as tree:
                 tree.return_value = 'verad v0.3.0 (/app)\ncodec v1.0.0\ncodec v1.0.0 (*)'
@@ -128,6 +135,19 @@ class LinuxReleaseBundle(unittest.TestCase):
                 tree.return_value = 'verad v0.3.0 (/app)\ncodec v2.0.0 (proc-macro)'
                 release.validate_notices_lockfile(lock)
                 with self.assertRaisesRegex(ValueError, 'missing: codec 2.0.0; surplus: codec 1.0.0'):
+                    release.validate_notice_inventory(Path(directory))
+
+    def test_each_package_must_reference_a_notice_even_when_text_is_shared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            notices = Path(directory) / 'notices'
+            valid = self.shared_notices('a' * 64)
+            with patch.object(release, 'THIRD_PARTY_NOTICES', notices), \
+                    patch.object(release, 'checked_output', return_value='verad v0.3.0\ncodec v1.0.0'):
+                notices.write_text(re.sub(r'^  .+ LICENSE\n', '', valid, count=1, flags=re.MULTILINE))
+                with self.assertRaisesRegex(ValueError, 'verad 0.3.0'):
+                    release.validate_notice_inventory(Path(directory))
+                notices.write_text(valid.replace('shared license', 'changed license'))
+                with self.assertRaisesRegex(ValueError, 'notice text'):
                     release.validate_notice_inventory(Path(directory))
 
     def test_commonware_notices_include_vendored_licenses(self):
