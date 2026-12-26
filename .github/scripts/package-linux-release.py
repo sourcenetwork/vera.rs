@@ -107,17 +107,38 @@ def validate_notice_inventory(root):
             raise ValueError(f'unexpected cargo tree entry: {line}')
         selected.add(entry.groups())
 
-    header, _, body = (root / THIRD_PARTY_NOTICES.name).read_text().partition('PACKAGE INDEX\n')
-    index, separator, _ = body.partition('LICENSE AND NOTICE TEXTS\n')
-    entries = re.findall(r'^(\S+) (\S+) \| ', index, re.MULTILINE)
-    listed = set(entries)
-    if not separator or not entries or len(entries) != len(listed):
-        raise ValueError('invalid third-party notice index')
+    header, _, body = (root / THIRD_PARTY_NOTICES.name).read_bytes().partition(b'PACKAGE INDEX\n')
+    index, separator, texts = body.partition(b'LICENSE AND NOTICE TEXTS\n========================\n\n')
+    listed, references = set(), set()
+    for block in index.decode().removeprefix('=============\n').strip().split('\n\n'):
+        title, *lines = block.splitlines() or ['']
+        entry = re.fullmatch(r'(\S+) (\S+) \| .+', title)
+        if not entry or entry.groups() in listed:
+            raise ValueError(f'invalid third-party notice entry: {title}')
+        listed.add(entry.groups())
+        if not lines:
+            raise ValueError(f'missing notice reference for {title}')
+        for line in lines:
+            ref = re.fullmatch(r'  ([0-9a-f]{64})  \S.*', line)
+            if not ref:
+                raise ValueError(f'invalid notice reference for {title}')
+            references.add(ref[1].encode())
+
+    parts = re.split(rb'^--- SHA-256 ([0-9a-f]{64}) ---\n', texts, flags=re.MULTILINE)
+    if not separator or parts[0]:
+        raise ValueError('invalid notice text section')
+    for digest, content in zip(parts[1::2], parts[2::2]):
+        if (digest not in references or not content.endswith(b'\n\n')
+                or hashlib.sha256(content[:-2]).hexdigest().encode() != digest):
+            raise ValueError(f'invalid notice text: {digest.decode()}')
+        references.remove(digest)
+    if references:
+        raise ValueError('missing notice text')
     if selected != listed:
         missing = ', '.join(f'{name} {version}' for name, version in sorted(selected - listed))
         surplus = ', '.join(f'{name} {version}' for name, version in sorted(listed - selected))
         raise ValueError(f'third-party notices differ: missing: {missing or "none"}; surplus: {surplus or "none"}')
-    if f'Packages: {len(entries)}' not in header.splitlines():
+    if f'Packages: {len(listed)}'.encode() not in header.splitlines():
         raise ValueError('incorrect third-party notice package count')
 
 
