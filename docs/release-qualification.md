@@ -45,6 +45,61 @@ the comparison with Vera 0.2.0. Verify that each artifact's candidate revision
 and `Cargo.lock` digest match the release checkout. The cluster artifact also
 records the digest of the daemon used for the measurements.
 
+### December 26 release checks
+
+[The tagged measurements](https://github.com/sourcenetwork/vera.rs/actions/runs/51898320999)
+record Vera `512f1b0e4f4d91b12ac5bc04341ce478b5a37278` and Cargo.lock SHA-256
+`50b4a9fb0aeb6d92100e0d05852807aff0bc85b655de1f93d50211714d0d598c`
+in all three artifacts. The four-validator benchmark built its own Linux
+daemon (`c41cc397a1d85dd115364b353f933b02f9b732fb3bd476546ced357ecb8601b0`).
+The [packaged daemon check](https://github.com/sourcenetwork/vera.rs/actions/runs/51894807830)
+reproduced the published executable
+(`b55429a925363edc1d4a6dd01a20100387a1780ecc6ca9e177828e274023ac90`)
+and exercised native ring operations and restart. The [registry consumer](https://github.com/sourcenetwork/vera.rs/actions/runs/51897806812)
+verified policy creation, registration, owner access, outsider denial and
+header sync against that executable using the deployment genesis record
+and BLS finality.
+
+Four loopback validators processed 600 registrations per run at 40/s.
+These are medians of two runs per version on the common registration path.
+
+| Metric | 0.2.0 | 0.3.0 |
+|---|---:|---:|
+| Certified receipt p95 | 216.34 ms | 165.02 ms |
+| Registration and verified read p95 | 217.94 ms | 165.67 ms |
+| Permission read p95 | 2.83 ms | 2.58 ms |
+| Restart to observed probe | 764.42 ms | 1,209.48 ms |
+
+The separate ML-DSA-65 run used hybrid requests from 32 signers. At 40/s
+it recorded p50 of 85 ms and p95 of 142 ms. The 1,024-command burst
+sent 232.0/s and committed 207.9/s with zero refusals or unfinished
+commands. This short burst does not establish sustained capacity.
+With four voters, encoded finalization certificates measured 9,973 bytes
+for ML-DSA-65 and 132 bytes for BLS. Median single-thread verification
+took 110.7 µs and 931.1 µs respectively across 31 trials.
+
+[Gents `621b71177d`](https://github.com/gents-ai/gents/actions/runs/51891140279/job/160432794789)
+used DefraDB `5aa145b8c6` and the tagged Vera source with Commonware
+2026.12.0. The stopped recovery test promoted a backup without installing
+the historical validator files. Both devices agreed on the certified cut.
+The pending worker sequence advanced once. After restart, the former
+holder observed a new hybrid-signed grant and its revocation, and both
+devices read the certified encrypted bulletin.
+
+On macOS arm64, three bursts of 32 sequential writes followed 33-second
+idle periods at the default leader term and 500 ms leader timeout. The
+table measures the time to observe receipts on all live validators.
+Each p95 uses the 93 writes after the three wake-up writes.
+
+| Live validators | First write after each pause | Subsequent median | Subsequent p95 |
+|---|---|---:|---:|
+| 4 of 4 | 440, 412, 481 ms | 318 ms | 360 ms |
+| 3 of 4 | 366, 460, 438 ms | 277 ms | 324 ms |
+
+The restarted validator caught up without a further client write. Both
+runs completed voter rotation. These local observations use the tagged
+source with the CI readiness scale of four and do not predict WAN latency.
+
 ### December 15 runtime checks
 
 The integration branch `iverc/pq-runtime-20261214` uses Vera `149083f16a`,
