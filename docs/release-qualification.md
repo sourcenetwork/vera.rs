@@ -78,8 +78,9 @@ With four voters, encoded finalization certificates measured 9,973 bytes
 for ML-DSA-65 and 132 bytes for BLS. Median single-thread verification
 took 110.7 µs and 931.1 µs respectively across 31 trials.
 
-[Gents `621b71177d`](https://github.com/gents-ai/gents/actions/runs/51891140279/job/160432794789)
-used DefraDB `5aa145b8c6` and the tagged Vera source with Commonware
+[Gents #4664](https://github.com/gents-ai/gents/pull/4664) merged as
+`52b030d789` with the same Git tree as [the tested revision `621b71177d`](https://github.com/gents-ai/gents/actions/runs/51891140279/job/160432794789).
+All 1,082 selected tests passed. The build used DefraDB `5aa145b8c6` and the tagged Vera source with Commonware
 2026.12.0. The stopped recovery test promoted a backup without installing
 the historical validator files. Both devices agreed on the certified cut.
 The pending worker sequence advanced once. After restart, the former
