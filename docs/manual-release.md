@@ -310,3 +310,18 @@ The release notes state that the release is qualified on a single host only,
 not across separate hosts or with a specific Orbis service version, and the DKG
 midpoint resharing limitation. See [release qualification](release-qualification.md) for operating limits,
 key/backup handling, recovery evidence and the remaining acceptance gates.
+
+### Verify published clients against a released daemon
+
+After publishing the crates and attaching the daemon to a prerelease, dispatch
+the reproducible Linux workflow with the full source commit and
+`published_binary_sha256` from the independent build comparison. Leave
+`release_tag` empty. This mode downloads the tagged archive and verifies the
+executable before starting it. It skips the clean builds and draft creation.
+
+The tagged SDK example runs outside the workspace with crates.io dependencies
+and trust from the local deployment's genesis file. It checks certified policy
+creation, object registration, owner access, outsider denial and header updates.
+The `published-consumer` artifact retains the manifest, resolved dependency
+graph, lockfile, binary digest and result. Enabling the post-quantum features
+checks SDK compatibility. The single-validator example uses BLS finality.
