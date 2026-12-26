@@ -96,8 +96,8 @@ def validate_notices_lockfile(lock_sha):
         raise ValueError('third-party notices do not match the release lockfile')
 
 
-def validate_notice_inventory():
-    tree = checked_output(ROOT, ['cargo', 'tree', '--frozen', *DAEMON, '--target', TARGET,
+def validate_notice_inventory(root):
+    tree = checked_output(root, ['cargo', 'tree', '--frozen', *DAEMON, '--target', TARGET,
                                 '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}',
                                 '--color', 'never'])
     selected = set()
@@ -107,7 +107,7 @@ def validate_notice_inventory():
             raise ValueError(f'unexpected cargo tree entry: {line}')
         selected.add(entry.groups())
 
-    header, _, body = THIRD_PARTY_NOTICES.read_text().partition('PACKAGE INDEX\n')
+    header, _, body = (root / THIRD_PARTY_NOTICES.name).read_text().partition('PACKAGE INDEX\n')
     index, separator, _ = body.partition('LICENSE AND NOTICE TEXTS\n')
     entries = re.findall(r'^(\S+) (\S+) \| ', index, re.MULTILINE)
     listed = set(entries)
@@ -128,7 +128,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     metadata = provenance(root)
     validate_notices_lockfile(metadata['cargo_lock_sha256'])
-    validate_notice_inventory()
+    validate_notice_inventory(root)
     package(root / 'target/release/verad', args.output, metadata)
 
 

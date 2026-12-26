@@ -83,7 +83,10 @@ def build(root, destination, source, member):
         'source_path': str(root.resolve()),
     }
     package['validate_notices_lockfile'](hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest())
-    package['validate_notice_inventory']()
+    # Older tags predate the inventory check. Apply today's check to the
+    # candidate's manifest and notices while keeping its own packaging code.
+    checks = runpy.run_path(str(Path(__file__).with_name('package-linux-release.py')))
+    checks['validate_notice_inventory'](root)
     subprocess.run(package['BUILD_COMMAND'], cwd=root, check=True)
     metadata = package['provenance'](root)
     package['validate_notices_lockfile'](metadata['cargo_lock_sha256'])

@@ -120,15 +120,15 @@ class LinuxReleaseBundle(unittest.TestCase):
             with patch.object(release, 'THIRD_PARTY_NOTICES', notices), \
                     patch.object(release, 'checked_output') as tree:
                 tree.return_value = 'verad v0.3.0 (/app)\ncodec v1.0.0\ncodec v1.0.0 (*)'
-                release.validate_notice_inventory()
-                tree.assert_called_once_with(release.ROOT, [
+                release.validate_notice_inventory(Path(directory))
+                tree.assert_called_once_with(Path(directory), [
                     'cargo', 'tree', '--frozen', '--no-default-features', '-p', 'verad',
                     '--target', 'x86_64-unknown-linux-gnu', '--edges', 'normal,build',
                     '--prefix', 'none', '--format', '{p}', '--color', 'never'])
                 tree.return_value = 'verad v0.3.0 (/app)\ncodec v2.0.0 (proc-macro)'
                 release.validate_notices_lockfile(lock)
                 with self.assertRaisesRegex(ValueError, 'missing: codec 2.0.0; surplus: codec 1.0.0'):
-                    release.validate_notice_inventory()
+                    release.validate_notice_inventory(Path(directory))
 
     def test_commonware_notices_include_vendored_licenses(self):
         index = release.THIRD_PARTY_NOTICES.read_text().split('LICENSE AND NOTICE TEXTS', 1)[0]
