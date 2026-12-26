@@ -147,7 +147,10 @@ pub(super) async fn activate(
     for index in 0..validators {
         cluster.restart_node(index).unwrap();
     }
-    cluster.wait_ready(deadline).await.unwrap();
+    cluster
+        .wait_ready(vera_e2e::quorum_restart_deadline())
+        .await
+        .unwrap();
     let boundary = published.epoch * epoch_length - 1;
     cluster
         .observe(Duration::from_millis(100))
