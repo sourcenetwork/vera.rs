@@ -13,8 +13,7 @@ use vera_genesis::VeraGenesis;
 use vera_jsonrpc::LocalRpc;
 
 use super::{
-    DeviceRole, EmbedError, EmbeddedConfig, directory, p2p_socket::P2pReservation,
-    rpc_socket::RpcSocket, thread::NodeThread,
+    DeviceRole, EmbedError, EmbeddedConfig, directory, rpc_socket::RpcSocket, thread::NodeThread,
 };
 use crate::{
     NodeOptions, NodeSettings, RpcMode, TermRefusal, WatchdogMode,
@@ -66,6 +65,11 @@ pub(super) fn launch(
         .ok_or(EmbedError::Config("blocking thread count must be positive"))?;
     if let Some(reason) = config.history_memory.rejection() {
         return Err(EmbedError::Config(reason));
+    }
+    if config.p2p_dialable.is_some_and(|addr| addr.port() == 0) {
+        return Err(EmbedError::Config(
+            "p2p_dialable must specify a non-zero port",
+        ));
     }
     let mut node_config = config.node_config();
     let mut configured = Box::new(config.clone());
@@ -123,10 +127,16 @@ pub(super) fn launch(
         }
     };
     let is_backup = backup.is_some();
-    let p2p = P2pReservation::bind(config.p2p_listen)?;
+    let p2p_listener =
+        crate::p2p_listener::ReservedListener::bind(config.p2p_listen).map_err(|bind| {
+            EmbedError::P2pBind {
+                address: bind.address,
+                source: bind.source,
+            }
+        })?;
     // A restart in place binds the port this start chose.
-    node_config.network.listen_addr = p2p.address().to_string();
-    configured.p2p_listen = p2p.address();
+    node_config.network.listen_addr = p2p_listener.address().to_string();
+    configured.p2p_listen = p2p_listener.address();
     let consensus_key = *genesis
         .decode_epoch_info()
         .map_err(|error| crate::SoloError::Genesis(error.to_string()))?
@@ -223,6 +233,7 @@ pub(super) fn launch(
         rpc,
         watchdog: WatchdogMode::Report,
         ready: Some(table_tx),
+        p2p_listener: Some(p2p_listener),
         solo_pacing: config.pacing,
         verification_threads,
         history_memory: Some(config.history_memory),
@@ -278,16 +289,23 @@ pub(super) fn launch(
                     let stopped = |result: anyhow::Result<()>| {
                         Err(match result {
                             Ok(()) => EmbedError::Stopped("node actors exited".into()),
-                            Err(error) => match error.downcast::<TermRefusal>() {
-                                Ok(refusal) => EmbedError::Term(refusal),
-                                Err(error) => match error.downcast::<UnsupportedVersion>() {
-                                    Ok(version) => EmbedError::UnsupportedVersion(version),
-                                    Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                            Err(error) => match error
+                                .downcast::<crate::p2p_listener::P2pBindError>()
+                            {
+                                Ok(bind) => EmbedError::P2pBind {
+                                    address: bind.address,
+                                    source: bind.source,
+                                },
+                                Err(error) => match error.downcast::<TermRefusal>() {
+                                    Ok(refusal) => EmbedError::Term(refusal),
+                                    Err(error) => match error.downcast::<UnsupportedVersion>() {
+                                        Ok(version) => EmbedError::UnsupportedVersion(version),
+                                        Err(error) => EmbedError::Stopped(format!("{error:#}")),
+                                    },
                                 },
                             },
                         })
                     };
-                    p2p.release();
                     let mut node =
                         std::pin::pin!(crate::run_node_with_options(context, settings, options));
                     let result = async {

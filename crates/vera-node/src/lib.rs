@@ -89,6 +89,7 @@ pub use sizing::NodeSizing;
 mod participants;
 pub use participants::{RegistryParticipants, validator_address};
 
+mod p2p_listener;
 mod peer_capacity;
 mod peer_discovery;
 mod peer_kem;

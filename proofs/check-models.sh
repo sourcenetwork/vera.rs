@@ -46,3 +46,10 @@ counterexample HolderHeadQuery RedNoHolderGuard NoAnswerWhileHoldingBack
 for case in RedSingleShot RedPacketLoss RedNoCancelOnChange RedNoTermMismatchFail; do
     check HolderHeadQuery "HolderHeadQuery$case" 13 "Temporal properties were violated."
 done
+check P2pListenerStartup P2pListenerStartup 0
+check P2pListenerStartup P2pListenerStartupFaultFreeLiveness 0
+counterexample P2pListenerStartup EarlyReportReady ReadyImpliesListenerBound
+counterexample P2pListenerStartup ReleaseBeforeBind NoBindPanic
+counterexample P2pListenerStartup DurableBeforeBind NoDurableMutationOnBindFailure
+counterexample P2pListenerStartup ExplicitFallback ExplicitPortExactOrRefused
+check P2pListenerStartup P2pListenerStartupReleaseLiveness 13 "Temporal properties were violated."

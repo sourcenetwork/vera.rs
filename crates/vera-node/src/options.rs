@@ -29,6 +29,8 @@ pub struct NodeOptions {
     pub watchdog: WatchdogMode,
     /// Receives the in-process method table once startup recovery has completed.
     pub ready: Option<tokio::sync::oneshot::Sender<LocalRpc>>,
+    /// Prebound consensus listener transferred directly to Commonware's network.
+    pub(crate) p2p_listener: Option<crate::p2p_listener::ReservedListener>,
     /// Proposal pacing for a deployment whose only validator is this node.
     pub solo_pacing: Option<SoloPacing>,
     /// Threads of the verification pool. `None` uses the machine's parallelism, at most four.
@@ -117,6 +119,7 @@ impl NodeOptions {
             rpc: RpcMode::Network(listener),
             watchdog: WatchdogMode::ExitProcess,
             ready: None,
+            p2p_listener: None,
             solo_pacing: None,
             verification_threads: None,
             history_memory: None,
