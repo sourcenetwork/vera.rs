@@ -19,7 +19,7 @@ use std::{
 use commonware_runtime::{
     Clock, Error as RuntimeError, Handle, IoBufMut, IoBufs, Listener, Metrics, Name, Network,
     Resolver, Sink, SinkOf, Spawner, Stream, StreamOf, Supervisor, signal,
-    telemetry::metrics::{Metric, Registered},
+    telemetry::metrics::{Metric, Registered, raw},
     tokio as cw_tokio,
 };
 use rand_core10::{TryCryptoRng, TryRng};
@@ -95,11 +95,40 @@ impl PreboundSlot {
     }
 }
 
+struct AcceptedMetrics {
+    inbound_connections: Registered<raw::Counter>,
+    inbound_bandwidth: Registered<raw::Counter>,
+    outbound_bandwidth: Registered<raw::Counter>,
+}
+
+impl AcceptedMetrics {
+    fn register(context: &cw_tokio::Context) -> Arc<Self> {
+        Arc::new(Self {
+            inbound_connections: context.register(
+                "inbound_connections",
+                "Number of connections accepted by the prebound consensus listener",
+                raw::Counter::default(),
+            ),
+            inbound_bandwidth: context.register(
+                "inbound_bandwidth",
+                "Bandwidth received over connections accepted by the prebound consensus listener",
+                raw::Counter::default(),
+            ),
+            outbound_bandwidth: context.register(
+                "outbound_bandwidth",
+                "Bandwidth sent over connections accepted by the prebound consensus listener",
+                raw::Counter::default(),
+            ),
+        })
+    }
+}
+
 /// A `commonware_runtime::tokio::Context` wrapper that transfers a prebound P2P
 /// listener to `discovery::Network`'s `listener::Actor` on its first `bind`.
 pub(crate) struct PreboundNetwork {
     inner: cw_tokio::Context,
     slot: Arc<Mutex<SlotState>>,
+    metrics: Arc<AcceptedMetrics>,
 }
 
 /// Result of registering a prebound consensus listener on the node's Tokio runtime.
@@ -120,6 +149,7 @@ impl PreboundNetwork {
         let address = reserved.address;
         let listener = TokioTcpListener::from_std(reserved.listener)
             .map_err(|source| P2pBindError { address, source })?;
+        let metrics = AcceptedMetrics::register(&context);
         let (claimed_tx, claimed_rx) = oneshot::channel();
         let slot = Arc::new(Mutex::new(SlotState::Pending {
             address,
@@ -130,6 +160,7 @@ impl PreboundNetwork {
             network: Self {
                 inner: context,
                 slot: Arc::clone(&slot),
+                metrics,
             },
             address,
             claimed: claimed_rx,
@@ -141,6 +172,7 @@ impl PreboundNetwork {
 /// Listener returned to Commonware's `listener::Actor` from the prebound socket.
 pub(crate) struct AcceptedListener {
     listener: TokioTcpListener,
+    metrics: Arc<AcceptedMetrics>,
 }
 
 impl Listener for AcceptedListener {
@@ -159,11 +191,12 @@ impl Listener for AcceptedListener {
         if let Err(err) = stream.set_zero_linger() {
             warn!(?err, "failed to set SO_LINGER");
         }
+        self.metrics.inbound_connections.inc();
         let (read_half, write_half) = stream.into_split();
         Ok((
             addr,
-            P2pSink::Accepted(AcceptedSink::new(write_half)),
-            P2pStream::Accepted(AcceptedStream::new(read_half)),
+            P2pSink::Accepted(AcceptedSink::new(write_half, Arc::clone(&self.metrics))),
+            P2pStream::Accepted(AcceptedStream::new(read_half, Arc::clone(&self.metrics))),
         ))
     }
 
@@ -181,13 +214,15 @@ enum SinkState {
 pub(crate) struct AcceptedSink {
     sink: OwnedWriteHalf,
     state: SinkState,
+    metrics: Arc<AcceptedMetrics>,
 }
 
 impl AcceptedSink {
-    const fn new(sink: OwnedWriteHalf) -> Self {
+    const fn new(sink: OwnedWriteHalf, metrics: Arc<AcceptedMetrics>) -> Self {
         Self {
             sink,
             state: SinkState::Open,
+            metrics,
         }
     }
 
@@ -212,6 +247,7 @@ impl Sink for AcceptedSink {
         }
         self.state = SinkState::Sending;
         let bufs = bufs.into();
+        let len = bufs.len();
         let write = async {
             match bufs.try_into_single() {
                 Ok(buf) => self.sink.write_all(buf.as_ref()).await,
@@ -227,6 +263,7 @@ impl Sink for AcceptedSink {
             self.close().await;
             return result;
         }
+        self.metrics.outbound_bandwidth.inc_by(len as u64);
         self.state = SinkState::Open;
         Ok(())
     }
@@ -235,13 +272,15 @@ impl Sink for AcceptedSink {
 pub(crate) struct AcceptedStream {
     stream: BufReader<OwnedReadHalf>,
     poisoned: bool,
+    metrics: Arc<AcceptedMetrics>,
 }
 
 impl AcceptedStream {
-    fn new(stream: OwnedReadHalf) -> Self {
+    fn new(stream: OwnedReadHalf, metrics: Arc<AcceptedMetrics>) -> Self {
         Self {
             stream: BufReader::with_capacity(READ_BUFFER_SIZE, stream),
             poisoned: false,
+            metrics,
         }
     }
 }
@@ -276,6 +315,7 @@ impl Stream for AcceptedStream {
                 .and_then(|res| res)
         };
         if result.is_ok() {
+            self.metrics.inbound_bandwidth.inc_by(len as u64);
             self.poisoned = false;
         }
         result
@@ -333,6 +373,7 @@ impl Supervisor for PreboundNetwork {
         Self {
             inner: self.inner.child(label),
             slot: Arc::clone(&self.slot),
+            metrics: Arc::clone(&self.metrics),
         }
     }
 
@@ -340,6 +381,7 @@ impl Supervisor for PreboundNetwork {
         Self {
             inner: self.inner.with_attribute(key, value),
             slot: self.slot,
+            metrics: self.metrics,
         }
     }
 }
@@ -349,6 +391,7 @@ impl Spawner for PreboundNetwork {
         Self {
             inner: self.inner.shared(blocking),
             slot: self.slot,
+            metrics: self.metrics,
         }
     }
 
@@ -356,6 +399,7 @@ impl Spawner for PreboundNetwork {
         Self {
             inner: self.inner.dedicated(),
             slot: self.slot,
+            metrics: self.metrics,
         }
     }
 
@@ -366,7 +410,14 @@ impl Spawner for PreboundNetwork {
         T: Send + 'static,
     {
         let slot = self.slot;
-        self.inner.spawn(move |inner| f(Self { inner, slot }))
+        let metrics = self.metrics;
+        self.inner.spawn(move |inner| {
+            f(Self {
+                inner,
+                slot,
+                metrics,
+            })
+        })
     }
 
     fn stop(
@@ -453,7 +504,10 @@ impl Network for PreboundNetwork {
                 claimed,
             } if address == socket => {
                 let _ = claimed.send(());
-                Ok(AcceptedListener { listener })
+                Ok(AcceptedListener {
+                    listener,
+                    metrics: Arc::clone(&self.metrics),
+                })
             }
             pending @ SlotState::Pending { .. } => {
                 *guard = pending;
@@ -626,6 +680,11 @@ mod tests {
             server_sink.send(b"pong".as_slice()).await.unwrap();
             let reply = client_stream.recv(4).await.unwrap();
             assert_eq!(reply.coalesce().as_ref(), b"pong");
+
+            let encoded = bound.network.encode();
+            assert!(encoded.contains("network_inbound_connections_total 1\n"));
+            assert!(encoded.contains("network_inbound_bandwidth_total 4\n"));
+            assert!(encoded.contains("network_outbound_bandwidth_total 4\n"));
         });
     }
 }

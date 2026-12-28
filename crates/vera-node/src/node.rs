@@ -836,6 +836,7 @@ pub async fn run_node_with_options(
                     }
                 }
                 Ok(closed) = &mut close_requested => {
+                    prebound_slot.clear();
                     network.abort();
                     let _ = (&mut network).await;
                     let _ = closed.send(());
