@@ -13,7 +13,9 @@ mod short_epochs;
 mod support;
 
 use std::{
-    net::{SocketAddr, TcpListener},
+    collections::HashSet,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{Arc, Barrier},
     time::Duration,
 };
 
@@ -114,4 +116,80 @@ fn a_chosen_port_stays_across_a_takeover_and_a_follow() {
     await_certified_receipt(&phone, finalize_a_write(&laptop, &signer));
     block_on(phone.stop()).unwrap();
     block_on(laptop.stop()).unwrap();
+}
+
+#[test]
+fn concurrent_ephemeral_starts_bind_distinct_ports_and_accept_immediately_on_ready() {
+    let barrier = Arc::new(Barrier::new(4));
+    let handles: Vec<_> = (0..4u64)
+        .map(|index| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let directory = tempfile::tempdir().unwrap();
+                let dealt = short_epochs::deployment(9_594 + index, 194 + index);
+                let mut settings = short_epochs::settings(directory.path(), &dealt);
+                settings.p2p_listen = any_port();
+                let node = block_on(EmbeddedNode::start(settings)).unwrap();
+                let addr = node.p2p_addr();
+                assert_ne!(addr.port(), 0);
+                // The listener is already bound and accepting connections as soon as start returns.
+                assert_eq!(
+                    TcpListener::bind(addr).unwrap_err().kind(),
+                    std::io::ErrorKind::AddrInUse
+                );
+                drop(
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+                        .expect("bound P2P listener accepts immediately after start"),
+                );
+                let status: serde_json::Value =
+                    block_on(node.rpc().call_empty("vera_nodeStatus")).unwrap();
+                assert!(status.is_object());
+                // Hold all four nodes live together so the OS cannot recycle any port before comparison.
+                barrier.wait();
+                block_on(node.stop()).unwrap();
+                addr
+            })
+        })
+        .collect();
+
+    let addresses: HashSet<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    assert_eq!(addresses.len(), 4);
+}
+
+#[test]
+fn an_occupied_backup_port_fails_before_mutating_durable_role() {
+    let directory = tempfile::tempdir().unwrap();
+    let chain_id = 9_598;
+    let dealt = short_epochs::deployment(chain_id, 198);
+    let key = DeviceKey::generate().unwrap();
+    let mut active_settings = backup::active(directory.path(), &dealt, &[&key]);
+    active_settings.p2p_listen = any_port();
+    let active = block_on(EmbeddedNode::start(active_settings.clone())).unwrap();
+    let signer = BlsSigner::new(98u64.into(), chain_id).unwrap();
+    let _ = finalize_a_write(&active, &signer);
+    block_on(active.stop()).unwrap();
+    let term_before = std::fs::read(directory.path().join("term.json")).ok();
+
+    let occupied = TcpListener::bind(any_port()).unwrap();
+    let occupied_addr = occupied.local_addr().unwrap();
+    let mut backup_settings = backup::backup(directory.path(), &dealt, &active_settings, &key);
+    backup_settings.p2p_listen = occupied_addr;
+    let refused = block_on(EmbeddedNode::start(backup_settings));
+    assert!(matches!(
+        refused,
+        Err(EmbedError::P2pBind { address, .. }) if address == occupied_addr
+    ));
+    assert_eq!(
+        std::fs::read(directory.path().join("term.json")).ok(),
+        term_before,
+        "a failed bind must not mutate durable term state"
+    );
+
+    // The previously active home still reopens cleanly as Active.
+    let reopened = block_on(EmbeddedNode::start(active_settings)).unwrap();
+    block_on(reopened.stop()).unwrap();
+    drop(occupied);
 }

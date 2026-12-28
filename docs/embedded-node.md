@@ -935,15 +935,12 @@ its place. A host that sets port 0 starts the active device, reads the
 address and gives it to its backups (`EmbeddedConfig::backup`) and to the
 other devices' `Switching::devices`; it reserves no port itself.
 
-`start` binds `p2p_listen` before it starts the node thread, so an address in
-use fails the start with `EmbedError::P2pBind`. Commonware's network binds its
-listener itself and does not report the address, so the node binds first to
-learn the port and releases it to Commonware's listener as the node's runtime
-starts. Between the two binds the port is free: another process that takes it
-in that moment fails the start with `EmbedError::Stopped`, as an explicit
-address in use would without the first bind. A failed start is retried with
-port 0 again. Nothing short of a Commonware network that accepts a bound
-listener, or reports the one it bound, closes that window.
+`start` binds `p2p_listen` once before changing durable role state or starting
+the node thread, learns the port the system chose for port 0, and hands that
+already-bound socket directly to Commonware's network without releasing and
+re-binding it. An address in use fails the start with `EmbedError::P2pBind`,
+and `start` does not return until Commonware's listener actor has taken the
+bound socket.
 
 `take_over` and `follow` start the node again on the address the first start
 bound, so `p2p_addr` does not change across a switch and the other devices

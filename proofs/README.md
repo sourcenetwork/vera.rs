@@ -7,7 +7,7 @@ Both devices start online. Each learns the certificate independently and retains
 restart before it learns it was replaced. The model abstracts consensus
 verification as a check of the certified holder.
 
-Run all five models and their counterexamples with
+Run all six models and their counterexamples with
 `TLA_TOOLS_JAR=/absolute/path/to/tla2tools.jar bash proofs/check-models.sh`.
 CI uses TLC 1.7.4 and checks the exit code and the specific failed property
 for each counterexample. To run just the handoff model from the repository root:
@@ -156,3 +156,31 @@ java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
 | Retransmission recovers `WitnessQuery` without duplicate signing or probe amplification | `witness_query_recovers_without_duplicate_signing_or_probe_amplification` |
 | Mismatched-term holder reply fails fast; foreign/wrong-challenge replies ignored; durable follow supersedes open query | `holder_head_fails_fast_on_term_mismatch_term_advance_and_authority_supersession` |
 | Dropping the caller frees the `head_query` slot immediately without leaked retries | `dropping_caller_frees_head_query_slot_immediately` |
+
+# P2P listener startup model
+
+`P2pListenerStartup.tla` models embedded and daemon consensus listener startup
+against a concurrent external process competing for loopback ports:
+
+1. Binding the listener once up front (`ReservedListener`) before durable
+   role/rewind writes (`settle_role` / `rewind`) ensures an occupied explicit
+   port fails fast with `EmbedError::P2pBind` without mutating durable state
+   and never silently falls back to another port.
+2. Handing that already-bound listener directly to Commonware's
+   `discovery::Network` (`PreboundNetwork`) eliminates the release-then-rebind
+   TOCTOU window where an external process could steal the port and trigger
+   Commonware's `failed to bind listener: BindFailed` panic.
+3. Waiting for Commonware's spawned `listener::Actor` to claim the bound
+   listener before exposing RPC and reporting ready prevents `start()` from
+   returning while listener startup has not completed or has failed, and
+   releases any unclaimed listener on pre-claim exit or cancellation.
+
+| Configuration | Expected result |
+| --- | --- |
+| `P2pListenerStartup.cfg` | `TypeOK`, `ReadyImpliesListenerBound`, `NoBindPanic`, `ExplicitPortExactOrRefused`, `NoDurableMutationOnBindFailure`, `StoppedReleasesSocket`, and `StartupEventuallyTerminates` all hold under pre-claim exits and cancellations |
+| `P2pListenerStartupFaultFreeLiveness.cfg` | All safety invariants plus `EphemeralStartEventuallyReady` hold without pre-claim faults |
+| `P2pListenerStartupEarlyReportReady.cfg` | `ReadyImpliesListenerBound` fails when only `WaitForListenerClaim = FALSE` (reporting ready before `listener::Actor` claims the socket) |
+| `P2pListenerStartupReleaseBeforeBind.cfg` | `NoBindPanic` fails when only `HandOffBoundListener = FALSE` (releasing the socket before `listener::Actor` binds allows a contender to steal the port) |
+| `P2pListenerStartupReleaseLiveness.cfg` | `EphemeralStartEventuallyReady` fails when only `HandOffBoundListener = FALSE` (port theft after release breaks ephemeral startup liveness) |
+| `P2pListenerStartupDurableBeforeBind.cfg` | `NoDurableMutationOnBindFailure` fails when only `BindBeforeDurableMutation = FALSE` (durable role/rewind runs before explicit bind fails) |
+| `P2pListenerStartupExplicitFallback.cfg` | `ExplicitPortExactOrRefused` fails when only `AllowExplicitFallback = TRUE` (falling back to another port violates the explicit-port contract) |

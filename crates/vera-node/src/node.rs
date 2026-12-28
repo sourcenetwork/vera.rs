@@ -102,6 +102,7 @@ pub async fn run_node_with_options(
         rpc,
         watchdog,
         ready,
+        p2p_listener,
         solo_pacing,
         verification_threads,
         history_memory,
@@ -294,12 +295,36 @@ pub async fn run_node_with_options(
             "genesis transport directory does not match the genesis DKG roster"
         );
     }
-    let listen: std::net::SocketAddr = config.network.listen_addr.parse()?;
+    let requested_listen: std::net::SocketAddr = config.network.listen_addr.parse()?;
+    let reserved_p2p = match p2p_listener {
+        Some(reserved) => {
+            anyhow::ensure!(
+                reserved.address() == requested_listen,
+                "inherited consensus listener does not match configured address"
+            );
+            reserved
+        }
+        None => crate::p2p_listener::ReservedListener::bind(requested_listen)?,
+    };
+    let bound_p2p = crate::p2p_listener::PreboundNetwork::from_reserved(
+        context.child("network"),
+        reserved_p2p,
+    )?;
+    let listen = bound_p2p.address;
     let dial: std::net::SocketAddr = config
         .network
         .dialable_addr
         .as_deref()
         .map_or(Ok(listen), str::parse)?;
+    if config.network.dialable_addr.is_some() {
+        anyhow::ensure!(
+            dial.port() != 0,
+            "dialable_addr must specify a non-zero port"
+        );
+    }
+    let mut listener_claimed = bound_p2p.claimed;
+    let prebound_slot = bound_p2p.slot;
+    let prebound_network = bound_p2p.network;
     let page_cache = CacheRef::new(PAGE_SIZE, sizing.page_cache_pages);
 
     // The public genesis sharing always supplies the historical verifier.
@@ -700,7 +725,7 @@ pub async fn run_node_with_options(
         &config.network.discovery,
     )?;
     let tracked_peer_sets = p2p_config.tracked_peer_sets;
-    let (mut p2p, oracle) = discovery::Network::new(context.child("network"), p2p_config);
+    let (mut p2p, oracle) = discovery::Network::new(prebound_network, p2p_config);
     let tracked = devices.clone();
     let manager = crate::devices::DeviceManager::with_registry(
         oracle.clone(),
@@ -811,11 +836,13 @@ pub async fn run_node_with_options(
                     }
                 }
                 Ok(closed) = &mut close_requested => {
+                    prebound_slot.clear();
                     network.abort();
                     let _ = (&mut network).await;
                     let _ = closed.send(());
                 }
             }
+            prebound_slot.clear();
         })
     };
     // A backup that starts behind a home learns its later committees from
@@ -2532,6 +2559,21 @@ pub async fn run_node_with_options(
     } else {
         rpc_server
     };
+    ::tokio::select! {
+        biased;
+        result = &mut startup_actors => {
+            anyhow::bail!("validator actor stopped during startup: {result:?}");
+        }
+        Some(refusal) = term_refusals.recv() => {
+            return Err(crate::term::refused(&data_dir, inquiry.take(), refusal).await);
+        }
+        claimed = &mut listener_claimed => {
+            anyhow::ensure!(
+                claimed.is_ok(),
+                "consensus listener exited before taking its bound socket"
+            );
+        }
+    }
     let local = match rpc {
         RpcMode::Network(listener) => {
             let (rpc_handle, local) = rpc_server.start_with_local(listener)?;
@@ -2540,12 +2582,20 @@ pub async fn run_node_with_options(
                 rpc_handle.stopped().await;
                 error!("RPC server stopped unexpectedly");
             });
-            info!(validator_index, %rpc_addr, "vera validator started");
+            info!(
+                validator_index,
+                %rpc_addr,
+                p2p_addr = %listen,
+                p2p_dial = %dial,
+                "vera validator started"
+            );
             local
         }
         RpcMode::Local => {
             info!(
                 validator_index,
+                p2p_addr = %listen,
+                p2p_dial = %dial,
                 "vera validator started without an RPC listener"
             );
             rpc_server.into_local()?

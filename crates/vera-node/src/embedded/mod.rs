@@ -11,7 +11,6 @@ mod device_set;
 mod directory;
 mod error;
 mod launch;
-mod p2p_socket;
 mod role;
 mod route;
 mod rpc_socket;
@@ -766,5 +765,16 @@ mod tests {
         let (mut config, _) = switching(directory.path());
         config.switching.as_mut().unwrap().answer_timeout = config.leader_timeout;
         assert!(matches!(refuse_role(&config), Err(EmbedError::Config(_))));
+    }
+
+    #[test]
+    fn p2p_dialable_with_port_zero_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut config, _) = switching(directory.path());
+        config.p2p_dialable = Some("127.0.0.1:0".parse().unwrap());
+        assert!(matches!(
+            super::launch::launch(config, None),
+            Err(EmbedError::Config(_))
+        ));
     }
 }

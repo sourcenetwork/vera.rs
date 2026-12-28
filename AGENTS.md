@@ -593,8 +593,10 @@ RPC address, including a port the system chose for port 0, and stays the same
 across `take_over` and `follow`. The consensus listener always binds; `127.0.0.1:0` keeps
 it on loopback with a system-chosen port. `EmbeddedNode::p2p_addr` reports the
 bound consensus address and stays the same across `take_over` and `follow`,
-which bind it again; `start` binds it first and releases it to Commonware's
-listener, so an address in use fails with `EmbedError::P2pBind`
+which stop the node and bind the same address again; each start binds its
+listener once before mutating durable role state and hands that bound socket
+directly to Commonware's network, so an address in use fails with
+`EmbedError::P2pBind` and a single start has no release-and-rebind window
 (docs/embedded-node.md#the-consensus-listeners-address). `EmbeddedConfig::p2p_dialable`
 announces the address other devices reach it at, such as a forwarder's, and
 a changed address takes a restart of the device and of those that dial it
