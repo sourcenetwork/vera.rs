@@ -31,6 +31,10 @@ use crate::{
 /// Longest a handover waits for the blocks already proposed to finalize.
 const SETTLE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
+/// How often an open holder head or witness query is first retransmitted over
+/// the unreliable term channel, backing off exponentially up to [`HEAD_QUERY_RETRY_MAX`].
+const HEAD_QUERY_RETRY_INITIAL: Duration = Duration::from_millis(200);
+const HEAD_QUERY_RETRY_MAX: Duration = Duration::from_secs(1);
 
 /// What the consensus archive holds as finalized at a height. Execution may
 /// not have reached it yet.
@@ -111,6 +115,10 @@ struct Actor<S, R> {
     head_query: Option<HeadQuery>,
     witness: vera_jsonrpc::HeadLookup,
     signing: Option<tokio::task::JoinHandle<(PublicKey, Message)>>,
+    /// Last witness query that failed to clear hold-back, suppressed from
+    /// re-triggering wake probes for the same `(peer, challenge)` while this
+    /// holder still holds back.
+    suppressed_witness: Option<(PublicKey, B256)>,
     genesis_id: B256,
     blocks_per_epoch: NonZeroU64,
     hold: ProposalHold,
@@ -156,15 +164,76 @@ struct Actor<S, R> {
     yielded: Option<(PublicKey, Status)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadReply {
+    Ignore,
+    Accept,
+    TermMismatch,
+}
+
 struct HeadQuery {
     challenge: B256,
     term: u64,
+    holder: PublicKey,
+    witness: bool,
+    retry_delay: Duration,
+    retry: std::pin::Pin<Box<tokio::time::Sleep>>,
     reply: tokio::sync::oneshot::Sender<Result<super::control::HeadAnswer, TermRefusal>>,
 }
 
 impl HeadQuery {
-    fn accepts(&self, challenge: B256, term: u64, current_term: u64) -> bool {
-        self.challenge == challenge && self.term == term && term == current_term
+    fn new(
+        challenge: B256,
+        term: u64,
+        holder: PublicKey,
+        witness: bool,
+        reply: tokio::sync::oneshot::Sender<Result<super::control::HeadAnswer, TermRefusal>>,
+    ) -> Self {
+        Self {
+            challenge,
+            term,
+            holder,
+            witness,
+            retry_delay: HEAD_QUERY_RETRY_INITIAL,
+            retry: Box::pin(tokio::time::sleep(HEAD_QUERY_RETRY_INITIAL)),
+            reply,
+        }
+    }
+
+    const fn question(&self) -> Message {
+        if self.witness {
+            Message::WitnessQuery {
+                challenge: self.challenge,
+            }
+        } else {
+            Message::HolderHeadQuery {
+                challenge: self.challenge,
+            }
+        }
+    }
+
+    fn schedule_next_retry(&mut self) {
+        self.retry_delay = (self.retry_delay * 2).min(HEAD_QUERY_RETRY_MAX);
+        self.retry
+            .as_mut()
+            .reset(tokio::time::Instant::now() + self.retry_delay);
+    }
+
+    fn classify(
+        &self,
+        peer: &PublicKey,
+        challenge: B256,
+        term: u64,
+        current_term: u64,
+    ) -> HeadReply {
+        if self.holder != *peer || self.challenge != challenge {
+            return HeadReply::Ignore;
+        }
+        if self.term == term && term == current_term {
+            HeadReply::Accept
+        } else {
+            HeadReply::TermMismatch
+        }
     }
 }
 
@@ -193,6 +262,7 @@ where
         head_query: None,
         witness: parts.witness,
         signing: None,
+        suppressed_witness: None,
         genesis_id: parts.genesis_id,
         blocks_per_epoch: parts.blocks_per_epoch,
         hold: parts.hold,
@@ -252,10 +322,31 @@ where
             signed = async { actor.signing.as_mut().unwrap().await }, if actor.signing.is_some() => {
                 actor.signing = None;
                 let Ok((peer, answer)) = signed else { continue };
-                if let Message::HolderHead { term, ref head, .. } = answer
-                    && term == actor.view.guard.term() && !actor.holds_back() && !actor.hold.is_held()
-                    && actor.head() == *head {
-                    answer.send(&mut actor.sender, &peer);
+                if let Message::HolderHead { challenge, term, ref head, .. } = answer {
+                    if term == actor.view.guard.term()
+                        && !actor.holds_back()
+                        && !actor.hold.is_held()
+                        && actor.view.demoted.borrow().is_none()
+                        && actor.head() == *head
+                    {
+                        actor.suppressed_witness = None;
+                        answer.send(&mut actor.sender, &peer);
+                    } else if actor.holds_back() {
+                        actor.suppressed_witness = Some((peer, challenge));
+                    }
+                }
+            }
+            retransmit = async {
+                let query = actor.head_query.as_mut().unwrap();
+                tokio::select! {
+                    () = &mut query.retry => true,
+                    () = query.reply.closed() => false,
+                }
+            }, if actor.head_query.is_some() => {
+                if retransmit {
+                    actor.retry_head_query();
+                } else {
+                    actor.reconcile_head_query();
                 }
             }
             command = commands.recv() => match command {
@@ -364,36 +455,21 @@ where
                 if reply.is_closed() {
                     return;
                 }
-                let Some(holder) = &self.followed_holder else {
+                self.reconcile_head_query();
+                let Some(holder) = self.followed_holder.clone() else {
                     let _ = reply.send(Err(TermRefusal::Holder));
                     return;
                 };
-                if self
-                    .head_query
-                    .as_ref()
-                    .is_some_and(|query| !query.reply.is_closed())
-                {
+                if self.head_query.is_some() {
                     let _ = reply.send(Err(TermRefusal::Transport(
                         "holder head query already in progress".into(),
                     )));
                     return;
                 }
-                let question = if witness {
-                    Message::WitnessQuery { challenge }
-                } else {
-                    Message::HolderHeadQuery { challenge }
-                };
-                if !question.send(&mut self.sender, holder) {
-                    let _ = reply.send(Err(TermRefusal::Transport(
-                        "holder head query could not be sent".into(),
-                    )));
-                    return;
-                }
-                self.head_query = Some(HeadQuery {
-                    challenge,
-                    term: self.view.guard.term(),
-                    reply,
-                });
+                let query =
+                    HeadQuery::new(challenge, self.view.guard.term(), holder, witness, reply);
+                query.question().send(&mut self.sender, &query.holder);
+                self.head_query = Some(query);
             }
             Command::Devices { devices, reply } => {
                 let _ = reply.send(self.keeps(&devices));
@@ -462,13 +538,22 @@ where
                 });
             }
             Some(Message::WitnessQuery { challenge }) => {
+                let suppressed = self.holds_back()
+                    && self
+                        .suppressed_witness
+                        .as_ref()
+                        .is_some_and(|(p, c)| *p == peer && *c == challenge);
                 if !self.backup
                     && !self.asking
                     && self.signing.is_none()
                     && !self.hold.is_held()
                     && self.view.contested.borrow().is_none()
                     && self.view.demoted.borrow().is_none()
+                    && !suppressed
                 {
+                    if !self.holds_back() {
+                        self.suppressed_witness = None;
+                    }
                     let term = self.view.guard.term();
                     let head = self.head();
                     let lookup = self.witness.clone();
@@ -486,7 +571,12 @@ where
                     }));
                 }
             }
-            Some(Message::HolderHeadQuery { challenge }) if !self.backup && !self.holds_back() => {
+            Some(Message::HolderHeadQuery { challenge })
+                if !self.backup
+                    && !self.holds_back()
+                    && !self.hold.is_held()
+                    && self.view.demoted.borrow().is_none() =>
+            {
                 let answer = Message::HolderHead {
                     challenge,
                     term: self.view.guard.term(),
@@ -501,14 +591,24 @@ where
                 head,
                 witness,
             }) => {
-                if self.followed_holder.as_ref() == Some(&peer)
-                    && self
-                        .head_query
-                        .as_ref()
-                        .is_some_and(|query| query.accepts(challenge, term, self.view.guard.term()))
-                    && let Some(query) = self.head_query.take()
+                self.reconcile_head_query();
+                let current_term = self.view.guard.term();
+                match self
+                    .head_query
+                    .as_ref()
+                    .map(|query| query.classify(&peer, challenge, term, current_term))
                 {
-                    let _ = query.reply.send(Ok((head, witness)));
+                    Some(HeadReply::Accept) => {
+                        if let Some(query) = self.head_query.take() {
+                            let _ = query.reply.send(Ok((head, witness)));
+                        }
+                    }
+                    Some(HeadReply::TermMismatch) => {
+                        if let Some(query) = self.head_query.take() {
+                            let _ = query.reply.send(Err(TermRefusal::Holder));
+                        }
+                    }
+                    Some(HeadReply::Ignore) | None => {}
                 }
             }
             // A partial answer would read as a fork to the asking device;
@@ -596,6 +696,38 @@ where
         self.view.contested.send_replace(None);
         self.view.demoted.send_replace(Some(authorization));
         true
+    }
+
+    fn supersede_followed_holder(&mut self) {
+        self.followed_holder = None;
+        if let Some(query) = self.head_query.take() {
+            let _ = query.reply.send(Err(TermRefusal::Holder));
+        }
+    }
+
+    fn reconcile_head_query(&mut self) {
+        let Some(query) = self.head_query.as_ref() else {
+            return;
+        };
+        if query.reply.is_closed() {
+            self.head_query = None;
+            return;
+        }
+        if (self.followed_holder.as_ref() != Some(&query.holder)
+            || self.view.guard.term() != query.term)
+            && let Some(query) = self.head_query.take()
+        {
+            let _ = query.reply.send(Err(TermRefusal::Holder));
+        }
+    }
+
+    fn retry_head_query(&mut self) {
+        self.reconcile_head_query();
+        let Some(query) = self.head_query.as_mut() else {
+            return;
+        };
+        query.question().send(&mut self.sender, &query.holder);
+        query.schedule_next_retry();
     }
 
     /// Ask the others again while this device proposes.
@@ -898,6 +1030,7 @@ where
                 #[cfg(feature = "fault-injection")]
                 crate::crash::point(&self.data_dir, "takeover-accepted");
                 self.record = record;
+                self.supersede_followed_holder();
                 Ok(())
             }
             Accept::Follow => {
@@ -1015,6 +1148,7 @@ where
         if let Some(evidence) = self.record.cut_evidence.as_deref() {
             self.status.set_term_evidence(evidence.clone());
         }
+        self.supersede_followed_holder();
         Ok(())
     }
 
@@ -1175,13 +1309,18 @@ pub(crate) fn handover_hint_height(
 }
 
 #[cfg(test)]
+#[path = "actor/head_query_tests.rs"]
+mod head_query_tests;
+
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
 
     use alloy_primitives::B256;
+    use commonware_cryptography::{Signer as _, ed25519};
     use vera_domain::{TermChange, TermCut};
 
-    use super::{HeadQuery, handover_hint_height};
+    use super::{HeadQuery, HeadReply, handover_hint_height};
 
     fn change(term: u64, holder_byte: u8, cut: u64) -> TermChange {
         TermChange {
@@ -1265,18 +1404,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_holder_head_reply_must_match_the_live_query_and_term() {
+    #[tokio::test]
+    async fn a_holder_head_reply_must_match_the_live_query_and_term() {
         let challenge = B256::repeat_byte(7);
+        let holder = ed25519::PrivateKey::from_seed(1).public_key();
+        let other = ed25519::PrivateKey::from_seed(2).public_key();
         let (reply, _answer) = tokio::sync::oneshot::channel();
-        let query = HeadQuery {
-            challenge,
-            term: 3,
-            reply,
-        };
-        assert!(query.accepts(challenge, 3, 3));
-        assert!(!query.accepts(B256::repeat_byte(6), 3, 3));
-        assert!(!query.accepts(challenge, 2, 3));
-        assert!(!query.accepts(challenge, 3, 4));
+        let query = HeadQuery::new(challenge, 3, holder.clone(), false, reply);
+        assert_eq!(query.classify(&holder, challenge, 3, 3), HeadReply::Accept);
+        assert_eq!(query.classify(&other, challenge, 3, 3), HeadReply::Ignore);
+        assert_eq!(
+            query.classify(&holder, B256::repeat_byte(6), 3, 3),
+            HeadReply::Ignore
+        );
+        assert_eq!(
+            query.classify(&holder, challenge, 2, 3),
+            HeadReply::TermMismatch
+        );
+        assert_eq!(
+            query.classify(&holder, challenge, 3, 4),
+            HeadReply::TermMismatch
+        );
     }
 }

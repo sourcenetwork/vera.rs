@@ -7,7 +7,7 @@ Both devices start online. Each learns the certificate independently and retains
 restart before it learns it was replaced. The model abstracts consensus
 verification as a check of the certified holder.
 
-Run all three models and their counterexamples with
+Run all five models and their counterexamples with
 `TLA_TOOLS_JAR=/absolute/path/to/tla2tools.jar bash proofs/check-models.sh`.
 CI uses TLC 1.7.4 and checks the exit code and the specific failed property
 for each counterexample. To run just the handoff model from the repository root:
@@ -95,3 +95,64 @@ java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
 | `HandoverCutConfirmationRedNoHintFinalized.cfg` | `HandoverEventuallyConfirms` fails (livelock reproducing `TermRefusal::SuccessorNotCurrent` when `Finalization(cut)` is lost) |
 | `HandoverCutConfirmationRedCombined.cfg` | `HandoverEventuallyConfirms` fails with zero external packet loss (`BurstSize = 1` + no `hint_finalized`) |
 | `HandoverCutConfirmationRedCrossTermHint.cfg` | `NoCrossTermHint` fails (unconstrained `hint_finalized` fires on a cross-term query) |
+
+# Holder head query model
+
+`HolderHeadQuery.tla` models the backup-to-holder `HolderHeadQuery` and
+`WitnessQuery` exchange on the unreliable `TERM_CHANNEL`
+(`crates/vera-node/src/term/actor.rs`):
+
+1. A backup keeps at most one open query (`(challenge, term, holder, witness)`)
+   in `head_query`, sends it (tolerating initial local backpressure/drops), and
+   retransmits with bounded exponential backoff (`200ms` to `1s`) while open.
+2. The holder answers `HolderHeadQuery` only when `!backup && !holds_back() &&
+   !hold.is_held() && demoted.is_none()`, and spawns its single async
+   witness-signing task for `WitnessQuery` only when `!backup && !asking &&
+   signing.is_none() && !hold.is_held() && contested.is_none() &&
+   demoted.is_none()` (suppressing duplicate wake-probe retries for the same
+   `(peer, challenge)` while `holds_back()` remains true), emitting the signed
+   reply only if its term, hold-back, demotion, and head checks still hold.
+   Otherwise queries are silently dropped.
+3. Without retransmission, a single query that arrives while the holder
+   transiently holds back (`asking` during a wake probe) or is dropped on
+   `TERM_CHANNEL` leaves the backup's `head_query` parked until caller timeout.
+4. While a query is open, `reply.closed()` reclaims a cancelled caller's slot
+   immediately; durable authority changes (`Accept::Follow`, `Accept::TakeOver`,
+   or voided `notice()`) clear `followed_holder` and fail the open query with
+   `TermRefusal::Holder`; `TermGuard` advances fail the open query on
+   reconciliation; and an authenticated reply from `followed_holder` matching
+   `query.challenge` with a mismatched term fails fast with
+   `TermRefusal::Holder` without modifying local term state.
+
+**Fairness and abstraction boundary:** Liveness assumes finitely many send or
+wire drops (`MaxDrops`) and transient holder `asking` windows (`MaxAskings`)
+that eventually clear (`WF_vars(HolderClearAsking)`). Persistent hold-back
+(for example, a permanently stale idle wake gate for passive `HolderHeadQuery`,
+a contested deployment, or a demoted/handed-over holder) is not assumed to
+clear; those waits are bounded by caller deadlines.
+
+Run TLC from the repository root with a fresh metadata directory for each run:
+
+```sh
+java -cp "$TLA_TOOLS_JAR" tlc2.TLC -workers 1 -metadir "$(mktemp -d)" \
+  -config proofs/tla/HolderHeadQuery.cfg \
+  proofs/tla/HolderHeadQuery.tla
+```
+
+| Configuration | Expected result |
+| --- | --- |
+| `HolderHeadQuery.cfg` | `TypeOK`, `AnswerMatchesQuery`, `NoAnswerWhileHoldingBack`, `SlotFreeWhenSettled`, `QueryEventuallySettles`, and `CancelledSlotEventuallyFrees` all hold |
+| `HolderHeadQueryRedSingleShot.cfg` | `QueryEventuallySettles` fails with zero packet loss when the holder transiently holds back (`Retransmit = FALSE`) |
+| `HolderHeadQueryRedPacketLoss.cfg` | `QueryEventuallySettles` fails when `TERM_CHANNEL` drops a single request or reply frame (`Retransmit = FALSE`) |
+| `HolderHeadQueryRedNoReplyCheck.cfg` | `AnswerMatchesQuery` fails when replies are accepted without matching peer, term, and challenge |
+| `HolderHeadQueryRedNoHolderGuard.cfg` | `NoAnswerWhileHoldingBack` fails when the holder answers while holding back |
+| `HolderHeadQueryRedNoCancelOnChange.cfg` | `QueryEventuallySettles` fails when authority supersession or `TermGuard` advance does not cancel the open query |
+| `HolderHeadQueryRedNoTermMismatchFail.cfg` | `QueryEventuallySettles` fails when the holder advances its term independently and the backup ignores the mismatched-term reply |
+
+| Property | Implementation regression |
+| --- | --- |
+| Retransmission recovers `HolderHeadQuery` after transient hold-back, initial backpressure, and packet loss | `holder_head_query_recovers_after_hold_back_backpressure_and_loss` |
+| Holder drops plain `HolderHeadQuery` when held, demoted, or holding back | `holder_drops_plain_head_query_while_held_demoted_or_holding_back` |
+| Retransmission recovers `WitnessQuery` without duplicate signing or probe amplification | `witness_query_recovers_without_duplicate_signing_or_probe_amplification` |
+| Mismatched-term holder reply fails fast; foreign/wrong-challenge replies ignored; durable follow supersedes open query | `holder_head_fails_fast_on_term_mismatch_term_advance_and_authority_supersession` |
+| Dropping the caller frees the `head_query` slot immediately without leaked retries | `dropping_caller_frees_head_query_slot_immediately` |

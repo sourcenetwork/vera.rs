@@ -40,3 +40,9 @@ counterexample HandoverCutConfirmation RedCrossTermHint NoCrossTermHint
 for case in RedCombined RedNoHintFinalized; do
     check HandoverCutConfirmation "HandoverCutConfirmation$case" 13 "Temporal properties were violated."
 done
+check HolderHeadQuery HolderHeadQuery 0
+counterexample HolderHeadQuery RedNoReplyCheck AnswerMatchesQuery
+counterexample HolderHeadQuery RedNoHolderGuard NoAnswerWhileHoldingBack
+for case in RedSingleShot RedPacketLoss RedNoCancelOnChange RedNoTermMismatchFail; do
+    check HolderHeadQuery "HolderHeadQuery$case" 13 "Temporal properties were violated."
+done
