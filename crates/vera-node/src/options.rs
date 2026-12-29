@@ -47,6 +47,9 @@ pub struct NodeOptions {
     /// blocks, serves reads, and neither proposes, votes nor deals. `None`
     /// runs a validator, whose network identity is its validator key.
     pub backup: Option<crate::DeviceKey>,
+    /// A backup's host knows no peer answers: a restart on durable state
+    /// does not ask the network where it stands before it proceeds.
+    pub offline: bool,
     /// Validate a home under this device key, which the home's committee
     /// lists with the device's own voter key, holding no consensus share.
     /// Refused together with [`Self::backup`].
@@ -126,6 +129,7 @@ impl NodeOptions {
             sizing: crate::NodeSizing::DAEMON,
             hold: None,
             backup: None,
+            offline: false,
             home: None,
             committees: crate::home_committees::HomeCommittees::default(),
             devices: crate::devices::DeviceList::new(Vec::new()),

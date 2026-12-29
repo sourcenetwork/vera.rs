@@ -109,6 +109,7 @@ pub async fn run_node_with_options(
         sizing,
         hold,
         backup,
+        offline,
         home,
         committees,
         devices,
@@ -1037,7 +1038,7 @@ pub async fn run_node_with_options(
     if !snapshot_sync
         && (!restarting_with_mldsa65 || certified_rejoin || home_backup.is_some())
         && history.head_height() > 0
-        && (peers.participants.len() > 1 || is_backup)
+        && rejoin::asks_peers(peers.participants.len(), is_backup, offline)
     {
         let home_holders = home_backup
             .map(|_| {

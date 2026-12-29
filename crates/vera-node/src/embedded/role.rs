@@ -32,4 +32,24 @@ pub struct Backup {
     /// backups. `None` keeps one in `transport.key` in the data directory,
     /// created on first use.
     pub transport_key: Option<DeviceKey>,
+    /// The host knows no device answers at `active`, as when the account
+    /// recovers the deployment on this device while the active one is lost.
+    ///
+    /// A backup that reopens its directory otherwise waits for the
+    /// committees the device it follows sends, until none has arrived for
+    /// three seconds (at most 30 while they keep arriving), and then asks
+    /// that device where the deployment stands, for up to 30 seconds, so
+    /// that one that fell behind what that device retains synchronizes by
+    /// snapshot again. With this set the start skips both waits and proceeds
+    /// as it does when the question goes unanswered. Nothing else changes:
+    /// the node verifies every block, certificate and committee as before,
+    /// and still follows the active device should it answer later. A start
+    /// that must synchronize (an empty directory, an interrupted
+    /// synchronization) waits as before.
+    ///
+    /// Set it for an offline recovery start only, with
+    /// `transport.proof_rpc` left `None`, and clear it for every later start
+    /// with a device to follow: a backup that fell behind retention re-arms
+    /// snapshot synchronization only at a start that asks.
+    pub offline: bool,
 }

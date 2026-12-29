@@ -20,6 +20,8 @@ pub(crate) use home::{creator, prepare_home};
 pub(crate) use record::record_identity;
 
 /// Epoch length that leaves dealing slots for eight validators with default pipelined terms.
+///
+/// What a host states as [`SoloGenesis::blocks_per_epoch`] unless it needs another length.
 pub const SOLO_BLOCKS_PER_EPOCH: u64 = 256;
 
 /// Finality stall, in milliseconds, after which a leader's term is abandoned in a solo deployment.
@@ -51,6 +53,17 @@ pub struct SoloGenesis {
     /// switch of the active device; the operators admit and remove devices
     /// afterwards.
     pub devices: Vec<PublicKey>,
+    /// Blocks in each epoch, fixed when the deployment is created:
+    /// [`SOLO_BLOCKS_PER_EPOCH`] unless the host needs another length.
+    ///
+    /// A home writes the next epoch's committee in the last block of each
+    /// epoch, so a device's voter key counts sooner with shorter epochs,
+    /// which is what a test that crosses epochs wants. The length also sizes
+    /// the peer sets a node tracks: 32 blocks leave room for the active
+    /// device and three others, 256 for all sixteen listed devices.
+    /// Creation refuses a length that supports no committee
+    /// ([`SoloError::Genesis`]); retention is checked against it at start.
+    pub blocks_per_epoch: u64,
 }
 
 impl SoloGenesis {
@@ -164,6 +177,9 @@ fn check_identity(
     }
     if genesis.devices != record::device_keys(&identity.devices) {
         return Err(SoloError::Mismatch("devices"));
+    }
+    if genesis.blocks_per_epoch != identity.blocks_per_epoch {
+        return Err(SoloError::Mismatch("epoch length"));
     }
     let same_validator = matches!(genesis.validators.as_slice(), [only]
         if only.consensus_pubkey == consensus_pubkey(local)

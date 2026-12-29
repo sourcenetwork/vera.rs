@@ -100,6 +100,7 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
 /// A deployment in `directory` with explicit thread counts.
 pub(crate) fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),

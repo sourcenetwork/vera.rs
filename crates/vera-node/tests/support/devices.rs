@@ -92,6 +92,7 @@ pub(crate) fn devices_keyed<const N: usize>(
             record: home.record().to_vec(),
             active: addresses[followed],
             transport_key: Some(keys[this].clone()),
+            offline: false,
         }));
         Paired {
             key: keys[this].clone(),

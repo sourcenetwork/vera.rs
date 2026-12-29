@@ -83,6 +83,7 @@ async fn an_account_key_and_a_device_key_together_administer_a_solo_node() {
     let chain_id = 9407;
     let listen: SocketAddr = support::listen_address();
     let genesis = SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),

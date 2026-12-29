@@ -36,6 +36,21 @@ pub(crate) const fn stranded(our_epoch: u64, network_epoch: u64) -> bool {
     network_epoch.saturating_sub(our_epoch) >= REJOIN_EPOCHS
 }
 
+/// Whether a restart on durable state asks its peers for their epoch before
+/// it proceeds: it has a peer to ask, and its host has not said that none
+/// answers.
+///
+/// An unanswered question ends in the plain backfill path, which is where a
+/// backup opened `offline` starts. Only a backup takes that word: a validator
+/// asks whatever its host says, because it deals in the ceremonies it rejoins.
+pub(crate) const fn asks_peers(participants: usize, is_backup: bool, offline: bool) -> bool {
+    if is_backup {
+        !offline
+    } else {
+        participants > 1
+    }
+}
+
 /// Whether a backup's next blocks may already be pruned by the device it follows.
 ///
 /// A backup in epoch `our_epoch` may sit on that epoch's first block while the
@@ -126,6 +141,16 @@ mod tests {
         assert!(!stranded(u64::MAX, 0));
         assert!(!stranded(u64::MAX - 2, u64::MAX));
         assert!(stranded(u64::MAX - 3, u64::MAX));
+    }
+
+    #[test]
+    fn only_a_backup_opened_offline_skips_the_question() {
+        assert!(!asks_peers(1, false, false));
+        assert!(asks_peers(4, false, false));
+        assert!(asks_peers(4, false, true));
+        assert!(asks_peers(1, true, false));
+        assert!(!asks_peers(1, true, true));
+        assert!(!asks_peers(4, true, true));
     }
 
     #[test]
