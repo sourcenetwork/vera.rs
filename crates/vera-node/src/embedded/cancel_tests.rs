@@ -11,6 +11,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 fn solo(directory: &Path) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        blocks_per_epoch: crate::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: 9_273,
         operators: OperatorPolicy {

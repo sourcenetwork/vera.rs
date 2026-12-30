@@ -127,6 +127,7 @@ pub(super) fn launch(
         }
     };
     let is_backup = backup.is_some();
+    let offline = matches!(&config.role, DeviceRole::Backup(backup) if backup.offline);
     let p2p_listener =
         crate::p2p_listener::ReservedListener::bind(config.p2p_listen).map_err(|bind| {
             EmbedError::P2pBind {
@@ -244,6 +245,7 @@ pub(super) fn launch(
         devices,
         roster: Some(roster.clone()),
         backup,
+        offline,
         switching: config.switching,
         transport: config.transport,
         finality_pin: config.finality_pin,

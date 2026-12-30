@@ -15,6 +15,7 @@ devices of the account can follow the deployment as
 let genesis = SoloGenesis {
     chain_id, operators, devices, timestamp, policies,
     sealed_bulletin: false,
+    blocks_per_epoch: SOLO_BLOCKS_PER_EPOCH,
 };
 let node = EmbeddedNode::start(EmbeddedConfig::new(data_dir, genesis, p2p_listen)).await?;
 let status: NodeStatus = node.rpc().call_empty("vera_nodeStatus").await?;
@@ -76,10 +77,17 @@ holder of that lock alone that arrives in between is waited for instead.
   ([post-quantum](post-quantum.md#home-committees)). The record's BLS
   sharing is dealt and its only share dropped; no device holds a consensus
   share.
-- The genesis uses pipelined, native-only consensus with 256-block epochs.
+- The genesis uses pipelined, native-only consensus with epochs of
+  `SoloGenesis::blocks_per_epoch` blocks. A host states
+  `SOLO_BLOCKS_PER_EPOCH` (256) unless it needs another length, as a test
+  that crosses epochs does. Creation refuses a length that supports no
+  committee, below four blocks (`SoloError::Genesis`). The length sizes the
+  peer sets a node tracks, 25 peers at 256 blocks and four at 32, and the
+  start checks `pruning` and `history_retention` against it.
 
 Reopening the directory reuses the stored genesis (`solo-genesis.json`). A
-different chain identifier, operator policy or device list
+different chain identifier, operator policy, epoch length
+(`SoloError::Mismatch("epoch length")`) or device list
 (`SoloError::Mismatch("devices")`) is rejected, and so is a directory that
 keeps a `validator.key` or `secrets.json` (`SoloError::Incomplete`), or
 another device's voter seed or more than one seed. The device list is
@@ -525,9 +533,21 @@ is below it, or asks the active device. A backup that stops continues the
 import where it stopped at its next start; see
 [snapshot recovery](snapshot-recovery.md#history-below-the-selected-epoch).
 
-A backup that restarts continues from its own directory. It first asks the
-active device how far the deployment has advanced, for up to 30 seconds, so a
-restart while the active device is away takes that long. If the deployment
+A backup that restarts continues from its own directory. It first waits
+for the committees the active device sends, until none has arrived for three
+seconds (at most 30 seconds while they keep arriving), and then asks it how
+far the deployment has advanced, for up to 30 seconds, so a restart while the
+active device is away takes 33 seconds. A host that knows nobody answers, as
+when the account recovers the deployment on this device with the active one
+lost, sets `Backup::offline`: the start then skips both waits and proceeds as
+it does when the question goes unanswered. The backup verifies every block,
+certificate and committee as before and still follows the active device
+should it answer later; it only does not learn at this start that it fell
+behind what that device retains. `offline` is for that recovery start alone:
+the host leaves `transport.proof_rpc` unset while it is set
+(`EmbeddedConfig::backup_mut` reaches it), and clears it for every later
+start with a device to follow, because a backup beyond retention re-arms
+snapshot synchronization only at a start that asks. If the deployment
 is so many epochs ahead that the active device may have pruned the backup's
 next block, the backup transfers the state again instead of asking for blocks
 that are gone, and imports the history it missed. With the default epochs of

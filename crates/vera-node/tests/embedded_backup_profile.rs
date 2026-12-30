@@ -84,6 +84,7 @@ async fn profile_backup_catch_up_and_idle_cost() {
     }
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let genesis = SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),

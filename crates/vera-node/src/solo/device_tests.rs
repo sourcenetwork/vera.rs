@@ -29,6 +29,7 @@ fn config(directory: &Path) -> NodeConfig {
 
 fn identity(devices: &[u64]) -> SoloGenesis {
     SoloGenesis {
+        blocks_per_epoch: crate::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: 9_274,
         operators: OperatorPolicy {

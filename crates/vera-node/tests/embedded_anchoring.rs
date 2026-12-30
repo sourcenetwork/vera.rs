@@ -42,6 +42,7 @@ const ACCOUNT_SECRET: [u8; 32] = {
 
 fn config(directory: &Path, chain_id: u64) -> EmbeddedConfig {
     let genesis = SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),

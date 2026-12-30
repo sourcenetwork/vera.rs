@@ -42,6 +42,7 @@ pub(super) fn identity(genesis: VeraGenesis) -> Result<SoloGenesis, SoloError> {
             .ok_or_else(|| SoloError::Genesis("missing operator policy".into()))?,
         timestamp: genesis.timestamp,
         policies: genesis.placed_policies,
+        blocks_per_epoch: genesis.blocks_per_epoch,
     })
 }
 

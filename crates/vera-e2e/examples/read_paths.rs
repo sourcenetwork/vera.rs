@@ -81,6 +81,7 @@ async fn main() {
 
 async fn serve(directory: &str) {
     let genesis = vera_node::SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),

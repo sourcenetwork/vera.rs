@@ -573,7 +573,10 @@ paused deployment stays on the clock. `EmbeddedConfig::thread_setup` runs on the
 thread before its runtime is built, so every node thread is created afterwards
 and, on Linux, inherits the CPU affinity it sets. `SoloGenesis::policies` seeds ACP policies at
 genesis under owners and nonces the host chooses, so a host computes their ids
-beforehand. `thread_budget()` reports the
+beforehand. `SoloGenesis::blocks_per_epoch` fixes the epoch length at
+creation (`SOLO_BLOCKS_PER_EPOCH`, 256, unless the host needs another; under
+four blocks is `SoloError::Genesis`, another length on reopen
+`SoloError::Mismatch("epoch length")`). `thread_budget()` reports the
 node, worker, blocking, verification and history-store thread counts.
 `EmbeddedConfig::history_memory` sets the history store's block-cache and
 write-buffer budgets, 8 MiB and 4 MiB by default; the daemon keeps Regolith's
@@ -617,7 +620,15 @@ it follows the active device at a given address under its own `DeviceKey`,
 catches up by snapshot from an empty directory (importing older history
 after it has started), re-executes blocks, serves
 reads and proofs, holds no consensus share and votes only once a term
-certificate names it. The account's devices
+certificate names it. A backup that reopens its directory waits for
+committees until none has arrived for three seconds (at most 30 while they
+keep arriving) and then up to 30 for the active device's answer to where
+the deployment stands; `Backup::offline` skips both when the host knows
+nobody answers, as in recovery with the active device lost, and changes
+nothing the node verifies. It is for that offline start only: the host keeps
+`transport.proof_rpc` unset with it and clears it on later online starts, so
+a backup beyond retention can re-arm snapshot synchronization
+(docs/embedded-node.md#catching-up-and-staying-current). The account's devices
 are the device list in state (`EmbeddedNode::devices`). The host adds
 pre-admissions (`EmbeddedConfig::backups` and the keys of
 `Switching::devices`) and addresses, which are configuration, not state:

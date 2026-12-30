@@ -193,8 +193,17 @@ impl EmbeddedConfig {
             record,
             active,
             transport_key: None,
+            offline: false,
         }));
         Ok(config)
+    }
+
+    /// The backup role's settings, or `None` for a device that validates.
+    pub fn backup_mut(&mut self) -> Option<&mut Backup> {
+        match &mut self.role {
+            DeviceRole::Backup(backup) => Some(backup),
+            DeviceRole::Active => None,
+        }
     }
 
     /// This configuration for the same device as the deployment's validator.
@@ -227,6 +236,7 @@ impl EmbeddedConfig {
             record,
             active: device.address,
             transport_key: Some(switching.device_key.clone()),
+            offline: false,
         }));
         Ok(config)
     }
@@ -303,6 +313,7 @@ mod tests {
     #[test]
     fn the_node_configuration_states_the_local_discovery_settings() {
         let genesis = SoloGenesis {
+            blocks_per_epoch: crate::SOLO_BLOCKS_PER_EPOCH,
             sealed_bulletin: false,
             chain_id: 9_271,
             operators: OperatorPolicy {
@@ -332,6 +343,7 @@ mod tests {
     #[test]
     fn a_forwarded_address_is_announced_in_place_of_the_listener() {
         let genesis = SoloGenesis {
+            blocks_per_epoch: crate::SOLO_BLOCKS_PER_EPOCH,
             sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {

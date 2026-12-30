@@ -16,8 +16,8 @@ use vera_config::NodeConfig;
 use vera_genesis::{HomeVoter, VeraGenesis};
 
 use super::{
-    GENESIS_FILE, PENDING_FILE, SOLO_BLOCKS_PER_EPOCH, SOLO_STALL_TIMEOUT_MS, SoloError,
-    SoloGenesis, io, listen_address, lone_peer, record,
+    GENESIS_FILE, PENDING_FILE, SOLO_STALL_TIMEOUT_MS, SoloError, SoloGenesis, io, listen_address,
+    lone_peer, record,
 };
 use crate::{DeviceKey, PeerSet};
 
@@ -28,7 +28,7 @@ const FOREIGN_FILES: [&str; 2] = ["validator.key", "secrets.json"];
 /// Create the home in `config.data_dir` with `device` as its first device and
 /// term 0's holder, or reopen the one already there for `device` to validate.
 ///
-/// The first call creates this device's voter seed, then records the
+/// The first call checks the epoch length, creates this device's voter seed, then records the
 /// genesis under its pending name and publishes it; a call interrupted
 /// between those steps is finished by the next with the same seed. A device
 /// that opens a home another device created holds the record from the time
@@ -47,6 +47,7 @@ pub(crate) fn prepare_home(
     let pending = directory.join(PENDING_FILE);
     if !stored.exists() {
         if !pending.exists() {
+            check_epoch_length(identity.blocks_per_epoch, &simplex())?;
             let voter = crate::device_voter_key(directory).map_err(voter_error)?;
             let genesis = create(identity, &local, &config.network.listen_addr, &voter)?;
             vera_cli::write_durable(&pending, &super::encode(&genesis)?)
@@ -110,6 +111,7 @@ pub(super) fn check_home(genesis: &VeraGenesis, identity: &SoloGenesis) -> Resul
     if !genesis.is_home() {
         return Err(SoloError::Mismatch("a home lists device voter keys"));
     }
+    check_epoch_length(genesis.blocks_per_epoch, &genesis.simplex)?;
     let creator = creator(genesis)?;
     super::check_identity(genesis, &with_creator(identity, &creator), &creator)
 }
@@ -151,17 +153,37 @@ fn create(
         placed_policies: identity.policies.clone(),
         node_demerits: Vec::new(),
         epoch_info: Some(crate::epoch_info_hex(&epoch_info)),
-        blocks_per_epoch: SOLO_BLOCKS_PER_EPOCH,
-        simplex: vera_domain::SimplexParameters {
-            stall_timeout_ms: SOLO_STALL_TIMEOUT_MS,
-            ..Default::default()
-        },
+        blocks_per_epoch: identity.blocks_per_epoch,
+        simplex: simplex(),
         timestamp_step_secs: Some(u64::MAX),
     };
     genesis
         .home_voter_keys()
         .map_err(|error| SoloError::Genesis(error.to_string()))?;
     Ok(genesis)
+}
+
+/// The consensus parameters a new home records.
+fn simplex() -> vera_domain::SimplexParameters {
+    vera_domain::SimplexParameters {
+        stall_timeout_ms: SOLO_STALL_TIMEOUT_MS,
+        ..Default::default()
+    }
+}
+
+/// Refuse an epoch length the node would not start on: its lone validator
+/// must fit the committee an epoch of that length supports.
+fn check_epoch_length(
+    blocks_per_epoch: u64,
+    simplex: &vera_domain::SimplexParameters,
+) -> Result<(), SoloError> {
+    let length = std::num::NonZeroU64::new(blocks_per_epoch)
+        .ok_or_else(|| SoloError::Genesis("epoch length must be nonzero".into()))?;
+    let term_length = std::num::NonZeroU64::new(simplex.term_length)
+        .ok_or_else(|| SoloError::Genesis("leader term length must be nonzero".into()))?;
+    crate::peer_capacity::PeerCapacity::new(length, term_length)
+        .map(|_| ())
+        .map_err(|error| SoloError::Genesis(error.to_string()))
 }
 
 fn voter_error(error: crate::VoterKeyError) -> SoloError {

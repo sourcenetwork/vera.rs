@@ -611,6 +611,7 @@ mod tests {
 
     fn switching(directory: &std::path::Path) -> (EmbeddedConfig, B256) {
         let genesis = SoloGenesis {
+            blocks_per_epoch: crate::SOLO_BLOCKS_PER_EPOCH,
             sealed_bulletin: false,
             chain_id: 9_272,
             operators: OperatorPolicy {

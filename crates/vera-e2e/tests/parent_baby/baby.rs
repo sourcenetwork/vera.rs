@@ -64,6 +64,7 @@ pub(crate) fn operators() -> OperatorPolicy {
 /// The identity of a new home, which the device that opens it creates.
 pub(crate) fn deal(chain_id: u64) -> SoloGenesis {
     SoloGenesis {
+        blocks_per_epoch: vera_node::SOLO_BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
