@@ -5,7 +5,7 @@ cd "$(dirname "$0")/tla"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-check() {
+run_check() {
     local model=$1 case=$2 expected=$3 message=${4:-"Model checking completed. No error has been found."}
     local status=0
     echo "Checking $case"
@@ -15,6 +15,11 @@ check() {
         cat "$tmp/log"
         exit 1
     fi
+}
+
+check() {
+    printf '%s.cfg\n' "$2" >>"$tmp/selected"
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" >>"$tmp/cases"
 }
 
 counterexample() {
@@ -53,3 +58,8 @@ counterexample P2pListenerStartup ReleaseBeforeBind NoBindPanic
 counterexample P2pListenerStartup DurableBeforeBind NoDurableMutationOnBindFailure
 counterexample P2pListenerStartup ExplicitFallback ExplicitPortExactOrRefused
 check P2pListenerStartup P2pListenerStartupReleaseLiveness 13 "Temporal properties were violated."
+
+bash ../check-inventory.sh "$tmp/selected"
+while IFS=$'\t' read -r model config expected message; do
+    run_check "$model" "$config" "$expected" "$message"
+done <"$tmp/cases"
