@@ -333,10 +333,7 @@ impl ProofClient {
         light: &LightBlock,
         verify: impl Fn(&ConfiguredFinality) -> Result<T, E>,
     ) -> eyre::Result<Result<T, E>> {
-        let mut result = verify(&self.finality);
-        if result.is_err() && self.follow_schedule(light).await? {
-            result = verify(&self.finality);
-        }
+        let result = self.following_schedule(light, &verify).await?;
         #[cfg(feature = "post-quantum")]
         if let Some(terms) = self.finality.home_terms() {
             let known = self.certified.read().certified_term();
@@ -354,7 +351,7 @@ impl ProofClient {
                     .holding(change)
                     .verify_revision(&block, &signer, light)?;
                 self.hold_certified(certificate, listed)?;
-                result = verify(&self.finality);
+                return Ok(verify(&self.finality));
             }
         }
         Ok(result)
@@ -373,14 +370,17 @@ impl ProofClient {
     }
 
     /// Fetch the committees a live schedule lacks for `light`'s epoch, with
-    /// a deadline for each bounded refresh. Returns whether it fetched any.
+    /// a deadline for each bounded refresh. Reverify the original proof even
+    /// when another reader installed the committee between the two reads.
     #[cfg_attr(not(feature = "post-quantum"), allow(clippy::unused_async))]
     async fn follow_schedule(&self, light: &LightBlock) -> eyre::Result<bool> {
         #[cfg(feature = "post-quantum")]
-        if let ConfiguredFinality::Followed(schedule) = &self.finality
-            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
-                schedule.finalized_block(light)
-        {
+        if let ConfiguredFinality::Followed(schedule) = &self.finality {
+            let epoch = match schedule.finalized_block(light) {
+                Ok(_) => return Ok(true),
+                Err(LightBlockError::UntrustedFinalityEpoch(epoch)) => epoch,
+                Err(_) => return Ok(false),
+            };
             while !crate::clock::before(
                 crate::platform::sleep(SCHEDULE_REFRESH_DEADLINE),
                 schedule.refresh_through_at(epoch, light.height),
@@ -392,10 +392,12 @@ impl ProofClient {
             return Ok(true);
         }
         #[cfg(all(feature = "post-quantum", not(target_arch = "wasm32")))]
-        if let ConfiguredFinality::Live(trust) = &self.finality
-            && let Err(LightBlockError::UntrustedFinalityEpoch(epoch)) =
-                trust.finalized_block(light)
-        {
+        if let ConfiguredFinality::Live(trust) = &self.finality {
+            let epoch = match trust.finalized_block(light) {
+                Ok(_) => return Ok(true),
+                Err(LightBlockError::UntrustedFinalityEpoch(epoch)) => epoch,
+                Err(_) => return Ok(false),
+            };
             while !tokio::time::timeout(SCHEDULE_REFRESH_DEADLINE, trust.refresh_through(epoch))
                 .await
                 .wrap_err("recovering the finality schedule timed out")??

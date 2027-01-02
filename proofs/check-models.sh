@@ -31,6 +31,8 @@ counterexample Handoff NoAuthorization AuthorizationBound
 counterexample Handoff NoFence OldHolderFenced
 counterexample Handoff CopySecrets KeysStayLocal
 counterexample Handoff Reachability NoStoppedSuccessorFinalization
+check ReceiptEpoch ReceiptEpoch 0
+counterexample ReceiptEpoch Stale NoStaleError
 check EpochTransition EpochTransition 0
 counterexample EpochTransition NoFence SuccessorEpochFenced
 counterexample EpochTransition WrongScheme EveryCertificateUsesItsEpochScheme

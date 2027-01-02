@@ -479,3 +479,75 @@ fn verified_home_revision(
     }
     Ok(block)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{ProofClient, transport::DefaultTransport};
+    use alloy_primitives::B256;
+    use commonware_cryptography::{Signer as _, ed25519};
+    use commonware_utils::NZU64;
+    use vera_domain::{
+        CommitteeScheme, ExecutionReceipt, Mldsa65EpochTrust, ReceiptResponse,
+        ReceiptResponseError, receipt_commitment,
+        testing::{MldsaTestDeployment, TestDeployment},
+    };
+
+    #[tokio::test]
+    async fn receipt_survives_a_committee_installed_after_its_first_verification() {
+        let identity = ed25519::PrivateKey::from_seed(1).public_key();
+        let deployment = MldsaTestDeployment::new(
+            B256::repeat_byte(1),
+            CommitteeScheme::MlDsa65,
+            2,
+            &[(identity.as_ref().try_into().unwrap(), [2; 32])],
+        );
+        let committee = |epoch| {
+            let checkpoint = deployment.checkpoint(epoch);
+            Mldsa65EpochTrust::new(checkpoint.commitment(), checkpoint).unwrap()
+        };
+        let trust =
+            Mldsa65TransitionTrust::new(TestDeployment::new(1).key(), committee(0), NZU64!(2));
+        let transport = Arc::new(DefaultTransport::calls_only("http://127.0.0.1:1").unwrap());
+        let schedule = Arc::new(FollowedSchedule::new(trust, transport.clone()));
+        let client = ProofClient::with_followed_schedule(transport, schedule.clone());
+
+        let submission = B256::repeat_byte(3);
+        let receipts = vec![ExecutionReceipt::new(submission, true, 0, 0, vec![])];
+        let mut block = deployment.block(2, B256::ZERO, 0, B256::ZERO);
+        block.receipt_commitment = receipt_commitment(100, &receipts);
+        let response = ReceiptResponse {
+            revision: deployment.light_block(&block, 0),
+            gas_limit: 100,
+            receipts,
+        };
+        let receipt = client
+            .following(&response.revision, |finality| {
+                let result = response.verify_with_finality(submission, finality);
+                if matches!(
+                    result,
+                    Err(ReceiptResponseError::Finality(
+                        LightBlockError::UntrustedFinalityEpoch(1)
+                    ))
+                ) {
+                    // A header publishes the authenticated committee between the two reads.
+                    schedule
+                        .schedule
+                        .write()
+                        .insert_successor(committee(1))
+                        .unwrap();
+                }
+                result
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.tx_hash, submission);
+        assert!(
+            client
+                .verify_receipt_response(B256::ZERO, &response)
+                .await
+                .is_err()
+        );
+    }
+}
