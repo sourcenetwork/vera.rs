@@ -184,3 +184,5 @@ against a concurrent external process competing for loopback ports:
 | `P2pListenerStartupReleaseLiveness.cfg` | `EphemeralStartEventuallyReady` fails when only `HandOffBoundListener = FALSE` (port theft after release breaks ephemeral startup liveness) |
 | `P2pListenerStartupDurableBeforeBind.cfg` | `NoDurableMutationOnBindFailure` fails when only `BindBeforeDurableMutation = FALSE` (durable role/rewind runs before explicit bind fails) |
 | `P2pListenerStartupExplicitFallback.cfg` | `ExplicitPortExactOrRefused` fails when only `AllowExplicitFallback = TRUE` (falling back to another port violates the explicit-port contract) |
+
+Before running TLC, the runner checks every tracked `*.cfg` under `proofs/tla` against the expanded cases. Each must exist and appear exactly once. Run `bash proofs/test-inventory.sh` to exercise this check without Java.
